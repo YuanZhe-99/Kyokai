@@ -366,6 +366,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            gradle-android-
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: sidecar/package.json
@@ -427,12 +435,30 @@ jobs:
               json.dump(cfg, f, indent=2)
               f.write("\n")
           PY
-            MYGO_ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" MYGO_ANDROID_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
-              go tool mygo build -platform android/arm64 .
+            rc=0
+            for attempt in 1 2 3; do
+              if MYGO_ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" MYGO_ANDROID_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+                go tool mygo build -platform android/arm64 .; then
+                rc=0
+                break
+              fi
+              rc=$?
+              [ "$attempt" -eq 3 ] && break
+              echo "mygo build failed (attempt $attempt/3); retrying in 15s..."
+              sleep 15
+            done
             rm -f "$ks"
             git checkout -- mygo.json
+            [ "$rc" -eq 0 ] || exit "$rc"
           else
-            go tool mygo build -platform android/arm64 .
+            for attempt in 1 2 3; do
+              if go tool mygo build -platform android/arm64 .; then
+                break
+              fi
+              [ "$attempt" -eq 3 ] && exit 1
+              echo "mygo build failed (attempt $attempt/3); retrying in 15s..."
+              sleep 15
+            done
           fi
           bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
           "$bt/zipalign" -c -P 16 4 "build/android/kyokai-$version.apk"

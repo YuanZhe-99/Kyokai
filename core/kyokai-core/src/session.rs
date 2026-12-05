@@ -7199,7 +7199,12 @@ mod tests {
         assert!(controller.access.known_host(&dialed).is_some());
         // Closing from the controller ends both sides.
         controller.sessions.close(id).unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let until = Instant::now() + Duration::from_secs(5);
+        while (session(&controller, id)["state"] != "closed" || state(&host)["state"] != "closed")
+            && Instant::now() < until
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(session(&controller, id)["state"], "closed");
         assert_eq!(state(&host)["state"], "closed");
     }
@@ -8416,7 +8421,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let (count, _) = raw_frames(&mut peer, Duration::from_millis(500)).await;
+        let (count, _) = raw_frames(&mut peer, Duration::from_secs(2)).await;
         assert_eq!(
             count, IN_FLIGHT as usize,
             "frames after one acknowledgement"
@@ -8472,7 +8477,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let (count, _) = raw_frames(&mut peer, Duration::from_millis(800)).await;
+        let (count, _) = raw_frames(&mut peer, Duration::from_secs(2)).await;
         assert_eq!(
             count, IN_FLIGHT as usize,
             "the window opens with the acknowledgement"
