@@ -92,7 +92,10 @@ macOS 的代理所用的用户无法写入助手的文件夹，因此它经链�
 发布版本会为助手的文件签名：`scripts/build.sh` 在它们旁边写入 `bundle.json`（版本以及 `kyokai-svc.exe`、`kyokai_core.dll` 与 `kyokai-agent.exe` 的 SHA-256）
 与 `bundle.sig`（Ed25519，`KYOKAI_SIGNING_KEY`）。助手比应用旧时，“通用”中的“运行方式”会提供**更新助手**（`helper.update`）：助手**只读取一次**
 该 bundle，用内置的密钥（`internal/bundlesig/release.pub`）检查签名、检查每个哈希、确认两个文件都在且版本不更旧，然后把这些已验证的字节原样写入
-自己的文件夹（先把正在运行的文件改名移开）并退出；服务会重新启动它。它不会再次读取用户可写的应用文件夹，因此检查之后在那里被替换的文件不会被安装。
+自己的文件夹（先把正在运行的文件改名移开）并退出；服务会重新启动它。从 0.8.4 起，内置了 ML-DSA-65 发布密钥的版本
+（`internal/bundlesig/release.pqpub`，在维护者用 `go run ./tools/sign keygen -out FILE -pq-out PQFILE` 创建之前为空）还要求
+`bundle.pqsig`，即 `bundle.json` 的 ML-DSA-65 签名（`KYOKAI_SIGNING_PQ_KEY`）：两个签名都必须成立，因此任一算法被攻破时 bundle 仍然安全。
+它不会再次读取用户可写的应用文件夹，因此检查之后在那里被替换的文件不会被安装。
 未签名的版本（开发版本，或没有密钥的发布版本）改为通过一次管理员提示安装。
 
 应用更新只替换应用的文件，不会替换助手的文件，而版本不同的助手无法连接运行新版本的设备。因此 GUI 第一次连上落后于它的助手（版本更旧，或同一版本但构建不同：状态中的 `build`，因此测试版的助手也会跟上）且没有打开的会话时，

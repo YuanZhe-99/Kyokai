@@ -199,6 +199,14 @@ func (a *App) identitySettings(c *ui.Context) {
 				a.update(func() { a.setToast(L.Copied(), false) })
 			}
 		})
+		if st.PQFingerprint != "" {
+			r.row(c, "pq-fingerprint", tile(navSecurity), setting{title: L.IdentityPQFingerprint(), about: groupHex(st.PQFingerprint), more: L.IdentityPQFingerprintHint()}, func() {
+				if ui.Button(c.Key("pq-fp-copy"), L.ActionCopy()).Clicked() {
+					a.copyText(st.PQFingerprint)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				}
+			})
+		}
 		a.identityBackup(c, r)
 	})
 }
@@ -208,9 +216,16 @@ func (a *App) identitySettings(c *ui.Context) {
 func (a *App) privacySettings(c *ui.Context) {
 	t := c.Theme()
 	a.mu.Lock()
-	st, p := *a.status, a.prefs
+	st, p, busy := *a.status, a.prefs, a.busy["access"]
 	a.mu.Unlock()
 	a.section(c, "privacy", L.SettingsPrivacy(), nil, func(r *rows) {
+		reqPQ := st.RequirePQ
+		r.row(c, "require-pq", tile(navSecurity), setting{title: L.RequirePQTitle(), about: L.RequirePQAbout(), more: L.RequirePQHint()}, func() {
+			if ui.Switch(c.Key("require-pq-sw"), &reqPQ).Label(L.RequirePQTitle()).Disabled(busy).Changed() {
+				on := reqPQ
+				a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, RequirePQ: &on}, nil)
+			}
+		})
 		hide := !p.ShowInCapture
 		r.row(c, "capture", tile(rowEyeOff), setting{title: L.SettingsHideFromCapture(), about: L.HideFromCaptureAbout(), more: L.SettingsHideFromCaptureHint()}, func() {
 			if ui.Switch(c.Key("capture-sw"), &hide).Label(L.SettingsHideFromCapture()).Changed() {

@@ -39,6 +39,31 @@ tried. Frame acknowledgements and the cursor wait to be sent as their newest val
 delay echo once; other urgent messages are bounded at 32 MiB, and filling that breaks the session. It holds only the permissions it asked for, whatever the verdict grants. `host_hello` carries the host's source URL,
 which the controller shows (AGPL-3.0 §13).
 
+## Post-quantum encryption
+
+From 0.8.4 both sides add a hybrid post-quantum layer without an extra round trip, announced as
+`pq-kem` and `pq-identity` (see Compatibility). Frame 2's `host_hello` carries `pq_kem`
+(`{alg: "ml-kem-1024", ek}`: a fresh ML-KEM-1024 encapsulation key, FIPS 203, used for one
+connection), and the host's `pq_device_key` (its ML-DSA-65 verifying key, FIPS 204) and
+`pq_signature` (ML-DSA-65 over `kyokai/pq-static/v1`, the sender's Noise static key, its Ed25519
+device key and the `ek`). A controller that speaks `pq-kem` answers frame 3 with an envelope
+`{protocol, pq_kem: {alg, ct}, pq_sealed}`: the ML-KEM-1024 ciphertext and its `client_hello`
+sealed with ChaCha20-Poly1305 under a key from HKDF-SHA256 over the KEM secret, salted with h2 and
+`ct`. Its `client_hello` adds its own `pq_device_key` and `pq_signature` (over its Noise static
+key, Ed25519 key and the `ct`). After the handshake every plaintext is sealed twice: first with
+ChaCha20-Poly1305 under per-direction keys from the KEM secret and the final Noise handshake hash
+(`kyokai/pq-transport/c2h/v1` and `…/h2c/v1`, a counter nonce), then by Noise, so a plaintext is at
+most 65 503 bytes. OPAQUE's context becomes an HKDF of the handshake hash and the KEM secret. A
+recorded session stays secret unless both X25519 and ML-KEM-1024 fall.
+
+With `pq-identity` both sides check the peer's ML-DSA-65 signature next to its Ed25519 one; a
+controller pins the host's ML-DSA-65 key beside its device key, and a host pins a trusted
+controller's the same way. Once pinned, a peer that comes without it or with another one is refused
+as a changed key (no downgrade). A peer without the tokens gets the classical handshake above, and
+both sides show the session as classical; with Require post-quantum encryption on
+([identity-and-access.md](identity-and-access.md), "Post-quantum policy") the controller refuses
+such a host and the host such a controller (`denied`), and the session fails as `pq-required`.
+
 ## Password authentication
 
 OPAQUE (`opaque-ke` 4: Ristretto255, TripleDH with SHA-512, Argon2id) runs inside the Noise channel
@@ -171,6 +196,22 @@ file of the offer in its order, each exactly its `size`; a newer offer replaces 
 controller may view the screen: its screen in the codec chosen from `codecs`, or the 320×180 raw RGBA test pattern (codec
 `raw-rgba`) while it cannot capture, which a `recovery` host never takes for final.
 
+## Multiple displays in one view
+
+To a host that announced `multi-display`, a controller may send `{"type": "displays-watch",
+indices}` (the host's display indices, at most 16; an empty list goes back to one display): the
+host then sends one stream per display, each with its own encoder, frame numbers, window and
+acknowledgements. Each stream is described by `video-start` with `stream` (its display index) and
+its frames travel as plaintexts that start with byte `0x06` followed by the stream (u8) and the
+usual media chunk header (frame u32, chunk index and count u16, flags u8, time u64). The controller
+acknowledges with `received` carrying `stream`, asks for a stream's key frame with `key-frame` or
+`no-picture` carrying `stream`, and gets `cursor` with `display` (which display the pointer is on;
+`x` and `y` are fractions of that display). A stream that drops or waits for a key frame never holds
+up the others. An input event's pointer may carry `display`: the host takes `x` and `y` as fractions
+of that display rather than the one shown. A resumed controller sends `displays-watch` again before
+`codecs`. Through the local API each stream's frame is packet 17 (`[17, stream, flags, time u64,
+data]`, [architecture.md](architecture.md)).
+
 ## Tunnels
 
 A session may carry a tunnel to one of the host's own services instead of the desktop
@@ -274,6 +315,9 @@ outside the range this build speaks (10 to 10) is refused as incompatible.
 | `lock-after` | `lock-after`: the host locks its screen when the session ends (Windows hosts) |
 | `ai-sessions` | `ai-start`'s and `reply`'s `thinking`; the `fork`, `compact`, `rename` and `export` AI commands; `ai-export` |
 | `move` | a resume that moves the session (`client_hello`'s `move`: the controller's AI task goes on); resumable tunnels and `got`; healthy sessions moving to a better route ([networking.md](networking.md), "Switching paths") |
+| `pq-kem` | the hybrid X25519 + ML-KEM-1024 handshake and transport (`host_hello`'s `pq_kem`, frame 3's envelope; see Post-quantum encryption) |
+| `pq-identity` | ML-DSA-65 device signatures (`pq_device_key`, `pq_signature`) and their pinning |
+| `multi-display` | `displays-watch`, streams tagged `0x06`, `stream` and `display` on stream messages, a pointer's `display` |
 
 ## Decoders
 

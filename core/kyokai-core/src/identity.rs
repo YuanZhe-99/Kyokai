@@ -1,6 +1,8 @@
-//! The device identity: a long-term Ed25519 key, and the Device ID derived
-//! from its public half.
+//! The device identity: a long-term Ed25519 key (from which the 9-digit
+//! Device ID is derived) paired with a long-term ML-DSA-65 (FIPS 204)
+//! post-quantum signing key for hybrid identity authentication.
 
+use crate::pq::DsaKey;
 use crate::store::Secrets;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -9,20 +11,25 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const KEY_NAME: &str = "device_key";
+const PQ_KEY_NAME: &str = "device_pq_key";
 
-/// The device's signing key and the values derived from it.
+/// The device's classical and post-quantum signing keys and the values derived
+/// from them.
 pub struct Identity {
     key: SigningKey,
+    pq: DsaKey,
 }
 
 impl Identity {
-    /// Reads the device key from the secrets store, or creates and stores a
-    /// new one.
+    /// Reads the device keys from the secrets store, or creates and stores new
+    /// ones.
     /// Side effects: writes the store when a key is created.
     /// Notes: a store that cannot persist (no OS credential store) yields a
-    /// new identity on every start; the status says so.
+    /// new identity on every start; the status says so. Existing stores
+    /// without a post-quantum key keep their Ed25519 key and Device ID and
+    /// generate a companion ML-DSA-65 key once.
     pub fn load_or_create(secrets: &Secrets) -> Result<Self, String> {
-        if let Some(text) = secrets.get(KEY_NAME) {
+        let key = if let Some(text) = secrets.get(KEY_NAME) {
             let seed = Zeroizing::new(
                 STANDARD
                     .decode(text.as_bytes())
@@ -32,28 +39,54 @@ impl Identity {
                 .as_slice()
                 .try_into()
                 .map_err(|_| "stored device key has the wrong length")?;
-            return Ok(Identity {
-                key: SigningKey::from_bytes(seed),
-            });
-        }
-        let mut seed = Zeroizing::new([0u8; 32]);
-        getrandom::fill(seed.as_mut()).map_err(|e| format!("OS random source: {e}"))?;
-        let id = Identity {
-            key: SigningKey::from_bytes(&seed),
+            SigningKey::from_bytes(seed)
+        } else {
+            let mut seed = Zeroizing::new([0u8; 32]);
+            getrandom::fill(seed.as_mut()).map_err(|e| format!("OS random source: {e}"))?;
+            let key = SigningKey::from_bytes(&seed);
+            secrets.set(KEY_NAME, &STANDARD.encode(seed.as_ref()))?;
+            key
         };
-        secrets.set(KEY_NAME, &STANDARD.encode(seed.as_ref()))?;
-        Ok(id)
+        let pq = if let Some(text) = secrets.get(PQ_KEY_NAME) {
+            let seed = Zeroizing::new(
+                STANDARD
+                    .decode(text.as_bytes())
+                    .map_err(|_| "stored post-quantum device key is not base64")?,
+            );
+            let seed: &[u8; 32] = seed
+                .as_slice()
+                .try_into()
+                .map_err(|_| "stored post-quantum device key has the wrong length")?;
+            DsaKey::from_seed(seed)
+        } else {
+            let mut seed = Zeroizing::new([0u8; 32]);
+            getrandom::fill(seed.as_mut()).map_err(|e| format!("OS random source: {e}"))?;
+            let pq = DsaKey::from_seed(&seed);
+            secrets.set(PQ_KEY_NAME, &STANDARD.encode(seed.as_ref()))?;
+            pq
+        };
+        Ok(Identity { key, pq })
     }
 
-    /// Returns the public device key.
+    /// Returns the public Ed25519 device key.
     pub fn public_key(&self) -> [u8; 32] {
         self.key.verifying_key().to_bytes()
     }
 
-    /// Signs a message with the device key.
+    /// Signs a message with the Ed25519 device key.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer;
         self.key.sign(message).to_bytes()
+    }
+
+    /// Returns the encoded ML-DSA-65 public device key (1952 bytes).
+    pub fn pq_public_key(&self) -> Vec<u8> {
+        self.pq.public_key()
+    }
+
+    /// Signs a message with the ML-DSA-65 device key (3309 bytes).
+    pub fn pq_sign(&self, message: &[u8]) -> Vec<u8> {
+        self.pq.sign(message)
     }
 
     /// Returns the 9-digit Device ID (never starting with 0).
@@ -61,10 +94,19 @@ impl Identity {
         device_id(&self.key.verifying_key().to_bytes())
     }
 
-    /// Returns the full fingerprint, lowercase hex of SHA-256 of the public
-    /// key, for the identity page and manual verification.
+    /// Returns the full Ed25519 fingerprint, lowercase hex of SHA-256 of the
+    /// public key, for the identity page and manual verification.
     pub fn fingerprint(&self) -> String {
         Sha256::digest(self.key.verifying_key().to_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Returns the full ML-DSA-65 fingerprint, lowercase hex of SHA-256 of the
+    /// post-quantum public key, for the identity page and manual verification.
+    pub fn pq_fingerprint(&self) -> String {
+        Sha256::digest(self.pq.public_key())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()

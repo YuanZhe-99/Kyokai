@@ -125,6 +125,18 @@ Built and verified on the Android 17 (API 37) emulator and on Galaxy Z Fold 8 (`
 | Upstream `mygo` mobile gaps (**U1–U3**) | **U1**: `Element.Touches()` on mobile (`internal/mobile/surface.go`) for simultaneous 2-thumb modifier hold on the on-screen keyboard and native 2/3-finger touchpad touches; **U2**: Android `KeyEvent` → USB HID `ui.KeyCode` + mouse button bitmask for external Bluetooth/USB keyboards & mice; **U3**: `plugins/terminal` `libghostty-vt` Android cross-build so Android SSH can switch from `miniTerm` to Ghostty VT | landed in `egoist/mygo`, bumped via `go run ./tools/deps update`, verified on Android |
 | Remaining live phone checks | SSH/SFTP, RDP, VNC, AI tasks, `SessionService` ≥ 5 min background survival, and 30-min battery measurement on Galaxy Z Fold 8; archive `Kyokai-Mobile` once `0.8.0` ships | recorded in `platform-notes.md` and `Kyokai-Mobile` archived |
 
+## 0.8.4: left to see
+
+Post-quantum sessions, identities and multi-display viewing are built and pass the local gate
+([security.md](doc/en-us/security.md#post-quantum-cryptography),
+[computer-use.md](doc/en-us/computer-use.md#video)); what is left:
+
+| Item | Scope | Done when |
+|---|---|---|
+| ML-DSA-65 release key | `internal/bundlesig/release.pqpub` is empty, so helper bundles carry only the Ed25519 signature | the maintainer creates the key (`go run ./tools/sign keygen -pq-out`), commits the public half and sets `KYOKAI_SIGNING_PQ_KEY`; a tagged build's helper update verifies both signatures |
+| Live multi-display sessions | cross-pane and cross-window drags and the single-pane multi-display canvas run only in `ui.Tester` and the core's channel tests | a two-machine session to a host with 2–3 displays on Windows, macOS and Linux (X11 and Wayland), and on the Galaxy Z Fold 8; recorded in platform-notes |
+| Live post-quantum sessions | the hybrid handshake runs in the core's tests on one computer | a session between two computers on 0.8.4 shows post-quantum, and one to a 0.8.3 device shows Legacy encryption (and is refused with Require post-quantum encryption); recorded in platform-notes |
+
 ## 0.8.1
 
 Implemented and verified locally (`ui.Tester` unit/view suites, WCAG AA contrast checks, Light/Dark & Phone/Foldable screenshots, `go tool mygo native check`, `platform-notes.md`); live verification on Galaxy Z Fold 8 remains on device:
@@ -156,6 +168,14 @@ Implemented and verified locally (`ui.Tester` unit/view suites, WCAG AA contrast
 
 ## Decided
 
+- Post-quantum cryptography & multi-screen optimization (2026-12-03): Kyokai sessions use hybrid
+  X25519 + ML-KEM-1024 (FIPS 203 / CNSA 2.0, feature `pq-kem`, zero extra RTT, backward-compatible
+  with Protocol 10) and hybrid Ed25519 + ML-DSA-65 identity/bundle signatures (`pq-identity`); Rust
+  core HTTPS (`rustls`) adds pure-Rust `X25519MLKEM768`. Multi-screen optimization uses single-session
+  multiplexed video streams (tag `0x06`, feature `multi-display`) with client-side canvas composition
+  (defaulting to host OS display arrangement, selectable subset, custom presets & drag layout editor)
+  on both Desktop and Android, plus cross-pane/cross-window drag on Desktop only (Android has no
+  multi-window pane shell).
 - Android controller merge (2026-11-21): fold `Kyokai-Mobile` (`0.1.3`, controller only, Android
   8.0+ `arm64-v8a`) into this repository on MyGo `v0.10.0+`, running `internal/engine` in-process
   with `host.serve = "none"`, reusing `internal/rdp`, `internal/rfb` and `internal/gui`'s SSH/SFTP

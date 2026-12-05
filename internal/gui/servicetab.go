@@ -396,7 +396,7 @@ func serviceFailure(err error) string {
 		return L.ServiceDown()
 	case "password", "denied", "timeout", "busy", "rate-limited", "absent":
 		return failureText(localapi.SessionInfo{Failure: json.RawMessage(`{"refused":"` + name + `"}`)}, helperGap{})
-	case "unreachable", "wrong-device", "key-changed", "incompatible":
+	case "unreachable", "wrong-device", "key-changed", "incompatible", "pq-required":
 		return failureText(localapi.SessionInfo{Failure: json.RawMessage(`"` + name + `"`)}, helperGap{})
 	}
 	return L.ServiceFailed()

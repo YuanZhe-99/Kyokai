@@ -184,10 +184,11 @@ type Request struct {
 	// From is the app folder whose signed bundle RequestHelperUpdate
 	// installs.
 	From string `json:"from,omitempty"`
-	// PasswordMode ("temporary", "permanent", "both", "none") and WithoutAsking
-	// are RequestAccessSettings' (empty or nil: unchanged).
+	// PasswordMode ("temporary", "permanent", "both", "none"), WithoutAsking
+	// and RequirePQ are RequestAccessSettings' (empty or nil: unchanged).
 	PasswordMode  string `json:"password_mode,omitempty"`
 	WithoutAsking *bool  `json:"without_asking,omitempty"`
+	RequirePQ     *bool  `json:"require_pq,omitempty"`
 	// ByAddress replaces whether and from where this host accepts
 	// connections by address (RequestAccessSettings).
 	ByAddress *ByAddress `json:"by_address,omitempty"`
@@ -286,12 +287,12 @@ type Request struct {
 type LoginKey struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
-	// Type is "ed25519", "rsa", "ecdsa-p256" or "ecdsa-p384"; only Ed25519
-	// keys sign in to Kyokai, every type to SSH.
+	// Type is "ed25519", "ml-dsa-65", "rsa", "ecdsa-p256" or "ecdsa-p384";
+	// Ed25519 and ML-DSA-65 sign in to Kyokai, classical SSH types to SSH.
 	Type string `json:"type,omitempty"`
-	// Public is the OpenSSH public key line.
+	// Public is the OpenSSH or Kyokai ML-DSA-65 public key line.
 	Public string `json:"public,omitempty"`
-	// Private is the Ed25519 seed or the PKCS#8 DER, base64.
+	// Private is the 32-byte Ed25519/ML-DSA-65 seed or the PKCS#8 DER, base64.
 	Private *string `json:"private,omitempty"`
 	Added   int64   `json:"added,omitempty"` // Unix seconds
 }
@@ -856,6 +857,11 @@ type SessionInfo struct {
 	PeerSource  string          `json:"peer_source"`
 	// Peer is what the other device said about itself after the login.
 	Peer About `json:"peer"`
+	// PQ reports whether this session negotiated hybrid post-quantum key
+	// exchange (ML-KEM-1024); PQIdentity whether the peer also authenticated
+	// an ML-DSA-65 device identity key.
+	PQ         bool `json:"pq,omitempty"`
+	PQIdentity bool `json:"pq_identity,omitempty"`
 	// Service is a tunnel's service ("ssh", "rdp", "vnc"), empty for a
 	// desktop session.
 	Service string `json:"service,omitempty"`
@@ -1005,11 +1011,12 @@ type NetworkDevice struct {
 type Status struct {
 	Version string `json:"version"`
 	// Build is the engine's build within its version (version.Build).
-	Build       string `json:"build,omitempty"`
-	ABI         int    `json:"abi"`
-	DeviceID    string `json:"device_id"`
-	Fingerprint string `json:"fingerprint"`
-	StateDir    string `json:"state_dir"`
+	Build         string `json:"build,omitempty"`
+	ABI           int    `json:"abi"`
+	DeviceID      string `json:"device_id"`
+	Fingerprint   string `json:"fingerprint"`
+	PQFingerprint string `json:"pq_fingerprint,omitempty"`
+	StateDir      string `json:"state_dir"`
 	// RunMode is "user" (No privileges) or "helper" (the privileged helper);
 	// Background says whether the helper serves from boot (Background
 	// service) or only while a GUI is attached (Follow GUI).
@@ -1034,6 +1041,9 @@ type Status struct {
 	// admits without confirmation.
 	PasswordMode  string `json:"password_mode"`
 	WithoutAsking bool   `json:"without_asking"`
+	// RequirePQ refuses sessions whose peer does not negotiate hybrid
+	// post-quantum key exchange (ML-KEM-1024).
+	RequirePQ bool `json:"require_pq,omitempty"`
 	// ByAddress is whether and from where this host accepts connections
 	// by address, and whether it listens.
 	ByAddress ByAddress `json:"by_address"`

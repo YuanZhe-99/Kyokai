@@ -479,6 +479,8 @@ func failureText(s localapi.SessionInfo, behind helperGap) string {
 		return L.FailWrongDevice()
 	case "key-changed":
 		return L.FailKeyChanged()
+	case "pq-required":
+		return L.FailPQRequired()
 	case "incompatible":
 		switch {
 		case behind.helper != "":

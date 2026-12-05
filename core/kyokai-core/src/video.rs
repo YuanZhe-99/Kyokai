@@ -1521,6 +1521,7 @@ pub(crate) mod capture {
                 hardware,
                 placeholder: None,
                 size: None,
+                stream: None,
             }));
             let t0 = Instant::now();
             // The session sets its own each second from now on.

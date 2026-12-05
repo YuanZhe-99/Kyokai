@@ -28,6 +28,26 @@ Noise `XX_25519_ChaChaPoly_BLAKE2s`，前言（prologue）为 `kyokai/session/v1
 （自己的 OPAQUE 收尾成功），或被控端的密钥早已固定——密钥登录从不证明被控端的身份。否则这次尝试以 `wrong-device` 失败，并尝试下一条路径。
 帧确认与光标只以最新的值等待发送，pong 与延迟回显各只排一次；其他紧急消息上限为 32 MiB，占满即视为会话中断。无论结果授予了什么，它只持有自己请求的权限。`host_hello` 携带被控端的源码地址，由控制端显示（AGPL-3.0 第 13 条）。
 
+## 后量子加密
+
+从 0.8.4 起，双方在不增加往返的前提下加入一层混合后量子保护，以 `pq-kem` 与 `pq-identity`
+宣告（见兼容性）。第 2 帧的 `host_hello` 携带 `pq_kem`（`{alg: "ml-kem-1024", ek}`：每个连接新生成的
+ML-KEM-1024 封装密钥，FIPS 203），以及被控端的 `pq_device_key`（其 ML-DSA-65 验证密钥，FIPS 204）与
+`pq_signature`（对 `kyokai/pq-static/v1`、发送方 Noise 静态密钥、其 Ed25519 设备密钥与 `ek` 的
+ML-DSA-65 签名）。支持 `pq-kem` 的控制端以信封 `{protocol, pq_kem: {alg, ct}, pq_sealed}` 作为第 3 帧：
+ML-KEM-1024 密文，以及用 ChaCha20-Poly1305 封装的 `client_hello`，其密钥由 HKDF-SHA256 从 KEM 共享
+秘密派生，以 h2 与 `ct` 为盐。其 `client_hello` 附带自己的 `pq_device_key` 与 `pq_signature`（对其 Noise
+静态密钥、Ed25519 密钥与 `ct` 签名）。握手之后，每个明文加密两次：先用 ChaCha20-Poly1305，密钥按方向
+由 KEM 秘密与最终 Noise 握手哈希派生（`kyokai/pq-transport/c2h/v1` 与 `…/h2c/v1`，计数器 nonce），再由
+Noise 加密，因此一个明文最多 65 503 字节。OPAQUE 的上下文改为握手哈希与 KEM 秘密的 HKDF。被录下的会话
+只有在 X25519 与 ML-KEM-1024 同时被攻破时才会泄露。
+
+有 `pq-identity` 时，双方在 Ed25519 签名之外再检查对方的 ML-DSA-65 签名；控制端把被控端的 ML-DSA-65
+密钥与其设备密钥一同固定，被控端对受信任的控制端同样如此。一旦固定，对方不带该密钥或换了密钥都会作为
+密钥已更改被拒绝（不允许降级）。不带这些标记的对方走上面的经典握手，双方都把会话显示为经典加密；开启
+“强制使用后量子加密”（[identity-and-access.md](identity-and-access.md)，“后量子策略”）时，控制端拒绝这样的
+被控端，被控端拒绝这样的控制端（`denied`），会话以 `pq-required` 失败。
+
 ## 密码认证
 
 OPAQUE（`opaque-ke` 4：Ristretto255、使用 SHA-512 的 TripleDH、Argon2id）在 Noise 通道内运行，以被控端的设备密钥为服务器标识（记录在任何控制端出现之前就已存在）、
@@ -106,6 +126,18 @@ files}` 提供本端复制的文件，每个文件为 `{path, size, dir}`（名�
 和提供的 id（u64，大端）开头，然后是字节：按顺序依次为该提供的每个文件，每个恰好 `size` 字节；较新的提供取代较旧的。只有在控制端可以查看屏幕时，被控端才发送视频：它的屏幕（以从 `codecs` 中选定的编解码器），或在它无法采集期间发送
 320×180 的原始 RGBA 测试图案（编解码器 `raw-rgba`），声明了 `recovery` 的被控端从不把这种情况视为最终状态。
 
+## 一个视图中的多个显示器
+
+对宣告了 `multi-display` 的被控端，控制端可以发送 `{"type": "displays-watch", indices}`（被控端的
+显示器序号，最多 16 个；空列表回到单个显示器）：被控端随后为每个显示器发送一路流，各有自己的编码器、
+帧号、窗口与确认。每路流由带 `stream`（其显示器序号）的 `video-start` 描述，其帧以字节 `0x06` 开头的
+明文传输，后跟流号（u8）与通常的媒体块头（帧 u32、块序号与块数 u16、标志 u8、时间 u64）。控制端以带
+`stream` 的 `received` 确认，以带 `stream` 的 `key-frame` 或 `no-picture` 请求某路流的关键帧，并收到带
+`display` 的 `cursor`（指针所在的显示器；`x` 与 `y` 是该显示器的比例）。一路流丢帧或等待关键帧绝不会
+拖住其他流。输入事件的指针可以携带 `display`：被控端把 `x` 与 `y` 当作该显示器而非当前显示器的比例。
+恢复的控制端在 `codecs` 之前再次发送 `displays-watch`。经本地 API，每路流的帧是数据包 17（`[17, stream,
+flags, time u64, data]`，[architecture.md](architecture.md)）。
+
 ## 隧道
 
 会话可以不承载桌面，而承载一条通往被控端自身某项服务的隧道（[remote-services.md](remote-services.md)）。对声明了 `tunnel` 的被控端，
@@ -179,6 +211,9 @@ net, battery, services, offers, ai}`，每 2 秒一次，此外只有 `ping`、`
 | `lock-after` | `lock-after`：被控端在会话结束时锁定屏幕（Windows 被控端） |
 | `ai-sessions` | `ai-start` 与 `reply` 的 `thinking`；AI 命令 `fork`、`compact`、`rename` 与 `export`；`ai-export` |
 | `move` | 迁移会话的恢复（`client_hello` 的 `move`：控制端的 AI 任务继续）；可恢复的隧道与 `got`；健康的会话迁移到更好的路径（[networking.md](networking.md)，“切换路径”） |
+| `pq-kem` | 混合 X25519 + ML-KEM-1024 握手与传输（`host_hello` 的 `pq_kem`、第 3 帧的信封；见后量子加密） |
+| `pq-identity` | ML-DSA-65 设备签名（`pq_device_key`、`pq_signature`）及其固定 |
+| `multi-display` | `displays-watch`、以 `0x06` 标记的流、流消息上的 `stream` 与 `display`、指针的 `display` |
 
 ## 解码
 

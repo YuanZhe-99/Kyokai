@@ -164,7 +164,9 @@ runtime statically, so nothing is resolved through the search path.
   methods (`ai.settings.get` … `ai.stop`, `ai.draft.set`). `session.media` (`{id}` of a live controller
   session) answers OK and then carries length-prefixed packets both ways: video, stats, the
   host's codec offer, its AI task, what crossed the clipboard (packet 13) and whether input is
-  paused (packet 15, `{paused}`) from the engine, control
+  paused (packet 15, `{paused}`) from the engine, and from 0.8.4 the frames of a multi-display
+  view (packet 17, `[17, stream, flags, time u64, data]`, [protocol.md](protocol.md), "Multiple
+  displays in one view"), control
   and AI messages from the GUI, among them `clipboard-use`, which the engine keeps for the session
   and never forwards; the GUI asks for a key frame first. `tunnel.open` (`{tunnel: {device_id,
   address?, route?, service}}`) answers once the host admitted the tunnel (after up to 90 seconds) or names

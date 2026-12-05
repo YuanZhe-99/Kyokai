@@ -2520,5 +2520,28 @@
         "type": "int"
       }
     }
-  }
+  },
+  "IdentityPQFingerprint": "Post-quantum fingerprint",
+  "IdentityPQFingerprintHint": "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your Ed25519 key.",
+  "RequirePQTitle": "Require post-quantum encryption",
+  "RequirePQAbout": "Refuse connections with older Kyokai devices that only support traditional encryption.",
+  "RequirePQHint": "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65. Turn this on to refuse connections to or from older versions that only use traditional cryptography.",
+  "FailPQRequired": "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption.",
+  "ViewerPQActive": "Post-quantum encrypted (ML-KEM-1024)",
+  "ViewerPQLegacyWarning": "Traditional encryption only — update the other device for post-quantum protection",
+  "ViewerPQLegacyChip": "Legacy encryption",
+  "KeysAlgoLabel": "Key algorithm",
+  "KeysAlgoPQ": "ML-DSA-65 (Post-quantum, Kyokai)",
+  "KeysAlgoEd25519": "Ed25519 (Kyokai & SSH)",
+  "ViewerAllDisplays": "All displays",
+  "ViewerArrangeDisplays": "Select & arrange displays…",
+  "ViewerArrangeTitle": "Displays in this view",
+  "ViewerArrangeHint": "Choose which monitors to show together and drag tiles to customize their arrangement.",
+  "ViewerLayoutHost": "Host layout",
+  "ViewerLayoutHorizontal": "Side by side",
+  "ViewerLayoutVertical": "Stacked",
+  "ViewerLayoutGrid": "Grid",
+  "ViewerLayoutCustom": "Custom",
+  "ViewerLayoutReset": "Reset to host layout",
+  "ViewerDisplayPrimary": "Primary"
 }

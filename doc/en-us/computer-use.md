@@ -82,6 +82,26 @@ shown elsewhere is not offered, and a pane that opens on one moves to the first 
 Since a new or resumed session starts on the primary display, each pane asks for its display again
 when the host's list says it shows another. AI tasks always use the primary display.
 
+From 0.8.4, to a host that announces `multi-display`, a drag may cross panes on the desktop: a
+press in one pane that moves into another pane of the same host — beside it in the same window, or
+in another viewer window — keeps going through the session that started it, its pointer events
+naming the other pane's display (`display`, [protocol.md](protocol.md), "Multiple displays in one
+view"), so a window can be dragged from one display to the next and a selection can span them; the
+release lands where the pointer is. Input through any session counts for every session of that
+host, so the pane the pointer entered keeps its frame rate up. Android has no side-by-side panes
+and does not do this.
+
+One pane may also show several displays at once (Display, **All displays** or **Select & arrange
+displays…**, on the desktop and on Android): one session carries a stream per display, each
+decoded on its own and drawn onto one canvas. By default the displays sit as the host's system
+arranges them (their place and size); where those places overlap or are missing (some Wayland
+hosts) they sit side by side instead. The person chooses which displays to show and how: Host
+layout, Side by side, Stacked, Grid, or their own arrangement by dragging tiles, which snap to each
+other's edges. The choice is kept per device and per set of displays, and goes back to the host's
+layout when the host's displays change. Clicks, touches and the touchpad land on the display under
+them; the pointer ring shows on the display it is on. Streams after the first may fall back to the
+software encoder, since the GPU's is shared.
+
 Desktop duplication leaves the pointer out of the picture, so the host reports where its pointer
 is — at most 60 times a second, when it moves or leaves the display shown — and the viewer marks it
 with a small ring that lets clicks through. The ring shows where input lands whether or not the

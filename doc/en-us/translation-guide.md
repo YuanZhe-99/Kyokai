@@ -187,6 +187,11 @@ and Latin words only where it helps readability.
 | congestion control / retransmission timeout | 拥塞控制 / 重传超时 |
 | Connect directly / Not now / on your network (the LAN offer) | 直接连接 / 暂不 / 在你的网络中 |
 | corners at the window's (a pane's corner meeting the window's) | 与窗口相接的圆角 |
+| post-quantum encryption / Require post-quantum encryption | 后量子加密 / 强制使用后量子加密 |
+| Legacy encryption (classical-only session) | 传统加密 |
+| Post-quantum fingerprint | 后量子指纹 |
+| All displays / Select & arrange displays… | 全部显示器 / 选择与排布显示器… |
+| Host layout / Side by side / Stacked / Grid | 跟随被控端 / 横向并排 / 纵向堆叠 / 网格 |
 
 ## 6. Review checklist
 

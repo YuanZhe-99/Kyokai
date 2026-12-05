@@ -1,18 +1,24 @@
 package gui
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"os"
 	"strings"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
@@ -39,6 +45,7 @@ type keysState struct {
 // pasted private key are cleared as the form is sent.
 type keyForm struct {
 	kind       string
+	algo       string // "" or "ed25519" vs "ml-dsa-65" (for generate/pair)
 	name       string
 	text       string
 	passphrase string
@@ -73,10 +80,22 @@ var (
 	errKeyType       = errors.New("the key is of a type Kyokai does not keep")
 )
 
-// importKey reads an OpenSSH or PEM private key (passphrase "" for an
-// unencrypted one): Ed25519, RSA of 2048 bits or more, ECDSA P-256 or P-384.
+// PEM labels for Kyokai's post-quantum ML-DSA-65 sign-in keys.
+const (
+	pemMLDSA65    = "KYOKAI ML-DSA-65 PRIVATE KEY"
+	pemMLDSA65Enc = "KYOKAI ENCRYPTED ML-DSA-65 PRIVATE KEY"
+	pqKeyAlgoLine = "kyokai-mldsa65"
+	pqKdfIter     = 600_000
+)
+
+// importKey reads an OpenSSH, PEM, or Kyokai ML-DSA-65 private key (passphrase
+// "" for an unencrypted one): Ed25519, ML-DSA-65, RSA of 2048 bits or more,
+// ECDSA P-256 or P-384.
 // Returns: errKeyLocked, errKeyPassphrase or errKeyType, or the key.
 func importKey(data []byte, passphrase string) (importedKey, error) {
+	if block, _ := pem.Decode(data); block != nil && (block.Type == pemMLDSA65 || block.Type == pemMLDSA65Enc) {
+		return importPQKey(block, passphrase)
+	}
 	var raw any
 	var err error
 	if passphrase == "" {
@@ -131,6 +150,73 @@ func importKey(data []byte, passphrase string) (importedKey, error) {
 	return k, nil
 }
 
+// pqPublicLine formats an ML-DSA-65 public key in Kyokai's SSH-framed line form
+// ("kyokai-mldsa65 <base64(string algo || string vk)>").
+func pqPublicLine(pub *mldsa65.PublicKey) (string, error) {
+	raw, err := pub.MarshalBinary()
+	if err != nil {
+		return "", err
+	}
+	var blob []byte
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len(pqKeyAlgoLine)))
+	blob = append(blob, pqKeyAlgoLine...)
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len(raw)))
+	blob = append(blob, raw...)
+	return pqKeyAlgoLine + " " + base64.StdEncoding.EncodeToString(blob), nil
+}
+
+// importPQKey decodes a plain or passphrase-encrypted Kyokai ML-DSA-65 private
+// key PEM block.
+func importPQKey(block *pem.Block, passphrase string) (importedKey, error) {
+	var seed [mldsa65.SeedSize]byte
+	switch block.Type {
+	case pemMLDSA65:
+		if len(block.Bytes) != mldsa65.SeedSize {
+			return importedKey{}, errors.New("malformed ML-DSA-65 private key")
+		}
+		copy(seed[:], block.Bytes)
+	case pemMLDSA65Enc:
+		if passphrase == "" {
+			return importedKey{}, errKeyLocked
+		}
+		// Layout: salt(16) || nonce(12) || aes256gcm(seed(32)) (48 bytes).
+		if len(block.Bytes) != 16+12+mldsa65.SeedSize+16 {
+			return importedKey{}, errors.New("malformed encrypted ML-DSA-65 private key")
+		}
+		salt, nonce, ct := block.Bytes[:16], block.Bytes[16:28], block.Bytes[28:]
+		key, err := pbkdf2.Key(sha256.New, passphrase, salt, pqKdfIter, 32)
+		if err != nil {
+			return importedKey{}, err
+		}
+		c, err := aes.NewCipher(key)
+		if err != nil {
+			return importedKey{}, err
+		}
+		gcm, err := cipher.NewGCM(c)
+		if err != nil {
+			return importedKey{}, err
+		}
+		plain, err := gcm.Open(nil, nonce, ct, []byte(pemMLDSA65Enc))
+		if err != nil {
+			return importedKey{}, errKeyPassphrase
+		}
+		if len(plain) != mldsa65.SeedSize {
+			return importedKey{}, errors.New("malformed ML-DSA-65 private key")
+		}
+		copy(seed[:], plain)
+	default:
+		return importedKey{}, errKeyType
+	}
+	pub, _ := mldsa65.NewKeyFromSeed(&seed)
+	line, err := pqPublicLine(pub)
+	if err != nil {
+		return importedKey{}, err
+	}
+	out := make([]byte, mldsa65.SeedSize)
+	copy(out, seed[:])
+	return importedKey{Type: "ml-dsa-65", Public: line, Private: out}, nil
+}
+
 // newKeyPair makes an Ed25519 key pair: the key as the engine keeps it and
 // the private key in OpenSSH form to take away, encrypted with passphrase
 // when one is given.
@@ -155,9 +241,75 @@ func newKeyPair(comment, passphrase string) (importedKey, string, error) {
 	return importedKey{Type: "ed25519", Public: keyLine(sp), Private: priv.Seed()}, string(pem.EncodeToMemory(block)), nil
 }
 
+// newPQKeyPair makes a post-quantum ML-DSA-65 (FIPS 204) key pair for Kyokai
+// sign-in: the seed as the engine keeps it and a PEM private key to take away,
+// encrypted with passphrase when one is given.
+func newPQKeyPair(comment, passphrase string) (importedKey, string, error) {
+	var seed [mldsa65.SeedSize]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return importedKey{}, "", err
+	}
+	pub, _ := mldsa65.NewKeyFromSeed(&seed)
+	line, err := pqPublicLine(pub)
+	if err != nil {
+		return importedKey{}, "", err
+	}
+	var block *pem.Block
+	if passphrase == "" {
+		block = &pem.Block{Type: pemMLDSA65, Bytes: seed[:]}
+	} else {
+		var salt [16]byte
+		var nonce [12]byte
+		if _, err := rand.Read(salt[:]); err != nil {
+			return importedKey{}, "", err
+		}
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return importedKey{}, "", err
+		}
+		key, err := pbkdf2.Key(sha256.New, passphrase, salt[:], pqKdfIter, 32)
+		if err != nil {
+			return importedKey{}, "", err
+		}
+		c, err := aes.NewCipher(key)
+		if err != nil {
+			return importedKey{}, "", err
+		}
+		gcm, err := cipher.NewGCM(c)
+		if err != nil {
+			return importedKey{}, "", err
+		}
+		body := make([]byte, 0, len(salt)+len(nonce)+len(seed)+16)
+		body = append(body, salt[:]...)
+		body = append(body, nonce[:]...)
+		body = gcm.Seal(body, nonce[:], seed[:], []byte(pemMLDSA65Enc))
+		block = &pem.Block{Type: pemMLDSA65Enc, Bytes: body}
+	}
+	if comment != "" {
+		block.Headers = map[string]string{"Comment": comment}
+	}
+	priv := make([]byte, mldsa65.SeedSize)
+	copy(priv, seed[:])
+	return importedKey{Type: "ml-dsa-65", Public: line, Private: priv}, string(pem.EncodeToMemory(block)), nil
+}
+
 // keyFingerprint is a public key line's SHA256 fingerprint as OpenSSH shows
 // it, and its type in words; "" for a line that does not parse.
 func keyFingerprint(line string) (fp, kind string) {
+	if fields := strings.Fields(strings.TrimSpace(line)); len(fields) >= 2 && fields[0] == pqKeyAlgoLine {
+		blob, err := base64.StdEncoding.DecodeString(fields[1])
+		if err != nil || len(blob) != 4+len(pqKeyAlgoLine)+4+mldsa65.PublicKeySize {
+			return "", ""
+		}
+		if n := binary.BigEndian.Uint32(blob[:4]); int(n) != len(pqKeyAlgoLine) || string(blob[4:4+n]) != pqKeyAlgoLine {
+			return "", ""
+		}
+		off := 4 + len(pqKeyAlgoLine)
+		if n := binary.BigEndian.Uint32(blob[off : off+4]); int(n) != mldsa65.PublicKeySize {
+			return "", ""
+		}
+		sum := sha256.Sum256(blob)
+		return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), "ML-DSA-65"
+	}
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
 	if err != nil {
 		return "", ""
@@ -269,15 +421,20 @@ func (a *App) myKeys(c *ui.Context, k keysState) {
 
 // openKeyForm opens a key form, closing any other.
 func (a *App) openKeyForm(kind string) {
+	algo := "ed25519"
+	if kind == "pair" {
+		algo = "ml-dsa-65"
+	}
 	a.mu.Lock()
-	a.keys.form = keyForm{kind: kind}
+	a.keys.form = keyForm{kind: kind, algo: algo}
 	a.mu.Unlock()
 }
 
 // keyForm is the key form open: a name, then for Import a private key
 // (pasted or from a file) and its passphrase when it has one, for Add a
-// public key line or .pub file, and for the generators an optional
-// passphrase for the private key shown once.
+// public key line or .pub file, and for the generators an algorithm choice
+// (ML-DSA-65 post-quantum or Ed25519) and optional passphrase for the private
+// key shown once.
 func (a *App) keyForm(c *ui.Context, k keysState) {
 	t := c.Theme()
 	f := k.form
@@ -290,6 +447,25 @@ func (a *App) keyForm(c *ui.Context, k keysState) {
 	}
 	ui.Column(c.Key("key-form")).Gap(8).FillWidth().Children(func() {
 		edit(ui.TextInput(c.Key("key-name"), &f.name).Placeholder(L.KeysName()).Label(L.KeysName()).FillWidth())
+		if f.kind == "generate" || f.kind == "pair" {
+			choice := 0
+			if f.algo == "ml-dsa-65" {
+				choice = 1
+			}
+			ui.Row(c).Gap(gap).AlignItems(ui.Center).FillWidth().Children(func() {
+				ui.Text(c, L.KeysAlgoLabel()).FontSize(sizeSmall).TextColor(t.TextMuted).Grow(1)
+				if ui.Segmented(c.Key("key-algo"), &choice, L.KeysAlgoEd25519(), L.KeysAlgoPQ()).Changed() {
+					if choice == 1 {
+						f.algo = "ml-dsa-65"
+					} else {
+						f.algo = "ed25519"
+					}
+					a.mu.Lock()
+					a.keys.form = f
+					a.mu.Unlock()
+				}
+			})
+		}
 		switch f.kind {
 		case "import", "authorize":
 			hint := L.KeysPastePrivate()
@@ -395,12 +571,23 @@ func (a *App) submitKeyForm(f keyForm) {
 	}
 	switch f.kind {
 	case "generate", "pair":
-		key, privatePEM, err := newKeyPair(name, f.passphrase)
+		var (
+			key        importedKey
+			privatePEM string
+			err        error
+			file       = "id_ed25519"
+		)
+		if f.algo == "ml-dsa-65" {
+			key, privatePEM, err = newPQKeyPair(name, f.passphrase)
+			file = "id_kyokai_mldsa65"
+		} else {
+			key, privatePEM, err = newKeyPair(name, f.passphrase)
+		}
 		if err != nil {
 			fail(L.KeysFailed())
 			return
 		}
-		shown := &shownKey{title: L.KeysShownOnce(name), pem: privatePEM, file: "id_ed25519"}
+		shown := &shownKey{title: L.KeysShownOnce(name), pem: privatePEM, file: file}
 		if f.kind == "pair" {
 			shown.pair = true
 			a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedAdd, Authorized: &localapi.AuthorizedKey{Name: name, Public: key.Public}}, "", shown)
@@ -433,8 +620,12 @@ func (a *App) submitKeyForm(f keyForm) {
 			fail(L.KeysUnreadable())
 			return
 		}
-		if _, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil && strings.TrimSpace(f.name) == "" && comment != "" {
-			name = comment
+		if strings.TrimSpace(f.name) == "" {
+			if _, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil && comment != "" {
+				name = comment
+			} else if fields := strings.Fields(line); len(fields) >= 3 && fields[0] == pqKeyAlgoLine {
+				name = strings.Join(fields[2:], " ")
+			}
 		}
 		a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedAdd, Authorized: &localapi.AuthorizedKey{Name: name, Public: line}}, L.KeysAuthorized())
 	}

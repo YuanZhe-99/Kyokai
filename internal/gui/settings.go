@@ -538,6 +538,7 @@ func settingsHits() []settingsHit {
 		{pageSecurity, L.ResetTitle(), L.ResetAbout()},
 		{pageSecurity, L.KeysMineTitle(), join(L.KeysGenerate(), L.KeysImport())},
 		{pageSecurity, L.SavedTitle(), L.SavedForgetAll()},
+		{pageSecurity, L.RequirePQTitle(), L.RequirePQAbout()},
 		{pageSecurity, L.SettingsHideFromCapture(), L.HideFromCaptureAbout()},
 		{pageSecurity, L.NoLogsTitle(), L.NoLogsAbout()},
 		{pageSecurity, L.StorageSecrets(), ""},

@@ -217,6 +217,24 @@ type ViewerPrefs struct {
 	Software bool `json:"software,omitempty"`
 	// LockAfter: the host locks its screen when the session ends.
 	LockAfter bool `json:"lock_after,omitempty"`
+	// MultiDisplay holds this device's saved multi-display selection and
+	// custom arrangement (multidisplay.go); nil for single-display mode.
+	MultiDisplay *MultiDisplayPrefs `json:"multi_display,omitempty"`
+}
+
+// MultiDisplayPrefs persists a viewer's multi-display selection and canvas
+// arrangement per host display topology.
+type MultiDisplayPrefs struct {
+	// Sig is the host display topology signature ("x,y,w,h;...") the custom
+	// arrangement belongs to; a topology change resets to host layout.
+	Sig string `json:"sig,omitempty"`
+	// Selected holds the watched host display indices (2+ for multi-display).
+	Selected []int `json:"selected,omitempty"`
+	// Mode is "host", "horizontal", "vertical", "grid", or "custom".
+	Mode string `json:"mode,omitempty"`
+	// Offsets holds user-dragged virtual positions [x, y] per display index
+	// when Mode is "custom".
+	Offsets map[int][2]float32 `json:"offsets,omitempty"`
 }
 
 func defaultPrefs() Prefs {

@@ -1236,6 +1236,7 @@ impl XInput {
                 button,
                 x,
                 y,
+                ..
             } => {
                 let at = point_in(self.area.unwrap_or_else(main_area), *x, *y);
                 self.fake(xproto::MOTION_NOTIFY_EVENT, 0, Some(at));

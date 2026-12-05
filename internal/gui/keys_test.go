@@ -106,3 +106,36 @@ func TestNewKeyPair(t *testing.T) {
 		t.Fatal("the take-away copy is another key")
 	}
 }
+
+// TestNewPQKeyPair verifies ML-DSA-65 key generation, optional passphrase
+// protection, import, wrong-passphrase rejection, and fingerprint formatting.
+func TestNewPQKeyPair(t *testing.T) {
+	for _, pass := range []string{"", "post-quantum-pass"} {
+		k, text, err := newPQKeyPair("pq-laptop", pass)
+		if err != nil {
+			t.Fatalf("pass=%q: %v", pass, err)
+		}
+		if k.Type != "ml-dsa-65" || !strings.HasPrefix(k.Public, pqKeyAlgoLine+" ") {
+			t.Fatalf("unexpected PQ key: %+v", k)
+		}
+		fp, kind := keyFingerprint(k.Public)
+		if !strings.HasPrefix(fp, "SHA256:") || kind != "ML-DSA-65" {
+			t.Fatalf("fingerprint=%q kind=%q", fp, kind)
+		}
+		if pass != "" {
+			if _, err := importKey([]byte(text), ""); !errors.Is(err, errKeyLocked) {
+				t.Fatalf("locked key err=%v, want errKeyLocked", err)
+			}
+			if _, err := importKey([]byte(text), "wrong"); !errors.Is(err, errKeyPassphrase) {
+				t.Fatalf("wrong pass err=%v, want errKeyPassphrase", err)
+			}
+		}
+		back, err := importKey([]byte(text), pass)
+		if err != nil {
+			t.Fatalf("re-import pass=%q: %v", pass, err)
+		}
+		if back.Type != k.Type || back.Public != k.Public || string(back.Private) != string(k.Private) {
+			t.Fatalf("round-trip mismatch for pass=%q", pass)
+		}
+	}
+}

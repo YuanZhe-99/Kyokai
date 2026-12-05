@@ -28,16 +28,17 @@ import (
 // Media packet kinds between the engine and the GUI (the core's
 // media::packet).
 const (
-	packetVideoStart byte = 1
-	packetFrame      byte = 2
-	packetControl    byte = 3
-	packetStats      byte = 4
-	packetCursor     byte = 7
-	packetDisplays   byte = 8
-	packetActions    byte = 9
-	packetCodecs     byte = 11
-	packetAudio      byte = 12
-	packetInput      byte = 15
+	packetVideoStart  byte = 1
+	packetFrame       byte = 2
+	packetControl     byte = 3
+	packetStats       byte = 4
+	packetCursor      byte = 7
+	packetDisplays    byte = 8
+	packetActions     byte = 9
+	packetCodecs      byte = 11
+	packetAudio       byte = 12
+	packetInput       byte = 15
+	packetStreamFrame byte = 17
 )
 
 // keyFrame flags a frame that decodes on its own (media::KEY_FRAME).
@@ -73,16 +74,22 @@ type hostPointer struct {
 	X       float32 `json:"x"`
 	Y       float32 `json:"y"`
 	Visible bool    `json:"visible"`
+	Display *int    `json:"display,omitempty"`
+}
+
+// hostDisplay is one entry of hostDisplays.List (the core's video::Display).
+type hostDisplay struct {
+	X       int  `json:"x"`
+	Y       int  `json:"y"`
+	Width   int  `json:"width"`
+	Height  int  `json:"height"`
+	Primary bool `json:"primary"`
 }
 
 // hostDisplays are the host's displays and the one shown (media DISPLAYS).
 type hostDisplays struct {
-	List []struct {
-		Width   int  `json:"width"`
-		Height  int  `json:"height"`
-		Primary bool `json:"primary"`
-	} `json:"list"`
-	Current int `json:"current"`
+	List    []hostDisplay `json:"list"`
+	Current int           `json:"current"`
 }
 
 // videoStart describes the stream that follows (media::VideoStart).
@@ -104,6 +111,9 @@ type videoStart struct {
 	// only a host that takes the viewer's choice says it (0.6.15 and
 	// later).
 	Size string `json:"size"`
+	// Stream is the host display index in multi-display mode (`multi-display`);
+	// nil in single-display mode.
+	Stream *int `json:"stream,omitempty"`
 }
 
 // codecImpl is which encoder or decoder handles a stream ("" unknown) and
@@ -341,6 +351,28 @@ type viewer struct {
 	// whether to remember what is typed there.
 	password string
 	remember bool
+	// Cross-screen drag state (Desktop only, multidisplay.go): bitmask of
+	// held pointer buttons (1<<button), last sibling target entered during
+	// drag, and whether this pane should take focus on the next build.
+	dragButtons uint8
+	dragTarget  *dragDest
+	wantFocus   bool
+	// Multi-display session state (multidisplay.go): watched host display
+	// indices (2+ for composite canvas), layout mode/offsets/topology sig,
+	// active per-display decode streams, last rendered tile layout, saved
+	// prefs pending host display list, and arrangement editor UI state.
+	watched          []int
+	layoutMode       string
+	layoutOffsets    map[int][2]float32
+	layoutSig        string
+	savedMulti       *MultiDisplayPrefs
+	streams          map[int]*displayStream
+	multiTiles       []DisplayRect
+	multiBounds      ui.Rect
+	arrangeOpen      bool
+	arrangeDragIdx   int
+	arrangeDragStart ui.Point
+	arrangeTileStart [2]float32
 }
 
 // sendControl queues a control message (a display choice, a key frame
@@ -536,12 +568,21 @@ func (a *App) newViewer(device string, about localapi.About, want []string, kvm 
 		title = L.PickThisComputer()
 	}
 	v := &viewer{app: a, device: device, kvm: kvm, own: own, title: title, want: want, n: n,
-		counted: time.Now(), out: make(chan []byte, 256), moved: make(chan struct{}, 1), preset: 1, fpsCap: "30 fps", codec: "auto", size: "auto", custom: 50}
+		counted: time.Now(), out: make(chan []byte, 256), moved: make(chan struct{}, 1), preset: 1, fpsCap: "30 fps", codec: "auto", size: "auto", custom: 50,
+		arrangeDragIdx: -1}
 	// The settings chosen for this connection last time; a custom quality
 	// the host does not take is Balanced.
 	if vp, ok := a.viewerPrefs(v.prefsKey()); ok {
 		v.preset, v.full, v.swap, v.mute, v.folded = min(max(vp.Preset, 0), presetCustom), vp.Full, vp.Swap, vp.Mute, vp.Folded
 		v.original, v.clip.off, v.software, v.lockAfter = vp.Original, vp.NoClipboard, vp.Software, vp.LockAfter
+		if vp.MultiDisplay != nil && len(vp.MultiDisplay.Selected) >= 2 {
+			cp := *vp.MultiDisplay
+			cp.Selected = slices.Clone(vp.MultiDisplay.Selected)
+			if len(vp.MultiDisplay.Offsets) > 0 {
+				cp.Offsets = maps.Clone(vp.MultiDisplay.Offsets)
+			}
+			v.savedMulti = &cp
+		}
 		if slices.Contains(customLevels, vp.Custom) {
 			v.custom = vp.Custom
 		}
@@ -585,6 +626,7 @@ func (v *viewer) redial(password string, remember bool) {
 	v.mu.Lock()
 	v.phase = localapi.SessionInfo{State: "connecting", DeviceID: v.device}
 	v.state, v.bm, v.start, v.password = "", nil, videoStart{}, ""
+	v.streams, v.dragButtons, v.dragTarget = nil, 0, nil
 	want, address, takeOver := v.want, v.address, v.takeOver
 	v.inUse, v.takeOver = false, false
 	v.mu.Unlock()
@@ -840,16 +882,38 @@ func (v *viewer) pump() {
 	defer close(done)
 	go v.writer(conn, done)
 	go v.watchdog(done, keyRequest)
-	pool := make(packetPool, videoWaiting+soundWaiting+4)
+	pool := make(packetPool, videoWaiting*(maxWatchDisplays+1)+soundWaiting+8)
 	video := make(chan []byte, videoWaiting)
 	sound := make(chan []byte, soundWaiting)
+	multiStreams := map[int]*displayStream{}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); v.decodeVideo(lib, video, pool, keyRequest) }()
 	go func() { defer wg.Done(); v.playSound(lib, sound, pool) }()
 	defer wg.Wait()
+	defer func() {
+		for _, ds := range multiStreams {
+			close(ds.ch)
+		}
+	}()
 	defer close(sound)
 	defer close(video)
+	ensureStream := func(idx int) *displayStream {
+		if ds, ok := multiStreams[idx]; ok {
+			return ds
+		}
+		ds := &displayStream{index: idx, ch: make(chan []byte, videoWaiting), shown: -1, ready: -1}
+		multiStreams[idx] = ds
+		v.mu.Lock()
+		if v.streams == nil {
+			v.streams = map[int]*displayStream{}
+		}
+		v.streams[idx] = ds
+		v.mu.Unlock()
+		wg.Add(1)
+		go func() { defer wg.Done(); v.decodeStream(lib, ds, pool) }()
+		return ds
+	}
 	for {
 		p, err := localapi.ReadPacket(conn, pool.get())
 		if err != nil {
@@ -860,13 +924,27 @@ func (v *viewer) pump() {
 			pool.put(p)
 			continue
 		}
-		if p[0] == packetFrame || p[0] == packetStats {
+		if p[0] == packetFrame || p[0] == packetStreamFrame || p[0] == packetStats {
 			v.mu.Lock()
 			v.heardAt = time.Now()
 			v.mu.Unlock()
 		}
 		switch p[0] {
 		case packetVideoStart:
+			var hdr struct {
+				Stream *int `json:"stream"`
+			}
+			if json.Unmarshal(p[1:], &hdr) == nil && hdr.Stream != nil {
+				ds := ensureStream(*hdr.Stream)
+				sent, ask := ds.gate.start(p, ds.ch, pool, time.Now())
+				if !sent {
+					pool.put(p)
+				}
+				if ask {
+					v.askKeyStream(*hdr.Stream)
+				}
+				continue
+			}
 			// A new stream always reaches the decoder, in order (which
 			// starts it at its key frame; only a key frame clears the
 			// gate); the same one again is left out.
@@ -887,6 +965,21 @@ func (v *viewer) pump() {
 				v.askKey(keyRequest)
 			}
 			continue
+		case packetStreamFrame:
+			if len(p) < 11 {
+				pool.put(p)
+				continue
+			}
+			idx := int(p[1])
+			ds := ensureStream(idx)
+			sent, ask := ds.gate.pass(p, ds.ch, pool, time.Now())
+			if !sent {
+				pool.put(p)
+			}
+			if ask {
+				v.askKeyStream(idx)
+			}
+			continue
 		case packetAudio:
 			select {
 			case sound <- p:
@@ -902,6 +995,9 @@ func (v *viewer) pump() {
 					v.displays = d
 					v.mu.Unlock()
 					if v.app == nil || v.kvm {
+						return
+					}
+					if v.applyDisplaysTopology(d) {
 						return
 					}
 					// The host opens a new session (and a resumed one) on
@@ -1012,7 +1108,11 @@ const (
 // Returns: whether it was queued (the caller keeps it otherwise), and
 // whether to ask the host for a key frame now.
 func (g *videoGate) pass(p []byte, video chan []byte, pool packetPool, now time.Time) (sent, ask bool) {
-	key := len(p) > 1 && p[1]&keyFrame != 0
+	flagAt := 1
+	if len(p) > 0 && p[0] == packetStreamFrame {
+		flagAt = 2
+	}
+	key := len(p) > flagAt && p[flagAt]&keyFrame != 0
 	g.mu.Lock()
 	if g.lost && !key {
 		g.mu.Unlock()
@@ -1177,7 +1277,12 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 		case now := <-t.C:
 			v.mu.Lock()
 			since := now.Sub(v.pictureAt)
-			pictured := v.bm != nil
+			multi := len(v.watched) >= 2
+			pictured := v.bm != nil || v.hasAnyStreamBitmapLocked()
+			streams := make([]*displayStream, 0, len(v.streams))
+			for _, ds := range v.streams {
+				streams = append(streams, ds)
+			}
 			need := viewerNeedsKey(since, v.host.Frames, pictured)
 			recovering := need && pictured
 			asleep := v.control && viewerAsleep(since, v.host.Video, v.start.Placeholder)
@@ -1202,6 +1307,13 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 			v.noPictureLogged = why != "" && (v.noPictureLogged || logIt)
 			host := v.host
 			v.mu.Unlock()
+			if multi {
+				for _, ds := range streams {
+					if ds.gate.again(false, now) {
+						v.askKeyStream(ds.index)
+					}
+				}
+			}
 			if v.gate.again(need, now) {
 				v.askKey(keyRequest)
 			}
@@ -1530,45 +1642,47 @@ func (v *viewer) seen(now time.Time) bool {
 // Notes: on the main thread, as each build does too.
 func (v *viewer) present() {
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.ready < 0 {
-		return
+	var multi []*displayStream
+	for _, ds := range v.streams {
+		multi = append(multi, ds)
 	}
-	if v.nv12Mode {
-		buf := v.nv12s[v.ready]
-		sz := v.nv12Sizes[v.ready]
-		w, h := sz[0], sz[1]
-		if w <= 0 || h <= 0 || len(buf) < w*h*3/2 {
-			return
+	if v.ready >= 0 {
+		if v.nv12Mode {
+			buf := v.nv12s[v.ready]
+			sz := v.nv12Sizes[v.ready]
+			w, h := sz[0], sz[1]
+			if w > 0 && h > 0 && len(buf) >= w*h*3/2 {
+				if v.bm == nil {
+					v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+				}
+				v.bm.UpdateYUV(&ui.YUVImage{
+					Format:  ui.NV12,
+					Width:   w,
+					Height:  h,
+					Planes:  [3][]byte{buf[:w*h], buf[w*h : w*h*3/2]},
+					Strides: [3]int{w, w},
+					Matrix:  ui.BT601,
+				})
+				v.drawing += time.Since(v.readyAt)
+				v.drawn++
+				v.shown, v.ready = v.ready, -1
+			}
+		} else if v.imgs[v.ready] != nil {
+			img := v.imgs[v.ready]
+			if v.bm == nil {
+				v.bm = ui.NewBitmap(img)
+			} else {
+				v.bm.Update(img)
+			}
+			v.drawing += time.Since(v.readyAt)
+			v.drawn++
+			v.shown, v.ready = v.ready, -1
 		}
-		if v.bm == nil {
-			v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
-		}
-		v.bm.UpdateYUV(&ui.YUVImage{
-			Format:  ui.NV12,
-			Width:   w,
-			Height:  h,
-			Planes:  [3][]byte{buf[:w*h], buf[w*h : w*h*3/2]},
-			Strides: [3]int{w, w},
-			Matrix:  ui.BT601,
-		})
-		v.drawing += time.Since(v.readyAt)
-		v.drawn++
-		v.shown, v.ready = v.ready, -1
-		return
 	}
-	if v.imgs[v.ready] == nil {
-		return
+	v.mu.Unlock()
+	for _, ds := range multi {
+		ds.present()
 	}
-	img := v.imgs[v.ready]
-	if v.bm == nil {
-		v.bm = ui.NewBitmap(img)
-	} else {
-		v.bm.Update(img)
-	}
-	v.drawing += time.Since(v.readyAt)
-	v.drawn++
-	v.shown, v.ready = v.ready, -1
 }
 
 // setFit sets how many times smaller the picture shows (fit). A picture
@@ -1671,6 +1785,7 @@ func (v *viewer) view(c *ui.Context) {
 	v.mu.Lock()
 	bm, state, start, original := v.bm, v.state, v.start, v.original
 	withClip, ptr := v.clip.may && v.clip.shown, v.pointer
+	multiActive, arrangeOpen := len(v.watched) >= 2, v.arrangeOpen
 	v.mu.Unlock()
 	if !b.showPtr {
 		ptr.Visible = false
@@ -1680,13 +1795,19 @@ func (v *viewer) view(c *ui.Context) {
 		stage := ui.Row(c.Key("stage")).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
 		stageW := stage.LayoutBounds().W
 		stage.Children(func() {
-			if original && state == "" && bm != nil {
+			switch {
+			case multiActive:
+				v.multiPicture(c, state, ptr, original)
+			case original && state == "" && bm != nil:
 				v.originalPicture(c, bm, start, ptr)
-			} else {
+			default:
 				v.picture(c, bm, state, start, ptr)
 			}
 			if !inHead {
 				v.toolbar(c, b, actions, control, stageW)
+			}
+			if arrangeOpen {
+				v.arrangeOverlay(c)
 			}
 		})
 		if withClip {
@@ -1709,7 +1830,8 @@ func (v *viewer) barState() (bar, *hostActions, bool) {
 	v.mu.Lock()
 	control := v.control
 	b := bar{start: v.start, fps: v.fps, kbps: v.kbps, decodeMS: v.decodeMS, drawMS: v.drawMS, host: v.host,
-		preset: v.preset, fpsCap: v.fpsCap, full: v.full, displays: v.displays, offer: v.offer, codec: v.codec, size: v.size, decoder: v.decoder, paused: v.paused && control}
+		preset: v.preset, fpsCap: v.fpsCap, full: v.full, displays: v.displays, offer: v.offer, codec: v.codec, size: v.size, decoder: v.decoder,
+		paused: v.paused && control, pq: v.phase.PQ, connected: v.phase.State == "connected", local: v.own}
 	actions := v.actions
 	v.mu.Unlock()
 	b.showPtr = v.app == nil || v.app.showPointer()
@@ -1851,10 +1973,12 @@ func (v *viewer) picture(c *ui.Context, bm *ui.Bitmap, state string, start video
 	// The keyboard is grabbed while the picture shows and the pointer is
 	// anywhere in the pane (doc/en-us/computer-use.md, "Keyboard modes").
 	inPane, covered, shows := v.inPane(), v.app.covered(), false
-	defer func() { v.syncGrab(inPane && shows && !covered) }()
 	v.mu.Lock()
 	recovering, asleep, hostVideo, screenLost := v.recovering, v.asleep, v.host.Video, v.screenLost
+	arrangeOpen, wantFocus := v.arrangeOpen, v.wantFocus
+	v.wantFocus = false
 	v.mu.Unlock()
+	defer func() { v.syncGrab(inPane && shows && !covered && !arrangeOpen) }()
 	waiting, retrying := viewerWaitText(hostVideo, start.Placeholder)
 	area.Children(func() {
 		switch {
@@ -1898,7 +2022,10 @@ func (v *viewer) picture(c *ui.Context, bm *ui.Bitmap, state string, start video
 					// that small (show); it paints nothing.
 					v.setFit(shrinkFor(r, p.Scale(), start.Width, start.Height))
 				})
-			pointerKeys(img, inPane, covered)
+			pointerKeys(img, inPane, covered || arrangeOpen)
+			if wantFocus {
+				v.pic.Focus(c)
+			}
 			shows = true
 			box := img.LayoutBounds()
 			v.mu.Lock()
@@ -2033,7 +2160,11 @@ func viewerWaitText(hostVideo, placeholder string) (string, bool) {
 // centred on black when it is smaller. The pointer ring scrolls with it.
 func (v *viewer) originalPicture(c *ui.Context, bm *ui.Bitmap, start videoStart, ptr hostPointer) {
 	inPane, covered := v.inPane(), v.app.covered()
-	defer func() { v.syncGrab(inPane && !covered) }()
+	v.mu.Lock()
+	arrangeOpen, wantFocus := v.arrangeOpen, v.wantFocus
+	v.wantFocus = false
+	v.mu.Unlock()
+	defer func() { v.syncGrab(inPane && !covered && !arrangeOpen) }()
 	v.setFit(1) // every pixel shows
 	w, h := float32(start.Width), float32(start.Height)
 	scroll := ui.ScrollBoth(c.Key("picture-scroll")).Grow(1).MinWidth(0).FillHeight()
@@ -2045,7 +2176,10 @@ func (v *viewer) originalPicture(c *ui.Context, bm *ui.Bitmap, start videoStart,
 				// input method off too.
 				img := ui.Image(c.Key("picture"), bm).Width(w).Height(h).Focusable().
 					TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic)
-				pointerKeys(img, inPane, covered)
+				pointerKeys(img, inPane, covered || arrangeOpen)
+				if wantFocus {
+					v.pic.Focus(c)
+				}
 				box := img.LayoutBounds()
 				v.mu.Lock()
 				v.box = box
@@ -2086,6 +2220,10 @@ type bar struct {
 	route string
 	// paused: the engine refuses input as behind (media INPUT).
 	paused bool
+	// pq reports whether this session negotiated post-quantum key exchange
+	// (ML-KEM-1024); connected and local identify when to warn about legacy
+	// classical-only sessions.
+	pq, connected, local bool
 }
 
 // pathTo is how the network reaches a device now: direct or through the
@@ -2253,6 +2391,11 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 
 	barMenu(c, v.app, "bar-display", barDisplay, L.ViewerDisplay(), func(m *ui.Menu) {
 		if n := len(b.displays.List); n > 1 {
+			v.mu.Lock()
+			watched := slices.Clone(v.watched)
+			v.mu.Unlock()
+			multiOn := len(watched) >= 2
+			canMulti := !v.kvm && v.hostHas(featureMultiDisplay)
 			// A display another pane of the device shows is not offered
 			// again: each pane has a display of its own.
 			taken := map[int]bool{}
@@ -2260,17 +2403,29 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 				taken = v.app.takenScreens(v)
 			}
 			for i := range n {
-				if m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(i == b.displays.Current).Disabled(taken[i+1]).Chosen() {
-					v.screen = i + 1
-					v.sendControl(map[string]any{"type": "display", "index": i})
+				if m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(!multiOn && i == b.displays.Current).Disabled(taken[i+1]).Chosen() {
+					v.setSingleDisplay(i)
 					back()
+				}
+			}
+			if canMulti {
+				m.Separator()
+				if m.Item(L.ViewerAllDisplays()).Checked(multiOn && len(watched) == min(n, maxWatchDisplays)).Chosen() {
+					v.watchAllDisplays()
+					back()
+				}
+				if m.Item(L.ViewerArrangeDisplays()).Chosen() {
+					v.mu.Lock()
+					v.arrangeOpen = true
+					v.mu.Unlock()
+					v.app.menuClosed()
 				}
 			}
 			m.Separator()
 			if v.app != nil && !v.kvm {
 				free := false
 				for i := range n {
-					if i == b.displays.Current || taken[i+1] {
+					if !multiOn && i == b.displays.Current || taken[i+1] {
 						continue
 					}
 					free = true
@@ -2563,6 +2718,17 @@ func pathChip(c *ui.Context, b bar) {
 	// The delay keeps the room of three digits, so that its changes never
 	// move what is beside it (regression: the toolbar shook as it changed);
 	// the way ends in a no-break space, which a line keeps.
+	if b.connected && !b.local {
+		if b.pq {
+			tip += "\n\n" + L.ViewerPQActive()
+		} else {
+			tip = L.ViewerPQLegacyWarning() + "\n\n" + tip
+			ui.Row(c.Key("bar-pq-warn")).Gap(4).Padding(0, 6).AlignItems(ui.Center).Shrink(0).Label(L.ViewerPQLegacyWarning()).Tooltip(L.ViewerPQLegacyWarning()).Children(func() {
+				ui.Column(c).Size(onlineDot, onlineDot).Radius(onlineDot / 2).Background(t.Warning)
+				ui.Text(c, L.ViewerPQLegacyChip()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning)).SingleLine()
+			})
+		}
+	}
 	room := "000 ms"
 	if len(delay) > len(room) {
 		room = delay

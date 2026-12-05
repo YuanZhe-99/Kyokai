@@ -66,6 +66,13 @@ pub mod feature {
     /// The `lock-after` message: the host locks its screen when the session
     /// ends (Windows hosts).
     pub const LOCK_AFTER: &str = "lock-after";
+    /// Hybrid post-quantum key exchange (Noise XX + ML-KEM-1024 inner AEAD).
+    pub const PQ_KEM: &str = "pq-kem";
+    /// Hybrid post-quantum device identity and sign-in keys (Ed25519 + ML-DSA-65).
+    pub const PQ_IDENTITY: &str = "pq-identity";
+    /// Multi-display input targeting (`pointer.display`), multiplexed multi-display
+    /// streams (`displays-watch`, `0x06` chunks), and multi-display cursor metadata.
+    pub const MULTI_DISPLAY: &str = "multi-display";
 }
 
 /// The features this build announces.
@@ -81,6 +88,9 @@ pub const FEATURES: &[&str] = &[
     feature::MOVE,
     feature::AI_SESSIONS,
     feature::CUSTOM_QUALITY,
+    feature::PQ_KEM,
+    feature::PQ_IDENTITY,
+    feature::MULTI_DISPLAY,
     #[cfg(windows)]
     feature::LOCK_AFTER,
 ];
@@ -113,11 +123,14 @@ use video::IN_FLIGHT;
 const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"kyokai/session/v1";
 const STATIC_TAG: &[u8] = b"kyokai/noise-static/v1";
+const PQ_STATIC_TAG: &[u8] = b"kyokai/pq-static/v1";
 /// Shown to controllers (AGPL-3.0 section 13).
 pub const SOURCE_URL: &str = "https://github.com/YuanZhe-99/Kyokai";
 pub(crate) const MAX_FRAME: usize = 65_535;
-/// Noise adds a 16-byte tag to every message.
-pub(crate) const MAX_PLAINTEXT: usize = MAX_FRAME - 16;
+/// Noise adds a 16-byte tag and the hybrid post-quantum inner layer adds a
+/// second 16-byte tag; keeping plaintexts within this bound fits both
+/// classical and hybrid post-quantum transports.
+pub(crate) const MAX_PLAINTEXT: usize = MAX_FRAME - 16 - crate::pq::TAG_LEN;
 /// How long one handshake step may take.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const PING_EVERY: Duration = Duration::from_secs(5);
@@ -133,6 +146,32 @@ const QOS_VIEWER: i32 = 1;
 const QOS_DISPLAY: &str = "primary";
 /// Finished sessions kept for the interface.
 const KEEP_CLOSED: usize = 8;
+
+/// Ephemeral ML-KEM-1024 offer carried in `HostHello` (`pq-kem`).
+#[derive(Serialize, Deserialize)]
+struct PqKemHello {
+    alg: String,
+    ek: String,
+}
+
+/// ML-KEM-1024 encapsulation carried in frame 3's envelope (`pq-kem`).
+#[derive(Serialize, Deserialize)]
+struct PqKemReply {
+    alg: String,
+    ct: String,
+}
+
+/// Outer frame 3 wrapper when `pq-kem` is negotiated: `pq_sealed` holds the
+/// AEAD-encrypted `ClientHello` JSON keyed from `h2` and the ML-KEM-1024
+/// shared secret. Older peers omit both fields and send `ClientHello` directly.
+#[derive(Serialize, Deserialize)]
+struct ClientEnvelope {
+    protocol: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_kem: Option<PqKemReply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_sealed: Option<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct HostHello {
@@ -150,6 +189,15 @@ struct HostHello {
     /// claim, like the description in `verdict`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    /// Ephemeral ML-KEM-1024 public key (`pq-kem`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_kem: Option<PqKemHello>,
+    /// Long-term ML-DSA-65 device verifying key, base64 (`pq-identity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_device_key: Option<String>,
+    /// ML-DSA-65 signature binding Noise static, Ed25519 key and KEM `ek`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_signature: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -192,6 +240,12 @@ struct ClientHello {
     /// to this connection, and the controller's AI task goes on.
     #[serde(default, rename = "move", skip_serializing_if = "std::ops::Not::not")]
     moves: bool,
+    /// Long-term ML-DSA-65 device verifying key, base64 (`pq-identity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_device_key: Option<String>,
+    /// ML-DSA-65 signature binding Noise static, Ed25519 key and KEM `ct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_signature: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,8 +310,12 @@ enum Message {
     Bye,
     /// host → controller: the video stream that follows.
     VideoStart(media::VideoStart),
-    /// controller → host: send a key frame next.
-    KeyFrame,
+    /// controller → host: send a key frame next (`stream` targets one display
+    /// in multi-display mode; omitted for single display or all displays).
+    KeyFrame {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<usize>,
+    },
     /// controller → host (`recovery`): the viewer has shown no picture for
     /// `for_ms`, and why it thinks so (`waiting`: none came yet;
     /// `decode-error`: what came did not decode; `stale`: frames come but
@@ -266,12 +324,16 @@ enum Message {
         for_ms: u32,
         #[serde(default)]
         why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<usize>,
     },
     /// controller → host: every chunk of this frame (and of the ones
     /// before it) arrived; the host keeps at most `IN_FLIGHT` frames
     /// unacknowledged.
     Received {
         frame: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<usize>,
     },
     /// controller → host: one input event (Phase 3 step 3.5).
     Input {
@@ -406,6 +468,12 @@ enum Message {
     Display {
         index: usize,
     },
+    /// controller → host (`view-screen`, `multi-display`): watch these display
+    /// indices simultaneously in one session (empty or 1 index returns to
+    /// single-display mode).
+    DisplaysWatch {
+        indices: Vec<usize>,
+    },
     /// controller → host, as the session starts: the codecs it decodes,
     /// and those it decodes in full colour (4:4:4).
     Codecs {
@@ -438,6 +506,9 @@ enum Message {
         x: f32,
         y: f32,
         visible: bool,
+        /// Display index when in multi-display mode (`multi-display`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<usize>,
     },
     /// controller → host (`control-input`): lock the screen, send
     /// Ctrl+Alt+Del, or block or unblock the host's own input.
@@ -572,29 +643,53 @@ fn shown(displays: &[video::Display], s: &video::Source) -> Option<Message> {
 /// only a change, so the viewer's ring follows a moving pointer smoothly.
 const POINTER_EVERY: Duration = Duration::from_millis(16);
 
+/// Which display(s) `PointerWatch` measures the host pointer against.
+#[derive(Clone)]
+enum PointerTarget {
+    Single(Option<crate::input::Area>),
+    Multi(Vec<(usize, crate::input::Area)>),
+}
+
 /// Watches the host's pointer for a session on a thread of its own, every
 /// POINTER_EVERY: a tokio interval waits in whole ticks of Windows' timer,
 /// and in the helper modes each look is a call to the agent, which must not
 /// hold up the network's two threads. Dropping it ends the thread.
 struct PointerWatch {
-    /// The display the pointer is measured against (None: the primary).
-    area: Arc<Mutex<Option<crate::input::Area>>>,
-    /// Where the pointer is, as fractions of `area`, as it changes.
-    at: tokio::sync::watch::Receiver<Option<(f32, f32)>>,
+    /// The display(s) the pointer is measured against.
+    target: Arc<Mutex<PointerTarget>>,
+    /// Where the pointer is: `(display_index, x, y)` as fractions of that display.
+    at: tokio::sync::watch::Receiver<Option<(Option<usize>, f32, f32)>>,
     stop: Arc<AtomicBool>,
 }
 
 impl PointerWatch {
     /// Starts watching, against the primary display until told otherwise.
     fn start() -> PointerWatch {
-        let area = Arc::new(Mutex::new(None));
+        let target = Arc::new(Mutex::new(PointerTarget::Single(None)));
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, at) = tokio::sync::watch::channel(None);
-        let (shown, done) = (area.clone(), stop.clone());
+        let (shown, done) = (target.clone(), stop.clone());
         std::thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
-                let on = *shown.lock().unwrap_or_else(|e| e.into_inner());
-                let now = on.map_or_else(crate::input::pointer, crate::input::pointer_in);
+                let on = shown.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let now = match on {
+                    PointerTarget::Single(area) => area
+                        .map_or_else(crate::input::pointer, crate::input::pointer_in)
+                        .map(|(x, y)| (None, x, y)),
+                    PointerTarget::Multi(areas) => {
+                        let mut found = None;
+                        for (idx, a) in areas {
+                            if let Some((x, y)) = crate::input::pointer_in(a)
+                                && (0.0..=1.0).contains(&x)
+                                && (0.0..=1.0).contains(&y)
+                            {
+                                found = Some((Some(idx), x, y));
+                                break;
+                            }
+                        }
+                        Some(found.unwrap_or((None, -1.0, -1.0)))
+                    }
+                };
                 tx.send_if_modified(|was| {
                     let changed = *was != now;
                     *was = now;
@@ -603,13 +698,19 @@ impl PointerWatch {
                 std::thread::sleep(POINTER_EVERY);
             }
         });
-        PointerWatch { area, at, stop }
+        PointerWatch { target, at, stop }
     }
 
-    /// Measures the pointer against another display from now on, and
+    /// Measures the pointer against a single display from now on, and
     /// reports where it is even if it did not move (a new stream).
     fn show(&mut self, area: Option<crate::input::Area>) {
-        *self.area.lock().unwrap_or_else(|e| e.into_inner()) = area;
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = PointerTarget::Single(area);
+        self.at.mark_changed();
+    }
+
+    /// Measures the pointer across multiple watched displays (`multi-display`).
+    fn show_many(&mut self, areas: Vec<(usize, crate::input::Area)>) {
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = PointerTarget::Multi(areas);
         self.at.mark_changed();
     }
 }
@@ -618,6 +719,134 @@ impl Drop for PointerWatch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// Process-wide epoch for host-wide remote input boost: when one session
+/// drags across screens into another session's display, sibling streams also
+/// lift to their frame-rate cap.
+static REMOTE_INPUT_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+static LAST_REMOTE_INPUT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Records that remote input was just injected on this host.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn note_remote_input() {
+    let epoch = REMOTE_INPUT_EPOCH.get_or_init(Instant::now);
+    let ms = epoch.elapsed().as_millis().max(1) as u64;
+    LAST_REMOTE_INPUT_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Reports whether any session injected remote input on this host within
+/// `INPUT_BOOST`.
+fn recent_remote_input() -> bool {
+    let last = LAST_REMOTE_INPUT_MS.load(Ordering::Relaxed);
+    if last == 0 {
+        return false;
+    }
+    let Some(epoch) = REMOTE_INPUT_EPOCH.get() else {
+        return false;
+    };
+    let now = epoch.elapsed().as_millis() as u64;
+    now.saturating_sub(last) < INPUT_BOOST.as_millis() as u64
+}
+
+/// Maximum simultaneous displays streamed in one `multi-display` session.
+const MAX_WATCH_DISPLAYS: usize = 6;
+
+/// One active display stream inside a multi-display session (`multi-display`).
+struct MultiStream {
+    index: usize,
+    display: video::Display,
+    source: video::Source,
+    frame_no: u32,
+    acked: u32,
+    key_sent: Option<(u32, Instant)>,
+}
+
+/// Polls all active multi-display sources round-robin, yielding the next
+/// encoded frame from a stream with window room.
+async fn recv_multi(
+    streams: &mut [MultiStream],
+    window: u32,
+    cursor: &mut usize,
+) -> (usize, Option<video::Encoded>) {
+    std::future::poll_fn(|cx| {
+        let n = streams.len();
+        if n == 0 {
+            return std::task::Poll::Pending;
+        }
+        for offset in 0..n {
+            let i = (*cursor + offset) % n;
+            let ms = &mut streams[i];
+            if ms.frame_no.wrapping_sub(ms.acked) >= window {
+                continue;
+            }
+            if let std::task::Poll::Ready(item) = ms.source.frames.poll_recv(cx) {
+                *cursor = (i + 1) % n;
+                return std::task::Poll::Ready((i, item));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// Injects one event into `inj`, temporarily targeting the display named by
+/// `Event::Pointer.display` when set (`multi-display`) and restoring
+/// `default_area` afterward.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn inject_event(
+    inj: &mut crate::input::Injector,
+    e: &crate::input::Event,
+    default_area: Option<crate::input::Area>,
+    displays: &mut Vec<video::Display>,
+    kyokai_ok: bool,
+) {
+    if let crate::input::Event::Pointer {
+        display: Some(idx),
+        action,
+        ..
+    } = e
+    {
+        if *idx >= displays.len() {
+            let fresh = video::displays();
+            if !fresh.is_empty() {
+                *displays = fresh;
+            }
+        }
+        match displays.get(*idx).copied().map(area) {
+            Some(a) => {
+                inj.set_area(Some(a));
+                inj.inject(e, kyokai_ok);
+                inj.set_area(default_area);
+            }
+            None if *action == crate::input::PointerAction::Up => {
+                inj.inject(e, kyokai_ok);
+            }
+            None => {}
+        }
+    } else {
+        inj.inject(e, kyokai_ok);
+    }
+}
+
+/// Computes per-stream target bitrates (kbit/s) for a multi-display session,
+/// scaling gently by display count with a 250 kbit/s floor per display.
+fn multi_stream_bitrates(streams: &[MultiStream], ratio: f32) -> Vec<u32> {
+    let n = streams.len().max(1) as f32;
+    let scale = 1.0 / n.powf(0.35);
+    streams
+        .iter()
+        .map(|ms| {
+            let base = video::bitrate_kbps(
+                ms.source.start.width,
+                ms.source.start.height,
+                ratio,
+                &ms.source.start.codec,
+                ms.source.start.hardware,
+            );
+            ((base as f32 * scale).round() as u32).max(250)
+        })
+        .collect()
 }
 
 /// How long after a person's input the host sends at the viewer's frame-rate
@@ -827,6 +1056,9 @@ pub enum Failure {
     /// The host announced no support for what was asked (a tunnel, a
     /// status watch): nothing was asked of it.
     Unsupported,
+    /// Post-quantum encryption is required on this device, and the peer does
+    /// not support `pq-kem` (ML-KEM-1024).
+    PqRequired,
 }
 
 impl From<std::io::Error> for Failure {
@@ -912,6 +1144,10 @@ struct Entry {
     peer: About,
     /// What the other device announced in its hello (`feature`).
     features: Peer,
+    /// Whether this session negotiated hybrid post-quantum transport (`pq-kem`).
+    pq: bool,
+    /// Whether the peer authenticated a post-quantum ML-DSA-65 identity key.
+    pq_identity: bool,
     stop: Arc<Notify>,
     /// Host side: notified when a resumed connection replaces this session,
     /// which then ends at once (`Sessions::supersede`).
@@ -956,6 +1192,7 @@ pub struct Choices {
     codec: Option<Value>,
     audio: Option<Value>,
     lock_after: Option<Value>,
+    displays_watch: Option<Value>,
     /// The viewer's hardware codec switched off: this side names only the
     /// software codecs (`video::decodable`).
     software: bool,
@@ -1106,14 +1343,19 @@ impl InputGate {
         }
         let mut released = crate::input::Held::default();
         let mut at = (0.0, 0.0);
+        let mut display = None;
         for e in &lost {
-            if let crate::input::Event::Pointer { x, y, .. } = e {
+            if let crate::input::Event::Pointer {
+                x, y, display: d, ..
+            } = e
+            {
                 at = (*x, *y);
+                display = *d;
             }
             released.add(e);
         }
         released
-            .releases_beyond(&g.held, at)
+            .releases_beyond_on(&g.held, at, display)
             .iter()
             .filter_map(|e| serde_json::to_value(e).ok())
             .collect()
@@ -1240,6 +1482,8 @@ impl Sessions {
             peer_source: String::new(),
             peer: About::default(),
             features: Peer::default(),
+            pq: false,
+            pq_identity: false,
             stop: stop.clone(),
             cut: Arc::default(),
             moved: Arc::default(),
@@ -1618,6 +1862,8 @@ impl Sessions {
                     "peer_version": e.peer_version,
                     "peer_source": e.peer_source,
                     "peer": e.peer,
+                    "pq": e.pq,
+                    "pq_identity": e.pq_identity,
                     "service": match e.kind {
                         Kind::Nanokvm => json!("nanokvm"),
                         k => json!(k.service()),
@@ -1653,10 +1899,52 @@ impl Ctx {
     }
 }
 
-/// A Noise channel over a stream, after the handshake.
+/// Transport encryption after a session handshake: classical Noise
+/// (`Noise_XX_25519_ChaChaPoly_BLAKE2s`) or hybrid post-quantum Noise
+/// composed with an inner ML-KEM-1024 ChaCha20-Poly1305 AEAD layer.
+pub(crate) enum Transport {
+    Classical(snow::TransportState),
+    HybridPq {
+        noise: snow::TransportState,
+        pq: crate::pq::Layer,
+    },
+}
+
+impl Transport {
+    /// Whether this transport negotiated post-quantum key exchange (`pq-kem`).
+    pub(crate) fn is_pq(&self) -> bool {
+        matches!(self, Transport::HybridPq { .. })
+    }
+
+    /// Encrypts `plain` into `out` and returns the sealed frame length.
+    /// Notes: `HybridPq` encrypts into `pq`'s reusable scratch buffer before
+    /// Noise seals it into `out`, avoiding per-frame allocations.
+    pub(crate) fn write_message(&mut self, plain: &[u8], out: &mut [u8]) -> Result<usize, Failure> {
+        match self {
+            Transport::Classical(noise) => Ok(noise.write_message(plain, out)?),
+            Transport::HybridPq { noise, pq } => {
+                let inner = pq.encrypt(plain).map_err(|_| Failure::Broken)?;
+                Ok(noise.write_message(inner, out)?)
+            }
+        }
+    }
+
+    /// Decrypts a received frame into `out` and returns the plaintext length.
+    pub(crate) fn read_message(&mut self, frame: &[u8], out: &mut [u8]) -> Result<usize, Failure> {
+        match self {
+            Transport::Classical(noise) => Ok(noise.read_message(frame, out)?),
+            Transport::HybridPq { noise, pq } => {
+                let n = noise.read_message(frame, out)?;
+                pq.decrypt_in_place(out, n).map_err(|_| Failure::Broken)
+            }
+        }
+    }
+}
+
+/// An encrypted channel over a stream, after the handshake.
 struct Channel<S> {
     stream: S,
-    noise: snow::TransportState,
+    noise: Transport,
     buf: Vec<u8>,
 }
 
@@ -1781,6 +2069,74 @@ fn verify_static(
     Ok(key)
 }
 
+/// Builds the transcript signed by a device's ML-DSA-65 identity key: domain
+/// tag, Noise static key, Ed25519 public key and the peer's ML-KEM-1024
+/// material (`ek` on the host, `ct` on the controller, or empty).
+fn pq_static_message(noise_static: &[u8], ed_pub: &[u8; 32], kem: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(PQ_STATIC_TAG.len() + noise_static.len() + 32 + kem.len());
+    msg.extend_from_slice(PQ_STATIC_TAG);
+    msg.extend_from_slice(noise_static);
+    msg.extend_from_slice(ed_pub);
+    msg.extend_from_slice(kem);
+    msg
+}
+
+/// Signs this device's Noise static key, Ed25519 public key and ML-KEM-1024
+/// material with its ML-DSA-65 device key.
+fn sign_pq_static(identity: &Identity, noise_static: &[u8], kem: &[u8]) -> String {
+    let ed_pub = identity.public_key();
+    let msg = pq_static_message(noise_static, &ed_pub, kem);
+    STANDARD.encode(identity.pq_sign(&msg))
+}
+
+/// Verifies optional ML-DSA-65 device identity fields in a hello.
+/// Returns: `Ok(Some(pq_key_b64))` when both fields are present and valid,
+/// `Ok(None)` when both are absent, or `Err(Failure::Broken)` on partial or
+/// invalid data.
+fn verify_pq_static(
+    pq_device_key: Option<&str>,
+    pq_signature: Option<&str>,
+    noise_static: Option<&[u8]>,
+    ed_pub: &[u8; 32],
+    kem: &[u8],
+) -> Result<Option<String>, Failure> {
+    match (pq_device_key, pq_signature) {
+        (None, None) => Ok(None),
+        (Some(key_b64), Some(sig_b64)) => {
+            let pk = STANDARD.decode(key_b64).map_err(|_| Failure::Broken)?;
+            if !crate::pq::valid_dsa65_public(&pk) {
+                return Err(Failure::Broken);
+            }
+            let sig = STANDARD.decode(sig_b64).map_err(|_| Failure::Broken)?;
+            let noise_static = noise_static.ok_or(Failure::Broken)?;
+            let msg = pq_static_message(noise_static, ed_pub, kem);
+            if !crate::pq::verify_dsa65(&pk, &msg, &sig) {
+                return Err(Failure::Broken);
+            }
+            Ok(Some(key_b64.to_owned()))
+        }
+        _ => Err(Failure::Broken),
+    }
+}
+
+/// Decodes a `HostHello`'s optional ML-KEM-1024 encapsulation key.
+/// Returns: `Ok(Some(ek))` when `alg == "ml-kem-1024"` and `ek` has the exact
+/// length, `Ok(None)` when absent or an unknown algorithm, or `Err(Broken)`
+/// when `ml-kem-1024` carries malformed bytes.
+fn decode_kem_offer(offer: Option<&PqKemHello>) -> Result<Option<Vec<u8>>, Failure> {
+    let Some(offer) = offer else {
+        return Ok(None);
+    };
+    if offer.alg != crate::pq::KEM_ALG {
+        return Ok(None);
+    }
+    let ek = STANDARD.decode(&offer.ek).map_err(|_| Failure::Broken)?;
+    if ek.len() != crate::pq::KEM1024_EK_LEN {
+        return Err(Failure::Broken);
+    }
+    Ok(Some(ek))
+}
+
 /// Serves one incoming connection as the host.
 /// Side effects: registers the session, may ask the host's user, records the
 /// controller as trusted when accepted, counts failed logins.
@@ -1803,7 +2159,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         // 1: -> e
         let frame = step(read_frame(&mut stream)).await?;
         hs.read_message(&frame, &mut buf)?;
-        // 2: <- e, ee, s, es + host_hello
+        // 2: <- e, ee, s, es + host_hello (with ephemeral ML-KEM-1024 + ML-DSA-65 binding)
+        let kem = crate::pq::EphemeralKem::generate();
+        let kem_ek = kem.ek_bytes().to_vec();
         let hello = HostHello {
             protocol: PROTOCOL,
             version: ctx.version.clone(),
@@ -1812,6 +2170,12 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             signature: sign_static(&ctx.identity, &my_static),
             features: our_features(),
             name: ctx.about.lock().ok().and_then(|l| l.published()),
+            pq_kem: Some(PqKemHello {
+                alg: crate::pq::KEM_ALG.into(),
+                ek: STANDARD.encode(&kem_ek),
+            }),
+            pq_device_key: Some(STANDARD.encode(ctx.identity.pq_public_key())),
+            pq_signature: Some(sign_pq_static(&ctx.identity, &my_static, &kem_ek)),
         };
         let payload = serde_json::to_vec(&hello).map_err(|_| Failure::Broken)?;
         let n = hs.write_message(&payload, &mut buf)?;
@@ -1819,28 +2183,67 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         // What a key login signs: the handshake as it stands after frame 2,
         // which the controller reads right after reading it.
         let h2 = hs.get_handshake_hash().to_vec();
-        // 3: -> s, se + client_hello
+        // 3: -> s, se + client_hello (sealed under ML-KEM-1024 when controller supports pq-kem)
         let frame = step(read_frame(&mut stream)).await?;
         let n = hs.read_message(&frame, &mut buf)?;
-        let client: ClientHello = serde_json::from_slice(&buf[..n]).map_err(|_| Failure::Broken)?;
-        if !speaks(client.protocol) {
+        let env: ClientEnvelope = serde_json::from_slice(&buf[..n]).map_err(|_| Failure::Broken)?;
+        if !speaks(env.protocol) {
             return Err(Failure::Incompatible);
         }
+        let h3 = hs.get_handshake_hash().to_vec();
+        let remote_static = hs.get_remote_static().map(<[u8]>::to_vec);
+        let (client, transport, context, kem_ct) = match (env.pq_kem, env.pq_sealed) {
+            (Some(reply), Some(sealed_b64)) => {
+                if reply.alg != crate::pq::KEM_ALG {
+                    return Err(Failure::Broken);
+                }
+                let ct = STANDARD.decode(&reply.ct).map_err(|_| Failure::Broken)?;
+                let sealed = STANDARD.decode(&sealed_b64).map_err(|_| Failure::Broken)?;
+                let ss = kem.decapsulate(&ct).map_err(|_| Failure::Broken)?;
+                let inner = crate::pq::open_client_hello(&h2, &ss, &ct, &sealed)
+                    .map_err(|_| Failure::Broken)?;
+                let client: ClientHello =
+                    serde_json::from_slice(&inner).map_err(|_| Failure::Broken)?;
+                if !speaks(client.protocol) {
+                    return Err(Failure::Incompatible);
+                }
+                let context = crate::pq::opaque_context(&h3, &ss);
+                let transport = Transport::HybridPq {
+                    noise: hs.into_transport_mode()?,
+                    pq: crate::pq::Layer::new(false, &h3, &ss),
+                };
+                (client, transport, context, ct)
+            }
+            (None, None) => {
+                drop(kem);
+                let client: ClientHello =
+                    serde_json::from_slice(&buf[..n]).map_err(|_| Failure::Broken)?;
+                let transport = Transport::Classical(hs.into_transport_mode()?);
+                (client, transport, h3, Vec::new())
+            }
+            _ => return Err(Failure::Broken),
+        };
         let client_key = verify_static(
             &client.device_key,
             &client.signature,
-            hs.get_remote_static(),
+            remote_static.as_deref(),
         )?;
-        let context = hs.get_handshake_hash().to_vec();
+        let client_pq_key = verify_pq_static(
+            client.pq_device_key.as_deref(),
+            client.pq_signature.as_deref(),
+            remote_static.as_deref(),
+            &client_key,
+            &kem_ct,
+        )?;
         let channel = Channel {
             stream,
-            noise: hs.into_transport_mode()?,
+            noise: transport,
             buf,
         };
-        Ok::<_, Failure>((channel, client, client_key, context, h2))
+        Ok::<_, Failure>((channel, client, client_key, client_pq_key, context, h2))
     }
     .await;
-    let Ok((mut ch, client, client_key, context, h2)) = result else {
+    let Ok((mut ch, client, client_key, client_pq_key, context, h2)) = result else {
         return;
     };
     let device_id = identity::device_id(&client_key);
@@ -1858,12 +2261,15 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         e.features = Peer {
             features: client.features.clone(),
         };
+        e.pq = ch.noise.is_pq();
+        e.pq_identity = client_pq_key.is_some();
     });
     let login = host_login(
         &ctx,
         &mut ch,
         &client,
         &client_key,
+        client_pq_key.as_deref(),
         Handshake {
             context: &context,
             h2: &h2,
@@ -2017,7 +2423,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }
         Err(f) => {
             // A refusal reaches the controller before the connection closes.
-            if matches!(f, Failure::Refused(_)) {
+            if matches!(
+                f,
+                Failure::Refused(_) | Failure::PqRequired | Failure::KeyChanged
+            ) {
                 ch.linger().await;
             }
             // A move that failed here may have ended the session it moved
@@ -2089,13 +2498,15 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     ch: &mut Channel<S>,
     client: &ClientHello,
     client_key: &[u8; 32],
+    client_pq_key: Option<&str>,
     hs: Handshake<'_>,
     from: Source,
     id: u64,
     kind: Kind,
 ) -> Result<Admitted, Failure> {
     let key_b64 = STANDARD.encode(client_key);
-    let pinned = ctx.access.trusted().contains_key(&key_b64);
+    let trusted = ctx.access.trusted();
+    let pinned = trusted.contains_key(&key_b64);
     let refuse = |reason| Verdict {
         accepted: false,
         granted: Vec::new(),
@@ -2105,6 +2516,16 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         via: None,
         key: None,
     };
+    if ctx.access.require_pq() && !ch.noise.is_pq() {
+        let _ = ch.send(&refuse(Refusal::Denied)).await;
+        return Err(Failure::PqRequired);
+    }
+    if let Some(pinned_pq) = trusted.get(&key_b64).and_then(|t| t.pq_key.as_deref())
+        && client_pq_key != Some(pinned_pq)
+    {
+        let _ = ch.send(&refuse(Refusal::Denied)).await;
+        return Err(Failure::KeyChanged);
+    }
     if let Err(reason) = ctx.access.admit(from, pinned) {
         let _ = ch.send(&refuse(reason)).await;
         return Err(Failure::Refused(reason));
@@ -2271,7 +2692,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(Failure::Refused(Refusal::Absent));
     }
     let (via, admitting_key) = match &proven {
-        Some(Proven::Key(k)) => (Via::Key, ed25519_b64(&k.public)),
+        Some(Proven::Key(k)) => (Via::Key, crate::keys::key_b64(&k.public)),
         Some(Proven::Password(_)) => (Via::Password, None),
         None => (Via::Confirmation, None),
     };
@@ -2374,7 +2795,9 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     };
     // A watcher leaves no trace among the trusted devices.
     if kind != Kind::Watch {
-        let _ = ctx.access.trust(&key_b64, &device_id, &granted, &peer);
+        let _ = ctx
+            .access
+            .trust(&key_b64, &device_id, &granted, &peer, client_pq_key);
     }
     // A desktop always gets a resume token; a tunnel when the controller
     // can carry it on (`move`).
@@ -2437,12 +2860,12 @@ fn local_channels() -> Result<(Channel<DuplexStream>, Channel<DuplexStream>), Fa
     Ok((
         Channel {
             stream: a,
-            noise: i.into_transport_mode()?,
+            noise: Transport::Classical(i.into_transport_mode()?),
             buf,
         },
         Channel {
             stream: b,
-            noise: r.into_transport_mode()?,
+            noise: Transport::Classical(r.into_transport_mode()?),
             buf: out,
         },
     ))
@@ -2481,6 +2904,8 @@ pub fn local_kvm(
         };
         e.peer = about;
         e.local = true;
+        e.pq = true;
+        e.pq_identity = true;
     });
     let ctx = ctx.clone();
     Ok((id, async move {
@@ -2541,14 +2966,6 @@ pub fn local_kvm(
         });
         ctx.sessions.end(id, viewed.err());
     }))
-}
-
-/// The base64 Ed25519 key of an authorized key's line, as a proof names it.
-fn ed25519_b64(line: &str) -> Option<String> {
-    let b64 = line.split_whitespace().nth(1)?;
-    let blob = STANDARD.decode(b64).ok()?;
-    // string "ssh-ed25519" (4 + 11 bytes), then string key (4 + 32 bytes).
-    (blob.len() == 51).then(|| STANDARD.encode(&blob[19..]))
 }
 
 /// How a controller's attempt over one connection ended.
@@ -2633,24 +3050,42 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             return Err(Failure::Incompatible);
         }
         let host_key = verify_static(&host.device_key, &host.signature, hs.get_remote_static())?;
+        let kem_ek = decode_kem_offer(host.pq_kem.as_ref())?;
+        let host_pq_key = verify_pq_static(
+            host.pq_device_key.as_deref(),
+            host.pq_signature.as_deref(),
+            hs.get_remote_static(),
+            &host_key,
+            kem_ek.as_deref().unwrap_or(&[]),
+        )?;
         let peer = Peer {
             features: host.features.clone(),
         };
         if identity::device_id(&host_key) != device_id {
             return Err(Failure::WrongDevice);
         }
-        if ctx
-            .access
-            .known_host(&device_id)
-            .is_some_and(|pinned| pinned != host.device_key)
-        {
-            return Err(Failure::KeyChanged);
+        let known = ctx.access.known(&device_id);
+        if let Some(ref k) = known {
+            if k.key != host.device_key {
+                return Err(Failure::KeyChanged);
+            }
+            if let Some(pinned_pq) = k.pq_key.as_deref()
+                && host_pq_key.as_deref() != Some(pinned_pq)
+            {
+                return Err(Failure::KeyChanged);
+            }
+        }
+        let use_pq_kem = peer.has(feature::PQ_KEM) && kem_ek.is_some();
+        if ctx.access.require_pq() && !use_pq_kem {
+            return Err(Failure::PqRequired);
         }
         let mut kind = Kind::Desktop;
         ctx.sessions.update(id, |e| {
             e.peer_version = host.version.clone();
             e.peer_source = host.source.clone();
             e.features = peer.clone();
+            e.pq = use_pq_kem;
+            e.pq_identity = host_pq_key.is_some();
             kind = e.kind;
         });
         // A host that announced no tunnels never gets asked for one, nor
@@ -2676,11 +3111,11 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             None => (None, None),
         };
         // Sign-in keys, only to a host that takes them and never on a
-        // resume: the one this host admitted last, else every Ed25519 key.
+        // resume: the one this host admitted last, else every eligible key.
         // With a password typed, only to a host already pinned: a key login
         // proves nothing about the host, so to a host not pinned yet the
         // password must (`takes_verdict`).
-        let pinned = ctx.access.known_host(&device_id).is_some();
+        let pinned = known.is_some();
         let keys = if peer.has(feature::KEY_LOGIN)
             && resume.is_none()
             && (password.is_empty() || pinned)
@@ -2691,9 +3126,25 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 &h2,
                 &host_key,
                 &ctx.identity.public_key(),
+                peer.has(feature::PQ_IDENTITY),
             )
         } else {
             Vec::new()
+        };
+        let kem_encap = if use_pq_kem {
+            let ek = kem_ek.as_deref().expect("checked");
+            Some(crate::pq::encapsulate_1024(ek).map_err(|_| Failure::Broken)?)
+        } else {
+            None
+        };
+        let (pq_device_key, pq_signature) = if peer.has(feature::PQ_IDENTITY) {
+            let ct = kem_encap.as_ref().map_or(&[][..], |(ct, _)| ct.as_slice());
+            (
+                Some(STANDARD.encode(ctx.identity.pq_public_key())),
+                Some(sign_pq_static(&ctx.identity, &my_static, ct)),
+            )
+        } else {
+            (None, None)
         };
         let hello = ClientHello {
             protocol: PROTOCOL,
@@ -2718,16 +3169,47 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             nanokvm: kind == Kind::Nanokvm,
             // A resume to a host that moves sessions keeps it going there.
             moves: resume.is_some() && peer.has(feature::MOVE),
+            pq_device_key,
+            pq_signature,
         };
         let offered_keys = !hello.keys.is_empty();
         let asked = hello.want.clone();
-        let payload = serde_json::to_vec(&hello).map_err(|_| Failure::Broken)?;
+        let inner = serde_json::to_vec(&hello).map_err(|_| Failure::Broken)?;
+        let (payload, kem_ss) = match kem_encap {
+            Some((ct, ss)) => {
+                let sealed = crate::pq::seal_client_hello(&h2, &ss, &ct, &inner)
+                    .map_err(|_| Failure::Broken)?;
+                let env = ClientEnvelope {
+                    protocol: PROTOCOL,
+                    pq_kem: Some(PqKemReply {
+                        alg: crate::pq::KEM_ALG.into(),
+                        ct: STANDARD.encode(&ct),
+                    }),
+                    pq_sealed: Some(STANDARD.encode(&sealed)),
+                };
+                (
+                    serde_json::to_vec(&env).map_err(|_| Failure::Broken)?,
+                    Some(ss),
+                )
+            }
+            None => (inner, None),
+        };
         let n = hs.write_message(&payload, &mut buf)?;
         step(write_frame(&mut stream, &buf[..n])).await?;
-        let context = hs.get_handshake_hash().to_vec();
+        let h3 = hs.get_handshake_hash().to_vec();
+        let (context, transport) = match kem_ss {
+            Some(ss) => (
+                crate::pq::opaque_context(&h3, &ss),
+                Transport::HybridPq {
+                    noise: hs.into_transport_mode()?,
+                    pq: crate::pq::Layer::new(true, &h3, &ss),
+                },
+            ),
+            None => (h3, Transport::Classical(hs.into_transport_mode()?)),
+        };
         let mut ch = Channel {
             stream,
-            noise: hs.into_transport_mode()?,
+            noise: transport,
             buf,
         };
         // 4: challenge, or at once a verdict (a refusal, or a resumption);
@@ -2809,6 +3291,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 &peer,
                 &address,
                 &host.features,
+                host_pq_key.as_deref(),
             ),
         };
         // The key the host admitted is the one offered next time; a host
@@ -3106,6 +3589,14 @@ pub async fn identify<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(Failure::Incompatible);
     }
     let key = verify_static(&host.device_key, &host.signature, hs.get_remote_static())?;
+    let kem_ek = decode_kem_offer(host.pq_kem.as_ref())?;
+    verify_pq_static(
+        host.pq_device_key.as_deref(),
+        host.pq_signature.as_deref(),
+        hs.get_remote_static(),
+        &key,
+        kem_ek.as_deref().unwrap_or(&[]),
+    )?;
     let name = host
         .name
         .map(|name| {
@@ -3300,6 +3791,8 @@ fn keep_choice(choices: &Mutex<Choices>, m: &Value) {
         Some("codec") => c.codec = Some(m.clone()),
         Some("audio") => c.audio = Some(m.clone()),
         Some("lock-after") => c.lock_after = Some(m.clone()),
+        Some("displays-watch") => c.displays_watch = Some(m.clone()),
+        Some("display") => c.displays_watch = None,
         Some("hardware") => c.software = !m["on"].as_bool().unwrap_or(true),
         Some("clipboard-use") => {
             c.clipboard = ClipUse {
@@ -3327,7 +3820,7 @@ fn picture_why(why: &str) -> &'static str {
 /// session sends through its writer, `Out`).
 #[cfg(test)]
 async fn seal<W: AsyncWrite + Unpin>(
-    noise: &mut snow::TransportState,
+    noise: &mut Transport,
     buf: &mut [u8],
     w: &mut W,
     plain: &[u8],
@@ -3407,7 +3900,7 @@ impl Out {
     /// failed write, or once the way out is dropped).
     fn start<W: AsyncWrite + Unpin + Send + 'static>(
         mut w: W,
-        noise: Arc<Mutex<snow::TransportState>>,
+        noise: Arc<Mutex<Transport>>,
         mut buf: Vec<u8>,
     ) -> (Out, tokio::task::JoinHandle<()>) {
         let (urgent, mut urgent_rx) = mpsc::unbounded_channel();
@@ -3800,7 +4293,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // A controller says which codecs it decodes before anything else;
     // a resumed one first gives the viewer's quality and codec again, so
     // the host opens the video as the viewer chose.
-    if let Side::Controller { choices, .. } = &side {
+    if let Side::Controller { choices, host, .. } = &side {
+        let multi = host.has(feature::MULTI_DISPLAY);
         let (again, software): (Vec<Value>, bool) = choices
             .lock()
             .map(|c| {
@@ -3809,6 +4303,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     c.codec.clone(),
                     c.audio.clone(),
                     c.lock_after.clone(),
+                    multi.then(|| c.displays_watch.clone()).flatten(),
                 ];
                 (again.into_iter().flatten().collect(), c.software)
             })
@@ -3843,6 +4338,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let host_wakes = matches!(&side, Side::Controller { host, .. } if host.has(feature::WAKE));
     let host_recovers =
         matches!(&side, Side::Controller { host, .. } if host.has(feature::RECOVERY));
+    let host_multi_display =
+        matches!(&side, Side::Controller { host, .. } if host.has(feature::MULTI_DISPLAY));
     // How long a controller waits on a silent path before it lets it go.
     let silent_after = match &side {
         Side::Controller { host, .. } if host.has(feature::MOVE) => SILENT,
@@ -3922,7 +4419,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // The host's pointer, which the captured picture leaves out (a
     // NanoKVM's picture has the wired computer's own).
     let mut pointer = (wants_video && !wired).then(PointerWatch::start);
-    let mut pointer_sent: Option<((i32, i32), bool)> = None;
+    let mut pointer_sent: Option<(Option<usize>, (i32, i32), bool)> = None;
     let mut ai_sent: Option<Value> = None;
     // The serial of the shared draft this controller has (host side).
     let mut draft_sent: u64 = 0;
@@ -3931,6 +4428,11 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         None => None,
     };
     let mut reassembler = media::Reassembler::default();
+    let mut stream_reassemblers = media::StreamReassemblers::default();
+    let mut stream_acks: std::collections::HashMap<u8, Arc<Newest>> =
+        std::collections::HashMap::new();
+    let mut stream_key_asked: std::collections::HashMap<u8, Instant> =
+        std::collections::HashMap::new();
     let mut parts = Parts::default();
     let mut frame_no: u32 = 0;
     // The newest frame the controller acknowledged: frames wait at the
@@ -4031,6 +4533,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut held = crate::input::Held::default();
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let mut pointer_at = (0.5f32, 0.5f32);
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let mut pointer_display: Option<usize> = None;
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let mut default_area: Option<crate::input::Area> = None;
+    // Multi-display watch state (`multi-display`): non-empty when streaming
+    // two or more displays simultaneously over `STREAM_CHUNK_TAG`.
+    let mut watched: Vec<usize> = Vec::new();
+    let mut multi_streams: Vec<MultiStream> = Vec::new();
+    let mut multi_cursor: usize = 0;
     let mut heard = Instant::now();
     let mut plain = vec![0u8; MAX_FRAME];
     // A ping sent because the peer had been quiet for QUIET, unanswered
@@ -4168,6 +4679,68 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
         }};
     }
+    // Opening multi-display streams (`multi-display`): one generation at a time,
+    // opened sequentially off the async runtime so hardware encoder ownership
+    // goes to the primary watched display first.
+    let (multi_opened_tx, mut multi_opened_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(u64, Vec<MultiStream>, Vec<video::Display>)>();
+    let mut multi_opening: Option<u64> = None;
+    let mut multi_reopen_again = false;
+    let mut multi_opens: u64 = 0;
+    macro_rules! reopen_multi {
+        () => {{
+            source = None;
+            opening = None;
+            reopen_at = None;
+            multi_streams.clear();
+            if multi_opening.is_some() {
+                multi_reopen_again = true;
+            } else {
+                let wanted = chosen.clone();
+                let indices = watched.clone();
+                let list_now = displays.clone();
+                let want = video::Want {
+                    fps: qos.fps(),
+                    ratio: qos.ratio(),
+                    size,
+                };
+                multi_opens += 1;
+                multi_opening = Some(multi_opens);
+                let (tx, number) = (multi_opened_tx.clone(), multi_opens);
+                tokio::spawn(async move {
+                    let (opened_list, fresh) = tokio::task::spawn_blocking(move || {
+                        let fresh = video::displays();
+                        let cur = if fresh.is_empty() {
+                            list_now
+                        } else {
+                            fresh.clone()
+                        };
+                        let mut out = Vec::new();
+                        for idx in indices {
+                            let Some(&disp) = cur.get(idx) else {
+                                continue;
+                            };
+                            let mut s = video::Source::open(Some(disp), &wanted, want);
+                            s.start.stream = Some(idx);
+                            s.start.size = Some(want.size.name());
+                            out.push(MultiStream {
+                                index: idx,
+                                display: disp,
+                                source: s,
+                                frame_no: 0,
+                                acked: 0,
+                                key_sent: None,
+                            });
+                        }
+                        (out, cur)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let _ = tx.send((number, opened_list, fresh));
+                });
+            }
+        }};
+    }
     // Takes an opened stream: describes it to the controller with the
     // displays as they are now. A source that is the placeholder (it did
     // not open, or panicked) is trouble for the recovery.
@@ -4178,8 +4751,11 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 displays = list;
             }
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            if let Some(inj) = injector.as_mut() {
-                inj.set_area(s.display.map(area));
+            {
+                default_area = s.display.map(area);
+                if let Some(inj) = injector.as_mut() {
+                    inj.set_area(default_area);
+                }
             }
             s.start.size = Some(size.name());
             announce(&out, &s, &displays)?;
@@ -4240,6 +4816,63 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     continue;
                 }
                 opened!(s, list);
+            }
+            Some((number, opened_list, fresh)) = multi_opened_rx.recv() => {
+                if multi_opening != Some(number) {
+                    continue;
+                }
+                multi_opening = None;
+                if std::mem::take(&mut multi_reopen_again) {
+                    drop(opened_list);
+                    if watched.len() >= 2 {
+                        reopen_multi!();
+                    }
+                    continue;
+                }
+                if !fresh.is_empty() {
+                    displays = fresh;
+                }
+                if opened_list.len() < 2 {
+                    // Fewer than two displays available now: fall back to single-display mode.
+                    watched.clear();
+                    multi_streams.clear();
+                    want_display = opened_list.first().map(|m| m.display);
+                    drop(opened_list);
+                    reopen!(want_display);
+                    continue;
+                }
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                {
+                    default_area = Some(area(opened_list[0].display));
+                    if let Some(inj) = injector.as_mut() {
+                        inj.set_area(default_area);
+                    }
+                }
+                if displays.len() >= 2 {
+                    out.in_video(&Message::Displays {
+                        list: displays.clone(),
+                        current: opened_list[0].index,
+                    })?;
+                }
+                if let Some(p) = pointer.as_mut() {
+                    p.show_many(
+                        opened_list
+                            .iter()
+                            .map(|m| (m.index, area(m.display)))
+                            .collect(),
+                    );
+                }
+                let bitrates = multi_stream_bitrates(&opened_list, qos.ratio());
+                let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
+                for (ms, kbps) in opened_list.iter().zip(bitrates.iter()) {
+                    out.in_video(&Message::VideoStart(ms.source.start.clone()))?;
+                    ms.source.set_room(window);
+                    ms.source.set_targets(fps, kbps.saturating_mul(1000));
+                }
+                last_kbps = bitrates.iter().copied().sum();
+                multi_streams = opened_list;
+                multi_cursor = 0;
+                pointer_sent = None;
             }
             _ = ai_sync.tick(), if host_ai.is_some() => {
                 // The host's task as it is now, the same for every
@@ -4330,17 +4963,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Some(p) => p.at.changed().await,
                     None => std::future::pending().await,
                 }
-            }, if source.is_some() => {
+            }, if source.is_some() || !multi_streams.is_empty() => {
                 let at = pointer.as_mut().and_then(|p| *p.at.borrow_and_update());
-                if let Some((x, y)) = at {
+                if let Some((display, x, y)) = at {
                     // Shown while it is on the display shown, on every
                     // platform (whether the system draws its cursor is left
                     // out: Windows hides it with no mouse attached).
                     let visible = (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y);
-                    let now = (((x * 4096.0) as i32, (y * 4096.0) as i32), visible);
+                    let now = (display, ((x * 4096.0) as i32, (y * 4096.0) as i32), visible);
                     if pointer_sent != Some(now) {
                         pointer_sent = Some(now);
-                        out.latest(&out.cursor, &Message::Cursor { x, y, visible })?;
+                        out.latest(&out.cursor, &Message::Cursor { x, y, visible, display })?;
                     }
                 }
             }
@@ -4426,14 +5059,20 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             tick = key_check.tick(), if queue.is_some() => {
                 // By the tick's time, so the next tick is a whole KEY_AGAIN later.
                 let now = tick.into_std();
-                if let Some(q) = &queue
-                    && key_due(q.waiting_for_key(), key_asked, now)
-                {
-                    key_asked = Some(now);
-                    out.json(&Message::KeyFrame)?;
+                if let Some(q) = &queue {
+                    if key_due(q.waiting_for_key(), key_asked, now) {
+                        key_asked = Some(now);
+                        out.json(&Message::KeyFrame { stream: None })?;
+                    }
+                    for s in q.waiting_for_key_streams() {
+                        if key_due(true, stream_key_asked.get(&s).copied(), now) {
+                            stream_key_asked.insert(s, now);
+                            out.json(&Message::KeyFrame { stream: Some(s as usize) })?;
+                        }
+                    }
                 }
             }
-            _ = probe.tick(), if source.is_some() => {
+            _ = probe.tick(), if source.is_some() || !multi_streams.is_empty() => {
                 match probe_sent {
                     None => {
                         probe_sent = Some(Instant::now());
@@ -4441,26 +5080,37 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     Some(t) => qos.user_delay_response_elapsed(QOS_VIEWER, t.elapsed().as_millis()),
                 }
-                qos.update_display_data(QOS_DISPLAY, sent_this_second);
+                let display_count = multi_streams.len().max(1);
+                qos.update_display_data(QOS_DISPLAY, sent_this_second / display_count);
                 let encode_ms = (took_this_second / sent_this_second.max(1) as u64 / 1000) as u32;
                 let frames = sent_this_second as u32;
                 sent_this_second = 0;
                 took_this_second = 0;
-                let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
+                let recent_at = input_at.or_else(|| recent_remote_input().then(Instant::now));
+                let fps = boosted(qos.fps(), fps_cap, recent_at, last_delay);
                 // RustDesk's base for the stream's size times the ratio, with
                 // its extra for hardware H.264 and HEVC.
                 let ratio = qos.ratio();
-                let kbps = source.as_ref().map_or(0, |s| {
-                    video::bitrate_kbps(s.start.width, s.start.height, ratio, &s.start.codec, s.start.hardware)
-                });
+                let kbps = if !multi_streams.is_empty() {
+                    let rates = multi_stream_bitrates(&multi_streams, ratio);
+                    for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
+                        ms.source.set_targets(fps, rate.saturating_mul(1000));
+                    }
+                    rates.iter().copied().sum()
+                } else {
+                    let rate = source.as_ref().map_or(0, |s| {
+                        video::bitrate_kbps(s.start.width, s.start.height, ratio, &s.start.codec, s.start.hardware)
+                    });
+                    if let Some(s) = &source {
+                        s.set_targets(fps, rate.saturating_mul(1000));
+                    }
+                    rate
+                };
                 last_kbps = kbps;
                 qos.store_bitrate(kbps);
-                if let Some(s) = &source {
-                    s.set_targets(fps, kbps.saturating_mul(1000));
-                }
                 // Late acknowledgements are a slow path: the frames wait,
                 // and the delay the probes measure lowers the bitrate.
-                if frame_no != acked && acked_at.elapsed() >= ACK_SLOW && !slow_logged {
+                if source.is_some() && frame_no != acked && acked_at.elapsed() >= ACK_SLOW && !slow_logged {
                     slow_logged = true;
                     log::info!("host session: the path is slow: {} frames wait for the controller for {} s or more ({} ms delay)", frame_no.wrapping_sub(acked), ACK_SLOW.as_secs(), last_delay);
                 }
@@ -4472,34 +5122,37 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let came_on = dark && !off;
                 dark = off;
                 let placeholder = source.as_ref().is_some_and(|s| s.why.is_some());
-                if placeholder && came_on && reopen_at.is_some() {
-                    reopen_at = Some(tokio::time::Instant::now());
-                } else if !placeholder
-                    && reopen_at.is_none()
-                    && due_since.is_some_and(|t| t.elapsed() >= NO_PICTURE)
-                    // Frames that wait for room are held by the path, not
-                    // missing from the capture.
-                    && frame_no.wrapping_sub(acked) < window
-                {
-                    trouble!(format!("no frame for {} s although a picture was due", NO_PICTURE.as_secs()));
-                } else if trouble > 0
-                    && !placeholder
-                    && due_since.is_none()
-                    && good_since.elapsed() >= RECOVERED
-                {
-                    trouble = 0;
-                    log::info!("host session: the picture is back");
-                } else if trouble == 0
-                    && !placeholder
-                    && codec_returns < 2
-                    && stepped_codec.is_some_and(|t| t.elapsed() >= CODEC_BACK)
-                {
-                    stepped_codec = None;
-                    codec_returns += 1;
-                    log::info!("host session: trying the first codec again");
-                    reopen!(want_display);
+                if source.is_some() {
+                    if placeholder && came_on && reopen_at.is_some() {
+                        reopen_at = Some(tokio::time::Instant::now());
+                    } else if !placeholder
+                        && reopen_at.is_none()
+                        && due_since.is_some_and(|t| t.elapsed() >= NO_PICTURE)
+                        // Frames that wait for room are held by the path, not
+                        // missing from the capture.
+                        && frame_no.wrapping_sub(acked) < window
+                    {
+                        trouble!(format!("no frame for {} s although a picture was due", NO_PICTURE.as_secs()));
+                    } else if trouble > 0
+                        && !placeholder
+                        && due_since.is_none()
+                        && good_since.elapsed() >= RECOVERED
+                    {
+                        trouble = 0;
+                        log::info!("host session: the picture is back");
+                    } else if trouble == 0
+                        && !placeholder
+                        && codec_returns < 2
+                        && stepped_codec.is_some_and(|t| t.elapsed() >= CODEC_BACK)
+                    {
+                        stepped_codec = None;
+                        codec_returns += 1;
+                        log::info!("host session: trying the first codec again");
+                        reopen!(want_display);
+                    }
                 }
                 let video = match () {
+                    _ if !multi_streams.is_empty() => if off { "dark" } else { "live" },
                     _ if source.as_ref().is_some_and(|s| s.why.is_some()) => "placeholder",
                     _ if off => "dark",
                     _ if trouble > 0 => "recovering",
@@ -4542,11 +5195,50 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 }
                 sent_this_second += 1;
                 took_this_second += u64::from(f.took_us);
+                // If another session just injected remote input (cross-screen drag),
+                // lift this display stream to fps_cap right away.
+                if last_kbps > 0
+                    && input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST)
+                    && recent_remote_input()
+                    && let Some(s) = &source
+                {
+                    let now = Instant::now();
+                    input_at = Some(now);
+                    s.set_targets(boosted(qos.fps(), fps_cap, Some(now), last_delay), last_kbps.saturating_mul(1000));
+                }
                 for chunk in media::chunks(frame_no, f.flags, f.pts, &f.data, MAX_PLAINTEXT) {
                     out.chunk(chunk)?;
                     // Sound that came meanwhile goes between the chunks: a
                     // large picture does not hold it up.
                     // Only what waits now: more comes every 10 ms.
+                    for _ in 0..sound.as_ref().map_or(0, |s| s.packets.len()) {
+                        let Some(p) = sound.as_mut().and_then(|s| s.packets.try_recv().ok()) else {
+                            break;
+                        };
+                        out.plain(sound_packet(&p))?;
+                    }
+                }
+            }
+            (idx, f) = recv_multi(&mut multi_streams, window, &mut multi_cursor), if !multi_streams.is_empty() => {
+                let Some(f) = f else {
+                    log::info!("host session: a multi-display capture ended; reopening watched displays");
+                    if watched.len() >= 2 {
+                        reopen_multi!();
+                    }
+                    continue;
+                };
+                let ms = &mut multi_streams[idx];
+                ms.frame_no = ms.frame_no.wrapping_add(1);
+                let frame_n = ms.frame_no;
+                let stream_id = ms.index as u8;
+                ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
+                if f.flags & media::KEY_FRAME != 0 {
+                    ms.key_sent = Some((frame_n, Instant::now()));
+                }
+                sent_this_second += 1;
+                took_this_second += u64::from(f.took_us);
+                for chunk in media::stream_chunks(stream_id, frame_n, f.flags, f.pts, &f.data, MAX_PLAINTEXT) {
+                    out.chunk(chunk)?;
                     for _ in 0..sound.as_ref().map_or(0, |s| s.packets.len()) {
                         let Some(p) = sound.as_mut().and_then(|s| s.packets.try_recv().ok()) else {
                             break;
@@ -4614,7 +5306,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     continue;
                 }
                 // Only messages a GUI may send pass on to the host.
-                if let Ok(m @ (Message::KeyFrame | Message::Display { .. } | Message::Codecs { .. } | Message::Input { .. } | Message::Action { .. } | Message::Quality { .. } | Message::Codec { .. } | Message::Audio { .. } | Message::LockAfter { .. } | Message::AiStart { .. } | Message::AiCommand { .. } | Message::AiDecide { .. } | Message::AiDraft { .. } | Message::NoPicture { .. })) = serde_json::from_value::<Message>(msg) {
+                if let Ok(m @ (Message::KeyFrame { .. } | Message::Display { .. } | Message::DisplaysWatch { .. } | Message::Codecs { .. } | Message::Input { .. } | Message::Action { .. } | Message::Quality { .. } | Message::Codec { .. } | Message::Audio { .. } | Message::LockAfter { .. } | Message::AiStart { .. } | Message::AiCommand { .. } | Message::AiDecide { .. } | Message::AiDraft { .. } | Message::NoPicture { .. })) = serde_json::from_value::<Message>(msg) {
                     // The viewer's latest choices, for a resumed session.
                     if let (Some(c), Ok(v)) = (&choices, serde_json::to_value(&m))
                         && let Ok(mut c) = c.lock()
@@ -4624,8 +5316,14 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             Message::Codec { .. } => c.codec = Some(v),
                             Message::Audio { .. } => c.audio = Some(v),
                             Message::LockAfter { .. } => c.lock_after = Some(v),
+                            Message::DisplaysWatch { .. } => c.displays_watch = Some(v),
+                            Message::Display { .. } => c.displays_watch = None,
                             _ => {}
                         }
+                    }
+                    // Only a host announcing `multi-display` understands `displays-watch`.
+                    if matches!(m, Message::DisplaysWatch { .. }) && !host_multi_display {
+                        continue;
                     }
                     // Only a host that recovers its picture hears that the
                     // viewer shows none (a 0.4.0 host would not parse it).
@@ -4658,7 +5356,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let plain = &plain[..n];
                 if plain.first() == Some(&media::CHUNK_TAG) {
                     if let Some(frame) = media::last_chunk(plain) {
-                        out.latest(&out.received, &Message::Received { frame })?;
+                        out.latest(&out.received, &Message::Received { frame, stream: None })?;
                     }
                     if let (Some(q), Some(f)) = (&queue, reassembler.push(plain)) {
                         let mut packet = Vec::with_capacity(10 + f.data.len());
@@ -4672,7 +5370,36 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         // until it comes, `key_check`).
                         if key_due(q.waiting_for_key(), key_asked, Instant::now()) {
                             key_asked = Some(Instant::now());
-                            out.json(&Message::KeyFrame)?;
+                            out.json(&Message::KeyFrame { stream: None })?;
+                        }
+                    }
+                    continue;
+                }
+                if plain.first() == Some(&media::STREAM_CHUNK_TAG) {
+                    if let Some((stream_id, frame)) = media::last_stream_chunk(plain) {
+                        let slot = stream_acks.entry(stream_id).or_default().clone();
+                        out.latest(
+                            &slot,
+                            &Message::Received {
+                                frame,
+                                stream: Some(stream_id as usize),
+                            },
+                        )?;
+                    }
+                    if let (Some(q), Some((stream_id, f))) = (&queue, stream_reassemblers.push(plain)) {
+                        let mut packet = Vec::with_capacity(11 + f.data.len());
+                        packet.push(media::packet::STREAM_FRAME);
+                        packet.push(stream_id);
+                        packet.push(f.flags);
+                        packet.extend_from_slice(&f.pts_us.to_be_bytes());
+                        packet.extend_from_slice(&f.data);
+                        q.push(packet);
+                        let now = Instant::now();
+                        for s in q.waiting_for_key_streams() {
+                            if key_due(true, stream_key_asked.get(&s).copied(), now) {
+                                stream_key_asked.insert(s, now);
+                                out.json(&Message::KeyFrame { stream: Some(s as usize) })?;
+                            }
                         }
                     }
                     continue;
@@ -4712,7 +5439,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             && next != size
                         {
                             size = next;
-                            if wants_video && (source.is_some() || opening.is_some()) {
+                            if wants_video && (!watched.is_empty() && (!multi_streams.is_empty() || multi_opening.is_some())) {
+                                reopen_multi!();
+                            } else if wants_video && (source.is_some() || opening.is_some()) {
                                 reopen!(want_display);
                             }
                         }
@@ -4723,8 +5452,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             let c = pick(&decodes, full_colour, hevc_first, preferred.as_deref(), raw);
                             let first_changed = c.first() != chosen.first();
                             chosen = c;
-                            if wants_video && (source.is_some() || opening.is_some()) && first_changed {
-                                reopen!(want_display);
+                            if wants_video && first_changed {
+                                if !watched.is_empty() && (!multi_streams.is_empty() || multi_opening.is_some()) {
+                                    reopen_multi!();
+                                } else if source.is_some() || opening.is_some() {
+                                    reopen!(want_display);
+                                }
                             }
                         }
                         if let Some(q) = image_quality(&preset, custom) {
@@ -4736,7 +5469,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                     }
                     // Only a frame sent and not yet acknowledged moves the mark.
-                    Message::Received { frame } => {
+                    Message::Received { frame, stream: Some(s_idx) } => {
+                        if let Some(ms) = multi_streams.iter_mut().find(|m| m.index == s_idx)
+                            && ms.frame_no.wrapping_sub(frame) < ms.frame_no.wrapping_sub(ms.acked)
+                        {
+                            ms.acked = frame;
+                            ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
+                        }
+                    }
+                    Message::Received { frame, stream: None } => {
                         if frame_no.wrapping_sub(frame) < frame_no.wrapping_sub(acked) {
                             acked = frame;
                             acked_at = Instant::now();
@@ -4890,10 +5631,14 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             t.cancelled(id);
                         }
                     }
-                    Message::Cursor { x, y, visible } => {
+                    Message::Cursor { x, y, visible, display } => {
                         if let Some(q) = &queue {
                             let mut packet = vec![media::packet::CURSOR];
-                            packet.extend(serde_json::to_vec(&json!({"x": x, "y": y, "visible": visible})).map_err(|_| Failure::Broken)?);
+                            let mut obj = json!({"x": x, "y": y, "visible": visible});
+                            if let Some(d) = display {
+                                obj["display"] = json!(d);
+                            }
+                            packet.extend(serde_json::to_vec(&obj).map_err(|_| Failure::Broken)?);
                             q.push(packet);
                         }
                     }
@@ -4928,12 +5673,52 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     // The controller picks another display: capture it
                     // instead, and map input and the pointer onto it.
                     Message::Display { index } => {
-                        if let (Some(s), Some(&d)) = (&source, displays.get(index))
-                            && s.display != Some(d)
+                        let was_multi = !watched.is_empty() || !multi_streams.is_empty() || multi_opening.is_some();
+                        watched.clear();
+                        multi_streams.clear();
+                        multi_opening = None;
+                        if let Some(&d) = displays.get(index)
+                            && (was_multi || source.as_ref().is_some_and(|s| s.display != Some(d)))
                         {
                             reopen!(Some(d));
                         }
                     }
+                    // The controller selects one or more displays to watch
+                    // simultaneously (`multi-display`).
+                    Message::DisplaysWatch { indices } if wants_video && !wired => {
+                        if displays.is_empty() {
+                            displays = tokio::task::spawn_blocking(video::displays)
+                                .await
+                                .unwrap_or_default();
+                        }
+                        let mut uniq = Vec::new();
+                        for i in indices {
+                            if i < displays.len() && !uniq.contains(&i) {
+                                uniq.push(i);
+                                if uniq.len() >= MAX_WATCH_DISPLAYS {
+                                    break;
+                                }
+                            }
+                        }
+                        if uniq.len() <= 1 {
+                            let was_multi = !watched.is_empty() || !multi_streams.is_empty() || multi_opening.is_some();
+                            watched.clear();
+                            multi_streams.clear();
+                            multi_opening = None;
+                            let target = uniq.first().and_then(|&i| displays.get(i).copied());
+                            if !chosen.is_empty() && (was_multi || source.as_ref().is_some_and(|s| s.display != target)) {
+                                reopen!(target);
+                            } else {
+                                want_display = target;
+                            }
+                        } else if watched != uniq || (multi_streams.is_empty() && multi_opening.is_none()) {
+                            watched = uniq;
+                            if !chosen.is_empty() {
+                                reopen_multi!();
+                            }
+                        }
+                    }
+                    Message::DisplaysWatch { .. } => {}
                     // The controller's codecs: the video starts in the best
                     // of them this host can send.
                     Message::Codecs { decode, i444 } => {
@@ -4955,10 +5740,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         // changes: the fallbacks after it differing (codecs
                         // that came after the wait) is no reason to drop a
                         // stream and its hardware encoder.
-                        let first_changed = source.is_none() || c.first() != chosen.first();
+                        let active = source.is_some() || !multi_streams.is_empty() || multi_opening.is_some();
+                        let first_changed = !active || c.first() != chosen.first();
                         chosen = c;
                         if wants_video && first_changed {
-                            reopen!(want_display);
+                            if watched.len() >= 2 {
+                                reopen_multi!();
+                            } else {
+                                reopen!(want_display);
+                            }
                         }
                     }
                     // The viewer picks a codec of the offer, or Auto (a name
@@ -4971,8 +5761,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             let c = pick(&decodes, full_colour, hevc_first, preferred.as_deref(), raw);
                             let first_changed = c.first() != chosen.first();
                             chosen = c;
-                            if (source.is_some() || opening.is_some()) && first_changed {
-                                reopen!(want_display);
+                            if first_changed {
+                                if watched.len() >= 2 && (!multi_streams.is_empty() || multi_opening.is_some()) {
+                                    reopen_multi!();
+                                } else if source.is_some() || opening.is_some() {
+                                    reopen!(want_display);
+                                }
                             }
                         }
                     }
@@ -4994,7 +5788,30 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     // A viewer that (re)opens asks for a key frame: describe the
                     // stream, its displays and the codecs again and start a
                     // new group of pictures.
-                    Message::KeyFrame => {
+                    Message::KeyFrame { stream } => {
+                        if !multi_streams.is_empty() {
+                            if stream.is_none() {
+                                if displays.len() >= 2 {
+                                    out.in_video(&Message::Displays {
+                                        list: displays.clone(),
+                                        current: multi_streams[0].index,
+                                    })?;
+                                }
+                                if !offer.is_empty() {
+                                    out.json(&Message::CodecOffer { codecs: offer.clone() })?;
+                                }
+                            }
+                            for ms in &multi_streams {
+                                if stream.is_some_and(|want| want != ms.index) {
+                                    continue;
+                                }
+                                if !key_in_flight(ms.key_sent, ms.acked) {
+                                    ms.source.key_frame();
+                                }
+                                out.in_video(&Message::VideoStart(ms.source.start.clone()))?;
+                            }
+                            continue;
+                        }
                         let mut unused = false;
                         if let Some(s) = &source {
                             // A key frame already on its way answers this ask:
@@ -5034,7 +5851,18 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     // `recovery` controller says so each second): after
                     // VIEWER_WAIT the next recovery step, each given
                     // STEP_GRACE to work.
-                    Message::NoPicture { for_ms, why } => {
+                    Message::NoPicture { for_ms, why, stream } => {
+                        if !multi_streams.is_empty() {
+                            for ms in &multi_streams {
+                                if stream.is_some_and(|want| want != ms.index) {
+                                    continue;
+                                }
+                                if !key_in_flight(ms.key_sent, ms.acked) {
+                                    ms.source.key_frame();
+                                }
+                            }
+                            continue;
+                        }
                         if source.as_ref().is_some_and(|s| s.why.is_none())
                             && reopen_at.is_none()
                             // A key frame on its way, or one due that the
@@ -5067,14 +5895,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             if let Ok(s) = serde_json::from_value::<crate::input::Sync>(event)
                                 && s.held.valid()
                             {
-                                for e in held.releases_beyond(&s.held, pointer_at) {
+                                for e in held.releases_beyond_on(&s.held, pointer_at, pointer_display) {
                                     held.follow(&e);
                                     hid.inject(&e);
                                 }
                             }
                         } else if let Ok(e) = serde_json::from_value::<crate::input::Event>(event) {
-                            if let crate::input::Event::Pointer { x, y, .. } = e {
+                            if let crate::input::Event::Pointer { x, y, display, .. } = e {
                                 pointer_at = (x, y);
+                                pointer_display = display;
                             }
                             held.follow(&e);
                             hid.inject(&e);
@@ -5090,9 +5919,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         if let (Some(inj), Ok(s), Side::Host { ai, access, .. }) = (injector.as_mut(), serde_json::from_value::<crate::input::Sync>(event), &side)
                             && s.held.valid()
                         {
-                            for e in held.releases_beyond(&s.held, pointer_at) {
+                            for e in held.releases_beyond_on(&s.held, pointer_at, pointer_display) {
                                 held.follow(&e);
-                                inj.inject(&e, kyokai_reachable(crate::input::kyokai_input(), access, &ai.ai));
+                                inject_event(
+                                    inj,
+                                    &e,
+                                    default_area,
+                                    &mut displays,
+                                    kyokai_reachable(crate::input::kyokai_input(), access, &ai.ai),
+                                );
                             }
                         }
                     }
@@ -5100,19 +5935,35 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Message::Input { event } => {
                         if let (Some(inj), Ok(e), Side::Host { ai, access, .. }) = (injector.as_mut(), serde_json::from_value::<crate::input::Event>(event), &side) {
                             let hover = matches!(e, crate::input::Event::Pointer { action: crate::input::PointerAction::Move, .. });
-                            if let crate::input::Event::Pointer { x, y, .. } = e {
+                            if let crate::input::Event::Pointer { x, y, display, .. } = e {
                                 pointer_at = (x, y);
+                                pointer_display = display;
                             }
                             if !(hover && ai.ai.acting()) {
                                 held.follow(&e);
                                 ai.ai.take_over();
-                                inj.inject(&e, kyokai_reachable(crate::input::kyokai_input(), access, &ai.ai));
+                                inject_event(
+                                    inj,
+                                    &e,
+                                    default_area,
+                                    &mut displays,
+                                    kyokai_reachable(crate::input::kyokai_input(), access, &ai.ai),
+                                );
+                                note_remote_input();
                                 // The first input after a quiet spell raises
                                 // the frame rate now, not at the next probe.
                                 let quiet = input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST);
                                 input_at = Some(Instant::now());
-                                if quiet && last_kbps > 0 && let Some(s) = &source {
-                                    s.set_targets(boosted(qos.fps(), fps_cap, input_at, last_delay), last_kbps.saturating_mul(1000));
+                                if quiet && last_kbps > 0 {
+                                    let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
+                                    if !multi_streams.is_empty() {
+                                        let rates = multi_stream_bitrates(&multi_streams, qos.ratio());
+                                        for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
+                                            ms.source.set_targets(fps, rate.saturating_mul(1000));
+                                        }
+                                    } else if let Some(s) = &source {
+                                        s.set_targets(fps, last_kbps.saturating_mul(1000));
+                                    }
                                 }
                             }
                         }
@@ -5293,6 +6144,12 @@ mod compat_tests {
             signature: "s".into(),
             features: vec![feature::STATUS.into(), feature::TUNNEL.into()],
             name: None,
+            pq_kem: Some(PqKemHello {
+                alg: crate::pq::KEM_ALG.into(),
+                ek: "ek".into(),
+            }),
+            pq_device_key: Some("pqk".into()),
+            pq_signature: Some("pqs".into()),
         };
         let old: legacy::HostHello =
             serde_json::from_value(serde_json::to_value(&host).unwrap()).unwrap();
@@ -5319,11 +6176,14 @@ mod compat_tests {
             keys: vec![crate::keys::Proof {
                 key: "k".into(),
                 signature: "s".into(),
+                kind: None,
             }],
             tunnel: Some(crate::tunnel::Service::Ssh),
             watch: true,
             nanokvm: false,
             moves: false,
+            pq_device_key: None,
+            pq_signature: None,
         };
         let old: legacy::ClientHello =
             serde_json::from_value(serde_json::to_value(&client).unwrap()).unwrap();
@@ -5973,7 +6833,7 @@ mod tests {
 
     /// Runs one session over an in-memory pipe and lets `decide` answer the
     /// host's confirmation.
-    async fn attempt(
+    pub(super) async fn attempt(
         host: &Arc<Ctx>,
         controller: &Arc<Ctx>,
         dialed: &str,
@@ -6949,7 +7809,14 @@ mod tests {
         let dialed = host.identity.device_id();
         controller
             .access
-            .pin_host(&dialed, "c29tZW9uZSBlbHNl", &About::default(), "", &[])
+            .pin_host(
+                &dialed,
+                "c29tZW9uZSBlbHNl",
+                &About::default(),
+                "",
+                &[],
+                None,
+            )
             .unwrap();
         let id = attempt(&host, &controller, &dialed, "x", None).await;
         assert_eq!(session(&controller, id)["failure"], "key-changed");
@@ -7436,7 +8303,7 @@ mod tests {
         }
         let channel = |stream, hs: snow::HandshakeState| Channel {
             stream,
-            noise: hs.into_transport_mode().unwrap(),
+            noise: Transport::Classical(hs.into_transport_mode().unwrap()),
             buf: vec![0u8; MAX_FRAME],
         };
         (channel(a, i), channel(b, r))
@@ -7536,10 +8403,16 @@ mod tests {
         let (count, newest) = raw_frames(&mut peer, FIRST_FRAMES).await;
         assert_eq!(count, IN_FLIGHT as usize, "frames without acknowledgements");
         // An acknowledgement of a frame never sent moves nothing.
-        peer.send(&Message::Received { frame: 1000 }).await.unwrap();
+        peer.send(&Message::Received {
+            frame: 1000,
+            stream: None,
+        })
+        .await
+        .unwrap();
         assert_eq!(raw_frames(&mut peer, Duration::from_millis(300)).await.0, 0);
         peer.send(&Message::Received {
             frame: newest.unwrap(),
+            stream: None,
         })
         .await
         .unwrap();
@@ -7595,6 +8468,7 @@ mod tests {
         assert_eq!(held, 0, "nothing more while the acknowledgements are late");
         peer.send(&Message::Received {
             frame: newest.unwrap(),
+            stream: None,
         })
         .await
         .unwrap();
@@ -8131,8 +9005,13 @@ mod login_tests {
     /// Gives the controller an Ed25519 sign-in key from `seed` and lets it
     /// connect to the host under `name`. Returns: the controller's key id.
     pub(super) fn pair(host: &Ctx, controller: &Ctx, seed: [u8; 32], name: &str) -> String {
-        let kept = crate::keys::add_login(controller.access.secrets(), "", &STANDARD.encode(seed))
-            .unwrap();
+        let kept = crate::keys::add_login(
+            controller.access.secrets(),
+            "",
+            &STANDARD.encode(seed),
+            None,
+        )
+        .unwrap();
         let line = kept["public"].as_str().unwrap();
         crate::keys::add_authorized(host.access.secrets(), name, line).unwrap();
         kept["id"].as_str().unwrap().to_owned()
@@ -8256,7 +9135,7 @@ mod login_tests {
             let key = STANDARD.encode(host.identity.public_key());
             controller
                 .access
-                .pin_host(&dialed, &key, &About::default(), "", &[])
+                .pin_host(&dialed, &key, &About::default(), "", &[], None)
                 .unwrap();
         }
         let (a, mut b) = tokio::io::duplex(1 << 16);
@@ -8285,6 +9164,9 @@ mod login_tests {
             signature: sign_static(&host.identity, &my_static),
             features: features.iter().map(|f| f.to_string()).collect(),
             name: None,
+            pq_kem: None,
+            pq_device_key: None,
+            pq_signature: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
@@ -8565,6 +9447,9 @@ mod tunnel_tests {
             signature: sign_static(&host.identity, &my_static),
             features: Vec::new(),
             name: None,
+            pq_kem: None,
+            pq_device_key: None,
+            pq_signature: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
@@ -8898,9 +9783,13 @@ mod nanokvm_tests {
         assert!(!asked);
         assert_eq!(s["failure"], json!({"refused": "service-down"}), "{s}");
         // A sign-in key is admitted the same way, with no password.
-        let kept =
-            crate::keys::add_login(controller.access.secrets(), "", &STANDARD.encode([7u8; 32]))
-                .unwrap();
+        let kept = crate::keys::add_login(
+            controller.access.secrets(),
+            "",
+            &STANDARD.encode([7u8; 32]),
+            None,
+        )
+        .unwrap();
         crate::keys::add_authorized(
             host.access.secrets(),
             "laptop",
@@ -9491,6 +10380,9 @@ mod hardening_tests {
             signature: sign_static(&host.identity, &my_static),
             features: our_features(),
             name: None,
+            pq_kem: None,
+            pq_device_key: None,
+            pq_signature: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
@@ -9502,7 +10394,7 @@ mod hardening_tests {
         let context = hs.get_handshake_hash().to_vec();
         let mut ch = Channel {
             stream,
-            noise: hs.into_transport_mode().unwrap(),
+            noise: Transport::Classical(hs.into_transport_mode().unwrap()),
             buf,
         };
         let challenge = match mode {
@@ -9845,8 +10737,14 @@ mod hardening_tests {
             out.once(&out.pong, &Message::Pong).unwrap();
             out.once(&out.echo, &Message::TestDelay { reply: true })
                 .unwrap();
-            out.latest(&out.received, &Message::Received { frame })
-                .unwrap();
+            out.latest(
+                &out.received,
+                &Message::Received {
+                    frame,
+                    stream: None,
+                },
+            )
+            .unwrap();
             let x = frame as f32 / 3600.0;
             out.latest(
                 &out.cursor,
@@ -9854,6 +10752,7 @@ mod hardening_tests {
                     x,
                     y: x,
                     visible: true,
+                    display: None,
                 },
             )
             .unwrap();
@@ -9958,5 +10857,492 @@ mod hardening_tests {
         write_sealed(&mut a, &mut buf, 5).await.unwrap();
         assert_eq!(read_frame(&mut b).await.unwrap(), b"hello");
         assert_eq!(read_frame(&mut b).await.unwrap(), b"world");
+    }
+
+    /// Two current peers negotiate hybrid ML-KEM-1024 transport and ML-DSA-65
+    /// dual identity authentication, pin each other's post-quantum keys, and
+    /// support ML-DSA-65 sign-in keys end to end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hybrid_pq_session_negotiates_mlkem1024_and_pins_mldsa65() {
+        use super::tests::attempt_with;
+        let host = device("1.0.0");
+        let controller = device("1.0.1");
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen])
+            .unwrap();
+        host.access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("pqpass99", &host.identity.public_key())
+            .unwrap();
+        let dialed = host.identity.device_id();
+        let id = attempt_with(
+            &host,
+            &controller,
+            &dialed,
+            "pqpass99",
+            None,
+            vec![Permission::ViewScreen],
+        )
+        .await;
+        let cs = session(&controller, id);
+        assert_eq!(cs["state"], "connected", "{cs}");
+        assert_eq!(cs["pq"], true, "controller negotiated ML-KEM-1024");
+        assert_eq!(
+            cs["pq_identity"], true,
+            "controller verified host ML-DSA-65"
+        );
+        let hs_list = host.sessions.list();
+        let hs = hs_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["role"] == "host" && s["state"] == "connected")
+            .expect("host session");
+        assert_eq!(hs["pq"], true, "host negotiated ML-KEM-1024");
+        assert_eq!(
+            hs["pq_identity"], true,
+            "host verified controller ML-DSA-65"
+        );
+        let known = controller.access.known(&dialed).expect("known host");
+        assert_eq!(
+            known.pq_key.as_deref(),
+            Some(STANDARD.encode(host.identity.pq_public_key()).as_str())
+        );
+        let ctrl_ed = STANDARD.encode(controller.identity.public_key());
+        let trusted = host.access.trusted();
+        assert_eq!(
+            trusted.get(&ctrl_ed).and_then(|t| t.pq_key.as_deref()),
+            Some(
+                STANDARD
+                    .encode(controller.identity.pq_public_key())
+                    .as_str()
+            )
+        );
+        let _ = controller.sessions.close(id);
+        // ML-DSA-65 sign-in key admits over a hybrid PQ session without a password.
+        let added = crate::keys::add_login(
+            controller.access.secrets(),
+            "pq-key",
+            &STANDARD.encode([0x55u8; 32]),
+            Some(crate::keys::KeyType::MlDsa65),
+        )
+        .unwrap();
+        crate::keys::add_authorized(
+            host.access.secrets(),
+            "pq-key",
+            added["public"].as_str().unwrap(),
+        )
+        .unwrap();
+        let id2 = attempt_with(
+            &host,
+            &controller,
+            &dialed,
+            "",
+            None,
+            vec![Permission::ViewScreen],
+        )
+        .await;
+        let cs2 = session(&controller, id2);
+        assert_eq!(cs2["state"], "connected", "{cs2}");
+        assert_eq!(cs2["pq"], true);
+        assert_eq!(
+            controller.access.saved(&dialed).key.as_deref(),
+            added["id"].as_str()
+        );
+        let _ = controller.sessions.close(id2);
+    }
+
+    /// `require_pq` refuses classical-only peers on both controller and host;
+    /// when off, a classical host still connects with `pq == false`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn require_pq_refuses_classical_peer_on_both_sides() {
+        // 1. Controller with require_pq = true dialing a classical host (no pq-kem).
+        let host = device("0.8.3");
+        let controller = device("0.8.4");
+        controller.access.set_require_pq(true).unwrap();
+        let dialed = host.identity.device_id();
+        let (a, mut b) = duplex(1 << 16);
+        let (id, stop) = begin(&controller, &dialed, Remember::default());
+        let c = controller.clone();
+        let dialed_c = dialed.clone();
+        let dialing = tokio::spawn(async move {
+            connect(
+                c,
+                id,
+                stop,
+                a,
+                dialed_c,
+                zeroize::Zeroizing::new("pw".into()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        let (mut hs, my_static) = noise(false).unwrap();
+        let mut buf = vec![0u8; MAX_FRAME];
+        let f = read_frame(&mut b).await.unwrap();
+        hs.read_message(&f, &mut buf).unwrap();
+        let legacy_hello = HostHello {
+            protocol: PROTOCOL,
+            version: "0.8.3".into(),
+            source: SOURCE_URL.into(),
+            device_key: STANDARD.encode(host.identity.public_key()),
+            signature: sign_static(&host.identity, &my_static),
+            features: vec![feature::KEY_LOGIN.into()],
+            name: None,
+            pq_kem: None,
+            pq_device_key: None,
+            pq_signature: None,
+        };
+        let n = hs
+            .write_message(&serde_json::to_vec(&legacy_hello).unwrap(), &mut buf)
+            .unwrap();
+        write_frame(&mut b, &buf[..n]).await.unwrap();
+        assert!(matches!(dialing.await.unwrap(), Outcome::Done));
+        assert!(read_frame(&mut b).await.is_err(), "no frame 3 sent");
+        assert_eq!(session(&controller, id)["failure"], "pq-required");
+
+        // 2. Host with require_pq = true receiving a classical controller (plain frame 3).
+        let pq_host = device("0.8.4");
+        pq_host.access.set_require_pq(true).unwrap();
+        let legacy_ctrl = device("0.8.3");
+        let (mut a, b) = duplex(1 << 16);
+        let h = pq_host.clone();
+        let serving = tokio::spawn(async move {
+            serve(
+                h,
+                b,
+                Source {
+                    network: 0,
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            )
+            .await
+        });
+        let (mut chs, cstatic) = noise(true).unwrap();
+        let mut cbuf = vec![0u8; MAX_FRAME];
+        let n = chs.write_message(&[], &mut cbuf).unwrap();
+        write_frame(&mut a, &cbuf[..n]).await.unwrap();
+        let f2 = read_frame(&mut a).await.unwrap();
+        let n = chs.read_message(&f2, &mut cbuf).unwrap();
+        let _: HostHello = serde_json::from_slice(&cbuf[..n]).unwrap();
+        // Send a plain classical ClientHello without pq_kem/pq_sealed.
+        let legacy_client = ClientHello {
+            protocol: PROTOCOL,
+            version: "0.8.3".into(),
+            device_key: STANDARD.encode(legacy_ctrl.identity.public_key()),
+            signature: sign_static(&legacy_ctrl.identity, &cstatic),
+            want: vec![Permission::ViewScreen],
+            requests: None,
+            about: None,
+            resume: None,
+            features: vec![],
+            keys: vec![],
+            tunnel: None,
+            watch: false,
+            nanokvm: false,
+            moves: false,
+            pq_device_key: None,
+            pq_signature: None,
+        };
+        let n = chs
+            .write_message(&serde_json::to_vec(&legacy_client).unwrap(), &mut cbuf)
+            .unwrap();
+        write_frame(&mut a, &cbuf[..n]).await.unwrap();
+        let mut transport = Transport::Classical(chs.into_transport_mode().unwrap());
+        let f4 = read_frame(&mut a).await.unwrap();
+        let n = transport.read_message(&f4, &mut cbuf).unwrap();
+        let verdict: Verdict = serde_json::from_slice(&cbuf[..n]).unwrap();
+        assert!(!verdict.accepted, "classical controller refused");
+        drop(a);
+        serving.await.unwrap();
+        let list = pq_host.sessions.list();
+        assert_eq!(list[0]["failure"], "pq-required", "{list}");
+    }
+
+    /// Once a host's ML-DSA-65 identity key is pinned, stripping it (downgrade)
+    /// or presenting a different ML-DSA-65 key is refused as `key-changed`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pq_identity_downgrade_or_key_change_is_refused() {
+        let host = device("0.8.4");
+        let controller = device("0.8.4");
+        let dialed = host.identity.device_id();
+        let host_ed = STANDARD.encode(host.identity.public_key());
+        let host_pq = STANDARD.encode(host.identity.pq_public_key());
+        controller
+            .access
+            .pin_host(
+                &dialed,
+                &host_ed,
+                &About::default(),
+                "",
+                &[],
+                Some(&host_pq),
+            )
+            .unwrap();
+        // Downgrade attempt: same Ed25519 key, pq_device_key omitted.
+        let (a, mut b) = duplex(1 << 16);
+        let (id, stop) = begin(&controller, &dialed, Remember::default());
+        let c = controller.clone();
+        let d = dialed.clone();
+        let dialing = tokio::spawn(async move {
+            connect(
+                c,
+                id,
+                stop,
+                a,
+                d,
+                zeroize::Zeroizing::new("pw".into()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        let (mut hs, my_static) = noise(false).unwrap();
+        let mut buf = vec![0u8; MAX_FRAME];
+        let f = read_frame(&mut b).await.unwrap();
+        hs.read_message(&f, &mut buf).unwrap();
+        let downgraded = HostHello {
+            protocol: PROTOCOL,
+            version: "0.8.4".into(),
+            source: SOURCE_URL.into(),
+            device_key: host_ed,
+            signature: sign_static(&host.identity, &my_static),
+            features: vec![],
+            name: None,
+            pq_kem: None,
+            pq_device_key: None,
+            pq_signature: None,
+        };
+        let n = hs
+            .write_message(&serde_json::to_vec(&downgraded).unwrap(), &mut buf)
+            .unwrap();
+        write_frame(&mut b, &buf[..n]).await.unwrap();
+        assert!(matches!(dialing.await.unwrap(), Outcome::KeyChanged));
+    }
+
+    /// Multi-display control messages keep protocol-10 wire compatibility
+    /// when `stream`/`display` are omitted and round-trip when set.
+    #[test]
+    fn multi_display_messages_are_backward_compatible_and_round_trip() {
+        assert_eq!(
+            serde_json::to_value(Message::KeyFrame { stream: None }).unwrap(),
+            json!({"type": "key-frame"})
+        );
+        let kf: Message = serde_json::from_str(r#"{"type":"key-frame"}"#).unwrap();
+        assert!(matches!(kf, Message::KeyFrame { stream: None }));
+        let kf1: Message = serde_json::from_str(r#"{"type":"key-frame","stream":1}"#).unwrap();
+        assert!(matches!(kf1, Message::KeyFrame { stream: Some(1) }));
+
+        assert_eq!(
+            serde_json::to_value(Message::Received {
+                frame: 7,
+                stream: None
+            })
+            .unwrap(),
+            json!({"type": "received", "frame": 7})
+        );
+        assert_eq!(
+            serde_json::to_value(Message::Received {
+                frame: 7,
+                stream: Some(2)
+            })
+            .unwrap(),
+            json!({"type": "received", "frame": 7, "stream": 2})
+        );
+        let dw: Message =
+            serde_json::from_str(r#"{"type":"displays-watch","indices":[0,2]}"#).unwrap();
+        assert!(matches!(dw, Message::DisplaysWatch { indices } if indices == vec![0, 2]));
+
+        assert_eq!(
+            serde_json::to_value(Message::Cursor {
+                x: 0.5,
+                y: 0.25,
+                visible: true,
+                display: None,
+            })
+            .unwrap(),
+            json!({"type": "cursor", "x": 0.5, "y": 0.25, "visible": true})
+        );
+        assert_eq!(
+            serde_json::to_value(Message::Cursor {
+                x: 0.5,
+                y: 0.25,
+                visible: true,
+                display: Some(1),
+            })
+            .unwrap(),
+            json!({"type": "cursor", "x": 0.5, "y": 0.25, "visible": true, "display": 1})
+        );
+    }
+
+    /// Controller sessions forward `displays-watch` and display-targeted
+    /// pointer events to a `multi-display` host, demux `STREAM_CHUNK_TAG`
+    /// frames onto `media::Queue` as `packet::STREAM_FRAME`, acknowledge each
+    /// stream independently, and forward `cursor.display`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn controller_multiplexes_stream_frames_acks_and_display_input() {
+        let (ctrl_end, mut host_peer) = local_channels().unwrap();
+        let stop = Arc::new(Notify::new());
+        let queue = Arc::new(media::Queue::default());
+        let (control_tx, control_rx) = mpsc::channel(32);
+        let choices = Arc::new(Mutex::new(Choices::default()));
+        let input = Arc::new(InputGate::default());
+        input.start();
+        let side = Side::Controller {
+            queue: queue.clone(),
+            control: Arc::new(tokio::sync::Mutex::new(control_rx)),
+            choices: choices.clone(),
+            input,
+            meter: Arc::new(RouteMeter::default()),
+            host: Peer {
+                features: vec![feature::MULTI_DISPLAY.into()],
+            },
+        };
+        let stopped = stop.clone();
+        let task = tokio::spawn(async move { run(ctrl_end, &stopped, side, None).await });
+
+        // Ask to watch displays 0 and 1, and send a display-1 pointer move.
+        control_tx
+            .send(json!({"type": "displays-watch", "indices": [0, 1]}))
+            .await
+            .unwrap();
+        control_tx
+            .send(json!({
+                "type": "input",
+                "event": {"kind": "pointer", "action": "move", "button": 0, "x": 0.25, "y": 0.75, "display": 1}
+            }))
+            .await
+            .unwrap();
+
+        // Host sends VideoStart + multiplexed STREAM_CHUNK_TAG frames for streams 0 & 1, plus Cursor on display 1.
+        host_peer
+            .send(&Message::VideoStart(media::VideoStart {
+                codec: "raw-rgba".into(),
+                width: 64,
+                height: 32,
+                stream: Some(0),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        host_peer
+            .send(&Message::VideoStart(media::VideoStart {
+                codec: "raw-rgba".into(),
+                width: 32,
+                height: 64,
+                stream: Some(1),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        for c in media::stream_chunks(0, 1, media::KEY_FRAME, 1000, b"frame-zero", MAX_PLAINTEXT) {
+            seal(
+                &mut host_peer.noise,
+                &mut host_peer.buf,
+                &mut host_peer.stream,
+                &c,
+            )
+            .await
+            .unwrap();
+        }
+        for c in media::stream_chunks(1, 2, media::KEY_FRAME, 2000, b"frame-one", MAX_PLAINTEXT) {
+            seal(
+                &mut host_peer.noise,
+                &mut host_peer.buf,
+                &mut host_peer.stream,
+                &c,
+            )
+            .await
+            .unwrap();
+        }
+        host_peer
+            .send(&Message::Cursor {
+                x: 0.3,
+                y: 0.4,
+                visible: true,
+                display: Some(1),
+            })
+            .await
+            .unwrap();
+
+        // Drain queue and verify both starts, both STREAM_FRAMEs, and Cursor with display: 1.
+        let mut got_starts = Vec::new();
+        let mut got_frames = Vec::new();
+        let mut got_cursor = None;
+        let until = Instant::now() + Duration::from_secs(5);
+        while (got_starts.len() < 2 || got_frames.len() < 2 || got_cursor.is_none())
+            && Instant::now() < until
+        {
+            if let Ok(p) = queue.pop(Duration::from_millis(200)) {
+                match p[0] {
+                    media::packet::VIDEO_START => {
+                        let v: media::VideoStart = serde_json::from_slice(&p[1..]).unwrap();
+                        got_starts.push(v);
+                    }
+                    media::packet::STREAM_FRAME => {
+                        let stream_id = p[1];
+                        let data = p[11..].to_vec();
+                        got_frames.push((stream_id, data));
+                    }
+                    media::packet::CURSOR => {
+                        let c: Value = serde_json::from_slice(&p[1..]).unwrap();
+                        got_cursor = Some(c);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(got_starts.len(), 2);
+        assert_eq!(got_starts[0].stream, Some(0));
+        assert_eq!(got_starts[1].stream, Some(1));
+        assert_eq!(
+            got_frames,
+            vec![(0, b"frame-zero".to_vec()), (1, b"frame-one".to_vec())]
+        );
+        assert_eq!(got_cursor.unwrap()["display"], 1);
+
+        // Read messages sent from controller to host peer: expect displays-watch, pointer with display:1, and independent stream acks.
+        let mut plain = vec![0u8; MAX_FRAME];
+        let mut saw_watch = false;
+        let mut saw_input = false;
+        let mut acks = std::collections::BTreeSet::new();
+        let until = Instant::now() + Duration::from_secs(5);
+        while (!saw_watch || !saw_input || acks.len() < 2) && Instant::now() < until {
+            let Ok(Ok(f)) = tokio::time::timeout(
+                Duration::from_millis(200),
+                read_frame(&mut host_peer.stream),
+            )
+            .await
+            else {
+                continue;
+            };
+            let n = host_peer.noise.read_message(&f, &mut plain).unwrap();
+            if let Ok(v) = serde_json::from_slice::<Value>(&plain[..n]) {
+                match v["type"].as_str() {
+                    Some("displays-watch") if v["indices"] == json!([0, 1]) => saw_watch = true,
+                    Some("input") if v["event"]["display"] == 1 => saw_input = true,
+                    Some("received") => {
+                        if let (Some(fr), Some(st)) = (v["frame"].as_u64(), v["stream"].as_u64()) {
+                            acks.insert((st, fr));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_watch, "host received displays-watch");
+        assert!(saw_input, "host received display-targeted pointer event");
+        assert!(acks.contains(&(0, 1)), "stream 0 acked: {acks:?}");
+        assert!(acks.contains(&(1, 2)), "stream 1 acked: {acks:?}");
+        assert!(
+            choices.lock().unwrap().displays_watch.is_some(),
+            "displays-watch choice saved for resume"
+        );
+
+        stop.notify_one();
+        let _ = task.await;
     }
 }

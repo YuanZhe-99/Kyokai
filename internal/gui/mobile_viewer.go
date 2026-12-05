@@ -72,23 +72,45 @@ func (a *App) mobileEnsureViewerUI(key string, sink TouchpadSink) *mobileViewerU
 }
 
 type kyokaiTouchpadSink struct {
-	v     *viewer
-	ui    *mobileViewerUI
-	picW  float32
-	picH  float32
-	viewW float32
-	viewH float32
+	v           *viewer
+	ui          *mobileViewerUI
+	picW        float32
+	picH        float32
+	viewW       float32
+	viewH       float32
+	multiTiles  []DisplayRect
+	multiBounds ui.Rect
+}
+
+// resolveCursor maps the normalized cursor (curX, curY) onto either the
+// single picture or the active multi-display tile.
+func (s *kyokaiTouchpadSink) resolveCursor() (fx, fy float32, disp *int) {
+	if len(s.multiTiles) >= 2 && s.multiBounds.W > 0 && s.multiBounds.H > 0 {
+		cx := s.multiBounds.X + s.ui.curX*s.multiBounds.W
+		cy := s.multiBounds.Y + s.ui.curY*s.multiBounds.H
+		if idx, x, y, ok := hitTestDisplayLayout(s.multiTiles, cx, cy); ok {
+			return x, y, &idx
+		}
+		if idx, x, y, ok := nearestDisplayInLayout(s.multiTiles, cx, cy); ok {
+			return x, y, &idx
+		}
+	}
+	return s.ui.curX, s.ui.curY, nil
 }
 
 func (s *kyokaiTouchpadSink) Move(dx, dy float32) {
 	w, h := max(s.picW, 1), max(s.picH, 1)
+	if len(s.multiTiles) >= 2 && s.multiBounds.W > 0 && s.multiBounds.H > 0 {
+		w, h = s.multiBounds.W, s.multiBounds.H
+	}
 	s.ui.curX = min(max(s.ui.curX+dx/w, 0), 1)
 	s.ui.curY = min(max(s.ui.curY+dy/h, 0), 1)
 	s.v.mu.Lock()
 	may := s.v.control
 	s.v.mu.Unlock()
 	if may {
-		s.v.queue(inputEvent{Kind: "pointer", Action: "move", X: s.ui.curX, Y: s.ui.curY})
+		fx, fy, disp := s.resolveCursor()
+		s.v.queue(inputEvent{Kind: "pointer", Action: "move", X: fx, Y: fy, Display: disp})
 	}
 	if s.v.app != nil {
 		s.v.app.later(func() {})
@@ -104,7 +126,8 @@ func (s *kyokaiTouchpadSink) Button(button int, down bool) {
 	may := s.v.control
 	s.v.mu.Unlock()
 	if may {
-		s.v.queue(inputEvent{Kind: "pointer", Action: act, Button: button, X: s.ui.curX, Y: s.ui.curY})
+		fx, fy, disp := s.resolveCursor()
+		s.v.queue(inputEvent{Kind: "pointer", Action: act, Button: button, X: fx, Y: fy, Display: disp})
 	}
 }
 
@@ -113,7 +136,8 @@ func (s *kyokaiTouchpadSink) Scroll(dx, dy float32) {
 	may := s.v.control
 	s.v.mu.Unlock()
 	if may {
-		s.v.queue(inputEvent{Kind: "scroll", X: s.ui.curX, Y: s.ui.curY, DX: dx, DY: dy})
+		fx, fy, _ := s.resolveCursor()
+		s.v.queue(inputEvent{Kind: "scroll", X: fx, Y: fy, DX: dx, DY: dy})
 	}
 }
 
@@ -355,8 +379,13 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 		spd = 1.6
 	}
 	u.pad.SetSpeed(spd)
-	if ptr.Visible && !u.pad.Active() && (u.kb.pad == nil || !u.kb.pad.Active()) {
-		u.curX, u.curY = ptr.X, ptr.Y
+
+	multiActive := v.isMultiDisplay()
+	var multiVirt []DisplayRect
+	var multiWatched []int
+	var multiInfos []DisplayInfo
+	if multiActive {
+		multiInfos, multiWatched, _, multiVirt = v.watchedLayout()
 	}
 
 	_, winH := c.Size()
@@ -370,7 +399,12 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 
 	availW := max(winW-leftSafe-rightSafe, 0)
 	availH := max(winH-topSafe-nonIMESafeBot, 0)
-	a.evalMobileAutoKeyboard(u, availW, availH, start.Width, start.Height, p.SplitKeyboard, p.autoKeyboardOn(), laptopActive)
+	autoW, autoH := start.Width, start.Height
+	if multiActive {
+		vw, vh := unionDisplayRects(multiVirt)
+		autoW, autoH = int(vw), int(vh)
+	}
+	a.evalMobileAutoKeyboard(u, availW, availH, autoW, autoH, p.SplitKeyboard, p.autoKeyboardOn(), laptopActive)
 
 	kbKey := v.device + ":kyokai"
 	if v.kvm {
@@ -394,6 +428,8 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 	}
 
 	var ox, oy, pw, ph float32
+	var multiTiles []DisplayRect
+	var multiBounds ui.Rect
 	var touchMode bool
 	var stageBounds, barRect, zoomRect ui.Rect
 	var stageH, creaseH, deckH float32
@@ -417,12 +453,35 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 		bounds := stage.LayoutBounds()
 		stageBounds = bounds
 		sink.viewW, sink.viewH = bounds.W, bounds.H
-		ox, oy, pw, ph = pictureBox(bounds, start.Width, start.Height)
-		if p.PictureTop {
-			oy = 0
+		if multiActive {
+			multiTiles, multiBounds = fitDisplayLayout(multiVirt, ui.Rect{W: bounds.W, H: bounds.H}, 0, p.PictureTop)
+			ox, oy, pw, ph = multiBounds.X, multiBounds.Y, multiBounds.W, multiBounds.H
+			sink.multiTiles = multiTiles
+			sink.multiBounds = multiBounds
+		} else {
+			ox, oy, pw, ph = pictureBox(bounds, start.Width, start.Height)
+			if p.PictureTop {
+				oy = 0
+			}
 		}
 		sink.picW, sink.picH = pw, ph
 		touchMode = p.PointerMode == "touch"
+
+		// Sync remote cursor position back into normalized canvas coords when idle.
+		if ptr.Visible && !u.pad.Active() && (u.kb.pad == nil || !u.kb.pad.Active()) {
+			if multiActive && len(multiTiles) > 0 && multiBounds.W > 0 && multiBounds.H > 0 {
+				disp := multiWatched[0]
+				if ptr.Display != nil {
+					disp = *ptr.Display
+				}
+				if px, py, ok := pointerInDisplayLayout(multiTiles, disp, ptr.X, ptr.Y); ok {
+					u.curX = min(max((px-multiBounds.X)/multiBounds.W, 0), 1)
+					u.curY = min(max((py-multiBounds.Y)/multiBounds.H, 0), 1)
+				}
+			} else if !multiActive {
+				u.curX, u.curY = ptr.X, ptr.Y
+			}
+		}
 
 		stage.HandleInput(func(ev ui.InputEvent) bool {
 			switch ev.Kind {
@@ -437,12 +496,73 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 			return false
 		})
 
+		v.mu.Lock()
+		hasMultiBM := v.hasAnyStreamBitmapLocked()
+		var streamSnap map[int]*displayStream
+		if multiActive {
+			streamSnap = make(map[int]*displayStream, len(v.streams))
+			for k, s := range v.streams {
+				streamSnap[k] = s
+			}
+		}
+		v.mu.Unlock()
+		hasPicture := (bm != nil && start.Placeholder == "") || (multiActive && (hasMultiBM || len(multiTiles) > 0))
+
+		mapDirectPoint := func(lx, ly float32) (nx, ny float32, disp *int, ok bool) {
+			if multiActive && len(multiTiles) > 0 && multiBounds.W > 0 && multiBounds.H > 0 {
+				u.curX = min(max((lx-multiBounds.X)/multiBounds.W, 0), 1)
+				u.curY = min(max((ly-multiBounds.Y)/multiBounds.H, 0), 1)
+				if idx, fx, fy, hit := hitTestDisplayLayout(multiTiles, lx, ly); hit {
+					return fx, fy, &idx, true
+				}
+				if idx, fx, fy, hit := nearestDisplayInLayout(multiTiles, lx, ly); hit {
+					return fx, fy, &idx, true
+				}
+				return 0, 0, nil, false
+			}
+			if pw <= 0 || ph <= 0 {
+				return 0, 0, nil, false
+			}
+			fx := min(max((lx-ox)/pw, 0), 1)
+			fy := min(max((ly-oy)/ph, 0), 1)
+			u.curX, u.curY = fx, fy
+			return fx, fy, nil, true
+		}
+
 		stage.Children(func() {
-			if bm != nil && state == "" && start.Placeholder == "" {
+			if state == "" && hasPicture {
 				zs := max(u.zoom.Scale, 1)
 				canvas := ui.Box(c.Key("mob-vzoom")).Fill().Translate(u.zoom.X, u.zoom.Y).Scale(zs, zs)
 				canvas.Children(func() {
-					ui.Image(c.Key("mob-vbmp"), bm).Absolute().Left(ox).Top(oy).Width(pw).Height(ph)
+					if multiActive {
+						for _, tile := range multiTiles {
+							ds := streamSnap[tile.Index]
+							var tbm *ui.Bitmap
+							var tst videoStart
+							if ds != nil {
+								ds.mu.Lock()
+								tbm, tst = ds.bm, ds.start
+								ds.mu.Unlock()
+							}
+							tkey := "mob-mtile-" + strconv.Itoa(tile.Index)
+							if tbm != nil && tst.Placeholder == "" {
+								ui.Image(c.Key(tkey), tbm).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H)
+							} else {
+								lbl := L.MobileDisplayN(tile.Index + 1)
+								if tile.Index < len(multiInfos) {
+									lbl = fmt.Sprintf("%s · %d×%d", lbl, multiInfos[tile.Index].Width, multiInfos[tile.Index].Height)
+								}
+								ui.Column(c.Key(tkey + "-wait")).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
+									Background(ui.RGB(20, 20, 22)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+									ui.Text(c, lbl).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.8))
+								})
+							}
+							ui.Box(c.Key(tkey+"-seam")).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
+								Border(1, ui.RGBA(255, 255, 255, 0.16)).PassThrough()
+						}
+					} else if bm != nil {
+						ui.Image(c.Key("mob-vbmp"), bm).Absolute().Left(ox).Top(oy).Width(pw).Height(ph)
+					}
 					if !p.HidePointer && pw > 0 && ph > 0 {
 						csz := p.CursorSize
 						if csz <= 0 {
@@ -487,43 +607,39 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 					if ms.host != nil {
 						return false
 					}
-					if touchMode && pw > 0 && ph > 0 {
-						nx := min(max((ev.X-ox)/pw, 0), 1)
-						ny := min(max((ev.Y-oy)/ph, 0), 1)
-						u.curX, u.curY = nx, ny
-						act := map[ui.InputKind]string{ui.InputPointerMove: "move", ui.InputPointerDown: "down", ui.InputPointerUp: "up"}[ev.Kind]
-						btn := max(ev.Button, 0)
-						v.queue(inputEvent{Kind: "pointer", Action: act, Button: btn, X: nx, Y: ny})
-						return true
+					if touchMode {
+						if fx, fy, disp, ok := mapDirectPoint(ev.X, ev.Y); ok {
+							act := map[ui.InputKind]string{ui.InputPointerMove: "move", ui.InputPointerDown: "down", ui.InputPointerUp: "up"}[ev.Kind]
+							btn := max(ev.Button, 0)
+							v.queue(inputEvent{Kind: "pointer", Action: act, Button: btn, X: fx, Y: fy, Display: disp})
+							return true
+						}
 					}
 					now := time.Now()
 					isTouch := ev.Pointer == ui.PointerTouch
 					switch ev.Kind {
 					case ui.InputPointerDown:
 						if !isTouch {
-							if pw > 0 && ph > 0 {
-								u.curX = min(max((ev.X-ox)/pw, 0), 1)
-								u.curY = min(max((ev.Y-oy)/ph, 0), 1)
+							if fx, fy, disp, ok := mapDirectPoint(ev.X, ev.Y); ok {
+								v.queue(inputEvent{Kind: "pointer", Action: "down", Button: max(ev.Button, 0), X: fx, Y: fy, Display: disp})
 							}
-							v.queue(inputEvent{Kind: "pointer", Action: "down", Button: max(ev.Button, 0), X: u.curX, Y: u.curY})
 							return true
 						}
 						u.pad.Down(0, ev.X, ev.Y, now)
 						return true
 					case ui.InputPointerMove:
 						if !isTouch {
-							if pw > 0 && ph > 0 {
-								u.curX = min(max((ev.X-ox)/pw, 0), 1)
-								u.curY = min(max((ev.Y-oy)/ph, 0), 1)
+							if fx, fy, disp, ok := mapDirectPoint(ev.X, ev.Y); ok {
+								v.queue(inputEvent{Kind: "pointer", Action: "move", X: fx, Y: fy, Display: disp})
 							}
-							v.queue(inputEvent{Kind: "pointer", Action: "move", X: u.curX, Y: u.curY})
 							return true
 						}
 						u.pad.Move(0, ev.X, ev.Y, now)
 						return true
 					case ui.InputPointerUp:
 						if !isTouch {
-							v.queue(inputEvent{Kind: "pointer", Action: "up", Button: max(ev.Button, 0), X: u.curX, Y: u.curY})
+							fx, fy, disp := sink.resolveCursor()
+							v.queue(inputEvent{Kind: "pointer", Action: "up", Button: max(ev.Button, 0), X: fx, Y: fy, Display: disp})
 							return true
 						}
 						u.pad.Up(0, now)
@@ -541,7 +657,7 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 						v.redial("", false)
 					}
 				})
-			case bm == nil || start.Placeholder != "":
+			case !hasPicture:
 				waitTxt, _ := viewerWaitText(host.Video, start.Placeholder)
 				ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(24).Gap(12).Children(func() {
 					if start.Placeholder == "asleep" || asleep {
@@ -641,7 +757,7 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 		}
 
 		sheetOpen := ms.clipSheetOpen || ms.aiSheetOpen || ms.aiHistOpen || ms.typeTextOpen || ms.menuSheetOpen
-		canCapture := !sheetOpen && state == "" && bm != nil && start.Placeholder == "" && stageBounds.W > 0 && stageBounds.H > 0
+		canCapture := !sheetOpen && state == "" && hasPicture && stageBounds.W > 0 && stageBounds.H > 0
 		var padRect ui.Rect
 		if u.kbOpen || laptopActive {
 			padRect = u.kb.padRect
@@ -660,12 +776,10 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 			lx := float32(rt.X) - stageBounds.X
 			ly := float32(rt.Y) - stageBounds.Y
 			if rt.Kind == "mouse" || touchMode {
-				if pw <= 0 || ph <= 0 {
+				fx, fy, disp, ok := mapDirectPoint(lx, ly)
+				if !ok {
 					return
 				}
-				nx := min(max((lx-ox)/pw, 0), 1)
-				ny := min(max((ly-oy)/ph, 0), 1)
-				u.curX, u.curY = nx, ny
 				btn := 0
 				if rt.Buttons&2 != 0 {
 					btn = 1
@@ -678,11 +792,11 @@ func (a *App) mobileKyokaiViewer(c *ui.Context, mc mobileColors, v *viewer, winW
 				if may {
 					switch rt.Phase {
 					case "down":
-						v.queue(inputEvent{Kind: "pointer", Action: "down", Button: btn, X: nx, Y: ny})
+						v.queue(inputEvent{Kind: "pointer", Action: "down", Button: btn, X: fx, Y: fy, Display: disp})
 					case "move":
-						v.queue(inputEvent{Kind: "pointer", Action: "move", Button: btn, X: nx, Y: ny})
+						v.queue(inputEvent{Kind: "pointer", Action: "move", Button: btn, X: fx, Y: fy, Display: disp})
 					case "up", "cancel":
-						v.queue(inputEvent{Kind: "pointer", Action: "up", Button: btn, X: nx, Y: ny})
+						v.queue(inputEvent{Kind: "pointer", Action: "up", Button: btn, X: fx, Y: fy, Display: disp})
 					}
 				}
 				a.later(func() {})
@@ -1743,22 +1857,61 @@ func (a *App) mobileSheets(c *ui.Context, mc mobileColors, _ bool) {
 				ui.Text(c, v.title).FontSize(18).FontWeight(700).TextColor(mc.OnSurface)
 
 				if len(displays.List) > 1 {
+					v.mu.Lock()
+					watched := slices.Clone(v.watched)
+					arrangeOpen := v.arrangeOpen
+					v.mu.Unlock()
+					multiOn := len(watched) >= 2
+					canMulti := !v.kvm && v.hostHas(featureMultiDisplay)
+
 					ui.Text(c, L.MobileDisplays()).FontSize(13).FontWeight(600).TextColor(mc.OnSurfaceVariant)
 					ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
 						for i := range displays.List {
 							idx := i
 							lbl := L.MobileDisplayN(i + 1)
 							var btn ui.Element
-							if i == displays.Current {
+							if !multiOn && i == displays.Current {
 								btn = m3TonalButton(c, mc, "mob-disp-"+strconv.Itoa(i), lbl+" ✓", false)
 							} else {
 								btn = m3OutlinedButton(c, mc, "mob-disp-"+strconv.Itoa(i), lbl, mc.OnSurfaceVariant, false)
 							}
 							if btn.Clicked() {
-								v.sendControl(map[string]any{"type": "display", "index": idx})
+								v.setSingleDisplay(idx)
+							}
+						}
+						if canMulti {
+							allOn := multiOn && len(watched) == min(len(displays.List), maxWatchDisplays)
+							var allBtn ui.Element
+							if allOn {
+								allBtn = m3TonalButton(c, mc, "mob-disp-all", L.ViewerAllDisplays()+" ✓", false)
+							} else {
+								allBtn = m3OutlinedButton(c, mc, "mob-disp-all", L.ViewerAllDisplays(), mc.OnSurfaceVariant, false)
+							}
+							if allBtn.Clicked() {
+								v.watchAllDisplays()
+							}
+							var arrBtn ui.Element
+							if arrangeOpen {
+								arrBtn = m3TonalButton(c, mc, "mob-disp-arrange", L.ViewerArrangeDisplays(), false)
+							} else {
+								arrBtn = m3OutlinedButton(c, mc, "mob-disp-arrange", L.ViewerArrangeDisplays(), mc.OnSurfaceVariant, false)
+							}
+							if arrBtn.Clicked() {
+								v.mu.Lock()
+								v.arrangeOpen = !v.arrangeOpen
+								v.mu.Unlock()
 							}
 						}
 					})
+					if canMulti && arrangeOpen {
+						m3Card(c, mc, "mob-arrange-card").Children(func() {
+							ui.Text(c, L.ViewerArrangeHint()).FontSize(12).TextColor(mc.OnSurfaceVariant)
+							v.arrangeControls(c, true)
+							if m3OutlinedButton(c, mc, "mob-arrange-reset", L.ViewerLayoutReset(), mc.OnSurface, false).Clicked() {
+								v.resetToHostLayout()
+							}
+						})
+					}
 				}
 
 				ui.Text(c, L.MobileQuality()).FontSize(13).FontWeight(600).TextColor(mc.OnSurfaceVariant)

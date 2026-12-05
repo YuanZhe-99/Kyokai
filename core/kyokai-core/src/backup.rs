@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 /// hosts were decided by this identity).
 pub const IDENTITY_SECRETS: &[&str] = &[
     "device_key",
+    "device_pq_key",
     "opaque_setup",
     "opaque_permanent",
     "trusted_devices",
@@ -276,6 +277,12 @@ fn check_identity(
     if seed.len() != 32 || entries.keys().any(|k| !allowed(k)) {
         return Err(bad());
     }
+    if let Some(pq_key) = entries.get("device_pq_key") {
+        let pq_seed = Zeroizing::new(STANDARD.decode(pq_key.as_bytes()).map_err(|_| bad())?);
+        if pq_seed.len() != 32 {
+            return Err(bad());
+        }
+    }
     Ok(())
 }
 
@@ -413,12 +420,18 @@ mod tests {
     #[test]
     fn a_backup_restores_the_same_identity_and_only_with_its_passphrase() {
         let a = Secrets::memory();
-        let id = Identity::load_or_create(&a).unwrap().device_id();
+        let orig = Identity::load_or_create(&a).unwrap();
+        let id = orig.device_id();
+        let pq_fp = orig.pq_fingerprint();
         a.set("trusted_devices", "{}").unwrap();
         let doc = export(&a, "correct horse battery").unwrap();
         assert!(
             !doc.contains(&a.get("device_key").unwrap().to_string()),
             "never in the clear"
+        );
+        assert!(
+            !doc.contains(&a.get("device_pq_key").unwrap().to_string()),
+            "pq key never in the clear"
         );
         assert!(export(&a, "short").is_err());
 
@@ -428,7 +441,9 @@ mod tests {
         assert!(import(&b, &doc, "wrong passphrase!").is_err());
         assert!(import(&b, "{}", "correct horse battery").is_err());
         import(&b, &doc, "correct horse battery").unwrap();
-        assert_eq!(Identity::load_or_create(&b).unwrap().device_id(), id);
+        let restored = Identity::load_or_create(&b).unwrap();
+        assert_eq!(restored.device_id(), id);
+        assert_eq!(restored.pq_fingerprint(), pq_fp, "ML-DSA-65 key restored");
         assert!(b.get("known_hosts").is_none(), "absent entries are removed");
         assert!(b.get("trusted_devices").is_some());
     }

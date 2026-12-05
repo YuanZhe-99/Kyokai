@@ -835,6 +835,7 @@ impl Injector {
                 button,
                 x,
                 y,
+                ..
             } => {
                 let streams = &u.0.streams;
                 let target = self

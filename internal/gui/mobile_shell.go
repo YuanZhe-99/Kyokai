@@ -1506,6 +1506,17 @@ func (a *App) mobileSettingsContent(c *ui.Context, mc mobileColors, pg mobileSet
 						a.setNoLogs(p, noLogs)
 					}
 				})
+				reqPQ := st.RequirePQ
+				ui.Row(c).FillWidth().MinHeight(52).AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, L.RequirePQTitle()).FontWeight(500).TextColor(mc.OnSurface)
+						ui.Text(c, L.RequirePQAbout()).FontSize(12).TextColor(mc.OnSurfaceVariant)
+					})
+					if m3Switch(c, "mob-require-pq", &reqPQ, L.RequirePQTitle()) {
+						on := reqPQ
+						a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, RequirePQ: &on}, nil)
+					}
+				})
 				keepBg := p.KeepBackgroundSessions
 				ui.Row(c).FillWidth().MinHeight(52).AlignItems(ui.Center).Gap(10).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {

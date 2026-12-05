@@ -62,6 +62,10 @@ login").
   signature (string format, string blob; base64); anything else is refused, so the engine is no
   general signing oracle. It is served only to the engine's owner or the helper's operator, never
   to the `kyokai` group.
+- From 0.8.4 a key may also be ML-DSA-65 (`kyokai-mldsa65 AAAA… comment`, generated in Keys or
+  pasted as a public line), on both lists. A controller offers its ML-DSA-65 keys only to a host
+  that announces `pq-identity`, before its Ed25519 keys; the proof is the same message signed with
+  ML-DSA-65. ML-DSA-65 keys sign in to Kyokai only, never to SSH servers.
 
 ## Permissions
 
@@ -133,6 +137,19 @@ total; further attempts are answered `busy`.
   sessions off the list.
 - **No logs** keeps both lists in memory only ([security.md](security.md)): after a restart no
   key is pinned, so a changed key is not noticed.
+- **Post-quantum keys:** with `pq-identity` each side also records the peer's ML-DSA-65 key
+  (`pq_key`) beside its device key, at the first session that brings one. A pinned peer that comes
+  later without it, or with another, is refused as a changed key, so an attacker cannot strip the
+  post-quantum signature.
+
+## Post-quantum policy
+
+Security, **Require post-quantum encryption** (off by default; `require_pq` in the secrets store,
+`ctl access -require-pq`) refuses every session whose peer does not negotiate the hybrid
+ML-KEM-1024 handshake: as controller it does not log in to such a host, as host it answers such a
+controller `denied`. Either way the session fails as `pq-required`. Off, these sessions run
+classically and the viewer marks them **Legacy encryption**. The setting moves with the secrets
+store and is part of no backup.
 
 ## Friendly names
 
@@ -174,7 +191,7 @@ host user stays in charge: confirmations and the devices connected here still sh
 
 ## Identity backup, restore and reset
 
-A backup holds the device key, the OPAQUE server key and permanent password record, the trusted
+A backup holds the device key (Ed25519 and, from 0.8.4, ML-DSA-65), the OPAQUE server key and permanent password record, the trusted
 devices and the known hosts, as JSON encrypted with XChaCha20-Poly1305 under a key from Argon2id
 (64 MiB, 3 passes) over a passphrase of at least 10 characters. Restoring checks the whole file
 before writing; reset forgets all of these, giving a new Device ID. Both rebuild the core at once:

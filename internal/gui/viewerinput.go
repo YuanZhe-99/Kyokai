@@ -36,6 +36,9 @@ type inputEvent struct {
 	Code uint32 `json:"code,omitempty"`
 	Caps bool   `json:"caps,omitempty"`
 	Num  bool   `json:"num,omitempty"`
+	// Target host display index for cross-screen drag or multi-display canvas
+	// (`multi-display`); omitted in single-display mode.
+	Display *int `json:"display,omitempty"`
 }
 
 type inputMods struct {
@@ -200,6 +203,7 @@ var fpsCaps = []string{"5 fps", "10 fps", "15 fps", "20 fps", "24 fps", "30 fps"
 const (
 	featureCustomQuality = "custom-quality"
 	featureLockAfter     = "lock-after"
+	featureMultiDisplay  = "multi-display"
 )
 
 // hostHas reports whether this viewer's host announced a feature in its
@@ -341,7 +345,7 @@ func (v *viewer) keepSettings() {
 	}
 	v.mu.Lock()
 	vp := ViewerPrefs{Preset: v.preset, FPS: v.fpsCap, Full: v.full, Codec: v.codec, Size: v.size, Swap: v.swap, Mute: v.mute, Folded: v.folded,
-		Original: v.original, NoClipboard: v.clip.off, Custom: v.custom, Software: v.software, LockAfter: v.lockAfter}
+		Original: v.original, NoClipboard: v.clip.off, Custom: v.custom, Software: v.software, LockAfter: v.lockAfter, MultiDisplay: v.multiPrefsLocked()}
 	v.mu.Unlock()
 	v.app.setViewerPrefs(v.prefsKey(), vp)
 }
@@ -443,6 +447,7 @@ func commandEvents(command string) []inputEvent {
 func (v *viewer) choicePackets() [][]byte {
 	v.mu.Lock()
 	quality, codec, mute, software, lockAfter := v.qualityPacket(), v.codec, v.mute, v.software, v.lockAfter
+	watched := slices.Clone(v.watched)
 	clip := v.clipUsePacket()
 	v.mu.Unlock()
 	out := [][]byte{quality}
@@ -455,6 +460,10 @@ func (v *viewer) choicePackets() [][]byte {
 	}
 	if lockAfter && v.hostHas(featureLockAfter) {
 		out = append(out, append([]byte{packetControl}, `{"on":true,"type":"lock-after"}`...))
+	}
+	if len(watched) >= 2 && v.hostHas(featureMultiDisplay) {
+		body, _ := json.Marshal(map[string]any{"type": "displays-watch", "indices": watched})
+		out = append(out, append([]byte{packetControl}, body...))
 	}
 	sound, _ := json.Marshal(map[string]any{"type": "audio", "on": !mute})
 	return append(out, append([]byte{packetControl}, sound...), clip)
@@ -517,13 +526,21 @@ func controlPacket(e inputEvent) []byte {
 }
 
 // sendInput passes one viewer event to the host, on the media connection.
+// In multi-display mode it maps pointer positions to the target monitor tile;
+// on Desktop, dragging a pressed mouse button outside this pane targets sibling
+// panes or windows connected to the same host (`multi-display`).
 func (v *viewer) sendInput(ev ui.InputEvent) bool {
 	if ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerDown {
-		v.app.menuClosed() // a native menu takes the pointer while it is open
+		if v.app != nil {
+			v.app.menuClosed() // a native menu takes the pointer while it is open
+		}
 	}
 	if v.ai != nil {
 		// The host user always wins: their input on the pane takes over.
 		v.ai.local(ev.Kind == ui.InputPointerMove)
+	}
+	if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+		return v.sendPointerInput(ev)
 	}
 	now := time.Now()
 	v.mu.Lock()
@@ -565,6 +582,144 @@ func (v *viewer) sendInput(ev ui.InputEvent) bool {
 	}
 	v.queue(e)
 	return true
+}
+
+// sendPointerInput handles pointer down/move/up for single-display,
+// multi-display composite canvases, and Desktop cross-pane/cross-window drags.
+func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
+	button := ev.Button
+	if ev.Kind == ui.InputPointerMove && button < 0 {
+		button = 0
+	}
+	if button < 0 || button > 2 {
+		return false
+	}
+
+	v.mu.Lock()
+	box, start, may := v.box, v.start, v.control
+	dragButtons := v.dragButtons
+	dragTarget := v.dragTarget
+	multi := len(v.watched) >= 2 && len(v.multiTiles) > 0
+	tiles := v.multiTiles
+	v.mu.Unlock()
+
+	var fx, fy float32
+	var dispPtr *int
+	var inside bool
+	var hasPic bool
+	if multi {
+		hasPic = true
+		if idx, x, y, ok := hitTestDisplayLayout(tiles, ev.X, ev.Y); ok {
+			d := idx
+			fx, fy, dispPtr, inside = x, y, &d, true
+		}
+	} else {
+		ox, oy, pw, ph := pictureBox(box, start.Width, start.Height)
+		if pw > 0 && ph > 0 {
+			hasPic = true
+			rx, ry := (ev.X-ox)/pw, (ev.Y-oy)/ph
+			inside = rx >= 0 && rx <= 1 && ry >= 0 && ry <= 1
+			fx, fy = min(max(rx, 0), 1), min(max(ry, 0), 1)
+		}
+	}
+
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if !inside {
+			return false
+		}
+		v.mu.Lock()
+		v.dragButtons |= 1 << uint(button)
+		v.dragTarget = nil
+		v.mu.Unlock()
+		if !may {
+			return false
+		}
+		v.queue(inputEvent{Kind: "pointer", Action: "down", Button: button, X: fx, Y: fy, Display: dispPtr})
+		return true
+
+	case ui.InputPointerMove:
+		if inside {
+			if dragTarget != nil {
+				v.mu.Lock()
+				v.dragTarget = nil
+				v.mu.Unlock()
+			}
+			if !may {
+				return false
+			}
+			v.queue(inputEvent{Kind: "pointer", Action: "move", Button: button, X: fx, Y: fy, Display: dispPtr})
+			return true
+		}
+		if dragButtons != 0 {
+			if dest, ok := v.findCrossScreenTarget(ev, box); ok {
+				v.mu.Lock()
+				v.dragTarget = dest
+				v.mu.Unlock()
+				if !may {
+					return false
+				}
+				d := dest.display
+				v.queue(inputEvent{Kind: "pointer", Action: "move", Button: button, X: dest.x, Y: dest.y, Display: &d})
+				return true
+			}
+		}
+		return false
+
+	case ui.InputPointerUp:
+		v.mu.Lock()
+		v.dragButtons &^= 1 << uint(button)
+		remaining := v.dragButtons
+		prevTarget := v.dragTarget
+		v.dragTarget = nil
+		v.mu.Unlock()
+		if inside {
+			if !may {
+				return false
+			}
+			v.queue(inputEvent{Kind: "pointer", Action: "up", Button: button, X: fx, Y: fy, Display: dispPtr})
+			return true
+		}
+		if dragButtons != 0 || prevTarget != nil {
+			if dest, ok := v.findCrossScreenTarget(ev, box); ok {
+				if remaining == 0 && dest.target != nil {
+					dest.target.mu.Lock()
+					dest.target.wantFocus = true
+					dest.target.mu.Unlock()
+					dest.target.update(func() {})
+				}
+				if !may {
+					return false
+				}
+				d := dest.display
+				v.queue(inputEvent{Kind: "pointer", Action: "up", Button: button, X: dest.x, Y: dest.y, Display: &d})
+				return true
+			}
+		}
+		if prevTarget != nil {
+			if !may {
+				return false
+			}
+			d := prevTarget.display
+			v.queue(inputEvent{Kind: "pointer", Action: "up", Button: button, X: prevTarget.x, Y: prevTarget.y, Display: &d})
+			return true
+		}
+		if multi {
+			if d, nx, ny, ok := nearestDisplayInLayout(tiles, ev.X, ev.Y); ok {
+				if !may {
+					return false
+				}
+				v.queue(inputEvent{Kind: "pointer", Action: "up", Button: button, X: nx, Y: ny, Display: &d})
+				return true
+			}
+		}
+		if !may || !hasPic {
+			return false
+		}
+		v.queue(inputEvent{Kind: "pointer", Action: "up", Button: button, X: fx, Y: fy})
+		return true
+	}
+	return false
 }
 
 // moveEvery is how often the writer sends the pointer's newest move at

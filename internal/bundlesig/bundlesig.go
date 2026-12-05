@@ -4,8 +4,9 @@
 // manifest signed with the release key whose public half is embedded here
 // (release.pub; doc/en-us/run-modes.md, "Updates").
 //
-//	bundle.json  {"version": "0.1.0", "files": {"kyokai-svc.exe": "<sha256>", …}}
-//	bundle.sig   base64 Ed25519 signature of bundle.json
+//	bundle.json   {"version": "0.1.0", "files": {"kyokai-svc.exe": "<sha256>", …}}
+//	bundle.sig    base64 Ed25519 signature of bundle.json
+//	bundle.pqsig  base64 ML-DSA-65 (FIPS 204) signature of bundle.json (when PQ release key is embedded)
 //
 // Adapted from EasyTier MyGo's internal/bundlesig (same author, GPL-3.0,
 // relicensed under AGPL-3.0 here).
@@ -25,10 +26,15 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 //go:embed release.pub
 var releasePub string
+
+//go:embed release.pqpub
+var releasePQPub string
 
 // Files a bundle manifest covers (those present in the folder: Windows'
 // and Linux's): the engine, the core and the agent sidecar.
@@ -56,9 +62,35 @@ func PublicKey() (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(b), nil
 }
 
+// PublicKeyPQ returns the embedded ML-DSA-65 release public key, or (nil, nil)
+// when this build embeds only the Ed25519 key (development or pre-migration
+// builds).
+func PublicKeyPQ() (*mldsa65.PublicKey, error) {
+	s := strings.TrimSpace(releasePQPub)
+	if s == "" {
+		return nil, nil
+	}
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(b) != mldsa65.PublicKeySize {
+		return nil, errors.New("release.pqpub is malformed")
+	}
+	var pk mldsa65.PublicKey
+	if err := pk.UnmarshalBinary(b); err != nil {
+		return nil, errors.New("release.pqpub is malformed")
+	}
+	return &pk, nil
+}
+
 // Sign writes bundle.json and bundle.sig for the files in dir.
 // Side effects: writes both files into dir.
 func Sign(dir, version string, key ed25519.PrivateKey) error {
+	return SignHybrid(dir, version, key, nil)
+}
+
+// SignHybrid writes bundle.json, bundle.sig (Ed25519), and when pqKey is
+// non-nil also bundle.pqsig (deterministic ML-DSA-65, FIPS 204).
+// Side effects: writes the manifest and signature files into dir.
+func SignHybrid(dir, version string, key ed25519.PrivateKey, pqKey *mldsa65.PrivateKey) error {
 	m := Manifest{Version: version, Files: map[string]string{}}
 	for _, f := range Files {
 		data, err := os.ReadFile(filepath.Join(dir, f))
@@ -82,7 +114,20 @@ func Sign(dir, version string, key ed25519.PrivateKey) error {
 		return err
 	}
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, data))
-	return os.WriteFile(filepath.Join(dir, "bundle.sig"), []byte(sig+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "bundle.sig"), []byte(sig+"\n"), 0o644); err != nil {
+		return err
+	}
+	if pqKey != nil {
+		var pqSig [mldsa65.SignatureSize]byte
+		if err := mldsa65.SignTo(pqKey, data, nil, false, pqSig[:]); err != nil {
+			return err
+		}
+		enc := base64.StdEncoding.EncodeToString(pqSig[:])
+		if err := os.WriteFile(filepath.Join(dir, "bundle.pqsig"), []byte(enc+"\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Bundle is a verified bundle: its manifest and the contents of every file
@@ -113,6 +158,13 @@ func (b Bundle) Names() []string {
 // Bundle.Data and never read the files from dir again: whoever can write
 // dir could swap a file between the check and a second read.
 func Read(dir string, key ed25519.PublicKey) (Bundle, error) {
+	return ReadHybrid(dir, key, nil)
+}
+
+// ReadHybrid loads dir's bundle, checks the manifest's Ed25519 signature with
+// key and (when pqKey is non-nil) its ML-DSA-65 signature in bundle.pqsig with
+// pqKey, checks every listed file's hash, and returns the verified contents.
+func ReadHybrid(dir string, key ed25519.PublicKey, pqKey *mldsa65.PublicKey) (Bundle, error) {
 	var b Bundle
 	data, err := readRegular(filepath.Join(dir, "bundle.json"), maxManifest)
 	if err != nil {
@@ -125,6 +177,16 @@ func Read(dir string, key ed25519.PublicKey) (Bundle, error) {
 	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigText)))
 	if err != nil || !ed25519.Verify(key, data, sig) {
 		return b, errors.New("bundle signature does not verify")
+	}
+	if pqKey != nil {
+		pqSigText, err := readRegular(filepath.Join(dir, "bundle.pqsig"), maxManifest)
+		if err != nil {
+			return b, fmt.Errorf("missing post-quantum bundle signature: %w", err)
+		}
+		pqSig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(pqSigText)))
+		if err != nil || len(pqSig) != mldsa65.SignatureSize || !mldsa65.Verify(pqKey, data, nil, pqSig) {
+			return b, errors.New("post-quantum bundle signature does not verify")
+		}
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {

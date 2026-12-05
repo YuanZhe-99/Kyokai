@@ -218,6 +218,7 @@ func run(args []string) error {
 	to := fs.String("to", "", "move: the socket of the engine that takes over this device's store")
 	mode := fs.String("mode", "", "access: which passwords open this host (temporary, permanent, both)")
 	withoutAsking := fs.String("without-asking", "", "access: whether an accepted password admits without asking (true, false)")
+	requirePQ := fs.String("require-pq", "", "access: require hybrid post-quantum encryption for sessions (true, false)")
 	publish := fs.String("publish", "", "name-set: show the friendly name in the networks before any login (true, false)")
 	on := fs.Bool("on", false, "background: serve from boot (else only while a GUI is attached); ai-beside: the AI works in its granted window beside you; capture-show: captures show Kyokai's windows; no-logs: keep no logs or connection history; protect: protected mode; network-direct: try direct paths in every network")
 	seconds := fs.Int("seconds", 5, "watch: how long to count frames")
@@ -290,6 +291,10 @@ func run(args []string) error {
 		if *withoutAsking != "" {
 			on := *withoutAsking == "true"
 			req.WithoutAsking = &on
+		}
+		if *requirePQ != "" {
+			on := *requirePQ == "true"
+			req.RequirePQ = &on
 		}
 		if *byAddress != "" {
 			req.ByAddress = &localapi.ByAddress{On: *byAddress == "true", Ranges: append([]string{}, list(*ranges)...)}
@@ -647,6 +652,12 @@ func list(s string) []string {
 func printStatus(s *localapi.Status) {
 	fmt.Printf("version %s (ABI %d), run mode %s\ndevice ID %s\nfingerprint %s\nstate %s (secrets: %s)\npermanent password %v\npassword grants %s\n",
 		s.Version, s.ABI, s.RunMode, s.DeviceID, s.Fingerprint, s.StateDir, s.Persistence, s.PermanentPassword, strings.Join(s.PasswordGrants, ","))
+	if s.PQFingerprint != "" {
+		fmt.Printf("post-quantum fingerprint %s\n", s.PQFingerprint)
+	}
+	if s.RequirePQ {
+		fmt.Println("post-quantum encryption required")
+	}
 	fmt.Printf("name %q (chosen %q), %s %s, %s\n", s.About.Name, s.Name, s.About.Maker, s.About.Model, s.About.OS)
 	if p := s.Permissions; p != nil {
 		fmt.Printf("permissions screen %v, accessibility %v, input monitoring %v, keychain %v\n", p.Screen, p.Accessibility, p.InputMonitoring, p.Keychain)
@@ -728,6 +739,13 @@ func printStatus(s *localapi.Status) {
 		}
 		if len(x.Granted) > 0 {
 			fmt.Printf("  granted %s", strings.Join(x.Granted, ","))
+		}
+		if x.State == "connected" {
+			if x.PQ {
+				fmt.Printf("  pq")
+			} else {
+				fmt.Printf("  classical")
+			}
 		}
 		fmt.Println()
 	}

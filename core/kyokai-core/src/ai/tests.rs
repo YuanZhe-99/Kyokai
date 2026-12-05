@@ -434,6 +434,7 @@ fn pointer(action: PointerAction, button: u8, x: f32, y: f32) -> Step {
         button,
         x,
         y,
+        display: None,
     })
 }
 

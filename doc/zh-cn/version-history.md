@@ -1,5 +1,23 @@
 # 版本历史
 
+## 0.8.4（2026-12-05）
+
+后量子密码与多显示器查看。
+
+- 混合后量子会话（`core/kyokai-core/src/pq.rs`、`session.rs`）：X25519 + ML-KEM-1024（FIPS 203、CNSA 2.0），
+  不增加往返，特性 `pq-kem`；每个明文由内层 ChaCha20-Poly1305 与 Noise 共同加密；经典对方仍可连接
+  （[protocol.md](protocol.md)，“后量子加密”）。
+- 混合身份：Ed25519 旁新增 ML-DSA-65（FIPS 204）设备密钥（设备 ID 不变，随备份保存），特性 `pq-identity`，
+  带固定且不可降级；ML-DSA-65 登录密钥（`kyokai-mldsa65`）；内置发布密钥后助手程序包也以 ML-DSA-65 签名（`bundle.pqsig`）。
+- Rust 核心（`rustls`）的 TLS 1.3 优先提供 `X25519MLKEM768`；Go 与 Bun 已默认协商它。
+- 安全：后量子指纹与 **强制使用后量子加密**（`require_pq`、`ctl access -require-pq`）；查看器把经典会话标为 **传统加密**。
+- 多显示器（特性 `multi-display`）：桌面端拖动可跨越同一被控端的小窗与查看窗口；桌面端与 Android 的一个小窗可显示多个显示器
+  （**全部显示器**、**选择与排布显示器…**：默认跟随被控端排布、可选子集、预设与可吸附的拖动编辑器），每个显示器一路以 `0x06`
+  标记的流，本地 API 包 17。
+- Android `versionCode = 804`。
+- 上游：MyGo v0.10.0 → v0.11.1，Pi 1.7.0 → 1.8.0，snow 0.10.3，curve25519-dalek 5.1.0；已检查、未变化：EasyTier v2.7.1
+  （`0d9c52b`）、RustDesk 1.5.3、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5（2026-12-05 检查）。
+
 ## 0.8.3（2026-11-28）
 
 Android 后台省电模式与从最近任务界面彻底退出。

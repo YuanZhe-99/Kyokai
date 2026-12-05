@@ -6,7 +6,8 @@
 use crate::access::{Permission, Refusal};
 use crate::net::{Ask, Dialer};
 use crate::session::{
-    Failure, IDLE_LIMIT, Kind, MAX_FRAME, PING_EVERY, Remember, feature, read_frame, write_frame,
+    Failure, IDLE_LIMIT, Kind, MAX_FRAME, PING_EVERY, Remember, Transport, feature, read_frame,
+    write_frame,
 };
 use crate::system::Sample;
 use serde::{Deserialize, Serialize};
@@ -52,7 +53,7 @@ enum Message {
 /// Encrypts one message and writes it; a peer that reads nothing for
 /// IDLE_LIMIT is gone.
 async fn send<W: AsyncWrite + Unpin>(
-    noise: &mut snow::TransportState,
+    noise: &mut Transport,
     buf: &mut [u8],
     w: &mut W,
     msg: &Message,
@@ -88,7 +89,7 @@ fn reader<R: AsyncRead + Unpin + Send + 'static>(
 /// Notes: no capture, no input, no awake request.
 pub async fn host<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
-    mut noise: snow::TransportState,
+    mut noise: Transport,
     stop: &Notify,
     access: &crate::access::Access,
     ai: &crate::ai::Ai,
@@ -166,7 +167,7 @@ pub async fn host<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 /// the session starts and whenever it changes.
 pub async fn follow<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
-    mut noise: snow::TransportState,
+    mut noise: Transport,
     stop: &Notify,
     mut slow: tokio::sync::watch::Receiver<bool>,
     mut sampled: impl FnMut(Sample),
@@ -421,9 +422,12 @@ fn after(failure: Option<Failure>, backoff: Duration) -> (Phase, Option<Duration
         Some(Failure::Refused(Refusal::RateLimited)) => (Phase::Refused, Some(RATE_LIMITED_WAIT)),
         Some(Failure::Refused(_)) => (Phase::Refused, Some(backoff)),
         Some(Failure::Unsupported) => (Phase::Unsupported, None),
-        Some(Failure::KeyChanged | Failure::WrongDevice | Failure::Incompatible) => {
-            (Phase::Refused, None)
-        }
+        Some(
+            Failure::KeyChanged
+            | Failure::WrongDevice
+            | Failure::Incompatible
+            | Failure::PqRequired,
+        ) => (Phase::Refused, None),
         None | Some(Failure::Unreachable | Failure::Broken) => (Phase::Offline, Some(backoff)),
     }
 }

@@ -1,5 +1,30 @@
 # Version history
 
+## 0.8.4 (2026-12-05)
+
+Post-quantum cryptography and multi-display viewing.
+
+- Hybrid post-quantum sessions (`core/kyokai-core/src/pq.rs`, `session.rs`): X25519 +
+  ML-KEM-1024 (FIPS 203, CNSA 2.0) without an extra round trip, feature `pq-kem`; every plaintext
+  sealed by an inner ChaCha20-Poly1305 layer and Noise; classical peers still connect
+  ([protocol.md](protocol.md), "Post-quantum encryption").
+- Hybrid identities: an ML-DSA-65 (FIPS 204) device key beside Ed25519 (same Device ID, kept in
+  backups), feature `pq-identity` with pinning and no downgrade; ML-DSA-65 sign-in keys
+  (`kyokai-mldsa65`); helper bundles signed with ML-DSA-65 too once the release key is embedded
+  (`bundle.pqsig`).
+- `X25519MLKEM768` offered first for TLS 1.3 from the Rust core (`rustls`); Go and Bun already
+  negotiate it.
+- Security: Post-quantum fingerprint and **Require post-quantum encryption** (`require_pq`,
+  `ctl access -require-pq`); the viewer marks classical sessions **Legacy encryption**.
+- Multi-display (feature `multi-display`): a drag crosses panes and viewer windows of the same host
+  on the desktop; one pane shows several displays on desktop and Android (**All displays**,
+  **Select & arrange displays…**: host layout by default, chosen subset, presets and a snapping
+  drag editor), one stream per display tagged `0x06`, local API packet 17.
+- Android `versionCode = 804`.
+- Upstreams: MyGo v0.10.0 → v0.11.1, Pi 1.7.0 → 1.8.0, snow 0.10.3, curve25519-dalek 5.1.0;
+  checked, unchanged: EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.3, Rust 1.100.1, vcpkg 2026.10.16,
+  smoltcp 0.14.0, Bun 1.4.5 (checked 2026-12-05).
+
 ## 0.8.3 (2026-11-28)
 
 Android background power-saving mode and clean Recents exit.

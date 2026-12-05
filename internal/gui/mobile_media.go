@@ -304,3 +304,225 @@ func (v *viewer) playSoundAndroid(sound <-chan []byte, pool packetPool) {
 		pool.put(p)
 	}
 }
+
+// decodeStreamAndroid decodes one multiplexed display stream (`packetStreamFrame`)
+// on Android, preferring hardware MediaCodec and falling back to software
+// c2.android decoders when concurrent hardware decoder slots are exhausted.
+func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool packetPool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	var mcDec *androidhost.VideoDecoder
+	var rawDec *core.Decoder
+	closeAll := func() {
+		if mcDec != nil {
+			mcDec.Close()
+			mcDec = nil
+		}
+		if rawDec != nil {
+			rawDec.Close()
+			rawDec = nil
+		}
+	}
+	defer closeAll()
+
+	fresh := false
+	usedFallback := false
+
+	openFor := func(s videoStart, rawJSON []byte, forceSoftware bool) bool {
+		closeAll()
+		switch s.Codec {
+		case "h264", "hevc":
+			swName := "c2.android.avc.decoder"
+			if s.Codec == "hevc" {
+				swName = "c2.android.hevc.decoder"
+			}
+			name := ""
+			hw := false
+			if forceSoftware {
+				name = swName
+			} else if v.app != nil && v.app.mobile != nil {
+				for _, cap := range v.app.mobile.decoders {
+					if cap.Codec == s.Codec {
+						name, hw = cap.Name, cap.Hardware
+						break
+					}
+				}
+			}
+			d, err := androidhost.OpenVideoDecoder(s.Codec, name, hw, s.Width, s.Height)
+			if err != nil && !forceSoftware {
+				// Concurrent hardware decoder slot may be busy: fall back to software MediaCodec.
+				d, err = androidhost.OpenVideoDecoder(s.Codec, swName, false, s.Width, s.Height)
+			}
+			if err != nil {
+				d, err = androidhost.OpenVideoDecoder(s.Codec, "", false, s.Width, s.Height)
+			}
+			if err != nil {
+				log.Printf("android multi-display[%d]: open %s (%dx%d): %v", ds.index, s.Codec, s.Width, s.Height, err)
+				return false
+			}
+			mcDec = d
+			return true
+		case "mjpeg":
+			return true
+		default:
+			d, err := lib.OpenDecoder(rawJSON)
+			if err != nil {
+				return false
+			}
+			rawDec = d
+			return true
+		}
+	}
+
+	for p := range ds.ch {
+		switch p[0] {
+		case packetVideoStart:
+			var s videoStart
+			if json.Unmarshal(p[1:], &s) != nil || s.Width <= 0 || s.Height <= 0 || s.Width > 16384 || s.Height > 16384 {
+				break
+			}
+			ds.mu.Lock()
+			same := (mcDec != nil || rawDec != nil || s.Codec == "mjpeg") && ds.start == s
+			ds.mu.Unlock()
+			if same {
+				break
+			}
+			usedFallback = false
+			if !openFor(s, p[1:], false) {
+				ds.gate.restart()
+				break
+			}
+			fresh = s.Codec != "mjpeg"
+			if s.Codec == "h264" || s.Codec == "hevc" {
+				need := ((s.Width + 1) &^ 1) * ((s.Height + 1) &^ 1) * 3 / 2
+				var bufs [3][]byte
+				for i := range 3 {
+					bufs[i] = make([]byte, need)
+				}
+				name, hw := mcDec.Info()
+				ds.mu.Lock()
+				ds.start, ds.nv12s, ds.nv12Mode, ds.shown, ds.ready = s, bufs, true, -1, -1
+				ds.decoder = codecImpl{name, hw}
+				ds.mu.Unlock()
+			} else {
+				ds.begin(s)
+				if s.Codec == "mjpeg" {
+					ds.mu.Lock()
+					ds.decoder = codecImpl{"jpeg", false}
+					ds.mu.Unlock()
+				}
+			}
+
+		case packetStreamFrame:
+			if len(p) < 11 {
+				break
+			}
+			isKey := p[2]&keyFrame != 0
+			ds.mu.Lock()
+			codec := ds.start.Codec
+			sw, sh := ds.start.Width, ds.start.Height
+			ds.mu.Unlock()
+			if fresh && !isKey && codec != "mjpeg" {
+				break
+			}
+			data := p[11:]
+			behind := len(ds.ch) > 0
+
+			switch {
+			case mcDec != nil:
+				if fresh {
+					fresh = false
+				}
+				ds.mu.Lock()
+				free := 0
+				for free == ds.shown || free == ds.ready {
+					free++
+				}
+				dst := ds.nv12s[free]
+				ds.mu.Unlock()
+
+				began := time.Now()
+				w, h, ok, err := mcDec.Decode(data, isKey, dst, behind)
+				if err != nil {
+					fresh = true
+					if !usedFallback {
+						usedFallback = true
+						if openFor(videoStart{Codec: codec, Width: sw, Height: sh}, nil, true) && mcDec != nil {
+							name, hw := mcDec.Info()
+							ds.mu.Lock()
+							ds.decoder = codecImpl{name, hw}
+							ds.mu.Unlock()
+						}
+					}
+					if ds.gate.broke(time.Now()) {
+						v.askKeyStream(ds.index)
+					}
+					break
+				}
+				if !ok {
+					break
+				}
+				decoded := time.Now()
+				ds.mu.Lock()
+				if !behind {
+					ds.nv12Sizes[free] = [2]int{w, h}
+					ds.ready, ds.readyAt = free, decoded
+				}
+				ds.mu.Unlock()
+				v.mu.Lock()
+				v.frames++
+				v.bytes += len(data)
+				v.pictureAt = decoded
+				v.decodeFailed = false
+				v.decoding += decoded.Sub(began)
+				v.mu.Unlock()
+				if !behind {
+					v.update(v.present)
+				}
+
+			case codec == "mjpeg":
+				if behind {
+					break
+				}
+				src, err := jpeg.Decode(bytes.NewReader(data))
+				if err != nil {
+					break
+				}
+				b := src.Bounds()
+				ds.mu.Lock()
+				free := 0
+				for free == ds.shown || free == ds.ready {
+					free++
+				}
+				pic := ds.imgs[free]
+				if pic == nil || pic.Rect.Dx() != b.Dx() || pic.Rect.Dy() != b.Dy() {
+					pic = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+					ds.imgs[free] = pic
+				}
+				ds.mu.Unlock()
+				draw.Draw(pic, pic.Bounds(), src, b.Min, draw.Src)
+				decoded := time.Now()
+				ds.mu.Lock()
+				ds.ready, ds.readyAt = free, decoded
+				ds.mu.Unlock()
+				v.mu.Lock()
+				v.frames++
+				v.bytes += len(data)
+				v.pictureAt = decoded
+				v.mu.Unlock()
+				v.update(v.present)
+
+			case rawDec != nil:
+				fresh = false
+				if v.showStream(ds, rawDec, data, behind) != nil {
+					fresh = true
+					if ds.gate.broke(time.Now()) {
+						v.askKeyStream(ds.index)
+					}
+				}
+			}
+		}
+		pool.put(p)
+	}
+}

@@ -41,6 +41,7 @@ mod net;
 mod opus;
 mod password;
 mod power;
+mod pq;
 #[cfg(windows)]
 mod privacy;
 mod session;
@@ -768,6 +769,10 @@ fn diagnostics() {
         if log::set_logger(&StderrLog).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
+        // Install rustls with pure-Rust X25519MLKEM768 first so every TLS 1.3
+        // connection in the core (AI providers, EasyTier) negotiates hybrid
+        // post-quantum key exchange before falling back to classical X25519.
+        let _ = pq::rustls_provider().install_default();
         std::panic::set_hook(Box::new(|info| {
             let thread = std::thread::current();
             let line = format!(
@@ -1466,7 +1471,12 @@ fn call(input: &[u8]) -> Result<Value, String> {
             let private: zeroize::Zeroizing<String> =
                 serde_json::from_value(req.params["private"].take())
                     .map_err(|_| "the private key is missing")?;
-            try_core(|c| keys::add_login(c.ctx.access.secrets(), &name, &private))
+            let hint: Option<keys::KeyType> = match &req.params["type"] {
+                Value::Null => None,
+                Value::String(s) if s.is_empty() => None,
+                v => Some(serde_json::from_value(v.clone()).map_err(|_| "unsupported key type")?),
+            };
+            try_core(|c| keys::add_login(c.ctx.access.secrets(), &name, &private, hint))
         }
         "keys.remove" => {
             let id = req.params["id"].as_str().ok_or("bad key")?.to_owned();
@@ -1627,6 +1637,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
             struct Settings {
                 password_mode: Option<access::PasswordMode>,
                 without_asking: Option<bool>,
+                require_pq: Option<bool>,
                 by_address: Option<access::ByAddress>,
                 service_ports: Option<access::ServicePorts>,
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -1640,6 +1651,9 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 }
                 if let Some(on) = p.without_asking {
                     c.ctx.access.set_without_asking(on)?;
+                }
+                if let Some(on) = p.require_pq {
+                    c.ctx.access.set_require_pq(on)?;
                 }
                 if let Some(by) = p.by_address {
                     c.ctx.access.set_by_address(by)?;
@@ -1977,6 +1991,7 @@ fn status() -> Value {
             "abi": ABI_VERSION,
             "device_id": c.ctx.identity.device_id(),
             "fingerprint": c.ctx.identity.fingerprint(),
+            "pq_fingerprint": c.ctx.identity.pq_fingerprint(),
             "state_dir": c.state_dir,
             "persistence": c.persistence,
             "password_serial": c.password.serial(),
@@ -1985,6 +2000,7 @@ fn status() -> Value {
             "password_grants": c.ctx.access.password_grants(),
             "password_mode": c.ctx.access.password_mode(),
             "without_asking": c.ctx.access.without_asking(),
+            "require_pq": c.ctx.access.require_pq(),
             "service_ports": c.ctx.access.service_ports().status(),
             "nanokvm": nanokvm_status(&c.ctx.access),
             "by_address": c.network.by_address_status(),

@@ -64,6 +64,7 @@ impl Desktop for Fake {
             button: 0,
             x,
             y,
+            ..
         } = e
         {
             let [x0, y0, x1, y1] = screens::BUTTON;

@@ -30,6 +30,9 @@ func (h *handler) services(ctx context.Context, req localapi.Request) (localapi.
 		}
 		var key localapi.LoginKey
 		params := map[string]string{"name": req.LoginKey.Name, "private": *req.LoginKey.Private}
+		if req.LoginKey.Type != "" {
+			params["type"] = req.LoginKey.Type
+		}
 		if err := h.lib.Call("keys.add", params, &key); err != nil {
 			return localapi.Fail(localapi.CodeInvalid, "%v", err), true
 		}

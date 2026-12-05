@@ -42,13 +42,16 @@ base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
+hkdf = "0.13.0"
+ml-dsa = { version = "0.1.2", features = ["zeroize"] }
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
 opaque-ke = { version = "4.0.1", features = ["argon2"] }
 # OPAQUE (opaque-ke) builds on the RustCrypto 0.10 generation: its RNG trait
 # and SHA-512 come from rand_core 0.6 and sha2 0.10.
 rand_core = { version = "0.6", features = ["getrandom"] }
 rustdesk-qos = { path = "../third_party/rustdesk-qos" }
 sha2_10 = { package = "sha2", version = "0.10" }
-snow = "0.10.0"
+snow = "0.10.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"

@@ -74,6 +74,12 @@ carries files: `sftp` and `scp` with `-o ProxyCommand="kyokai tunnel --device ID
 `watch` is for testing the stream (frames per second, gaps, the host's reports, injected input); the
 others are what the GUI does, one request each.
 
+`access -require-pq true|false` sets Require post-quantum encryption
+([identity-and-access.md](identity-and-access.md), "Post-quantum policy"). `status` prints the
+post-quantum fingerprint and whether it is required, and marks each session that negotiated it
+`pq`; with `--json` these are `pq_fingerprint`, `require_pq` and the sessions' `pq` and
+`pq_identity`.
+
 ## Screenshots
 
 `kyokai screenshot --id N --out FILE.png [--display D]` saves the first whole picture of

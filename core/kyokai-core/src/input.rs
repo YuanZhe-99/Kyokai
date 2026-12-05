@@ -21,6 +21,10 @@ pub enum Event {
         button: u8,
         x: f32,
         y: f32,
+        /// Target display index in the host's `displays` list (`multi-display`);
+        /// when absent, the session's active display area is used.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<usize>,
     },
     /// Scroll by `dx`/`dy` lines; positive `dy` moves the content down.
     Scroll { dx: f32, dy: f32 },
@@ -289,9 +293,14 @@ impl Held {
         }
     }
 
-    /// The releases that let go of what this holds and `keep` does not;
-    /// buttons are let go at `at`, where the pointer was last.
-    pub fn releases_beyond(&self, keep: &Held, at: (f32, f32)) -> Vec<Event> {
+    /// The releases that let go of what this holds and `keep` does not,
+    /// targeting `display` for released pointer buttons when set.
+    pub fn releases_beyond_on(
+        &self,
+        keep: &Held,
+        at: (f32, f32),
+        display: Option<usize>,
+    ) -> Vec<Event> {
         let scans = self.scans.difference(&keep.scans).map(|&code| Event::Scan {
             code,
             down: false,
@@ -311,6 +320,7 @@ impl Held {
                 button,
                 x: at.0,
                 y: at.1,
+                display,
             });
         scans.chain(keys).chain(buttons).collect()
     }
@@ -654,6 +664,7 @@ mod windows_impl {
                     button,
                     x,
                     y,
+                    ..
                 } => {
                     let (desk, primary) = physical(desktop_areas);
                     let (ax, ay) = absolute(*x, *y, self.area.unwrap_or(primary), desk);
@@ -1289,6 +1300,7 @@ mod tests {
                 button: 0,
                 x: 0.25,
                 y: 0.75,
+                display: None,
             },
             scan(0x1E, false),
             Event::Text { text: "x".into() },
@@ -1299,7 +1311,7 @@ mod tests {
             serde_json::from_value(json!({"kind": "sync", "held": {"scans": [42]}})).unwrap();
         assert!(sync.held.valid());
         assert_eq!(
-            host.releases_beyond(&sync.held, (0.25, 0.75)),
+            host.releases_beyond_on(&sync.held, (0.25, 0.75), None),
             vec![
                 Event::Key {
                     key: "enter".into(),
@@ -1310,7 +1322,26 @@ mod tests {
                     action: PointerAction::Up,
                     button: 0,
                     x: 0.25,
-                    y: 0.75
+                    y: 0.75,
+                    display: None,
+                },
+            ]
+        );
+        // Display-targeted releases carry the display index where the drag ended.
+        assert_eq!(
+            host.releases_beyond_on(&sync.held, (0.4, 0.6), Some(1)),
+            vec![
+                Event::Key {
+                    key: "enter".into(),
+                    down: false,
+                    mods: Mods::default()
+                },
+                Event::Pointer {
+                    action: PointerAction::Up,
+                    button: 0,
+                    x: 0.4,
+                    y: 0.6,
+                    display: Some(1),
                 },
             ]
         );
@@ -1407,6 +1438,10 @@ mod tests {
                 true,
             ),
             (
+                r#"{"kind":"pointer","action":"move","button":0,"x":0.5,"y":0.25,"display":1}"#,
+                true,
+            ),
+            (
                 r#"{"kind":"pointer","action":"move","x":1.5,"y":0.25}"#,
                 false,
             ),
@@ -1466,6 +1501,7 @@ mod tests {
             button: 0,
             x: 0.25,
             y: 0.75,
+            display: None,
         };
         let key = |down| Event::Key {
             key: "a".into(),

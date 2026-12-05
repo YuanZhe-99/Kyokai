@@ -197,7 +197,11 @@ next to them. When the helper is older than the app, General, Run mode, offers *
 helper** (`helper.update`): the helper reads the bundle **once**, checks the signature against the
 key embedded in it (`internal/bundlesig/release.pub`), every hash, that it holds both files and is
 not older, writes exactly those verified bytes into its folder (renaming the running files aside)
-and exits; the service restarts it. It never reads the user-writable app folder again, so a file
+and exits; the service restarts it. From 0.8.4 a build that embeds an ML-DSA-65 release key
+(`internal/bundlesig/release.pqpub`, empty until the maintainer creates one with
+`go run ./tools/sign keygen -out FILE -pq-out PQFILE`) also requires `bundle.pqsig`, an ML-DSA-65
+signature of `bundle.json` (`KYOKAI_SIGNING_PQ_KEY`): both signatures must hold, so a bundle stays
+safe if either algorithm falls. It never reads the user-writable app folder again, so a file
 swapped there after the check is not installed. An unsigned build (development, or a release
 without the key) is installed with one administrator prompt instead.
 

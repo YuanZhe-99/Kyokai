@@ -360,11 +360,7 @@ func TestViewerRenders(t *testing.T) {
 		},
 		"viewer-displays": func(v *viewer) {
 			v.start, v.bm = videoStart{Codec: "h264", Width: 320, Height: 180}, ui.NewBitmap(pic)
-			v.displays.List = make([]struct {
-				Width   int  `json:"width"`
-				Height  int  `json:"height"`
-				Primary bool `json:"primary"`
-			}, 3)
+			v.displays.List = make([]hostDisplay, 3)
 			v.displays.Current = 1
 		},
 		// A narrow window: what does not fit goes into the toolbar's overflow menu.

@@ -1,0 +1,1293 @@
+package gui
+
+import (
+	"encoding/json"
+	"fmt"
+	"image"
+	"math"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/YuanZhe-99/Kyokai/internal/core"
+	L "github.com/YuanZhe-99/Kyokai/locales"
+)
+
+// Multi-display canvas layout modes (MultiDisplayPrefs.Mode).
+const (
+	layoutHost       = "host"
+	layoutHorizontal = "horizontal"
+	layoutVertical   = "vertical"
+	layoutGrid       = "grid"
+	layoutCustom     = "custom"
+)
+
+// maxWatchDisplays matches core/kyokai-core's MAX_WATCH_DISPLAYS limit.
+const maxWatchDisplays = 6
+
+// DisplayInfo describes one host display's index, virtual desktop coordinates,
+// resolution, and primary flag.
+type DisplayInfo struct {
+	Index   int
+	X       int
+	Y       int
+	Width   int
+	Height  int
+	Primary bool
+}
+
+// DisplayRect is one display tile's position and size in virtual or canvas space.
+type DisplayRect struct {
+	Index int
+	X     float32
+	Y     float32
+	W     float32
+	H     float32
+}
+
+// dragDest records the target display and normalized coordinates when a
+// Desktop pointer drag crosses into another pane or window of the same host.
+type dragDest struct {
+	display int
+	x, y    float32
+	target  *viewer
+}
+
+// displayStream holds per-display decode buffers and bitmap state inside a
+// multi-display viewer session (one goroutine and three-slot buffer per
+// watched display, avoiding per-frame allocations).
+type displayStream struct {
+	index int
+	gate  videoGate
+	ch    chan []byte
+	fit   atomic.Int32
+	// Video goroutine's own scratch buffers for half/quarter box-filtering.
+	whole *image.RGBA
+	sums  []uint32
+
+	mu        sync.Mutex
+	start     videoStart
+	bm        *ui.Bitmap
+	imgs      [3]*image.RGBA
+	nv12s     [3][]byte
+	nv12Sizes [3][2]int
+	nv12Mode  bool
+	shown     int
+	ready     int
+	readyAt   time.Time
+	decoder   codecImpl
+}
+
+// displayInfos converts a host's display list into DisplayInfo slices with
+// safe non-zero fallback dimensions.
+func displayInfos(d hostDisplays) []DisplayInfo {
+	out := make([]DisplayInfo, len(d.List))
+	for i, item := range d.List {
+		w, h := item.Width, item.Height
+		if w <= 0 || h <= 0 {
+			w, h = 1920, 1080
+		}
+		out[i] = DisplayInfo{
+			Index:   i,
+			X:       item.X,
+			Y:       item.Y,
+			Width:   w,
+			Height:  h,
+			Primary: item.Primary,
+		}
+	}
+	return out
+}
+
+// displayTopologySig builds a deterministic signature of a host's monitor
+// geometry so saved custom arrangements reset cleanly when displays change.
+func displayTopologySig(list []DisplayInfo) string {
+	var b strings.Builder
+	for i, d := range list {
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		fmt.Fprintf(&b, "%d,%d,%d,%d", d.X, d.Y, d.Width, d.Height)
+	}
+	return b.String()
+}
+
+// hasUsableHostCoords reports whether the selected displays carry distinct,
+// non-overlapping virtual desktop coordinates (false on Wayland sessions that
+// report all monitors at (0, 0)).
+func hasUsableHostCoords(displays []DisplayInfo, selected []int) bool {
+	if len(selected) < 2 {
+		return true
+	}
+	for i := 0; i < len(selected); i++ {
+		a := displays[selected[i]]
+		for j := i + 1; j < len(selected); j++ {
+			b := displays[selected[j]]
+			ix := min(a.X+a.Width, b.X+b.Width) - max(a.X, b.X)
+			iy := min(a.Y+a.Height, b.Y+b.Height) - max(a.Y, b.Y)
+			if ix > 0 && iy > 0 {
+				overlap := float64(ix) * float64(iy)
+				minArea := float64(min(a.Width*a.Height, b.Width*b.Height))
+				if minArea > 0 && overlap/minArea > 0.25 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// sanitizeSelection filters requested display indices to valid unique entries
+// within [0, len(displays)), capped at maxWatchDisplays.
+func sanitizeSelection(displays []DisplayInfo, selected []int) []int {
+	out := make([]int, 0, min(len(selected), maxWatchDisplays))
+	for _, idx := range selected {
+		if idx >= 0 && idx < len(displays) && !slices.Contains(out, idx) {
+			out = append(out, idx)
+			if len(out) >= maxWatchDisplays {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// computeVirtualLayout places the selected host displays in virtual pixel
+// coordinates according to mode ("host", "horizontal", "vertical", "grid", or
+// "custom") and normalizes the union origin to (0, 0).
+func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, custom map[int][2]float32) []DisplayRect {
+	sel := sanitizeSelection(displays, selected)
+	if len(sel) == 0 {
+		return nil
+	}
+	if mode == "" {
+		mode = layoutHost
+	}
+	effMode := mode
+	if effMode == layoutHost && !hasUsableHostCoords(displays, sel) {
+		effMode = layoutHorizontal
+	}
+
+	rects := make([]DisplayRect, len(sel))
+	switch effMode {
+	case layoutHost:
+		for i, idx := range sel {
+			d := displays[idx]
+			rects[i] = DisplayRect{Index: idx, X: float32(d.X), Y: float32(d.Y), W: float32(d.Width), H: float32(d.Height)}
+		}
+	case layoutHorizontal:
+		var maxH float32
+		for _, idx := range sel {
+			if h := float32(displays[idx].Height); h > maxH {
+				maxH = h
+			}
+		}
+		var x float32
+		for i, idx := range sel {
+			d := displays[idx]
+			w, h := float32(d.Width), float32(d.Height)
+			rects[i] = DisplayRect{Index: idx, X: x, Y: (maxH - h) / 2, W: w, H: h}
+			x += w
+		}
+	case layoutVertical:
+		var maxW float32
+		for _, idx := range sel {
+			if w := float32(displays[idx].Width); w > maxW {
+				maxW = w
+			}
+		}
+		var y float32
+		for i, idx := range sel {
+			d := displays[idx]
+			w, h := float32(d.Width), float32(d.Height)
+			rects[i] = DisplayRect{Index: idx, X: (maxW - w) / 2, Y: y, W: w, H: h}
+			y += h
+		}
+	case layoutGrid:
+		cols := 2
+		if len(sel) >= 5 {
+			cols = int(math.Ceil(math.Sqrt(float64(len(sel)))))
+		}
+		rows := (len(sel) + cols - 1) / cols
+		colW := make([]float32, cols)
+		rowH := make([]float32, rows)
+		for i, idx := range sel {
+			r, c := i/cols, i%cols
+			if w := float32(displays[idx].Width); w > colW[c] {
+				colW[c] = w
+			}
+			if h := float32(displays[idx].Height); h > rowH[r] {
+				rowH[r] = h
+			}
+		}
+		colX := make([]float32, cols)
+		for c := 1; c < cols; c++ {
+			colX[c] = colX[c-1] + colW[c-1]
+		}
+		rowY := make([]float32, rows)
+		for r := 1; r < rows; r++ {
+			rowY[r] = rowY[r-1] + rowH[r-1]
+		}
+		for i, idx := range sel {
+			r, c := i/cols, i%cols
+			d := displays[idx]
+			w, h := float32(d.Width), float32(d.Height)
+			rects[i] = DisplayRect{
+				Index: idx,
+				X:     colX[c] + (colW[c]-w)/2,
+				Y:     rowY[r] + (rowH[r]-h)/2,
+				W:     w,
+				H:     h,
+			}
+		}
+	case layoutCustom:
+		// Start from host (or horizontal fallback) for any index without a saved custom offset.
+		base := computeVirtualLayout(displays, sel, layoutHost, nil)
+		for i, b := range base {
+			if pos, ok := custom[b.Index]; ok {
+				rects[i] = DisplayRect{Index: b.Index, X: pos[0], Y: pos[1], W: b.W, H: b.H}
+			} else {
+				rects[i] = b
+			}
+		}
+	default:
+		return computeVirtualLayout(displays, sel, layoutHost, nil)
+	}
+
+	return normalizeDisplayRects(rects)
+}
+
+// normalizeDisplayRects shifts rects so their union top-left sits at (0, 0).
+func normalizeDisplayRects(rects []DisplayRect) []DisplayRect {
+	if len(rects) == 0 {
+		return rects
+	}
+	minX, minY := rects[0].X, rects[0].Y
+	for _, r := range rects[1:] {
+		if r.X < minX {
+			minX = r.X
+		}
+		if r.Y < minY {
+			minY = r.Y
+		}
+	}
+	for i := range rects {
+		rects[i].X -= minX
+		rects[i].Y -= minY
+	}
+	return rects
+}
+
+// unionDisplayRects returns the bounding width and height of normalized rects.
+func unionDisplayRects(rects []DisplayRect) (w, h float32) {
+	if len(rects) == 0 {
+		return 0, 0
+	}
+	minX, minY := rects[0].X, rects[0].Y
+	maxX, maxY := rects[0].X+rects[0].W, rects[0].Y+rects[0].H
+	for _, r := range rects[1:] {
+		if r.X < minX {
+			minX = r.X
+		}
+		if r.Y < minY {
+			minY = r.Y
+		}
+		if r.X+r.W > maxX {
+			maxX = r.X + r.W
+		}
+		if r.Y+r.H > maxY {
+			maxY = r.Y + r.H
+		}
+	}
+	return max(maxX-minX, 0), max(maxY-minY, 0)
+}
+
+// fitDisplayLayout scales virtual monitor rectangles uniformly to fit inside
+// stage while preserving relative monitor sizes and aspect ratios.
+// Inputs: virtual rects (normalized at 0,0), stage box, optional inner padding
+// margin in DIPs, and alignTop (Android PictureTop).
+// Returns: scaled tiles in stage-local coordinates and their union bounds.
+func fitDisplayLayout(virtual []DisplayRect, stage ui.Rect, pad float32, alignTop bool) (tiles []DisplayRect, bounds ui.Rect) {
+	vw, vh := unionDisplayRects(virtual)
+	availW := stage.W - 2*pad
+	availH := stage.H - 2*pad
+	if vw <= 0 || vh <= 0 || availW <= 0 || availH <= 0 {
+		return nil, ui.Rect{}
+	}
+	scale := min(availW/vw, availH/vh)
+	bw, bh := vw*scale, vh*scale
+	ox := (stage.W - bw) / 2
+	oy := (stage.H - bh) / 2
+	if alignTop {
+		oy = pad
+	}
+	tiles = make([]DisplayRect, len(virtual))
+	for i, r := range virtual {
+		tiles[i] = DisplayRect{
+			Index: r.Index,
+			X:     ox + r.X*scale,
+			Y:     oy + r.Y*scale,
+			W:     r.W * scale,
+			H:     r.H * scale,
+		}
+	}
+	return tiles, ui.Rect{X: ox, Y: oy, W: bw, H: bh}
+}
+
+// hitTestDisplayLayout maps a canvas-local point (x, y) to the display tile
+// containing it and its normalized coordinates within that display (0..1).
+func hitTestDisplayLayout(tiles []DisplayRect, x, y float32) (displayIdx int, fx, fy float32, ok bool) {
+	for _, t := range tiles {
+		if t.W <= 0 || t.H <= 0 {
+			continue
+		}
+		if x >= t.X && x <= t.X+t.W && y >= t.Y && y <= t.Y+t.H {
+			return t.Index, min(max((x-t.X)/t.W, 0), 1), min(max((y-t.Y)/t.H, 0), 1), true
+		}
+	}
+	return 0, 0, 0, false
+}
+
+// nearestDisplayInLayout projects a point (x, y) outside all tiles (e.g. an
+// empty corner of an L-shaped monitor layout) onto the closest tile edge.
+func nearestDisplayInLayout(tiles []DisplayRect, x, y float32) (displayIdx int, fx, fy float32, ok bool) {
+	bestDist := float32(math.MaxFloat32)
+	for _, t := range tiles {
+		if t.W <= 0 || t.H <= 0 {
+			continue
+		}
+		cx := min(max(x, t.X), t.X+t.W)
+		cy := min(max(y, t.Y), t.Y+t.H)
+		dx, dy := x-cx, y-cy
+		d2 := dx*dx + dy*dy
+		if d2 < bestDist {
+			bestDist = d2
+			displayIdx = t.Index
+			fx = min(max((cx-t.X)/t.W, 0), 1)
+			fy = min(max((cy-t.Y)/t.H, 0), 1)
+			ok = true
+		}
+	}
+	return displayIdx, fx, fy, ok
+}
+
+// pointerInDisplayLayout maps a host cursor on displayIdx (0..1, 0..1) into
+// canvas-local coordinates.
+func pointerInDisplayLayout(tiles []DisplayRect, displayIdx int, fx, fy float32) (x, y float32, ok bool) {
+	for _, t := range tiles {
+		if t.Index == displayIdx && t.W > 0 && t.H > 0 {
+			return t.X + min(max(fx, 0), 1)*t.W, t.Y + min(max(fy, 0), 1)*t.H, true
+		}
+	}
+	return 0, 0, false
+}
+
+// snapCustomTile snaps a dragged display tile's edges and alignments to nearby
+// neighbor tiles within snapDist (in virtual pixel units) and pushes it clear
+// of overlaps.
+func snapCustomTile(tiles []DisplayRect, movedIdx int, nx, ny float32, snapDist float32) (float32, float32) {
+	var moved DisplayRect
+	found := false
+	for _, t := range tiles {
+		if t.Index == movedIdx {
+			moved = t
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nx, ny
+	}
+	bestDX, bestDY := snapDist+1, snapDist+1
+	sx, sy := nx, ny
+	for _, o := range tiles {
+		if o.Index == movedIdx {
+			continue
+		}
+		// Horizontal edge snapping: left↔right, right↔left, left↔left, right↔right.
+		for _, candX := range []float32{o.X + o.W, o.X - moved.W, o.X, o.X + o.W - moved.W} {
+			if d := abs32(nx - candX); d < bestDX {
+				bestDX = d
+				sx = candX
+			}
+		}
+		// Vertical edge snapping: top↔bottom, bottom↔top, top↔top, bottom↔bottom.
+		for _, candY := range []float32{o.Y + o.H, o.Y - moved.H, o.Y, o.Y + o.H - moved.H} {
+			if d := abs32(ny - candY); d < bestDY {
+				bestDY = d
+				sy = candY
+			}
+		}
+	}
+	// Resolve any remaining overlap with a minimal axis push-out.
+	for _, o := range tiles {
+		if o.Index == movedIdx {
+			continue
+		}
+		overlapX := min(sx+moved.W, o.X+o.W) - max(sx, o.X)
+		overlapY := min(sy+moved.H, o.Y+o.H) - max(sy, o.Y)
+		if overlapX > 0 && overlapY > 0 {
+			if overlapX < overlapY {
+				if sx+moved.W/2 < o.X+o.W/2 {
+					sx = o.X - moved.W
+				} else {
+					sx = o.X + o.W
+				}
+			} else {
+				if sy+moved.H/2 < o.Y+o.H/2 {
+					sy = o.Y - moved.H
+				} else {
+					sy = o.Y + o.H
+				}
+			}
+		}
+	}
+	return sx, sy
+}
+
+// ---- M2: Desktop cross-pane & cross-window drag -----------------------------
+
+// hitTestWindowPoint checks whether window-local point (wx, wy) lands inside
+// v's rendered remote picture (single-display or multi-display canvas).
+// Returns: host display index, normalized (fx, fy) in 0..1, and whether it hit.
+func (v *viewer) hitTestWindowPoint(wx, wy float32) (dispIdx int, fx, fy float32, ok bool) {
+	v.mu.Lock()
+	box := v.box
+	start := v.start
+	displays := v.displays
+	watched := v.watched
+	tiles := v.multiTiles
+	screen := v.screen
+	v.mu.Unlock()
+	lx, ly := wx-box.X, wy-box.Y
+	if len(watched) >= 2 && len(tiles) > 0 {
+		return hitTestDisplayLayout(tiles, lx, ly)
+	}
+	ox, oy, pw, ph := pictureBox(box, start.Width, start.Height)
+	if pw <= 0 || ph <= 0 {
+		return 0, 0, 0, false
+	}
+	fx = (lx - ox) / pw
+	fy = (ly - oy) / ph
+	if fx < 0 || fx > 1 || fy < 0 || fy > 1 {
+		return 0, 0, 0, false
+	}
+	dispIdx = displays.Current
+	if screen > 0 && (len(displays.List) == 0 || screen <= len(displays.List)) {
+		dispIdx = screen - 1
+	}
+	return dispIdx, fx, fy, true
+}
+
+// findCrossScreenTarget locates a sibling desktop pane of the same host under
+// pointer event ev during an active drag (Desktop only; Android has no
+// multi-window pane shell). Checks split panes in the same window first, then
+// separate viewer windows via ContentBounds when the OS exposes window coords.
+func (v *viewer) findCrossScreenTarget(ev ui.InputEvent, box ui.Rect) (*dragDest, bool) {
+	if runtime.GOOS == "android" || v.kvm || v.app == nil || !v.hostHas(featureMultiDisplay) {
+		return nil, false
+	}
+	wx, wy := box.X+ev.X, box.Y+ev.Y
+	w := v.home.Load()
+	checkWindow := func(cand *viewerWindow, px, py float32) (*dragDest, bool) {
+		if cand == nil {
+			return nil, false
+		}
+		cand.mu.Lock()
+		var shown []tab
+		if cand.cur != nil {
+			shown = slices.Clone(cand.cur.shownTabs())
+		}
+		cand.mu.Unlock()
+		for _, t := range shown {
+			o, ok := t.(*viewer)
+			if !ok || o == v || o.kvm || o.device != v.device || !o.picturing() {
+				continue
+			}
+			if dispIdx, fx, fy, hit := o.hitTestWindowPoint(px, py); hit {
+				return &dragDest{display: dispIdx, x: fx, y: fy, target: o}, true
+			}
+		}
+		return nil, false
+	}
+	// 1. Same window (e.g. side-by-side or stacked split panes).
+	if dest, ok := checkWindow(w, wx, wy); ok {
+		return dest, true
+	}
+	// 2. Separate viewer windows belonging to the same App.
+	if w == nil || w.win == nil {
+		return nil, false
+	}
+	cb := w.win.ContentBounds()
+	if cb.Width <= 0 || cb.Height <= 0 {
+		return nil, false
+	}
+	gx, gy := float32(cb.X)+wx, float32(cb.Y)+wy
+	a := v.app
+	a.mu.Lock()
+	wins := make([]*viewerWindow, 0, 1+len(a.viewerWins))
+	if a.main != nil && a.main != w {
+		wins = append(wins, a.main)
+	}
+	for _, ow := range a.viewerWins {
+		if ow != nil && ow != w {
+			wins = append(wins, ow)
+		}
+	}
+	a.mu.Unlock()
+	for _, ow := range wins {
+		if ow.win == nil {
+			continue
+		}
+		ocb := ow.win.ContentBounds()
+		if ocb.Width <= 0 || ocb.Height <= 0 {
+			continue
+		}
+		if gx < float32(ocb.X) || gx > float32(ocb.X+ocb.Width) || gy < float32(ocb.Y) || gy > float32(ocb.Y+ocb.Height) {
+			continue
+		}
+		if dest, ok := checkWindow(ow, gx-float32(ocb.X), gy-float32(ocb.Y)); ok {
+			return dest, true
+		}
+	}
+	return nil, false
+}
+
+// ---- M3: Multi-display session state, decoding, and UI ----------------------
+
+// isMultiDisplay reports whether v is currently watching 2 or more host
+// displays in a single session.
+func (v *viewer) isMultiDisplay() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.watched) >= 2
+}
+
+// watchedLayout returns the current multi-display selection, virtual layout,
+// and mode snapshot under v.mu.
+func (v *viewer) watchedLayout() (displays []DisplayInfo, watched []int, mode string, virt []DisplayRect) {
+	v.mu.Lock()
+	d := v.displays
+	watched = slices.Clone(v.watched)
+	mode = v.layoutMode
+	offsets := make(map[int][2]float32, len(v.layoutOffsets))
+	for k, val := range v.layoutOffsets {
+		offsets[k] = val
+	}
+	v.mu.Unlock()
+	displays = displayInfos(d)
+	if mode == "" {
+		mode = layoutHost
+	}
+	virt = computeVirtualLayout(displays, watched, mode, offsets)
+	return displays, watched, mode, virt
+}
+
+// setSingleDisplay switches the viewer back to a single host display index,
+// closing any multi-display composite view and saving preferences.
+func (v *viewer) setSingleDisplay(index int) {
+	v.mu.Lock()
+	v.watched = nil
+	v.multiTiles = nil
+	v.multiBounds = ui.Rect{}
+	v.arrangeOpen = false
+	v.arrangeDragIdx = -1
+	v.streams = nil
+	v.mu.Unlock()
+	v.screen = index + 1
+	v.keepSettings()
+	v.sendControl(map[string]any{"type": "display", "index": index})
+}
+
+// setWatchedDisplays switches the viewer to watch the given host display
+// indices simultaneously (2+ enters multi-display mode; 1 switches to single).
+func (v *viewer) setWatchedDisplays(indices []int, mode string, offsets map[int][2]float32) {
+	v.mu.Lock()
+	infos := displayInfos(v.displays)
+	sel := sanitizeSelection(infos, indices)
+	if len(sel) <= 1 {
+		v.mu.Unlock()
+		idx := 0
+		if len(sel) == 1 {
+			idx = sel[0]
+		}
+		v.setSingleDisplay(idx)
+		return
+	}
+	if mode == "" {
+		mode = layoutHost
+	}
+	v.watched = sel
+	v.layoutMode = mode
+	v.layoutSig = displayTopologySig(infos)
+	if offsets != nil {
+		cp := make(map[int][2]float32, len(offsets))
+		for k, val := range offsets {
+			cp[k] = val
+		}
+		v.layoutOffsets = cp
+	} else if mode != layoutCustom {
+		v.layoutOffsets = nil
+	}
+	v.mu.Unlock()
+	v.screen = 0
+	v.keepSettings()
+	v.sendControl(map[string]any{"type": "displays-watch", "indices": sel})
+}
+
+// watchAllDisplays selects all currently advertised host displays (up to
+// maxWatchDisplays) using the current or default host OS layout.
+func (v *viewer) watchAllDisplays() {
+	v.mu.Lock()
+	n := min(len(v.displays.List), maxWatchDisplays)
+	mode := v.layoutMode
+	offsets := v.layoutOffsets
+	v.mu.Unlock()
+	if n < 2 {
+		return
+	}
+	all := make([]int, n)
+	for i := range n {
+		all[i] = i
+	}
+	if mode == "" {
+		mode = layoutHost
+	}
+	v.setWatchedDisplays(all, mode, offsets)
+}
+
+// applyDisplaysTopology reconciles a fresh host display list against saved or
+// active multi-display preferences.
+// Returns: true if it sent a `displays-watch` command (so keepScreen skips).
+func (v *viewer) applyDisplaysTopology(d hostDisplays) bool {
+	if v.kvm || !v.hostHas(featureMultiDisplay) || len(d.List) < 2 {
+		return false
+	}
+	infos := displayInfos(d)
+	sig := displayTopologySig(infos)
+	v.mu.Lock()
+	watched := slices.Clone(v.watched)
+	saved := v.savedMulti
+	v.savedMulti = nil
+	mode := v.layoutMode
+	layoutSig := v.layoutSig
+	v.mu.Unlock()
+
+	if len(watched) >= 2 {
+		valid := sanitizeSelection(infos, watched)
+		if len(valid) < 2 {
+			v.setSingleDisplay(0)
+			return false
+		}
+		if layoutSig != "" && layoutSig != sig {
+			// Host monitor arrangement changed: reset custom offsets to host OS layout.
+			v.setWatchedDisplays(valid, layoutHost, nil)
+			return true
+		}
+		return true
+	}
+	if v.n == 0 && saved != nil && len(saved.Selected) >= 2 {
+		valid := sanitizeSelection(infos, saved.Selected)
+		if len(valid) >= 2 {
+			if saved.Sig == sig {
+				v.setWatchedDisplays(valid, saved.Mode, saved.Offsets)
+			} else {
+				v.setWatchedDisplays(valid, layoutHost, nil)
+			}
+			return true
+		}
+	}
+	_ = mode
+	return false
+}
+
+// multiPrefsLocked builds a snapshot of MultiDisplayPrefs for gui.json;
+// returns nil when in single-display mode. Caller holds v.mu.
+func (v *viewer) multiPrefsLocked() *MultiDisplayPrefs {
+	if len(v.watched) < 2 {
+		return nil
+	}
+	mode := v.layoutMode
+	if mode == "" {
+		mode = layoutHost
+	}
+	var offsets map[int][2]float32
+	if mode == layoutCustom && len(v.layoutOffsets) > 0 {
+		offsets = make(map[int][2]float32, len(v.layoutOffsets))
+		for k, val := range v.layoutOffsets {
+			offsets[k] = val
+		}
+	}
+	return &MultiDisplayPrefs{
+		Sig:      v.layoutSig,
+		Selected: slices.Clone(v.watched),
+		Mode:     mode,
+		Offsets:  offsets,
+	}
+}
+
+// hasAnyStreamBitmapLocked reports whether at least one multi-display stream
+// has rendered a bitmap. Caller holds v.mu.
+func (v *viewer) hasAnyStreamBitmapLocked() bool {
+	for _, ds := range v.streams {
+		ds.mu.Lock()
+		has := ds.bm != nil
+		ds.mu.Unlock()
+		if has {
+			return true
+		}
+	}
+	return false
+}
+
+// askKeyStream requests a key frame for one multiplexed display stream.
+func (v *viewer) askKeyStream(streamIdx int) {
+	v.sendControl(map[string]any{"type": "key-frame", "stream": streamIdx})
+}
+
+// present uploads the newest decoded frame of ds into ds.bm on the main thread.
+func (ds *displayStream) present() {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if ds.ready < 0 {
+		return
+	}
+	if ds.nv12Mode {
+		buf := ds.nv12s[ds.ready]
+		sz := ds.nv12Sizes[ds.ready]
+		w, h := sz[0], sz[1]
+		if w <= 0 || h <= 0 || len(buf) < w*h*3/2 {
+			return
+		}
+		if ds.bm == nil {
+			ds.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+		}
+		ds.bm.UpdateYUV(&ui.YUVImage{
+			Format:  ui.NV12,
+			Width:   w,
+			Height:  h,
+			Planes:  [3][]byte{buf[:w*h], buf[w*h : w*h*3/2]},
+			Strides: [3]int{w, w},
+			Matrix:  ui.BT601,
+		})
+		ds.shown, ds.ready = ds.ready, -1
+		return
+	}
+	if ds.imgs[ds.ready] == nil {
+		return
+	}
+	img := ds.imgs[ds.ready]
+	if ds.bm == nil {
+		ds.bm = ui.NewBitmap(img)
+	} else {
+		ds.bm.Update(img)
+	}
+	ds.shown, ds.ready = ds.ready, -1
+}
+
+// setFit updates the power-of-two shrink factor for ds, asking for a key frame
+// when its tile grows significantly larger.
+func (ds *displayStream) setFit(v *viewer, f int) {
+	if old := ds.fit.Swap(int32(f)); int32(f) < old && old > 1 {
+		v.askKeyStream(ds.index)
+	}
+}
+
+// beginStream prepares three RGBA frame buffers for ds when its VideoStart arrives.
+func (ds *displayStream) begin(s videoStart) {
+	r := image.Rect(0, 0, s.Width, s.Height)
+	imgs := [3]*image.RGBA{image.NewRGBA(r), image.NewRGBA(r), image.NewRGBA(r)}
+	ds.mu.Lock()
+	ds.start, ds.imgs, ds.nv12Mode, ds.shown, ds.ready, ds.decoder = s, imgs, false, -1, -1, codecImpl{}
+	ds.mu.Unlock()
+	ds.whole = nil
+}
+
+// decodeStream runs the per-display decoder goroutine for one multiplexed
+// display stream inside a multi-display viewer session.
+func (v *viewer) decodeStream(lib *core.Lib, ds *displayStream, pool packetPool) {
+	if runtime.GOOS == "android" {
+		v.decodeStreamAndroid(lib, ds, pool)
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var dec *core.Decoder
+	defer func() {
+		if dec != nil {
+			dec.Close()
+		}
+	}()
+	fresh := false
+	for p := range ds.ch {
+		switch p[0] {
+		case packetVideoStart:
+			var s videoStart
+			if json.Unmarshal(p[1:], &s) != nil || s.Width <= 0 || s.Height <= 0 || s.Width > 16384 || s.Height > 16384 {
+				break
+			}
+			ds.mu.Lock()
+			same := dec != nil && ds.start == s
+			ds.mu.Unlock()
+			if same {
+				break
+			}
+			if dec != nil {
+				dec.Close()
+				dec = nil
+			}
+			d, err := lib.OpenDecoder(p[1:])
+			if err != nil {
+				ds.gate.restart()
+				break
+			}
+			dec, fresh = d, true
+			ds.begin(s)
+		case packetStreamFrame:
+			if len(p) < 11 || dec == nil || fresh && p[2]&keyFrame == 0 {
+				break
+			}
+			first := fresh
+			fresh = false
+			if v.showStream(ds, dec, p[11:], len(ds.ch) > 0) != nil {
+				fresh = true
+				if ds.gate.broke(time.Now()) {
+					v.askKeyStream(ds.index)
+				}
+			}
+			if first {
+				name, hw, _ := dec.Info()
+				ds.mu.Lock()
+				ds.decoder = codecImpl{name, hw}
+				ds.mu.Unlock()
+			}
+		}
+		pool.put(p)
+	}
+}
+
+// showStream decodes one multiplexed frame into ds's free buffer slot and
+// schedules a main-thread present.
+func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, behind bool) error {
+	f := max(int(ds.fit.Load()), 1)
+	ds.mu.Lock()
+	free := 0
+	for free == ds.shown || free == ds.ready {
+		free++
+	}
+	pic := ds.imgs[free]
+	sw, sh := ds.start.Width, ds.start.Height
+	if pic != nil {
+		dw, dh := shrunk(sw, f), shrunk(sh, f)
+		if pic.Rect.Dx() != dw || pic.Rect.Dy() != dh {
+			pic = image.NewRGBA(image.Rect(0, 0, dw, dh))
+			ds.imgs[free] = pic
+		}
+	}
+	ds.mu.Unlock()
+	if pic == nil {
+		return nil
+	}
+	into, want := pic, core.Full
+	switch {
+	case behind:
+		want = core.Skip
+	case f > 2:
+		hw, hh := shrunk(sw, 2), shrunk(sh, 2)
+		if ds.whole == nil || ds.whole.Rect.Dx() != hw || ds.whole.Rect.Dy() != hh {
+			ds.whole = image.NewRGBA(image.Rect(0, 0, hw, hh))
+		}
+		into, want = ds.whole, core.Half
+	case f == 2:
+		want = core.Half
+	}
+	began := time.Now()
+	w, h, ok, err := dec.Decode(data, into.Pix, want)
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return nil
+	case w != sw || h != sh:
+		return fmt.Errorf("a %d×%d picture in a %d×%d stream", w, h, sw, sh)
+	}
+	if want == core.Half && f > 2 {
+		ds.sums = shrinkInto(pic, into, f/2, ds.sums)
+	}
+	decoded := time.Now()
+	ds.mu.Lock()
+	if !behind {
+		ds.ready, ds.readyAt = free, decoded
+	}
+	ds.mu.Unlock()
+	v.mu.Lock()
+	v.frames++
+	v.bytes += len(data)
+	v.pictureAt = decoded
+	v.decodeFailed = false
+	v.decoding += decoded.Sub(began)
+	if el := decoded.Sub(v.counted); el >= time.Second {
+		v.fps = float64(v.frames) / el.Seconds()
+		v.kbps = float64(v.bytes) * 8 / 1000 / el.Seconds()
+		v.decodeMS = v.decoding.Seconds() * 1000 / float64(max(v.frames, 1))
+		v.drawMS = v.drawing.Seconds() * 1000 / float64(max(v.drawn, 1))
+		v.frames, v.drawn, v.bytes, v.counted = 0, 0, 0, decoded
+		v.decoding, v.drawing = 0, 0
+	}
+	v.mu.Unlock()
+	if !behind && v.seen(decoded) {
+		v.update(v.present)
+	}
+	return nil
+}
+
+// multiPicture renders multiple simultaneous host displays inside one viewer
+// pane (Desktop), supporting both Fit and Original size modes, unified pointer
+// and drag input across all tiles, and remote cursor projection.
+func (v *viewer) multiPicture(c *ui.Context, state string, ptr hostPointer, original bool) {
+	inPane, covered, shows := v.inPane(), v.app.covered(), false
+	v.mu.Lock()
+	arrangeOpen := v.arrangeOpen
+	wantFocus := v.wantFocus
+	v.wantFocus = false
+	v.mu.Unlock()
+	defer func() { v.syncGrab(inPane && shows && !covered && !arrangeOpen) }()
+
+	infos, watched, _, virt := v.watchedLayout()
+	if state != "" {
+		ui.Column(c.Key("picture-area")).Grow(1).FillHeight().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			ui.Text(c, state).TextColor(ui.Hex("#ffffff"))
+		})
+		return
+	}
+
+	renderCanvas := func(canvas ui.Element, tiles []DisplayRect, bounds ui.Rect, forceFit int) {
+		pointerKeys(canvas, inPane, covered || arrangeOpen)
+		if wantFocus {
+			v.pic.Focus(c)
+		}
+		shows = true
+		box := canvas.LayoutBounds()
+		v.mu.Lock()
+		v.box = box
+		v.multiTiles = tiles
+		v.multiBounds = bounds
+		streams := make(map[int]*displayStream, len(v.streams))
+		for k, s := range v.streams {
+			streams[k] = s
+		}
+		v.mu.Unlock()
+
+		canvas.Children(func() {
+			for _, tile := range tiles {
+				ds := streams[tile.Index]
+				var bm *ui.Bitmap
+				var st videoStart
+				if ds != nil {
+					ds.mu.Lock()
+					bm, st = ds.bm, ds.start
+					ds.mu.Unlock()
+				}
+				key := "multi-tile-" + strconv.Itoa(tile.Index)
+				if bm != nil && st.Placeholder == "" {
+					dsRef := ds
+					sw, sh := st.Width, st.Height
+					ui.Image(c.Key(key), bm).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
+						PassThrough().
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							if forceFit > 0 {
+								dsRef.setFit(v, forceFit)
+							} else {
+								dsRef.setFit(v, shrinkFor(r, p.Scale(), sw, sh))
+							}
+						})
+				} else {
+					lbl := L.ViewerDisplayN(strconv.Itoa(tile.Index + 1))
+					if tile.Index < len(infos) {
+						lbl = fmt.Sprintf("%s · %d×%d", lbl, infos[tile.Index].Width, infos[tile.Index].Height)
+					}
+					ui.Column(c.Key(key + "-wait")).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
+						Background(ui.Hex("#141416")).AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
+						busyMarkIn(c, lbl, busySize, ui.Hex("#ffffff"))
+						ui.Text(c, lbl).FontSize(sizeSmall).TextColor(ui.RGBA(255, 255, 255, 0.8))
+					})
+				}
+				// Subtle seam outline separating monitors without altering proportions.
+				ui.Box(c.Key(key+"-seam")).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
+					Border(1, ui.RGBA(255, 255, 255, 0.16)).PassThrough()
+			}
+			if ptr.Visible && len(tiles) > 0 {
+				disp := watched[0]
+				if ptr.Display != nil {
+					disp = *ptr.Display
+				}
+				if px, py, ok := pointerInDisplayLayout(tiles, disp, ptr.X, ptr.Y); ok {
+					pointerRing(c, px, py)
+				}
+			}
+		})
+	}
+
+	if original {
+		vw, vh := unionDisplayRects(virt)
+		scroll := ui.ScrollBoth(c.Key("picture-scroll")).Grow(1).MinWidth(0).FillHeight()
+		area := scroll.LayoutBounds()
+		scroll.Children(func() {
+			ui.Column(c).MinWidth(area.W).MinHeight(area.H).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				canvas := ui.Box(c.Key("picture")).Width(vw).Height(vh).Shrink(0).Focusable().
+					TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic)
+				renderCanvas(canvas, virt, ui.Rect{W: vw, H: vh}, 1)
+			})
+		})
+		return
+	}
+
+	area := ui.Column(c.Key("picture-area")).Grow(1).FillHeight()
+	area.Children(func() {
+		canvas := ui.Box(c.Key("picture")).Grow(1).FillWidth().FillHeight().Focusable().
+			TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic)
+		box := canvas.LayoutBounds()
+		tiles, bounds := fitDisplayLayout(virt, ui.Rect{W: box.W, H: box.H}, 0, false)
+		renderCanvas(canvas, tiles, bounds, 0)
+	})
+}
+
+// arrangeOverlay draws the Desktop inline multi-display selection and
+// drag-to-arrange editor over the viewer stage when v.arrangeOpen is true.
+func (v *viewer) arrangeOverlay(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("arrange-scrim")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+		Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Justify(ui.Center).Padding(24).Children(func() {
+		ui.Column(c.Key("arrange-card")).FillWidth().MaxWidth(560).Padding(20).Gap(14).
+			Radius(cardRadius).Background(t.Surface).Border(1, t.Border).
+			Shadow(0, 8, 28, 0, ui.RGBA(0, 0, 0, 0.4)).Children(func() {
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Text(c, L.ViewerArrangeTitle()).FontSize(sizeHeading).Bold()
+				ui.Text(c, L.ViewerArrangeHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
+			})
+			v.arrangeControls(c, false)
+			ui.Row(c).FillWidth().Gap(gap).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c.Key("arrange-reset"), L.ViewerLayoutReset()).Clicked() {
+					v.resetToHostLayout()
+				}
+				ui.Row(c).Grow(1)
+				if ui.PrimaryButton(c.Key("arrange-done"), L.RoutesDone()).Clicked() {
+					v.mu.Lock()
+					v.arrangeOpen = false
+					v.arrangeDragIdx = -1
+					v.mu.Unlock()
+					v.pic.Focus(c)
+				}
+			})
+		})
+	})
+}
+
+// resetToHostLayout resets the active arrangement to the host OS monitor layout.
+func (v *viewer) resetToHostLayout() {
+	v.mu.Lock()
+	watched := slices.Clone(v.watched)
+	n := len(v.displays.List)
+	v.mu.Unlock()
+	if len(watched) < 2 && n >= 2 {
+		watched = make([]int, min(n, maxWatchDisplays))
+		for i := range watched {
+			watched[i] = i
+		}
+	}
+	v.setWatchedDisplays(watched, layoutHost, nil)
+}
+
+// arrangeControls renders the shared monitor checklist, layout preset picker,
+// and interactive draggable tile preview canvas used by both Desktop's
+// arrangeOverlay and Android's display arrangement sheet.
+func (v *viewer) arrangeControls(c *ui.Context, compact bool) {
+	t := c.Theme()
+	v.mu.Lock()
+	d := v.displays
+	watched := slices.Clone(v.watched)
+	mode := v.layoutMode
+	offsets := make(map[int][2]float32, len(v.layoutOffsets))
+	for k, val := range v.layoutOffsets {
+		offsets[k] = val
+	}
+	dragIdx := v.arrangeDragIdx
+	v.mu.Unlock()
+
+	infos := displayInfos(d)
+	if len(infos) == 0 {
+		return
+	}
+	// When currently in single-display mode, show that single monitor selected.
+	activeSel := watched
+	if len(activeSel) == 0 {
+		cur := d.Current
+		if cur < 0 || cur >= len(infos) {
+			cur = 0
+		}
+		activeSel = []int{cur}
+	}
+	if mode == "" {
+		mode = layoutHost
+	}
+
+	// 1. Monitor selection toggles (at least one monitor stays selected).
+	ui.Row(c.Key("arrange-list")).FillWidth().Gap(8).Wrap().Children(func() {
+		for _, info := range infos {
+			info := info
+			selected := slices.Contains(activeSel, info.Index)
+			lbl := L.ViewerDisplayN(strconv.Itoa(info.Index + 1))
+			if info.Primary {
+				lbl += " (" + L.ViewerDisplayPrimary() + ")"
+			}
+			lbl += fmt.Sprintf(" · %d×%d", info.Width, info.Height)
+			btn := ui.Toggle(c.Key("arrange-disp-"+strconv.Itoa(info.Index)), &selected, lbl).
+				Disabled(selected && len(activeSel) <= 1)
+			if btn.Changed() {
+				next := make([]int, 0, len(activeSel)+1)
+				if selected {
+					for _, idx := range infos {
+						if slices.Contains(activeSel, idx.Index) || idx.Index == info.Index {
+							next = append(next, idx.Index)
+						}
+					}
+				} else {
+					for _, idx := range activeSel {
+						if idx != info.Index {
+							next = append(next, idx)
+						}
+					}
+				}
+				v.setWatchedDisplays(next, mode, offsets)
+			}
+		}
+	})
+
+	// 2. Layout presets (only meaningful when 2+ monitors are selected).
+	if len(activeSel) >= 2 {
+		presets := []string{layoutHost, layoutHorizontal, layoutVertical, layoutGrid}
+		presetIdx := slices.Index(presets, mode)
+		if presetIdx < 0 {
+			presetIdx = -1 // custom mode
+		}
+		segIdx := max(presetIdx, 0)
+		ui.Row(c.Key("arrange-presets")).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			if ui.Segmented(c.Key("arrange-mode"), &segIdx,
+				L.ViewerLayoutHost(), L.ViewerLayoutHorizontal(), L.ViewerLayoutVertical(), L.ViewerLayoutGrid()).Changed() {
+				v.setWatchedDisplays(activeSel, presets[segIdx], nil)
+			}
+			if mode == layoutCustom {
+				ui.Text(c, L.ViewerLayoutCustom()).FontSize(sizeSmall).TextColor(textTone(t, t.Accent))
+			}
+		})
+	}
+
+	// 3. Interactive drag-to-arrange preview canvas.
+	previewH := float32(210)
+	if compact {
+		previewH = 180
+	}
+	virt := computeVirtualLayout(infos, activeSel, mode, offsets)
+	vw, vh := unionDisplayRects(virt)
+	preview := ui.Box(c.Key("arrange-preview")).FillWidth().Height(previewH).Radius(t.Radius).
+		Background(t.Background).Border(1, t.Border).Clip()
+	pbox := preview.LayoutBounds()
+	tiles, _ := fitDisplayLayout(virt, ui.Rect{W: pbox.W, H: pbox.H}, 14, false)
+	var scale float32 = 1
+	if vw > 0 && vh > 0 && pbox.W > 28 && pbox.H > 28 {
+		scale = min((pbox.W-28)/vw, (pbox.H-28)/vh)
+	}
+
+	preview.HandleInput(func(ev ui.InputEvent) bool {
+		if len(activeSel) < 2 || scale <= 0 {
+			return false
+		}
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			if idx, _, _, hit := hitTestDisplayLayout(tiles, ev.X, ev.Y); hit {
+				// Snapshot current virtual rects into custom offsets so dragging starts seamlessly.
+				curOffsets := make(map[int][2]float32, len(virt))
+				var tileStart [2]float32
+				for _, r := range virt {
+					curOffsets[r.Index] = [2]float32{r.X, r.Y}
+					if r.Index == idx {
+						tileStart = [2]float32{r.X, r.Y}
+					}
+				}
+				v.mu.Lock()
+				v.arrangeDragIdx = idx
+				v.arrangeDragStart = ui.Point{X: ev.X, Y: ev.Y}
+				v.arrangeTileStart = tileStart
+				v.layoutOffsets = curOffsets
+				v.mu.Unlock()
+				return true
+			}
+		case ui.InputPointerMove:
+			v.mu.Lock()
+			di := v.arrangeDragIdx
+			ds := v.arrangeDragStart
+			ts := v.arrangeTileStart
+			curOffsets := make(map[int][2]float32, len(v.layoutOffsets))
+			for k, val := range v.layoutOffsets {
+				curOffsets[k] = val
+			}
+			v.mu.Unlock()
+			if di < 0 {
+				return false
+			}
+			nx := ts[0] + (ev.X-ds.X)/scale
+			ny := ts[1] + (ev.Y-ds.Y)/scale
+			curVirt := computeVirtualLayout(infos, activeSel, layoutCustom, curOffsets)
+			snap := float32(18) / scale
+			sx, sy := snapCustomTile(curVirt, di, nx, ny, snap)
+			curOffsets[di] = [2]float32{sx, sy}
+			norm := computeVirtualLayout(infos, activeSel, layoutCustom, curOffsets)
+			normMap := make(map[int][2]float32, len(norm))
+			for _, r := range norm {
+				normMap[r.Index] = [2]float32{r.X, r.Y}
+			}
+			v.mu.Lock()
+			v.layoutMode = layoutCustom
+			v.layoutOffsets = normMap
+			v.mu.Unlock()
+			return true
+		case ui.InputPointerUp:
+			v.mu.Lock()
+			was := v.arrangeDragIdx >= 0
+			v.arrangeDragIdx = -1
+			v.mu.Unlock()
+			if was {
+				v.keepSettings()
+				return true
+			}
+		}
+		return false
+	})
+
+	preview.Children(func() {
+		for _, tile := range tiles {
+			tile := tile
+			bg := t.Surface
+			border := t.Border
+			if tile.Index == dragIdx {
+				bg = t.Accent.Alpha(0.22)
+				border = t.Accent
+			}
+			info := infos[tile.Index]
+			ui.Column(c.Key("arrange-tile-"+strconv.Itoa(tile.Index))).Absolute().
+				Left(tile.X).Top(tile.Y).Width(max(tile.W-2, 24)).Height(max(tile.H-2, 24)).
+				Radius(6).Background(bg).Border(1.5, border).AlignItems(ui.Center).Justify(ui.Center).Gap(2).PassThrough().Children(func() {
+				ui.Text(c, strconv.Itoa(tile.Index+1)).FontSize(sizeHeading).Bold()
+				if tile.W >= 72 && tile.H >= 46 {
+					ui.Text(c, fmt.Sprintf("%d×%d", info.Width, info.Height)).FontSize(sizeSmall).TextColor(t.TextMuted)
+				}
+			})
+		}
+	})
+}

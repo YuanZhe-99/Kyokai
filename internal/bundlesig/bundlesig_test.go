@@ -2,9 +2,12 @@ package bundlesig
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 // TestBundles: a signed bundle reads back as the exact bytes that were
@@ -43,10 +46,62 @@ func TestBundles(t *testing.T) {
 	}
 }
 
-// TestReleaseKey: the embedded release key parses.
+// TestReleaseKey: the embedded release key parses (and optional PQ release key
+// parses when embedded).
 func TestReleaseKey(t *testing.T) {
 	if _, err := PublicKey(); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := PublicKeyPQ(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHybridBundles: when an ML-DSA-65 release key is required, both Ed25519
+// and ML-DSA-65 signatures must verify; dropping or tampering with either is
+// refused.
+func TestHybridBundles(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	pqPub, pqPriv, err := mldsa65.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{"kyokai-svc.exe": "engine", "kyokai_core.dll": "core"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SignHybrid(dir, "0.8.4", priv, pqPriv); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ReadHybrid(dir, pub, pqPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Version != "0.8.4" || string(b.Data["kyokai_core.dll"]) != "core" {
+		t.Fatalf("unexpected bundle %+v", b.Manifest)
+	}
+	otherPQ, _, err := mldsa65.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadHybrid(dir, pub, otherPQ); err == nil {
+		t.Error("a foreign ML-DSA-65 key verified the bundle")
+	}
+	otherEd, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := ReadHybrid(dir, otherEd, pqPub); err == nil {
+		t.Error("a foreign Ed25519 key verified the hybrid bundle")
+	}
+	if err := os.Remove(filepath.Join(dir, "bundle.pqsig")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadHybrid(dir, pub, pqPub); err == nil {
+		t.Error("missing bundle.pqsig was accepted when PQ key was required")
+	}
+	// Classical-only verifier still reads the Ed25519 signature.
+	if _, err := Read(dir, pub); err != nil {
+		t.Fatalf("classical Read failed: %v", err)
 	}
 }
 

@@ -426,7 +426,7 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 	case localapi.RequestStartOver:
 		return h.command("store.start_over", nil)
 	case localapi.RequestAccessSettings:
-		if req.PasswordMode == "" && req.WithoutAsking == nil && req.ByAddress == nil && req.ServicePorts == nil && req.Nanokvm == nil {
+		if req.PasswordMode == "" && req.WithoutAsking == nil && req.RequirePQ == nil && req.ByAddress == nil && req.ServicePorts == nil && req.Nanokvm == nil {
 			return localapi.Fail(localapi.CodeInvalid, "nothing to change")
 		}
 		params := map[string]any{}
@@ -435,6 +435,9 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		}
 		if req.WithoutAsking != nil {
 			params["without_asking"] = *req.WithoutAsking
+		}
+		if req.RequirePQ != nil {
+			params["require_pq"] = *req.RequirePQ
 		}
 		if req.ByAddress != nil {
 			ranges := req.ByAddress.Ranges

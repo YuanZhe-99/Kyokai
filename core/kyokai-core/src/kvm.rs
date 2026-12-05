@@ -711,6 +711,7 @@ impl Hold {
                 button,
                 x,
                 y,
+                ..
             } => {
                 let at = |f: f32| (f.clamp(0.0, 1.0) * ABS_MAX).min(ABS_MAX - 1.0) as u16;
                 (self.x, self.y) = (at(*x), at(*y));
@@ -1064,6 +1065,7 @@ pub fn start(
             hardware,
             placeholder: None,
             size: None,
+            stream: None,
         }));
         let t0 = Instant::now();
         let mut bitrate = 0u32;
@@ -1390,6 +1392,7 @@ mod tests {
                     button: 0,
                     x,
                     y,
+                    display: None,
                 },
                 None,
             )

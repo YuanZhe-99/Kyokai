@@ -24,27 +24,33 @@ const MAX_AUTHORIZED: usize = 32;
 const MAX_LOGIN: usize = 16;
 /// Most keys a controller offers in one hello, and a host looks at.
 pub const MAX_OFFERED: usize = 8;
+/// Byte budget for offered key proofs in one `ClientHello`, so multiple
+/// ML-DSA-65 proofs never push frame 3 past `MAX_FRAME` after base64 sealing.
+const MAX_PROOFS_BYTES: usize = 32_000;
 /// Longest name a key is shown by.
 const MAX_NAME: usize = 64;
 /// SSH_MSG_USERAUTH_REQUEST (RFC 4252).
 const USERAUTH_REQUEST: u8 = 50;
 
-/// What kind of key: only Ed25519 keys sign in to Kyokai; every kind signs
-/// in to SSH.
+/// What kind of key: Ed25519 and ML-DSA-65 sign in to Kyokai; classical SSH
+/// kinds (Ed25519, RSA, ECDSA) sign in to SSH.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeyType {
     Ed25519,
+    #[serde(rename = "ml-dsa-65")]
+    MlDsa65,
     Rsa,
     EcdsaP256,
     EcdsaP384,
 }
 
 impl KeyType {
-    /// The key's name in an SSH public key blob.
+    /// The key's name in a public key line and framed blob.
     fn ssh_name(self) -> &'static str {
         match self {
             KeyType::Ed25519 => "ssh-ed25519",
+            KeyType::MlDsa65 => "kyokai-mldsa65",
             KeyType::Rsa => "ssh-rsa",
             KeyType::EcdsaP256 => "ecdsa-sha2-nistp256",
             KeyType::EcdsaP384 => "ecdsa-sha2-nistp384",
@@ -52,7 +58,7 @@ impl KeyType {
     }
 
     /// Whether an SSH signature algorithm belongs to this kind of key (RSA
-    /// with SHA-2 only).
+    /// with SHA-2 only; ML-DSA-65 signs Kyokai handshakes only).
     fn signs_with(self, algorithm: &str) -> bool {
         matches!(
             (self, algorithm),
@@ -96,12 +102,15 @@ pub struct Authorized {
     pub off: bool,
 }
 
-/// One key's proof in a controller's hello: its Ed25519 public key and its
-/// signature over the handshake, base64.
+/// One key's proof in a controller's hello: its public key and signature over
+/// the handshake, base64. `kind` is omitted for Ed25519 for wire compatibility
+/// with older hosts and set to `ml-dsa-65` for post-quantum sign-in keys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Proof {
     pub key: String,
     pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "type")]
+    pub kind: Option<KeyType>,
 }
 
 /// What the host made of the keys a controller offered.
@@ -119,37 +128,66 @@ fn login_message(h2: &[u8], host_key: &[u8; 32], controller_key: &[u8; 32]) -> V
     [LOGIN_TAG, h2, host_key, controller_key].concat()
 }
 
-/// The proofs a controller offers a host: with every Ed25519 key (at most
-/// MAX_OFFERED), the key remembered for it first, so the host admits with
-/// that one when it still takes it and with another when it no longer does
-/// (regression: only the remembered key went, and a host that had dropped
-/// it never saw the one it took).
-/// Inputs: `h2`, the handshake hash after frame 2.
+/// The proofs a controller offers a host: with every eligible sign-in key (at
+/// most MAX_OFFERED and bounded by MAX_PROOFS_BYTES), the key remembered for
+/// it first, then ML-DSA-65 (when `pq` is true) and Ed25519.
+/// Inputs: `h2`, the handshake hash after frame 2; `pq`, whether the host
+/// announced `pq-identity` and accepts ML-DSA-65 proofs.
 pub fn proofs(
     secrets: &Secrets,
     remembered: Option<&str>,
     h2: &[u8],
     host_key: &[u8; 32],
     controller_key: &[u8; 32],
+    pq: bool,
 ) -> Vec<Proof> {
     let mut keys: Vec<LoginKey> = login(secrets)
         .into_iter()
-        .filter(|k| k.kind == KeyType::Ed25519)
+        .filter(|k| k.kind == KeyType::Ed25519 || (pq && k.kind == KeyType::MlDsa65))
         .collect();
-    // A stable sort: the remembered key first, the rest as kept.
-    keys.sort_by_key(|k| Some(k.id.as_str()) != remembered);
+    // A stable sort: the remembered key first, then post-quantum keys, then Ed25519.
+    keys.sort_by_key(|k| {
+        (
+            Some(k.id.as_str()) != remembered,
+            k.kind != KeyType::MlDsa65,
+        )
+    });
     let message = login_message(h2, host_key, controller_key);
-    keys.iter()
-        .take(MAX_OFFERED)
-        .filter_map(|k| {
-            let signing = ed25519_signing(&k.private)?;
-            use ed25519_dalek::Signer;
-            Some(Proof {
-                key: STANDARD.encode(signing.verifying_key().to_bytes()),
-                signature: STANDARD.encode(signing.sign(&message).to_bytes()),
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for k in keys.iter().take(MAX_OFFERED) {
+        let proof = match k.kind {
+            KeyType::Ed25519 => {
+                let Some(signing) = ed25519_signing(&k.private) else {
+                    continue;
+                };
+                use ed25519_dalek::Signer;
+                Proof {
+                    key: STANDARD.encode(signing.verifying_key().to_bytes()),
+                    signature: STANDARD.encode(signing.sign(&message).to_bytes()),
+                    kind: None,
+                }
+            }
+            KeyType::MlDsa65 => {
+                let Some(signing) = mldsa65_signing(&k.private) else {
+                    continue;
+                };
+                Proof {
+                    key: STANDARD.encode(signing.public_key()),
+                    signature: STANDARD.encode(signing.sign(&message)),
+                    kind: Some(KeyType::MlDsa65),
+                }
+            }
+            _ => continue,
+        };
+        let cost = proof.key.len() + proof.signature.len() + 64;
+        if !out.is_empty() && bytes + cost > MAX_PROOFS_BYTES {
+            continue;
+        }
+        bytes += cost;
+        out.push(proof);
+    }
+    out
 }
 
 /// The host's look at the keys a controller offered: the first authorized
@@ -166,38 +204,84 @@ pub fn verify(
     let mut all = authorized(secrets);
     let message = login_message(h2, host_key, controller_key);
     for proof in offered.iter().take(MAX_OFFERED) {
-        let Some(raw) = decode32(&proof.key) else {
-            continue;
-        };
-        let Some(i) = all
-            .iter()
-            .position(|a| !a.off && ed25519_of(&a.public) == Some(raw))
-        else {
-            continue;
-        };
-        let signature: Option<[u8; 64]> = STANDARD
-            .decode(&proof.signature)
-            .ok()
-            .and_then(|s| s.try_into().ok());
-        if !signature.is_some_and(|s| crate::identity::verify(&raw, &message, &s)) {
-            return Verified::Bad;
+        match proof.kind {
+            None | Some(KeyType::Ed25519) => {
+                let Some(raw) = decode32(&proof.key) else {
+                    continue;
+                };
+                let Some(i) = all
+                    .iter()
+                    .position(|a| !a.off && ed25519_of(&a.public) == Some(raw))
+                else {
+                    continue;
+                };
+                let signature: Option<[u8; 64]> = STANDARD
+                    .decode(&proof.signature)
+                    .ok()
+                    .and_then(|s| s.try_into().ok());
+                if !signature.is_some_and(|s| crate::identity::verify(&raw, &message, &s)) {
+                    return Verified::Bad;
+                }
+                all[i].last = unix_now();
+                let admitted = all[i].clone();
+                let _ = store(secrets, AUTHORIZED_NAME, &all);
+                return Verified::Key(admitted);
+            }
+            Some(KeyType::MlDsa65) => {
+                let Ok(raw) = STANDARD.decode(&proof.key) else {
+                    continue;
+                };
+                if !crate::pq::valid_dsa65_public(&raw) {
+                    continue;
+                }
+                let Some(i) = all.iter().position(|a| {
+                    !a.off && mldsa65_of(&a.public).as_deref() == Some(raw.as_slice())
+                }) else {
+                    continue;
+                };
+                let Ok(sig) = STANDARD.decode(&proof.signature) else {
+                    return Verified::Bad;
+                };
+                if !crate::pq::verify_dsa65(&raw, &message, &sig) {
+                    return Verified::Bad;
+                }
+                all[i].last = unix_now();
+                let admitted = all[i].clone();
+                let _ = store(secrets, AUTHORIZED_NAME, &all);
+                return Verified::Key(admitted);
+            }
+            _ => continue,
         }
-        all[i].last = unix_now();
-        let admitted = all[i].clone();
-        let _ = store(secrets, AUTHORIZED_NAME, &all);
-        return Verified::Key(admitted);
     }
     Verified::None
 }
 
-/// The login key whose Ed25519 public key (base64, as a proof names it) is
-/// `key`, if this device keeps it.
+/// The base64 raw public key of an authorized key line (Ed25519 or ML-DSA-65),
+/// matching `Proof::key`.
+pub fn key_b64(line: &str) -> Option<String> {
+    if let Some(raw) = ed25519_of(line) {
+        return Some(STANDARD.encode(raw));
+    }
+    mldsa65_of(line).map(|raw| STANDARD.encode(raw))
+}
+
+/// The login key whose public key (base64, as a proof names it) is `key`, if
+/// this device keeps it.
 pub fn login_id(secrets: &Secrets, key: &str) -> Option<String> {
-    let raw = decode32(key)?;
-    login(secrets)
-        .into_iter()
-        .find(|k| ed25519_of(&k.public) == Some(raw))
-        .map(|k| k.id)
+    let raw = STANDARD.decode(key).ok()?;
+    if let Ok(ed) = <[u8; 32]>::try_from(raw.as_slice()) {
+        return login(secrets)
+            .into_iter()
+            .find(|k| ed25519_of(&k.public) == Some(ed))
+            .map(|k| k.id);
+    }
+    if crate::pq::valid_dsa65_public(&raw) {
+        return login(secrets)
+            .into_iter()
+            .find(|k| mldsa65_of(&k.public).as_deref() == Some(raw.as_slice()))
+            .map(|k| k.id);
+    }
+    None
 }
 
 /// Whether this device keeps a sign-in key with this id.
@@ -214,18 +298,24 @@ pub fn list_login(secrets: &Secrets) -> Value {
 }
 
 /// Keeps a sign-in key (`keys.add`).
-/// Inputs: `private`, the Ed25519 seed or a PKCS#8 DER (RSA of at least
-/// 2048 bits, ECDSA P-256 or P-384), base64; `name`, empty for the kind's
-/// name.
+/// Inputs: `private`, the 32-byte Ed25519/ML-DSA-65 seed or a PKCS#8 DER (RSA
+/// of at least 2048 bits, ECDSA P-256 or P-384), base64; `name`, empty for the
+/// kind's name; `hint`, explicit key type (required to distinguish an ML-DSA-65
+/// 32-byte seed from Ed25519).
 /// Returns: the key's public parts.
 /// Side effects: rewrites the secrets store.
-pub fn add_login(secrets: &Secrets, name: &str, private: &str) -> Result<Value, String> {
+pub fn add_login(
+    secrets: &Secrets,
+    name: &str,
+    private: &str,
+    hint: Option<KeyType>,
+) -> Result<Value, String> {
     let der = Zeroizing::new(
         STANDARD
             .decode(private.trim())
             .map_err(|_| "the private key is not base64")?,
     );
-    let (kind, blob) = parse_private(&der)?;
+    let (kind, blob) = parse_private(&der, hint)?;
     let mut all = login(secrets);
     if all.len() >= MAX_LOGIN {
         return Err(format!("at most {MAX_LOGIN} keys"));
@@ -268,13 +358,13 @@ pub fn authorized(secrets: &Secrets) -> Vec<Authorized> {
 }
 
 /// Lets a public key connect (`authorized.add`).
-/// Inputs: an OpenSSH public key line (Ed25519); `name`, empty for the
-/// line's comment.
+/// Inputs: a public key line (OpenSSH Ed25519 or Kyokai ML-DSA-65); `name`,
+/// empty for the line's comment.
 /// Side effects: rewrites the secrets store.
 pub fn add_authorized(secrets: &Secrets, name: &str, line: &str) -> Result<Authorized, String> {
     let (kind, blob, comment) = parse_public(line)?;
-    if kind != KeyType::Ed25519 {
-        return Err("only Ed25519 keys sign in to Kyokai".into());
+    if !matches!(kind, KeyType::Ed25519 | KeyType::MlDsa65) {
+        return Err("only Ed25519 and ML-DSA-65 keys sign in to Kyokai".into());
     }
     let mut all = authorized(secrets);
     if all.len() >= MAX_AUTHORIZED {
@@ -289,10 +379,14 @@ pub fn add_authorized(secrets: &Secrets, name: &str, line: &str) -> Result<Autho
     } else {
         name
     };
+    let fallback = match kind {
+        KeyType::MlDsa65 => "ML-DSA-65",
+        _ => "Ed25519",
+    };
     let a = Authorized {
         id,
-        name: named(name, "Ed25519")?,
-        public: format!("ssh-ed25519 {}", STANDARD.encode(&blob)),
+        name: named(name, fallback)?,
+        public: format!("{} {}", kind.ssh_name(), STANDARD.encode(&blob)),
         added: unix_now(),
         last: 0,
         off: false,
@@ -387,6 +481,7 @@ pub fn sign_ssh(
             put_mpint(&mut rs, s);
             rs
         }
+        KeyType::MlDsa65 => return Err("ML-DSA-65 keys do not sign SSH requests".into()),
     };
     let mut out = Vec::new();
     put_string(&mut out, algorithm.as_bytes());
@@ -447,18 +542,34 @@ fn put_mpint(out: &mut Vec<u8>, n: &[u8]) {
     out.extend_from_slice(n);
 }
 
-/// Reads a private key: a 32-byte Ed25519 seed, or a PKCS#8 DER of an RSA
-/// (at least 2048 bits), ECDSA P-256 or P-384 key.
-/// Returns: its kind and SSH public key blob.
-fn parse_private(der: &[u8]) -> Result<(KeyType, Vec<u8>), String> {
+/// Reads a private key: a 32-byte Ed25519 or ML-DSA-65 seed (selected by
+/// `hint`), or a PKCS#8 DER of an RSA (at least 2048 bits), ECDSA P-256 or
+/// P-384 key.
+/// Returns: its kind and framed public key blob.
+fn parse_private(der: &[u8], hint: Option<KeyType>) -> Result<(KeyType, Vec<u8>), String> {
     let mut blob = Vec::new();
+    if hint == Some(KeyType::MlDsa65) {
+        let seed: [u8; 32] = der
+            .try_into()
+            .map_err(|_| "an ML-DSA-65 private key must be a 32-byte seed")?;
+        let public = crate::pq::DsaKey::from_seed(&seed).public_key();
+        put_string(&mut blob, b"kyokai-mldsa65");
+        put_string(&mut blob, &public);
+        return Ok((KeyType::MlDsa65, blob));
+    }
     if let Ok(seed) = <[u8; 32]>::try_from(der) {
+        if hint.is_some_and(|h| h != KeyType::Ed25519) {
+            return Err("the key does not match its type".into());
+        }
         let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
         put_string(&mut blob, b"ssh-ed25519");
         put_string(&mut blob, public.as_bytes());
         return Ok((KeyType::Ed25519, blob));
     }
     if let Ok(pair) = ring::rsa::KeyPair::from_pkcs8(der) {
+        if hint.is_some_and(|h| h != KeyType::Rsa) {
+            return Err("the key does not match its type".into());
+        }
         let p = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public());
         put_string(&mut blob, b"ssh-rsa");
         put_mpint(&mut blob, &p.e);
@@ -479,6 +590,9 @@ fn parse_private(der: &[u8]) -> Result<(KeyType, Vec<u8>), String> {
         ),
     ] {
         if let Ok(pair) = ring::signature::EcdsaKeyPair::from_pkcs8(alg, der, &rng) {
+            if hint.is_some_and(|h| h != kind) {
+                return Err("the key does not match its type".into());
+            }
             use ring::signature::KeyPair;
             put_string(&mut blob, kind.ssh_name().as_bytes());
             put_string(&mut blob, curve.as_bytes());
@@ -487,12 +601,12 @@ fn parse_private(der: &[u8]) -> Result<(KeyType, Vec<u8>), String> {
         }
     }
     Err(
-        "not an Ed25519 seed, nor an RSA (2048 bits or more) or ECDSA P-256/P-384 key in PKCS#8"
+        "not an Ed25519 or ML-DSA-65 seed, nor an RSA (2048 bits or more) or ECDSA P-256/P-384 key in PKCS#8"
             .into(),
     )
 }
 
-/// Reads an OpenSSH public key line (`type base64 [comment]`).
+/// Reads an OpenSSH or Kyokai ML-DSA-65 public key line (`type base64 [comment]`).
 /// Returns: its kind, its blob and its comment.
 fn parse_public(line: &str) -> Result<(KeyType, Vec<u8>, &str), String> {
     let mut parts = line.trim().splitn(3, char::is_whitespace);
@@ -505,6 +619,7 @@ fn parse_public(line: &str) -> Result<(KeyType, Vec<u8>, &str), String> {
         .map_err(|_| "not an OpenSSH public key line")?;
     let kind = [
         KeyType::Ed25519,
+        KeyType::MlDsa65,
         KeyType::Rsa,
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
@@ -522,6 +637,13 @@ fn parse_public(line: &str) -> Result<(KeyType, Vec<u8>, &str), String> {
             .and_then(|k| k.try_into().ok())
             .ok_or("not an Ed25519 key")?;
         ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| "not an Ed25519 key")?;
+    } else if kind == KeyType::MlDsa65 {
+        let key = r
+            .string()
+            .filter(|k| crate::pq::valid_dsa65_public(k) && r.0.is_empty());
+        if key.is_none() {
+            return Err("not an ML-DSA-65 key".into());
+        }
     }
     Ok((kind, blob, comment))
 }
@@ -539,11 +661,27 @@ fn ed25519_of(line: &str) -> Option<[u8; 32]> {
     r.string()?.try_into().ok()
 }
 
+/// The raw ML-DSA-65 verifying key of a public key line, if it is one.
+fn mldsa65_of(line: &str) -> Option<Vec<u8>> {
+    let blob = blob_of(line)?;
+    let mut r = Reader(&blob);
+    (r.string()? == b"kyokai-mldsa65").then_some(())?;
+    let key = r.string()?;
+    (crate::pq::valid_dsa65_public(key) && r.0.is_empty()).then(|| key.to_vec())
+}
+
 /// The Ed25519 signing key of a kept seed.
 fn ed25519_signing(private: &str) -> Option<ed25519_dalek::SigningKey> {
     let seed = Zeroizing::new(STANDARD.decode(private.as_bytes()).ok()?);
     let seed: [u8; 32] = seed.as_slice().try_into().ok()?;
     Some(ed25519_dalek::SigningKey::from_bytes(&seed))
+}
+
+/// The ML-DSA-65 signing key of a kept 32-byte seed.
+fn mldsa65_signing(private: &str) -> Option<crate::pq::DsaKey> {
+    let seed = Zeroizing::new(STANDARD.decode(private.as_bytes()).ok()?);
+    let seed: [u8; 32] = seed.as_slice().try_into().ok()?;
+    Some(crate::pq::DsaKey::from_seed(&seed))
 }
 
 /// A key's id: the first 16 hex digits of the SHA-256 of its blob, so one
@@ -638,7 +776,7 @@ mod tests {
 
     /// Keeps a key and returns its id and blob.
     fn keep(s: &Secrets, der: &[u8]) -> (String, Vec<u8>) {
-        let added = add_login(s, "", &STANDARD.encode(der)).unwrap();
+        let added = add_login(s, "", &STANDARD.encode(der), None).unwrap();
         let line = added["public"].as_str().unwrap();
         (added["id"].as_str().unwrap().into(), blob_of(line).unwrap())
     }
@@ -769,11 +907,11 @@ mod tests {
         }
         assert_eq!(login(&s).len(), 4);
         assert!(
-            add_login(&s, "", &STANDARD.encode([9; 32])).is_err(),
+            add_login(&s, "", &STANDARD.encode([9; 32]), None).is_err(),
             "kept once"
         );
         assert!(
-            add_login(&s, "", &STANDARD.encode([1; 20])).is_err(),
+            add_login(&s, "", &STANDARD.encode([1; 20]), None).is_err(),
             "not a key"
         );
     }
@@ -838,7 +976,7 @@ mod tests {
         let line = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
         add_authorized(&host, "laptop", &line).unwrap();
         let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let offered = proofs(&controller, None, &h2, &hk, &ck);
+        let offered = proofs(&controller, None, &h2, &hk, &ck, false);
         assert_eq!(offered.len(), 2, "every Ed25519 key without one remembered");
         let Verified::Key(k) = verify(&host, &offered, &h2, &hk, &ck) else {
             panic!("the authorized key admits");
@@ -856,20 +994,23 @@ mod tests {
         // Keys the host does not know are ignored.
         let stranger = secrets();
         keep(&stranger, &[5; 32]);
-        let theirs = proofs(&stranger, None, &h2, &hk, &ck);
+        let theirs = proofs(&stranger, None, &h2, &hk, &ck, false);
         assert!(matches!(
             verify(&host, &theirs, &h2, &hk, &ck),
             Verified::None
         ));
         // The key remembered for a host goes first, the others after it.
         let first = |remembered: &str| {
-            let offered = proofs(&controller, Some(remembered), &h2, &hk, &ck);
+            let offered = proofs(&controller, Some(remembered), &h2, &hk, &ck, false);
             assert_eq!(offered.len(), 2, "every key, remembered {remembered}");
             login_id(&controller, &offered[0].key).unwrap()
         };
         assert_eq!(first(&id), id);
         assert_eq!(first(&other), other);
-        assert_eq!(proofs(&controller, Some("gone"), &h2, &hk, &ck).len(), 2);
+        assert_eq!(
+            proofs(&controller, Some("gone"), &h2, &hk, &ck, false).len(),
+            2
+        );
     }
 
     /// A host that no longer takes the key remembered for it admits with
@@ -888,7 +1029,7 @@ mod tests {
         )
         .unwrap();
         let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let offered = proofs(&controller, Some(&old), &h2, &hk, &ck);
+        let offered = proofs(&controller, Some(&old), &h2, &hk, &ck, false);
         let Verified::Key(k) = verify(&host, &offered, &h2, &hk, &ck) else {
             panic!("the authorized key behind the remembered one admits");
         };
@@ -905,7 +1046,7 @@ mod tests {
         let line = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
         let id = add_authorized(&host, "laptop", &line).unwrap().id;
         let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let offered = proofs(&controller, None, &h2, &hk, &ck);
+        let offered = proofs(&controller, None, &h2, &hk, &ck, false);
         set_authorized(&host, &id, true).unwrap();
         assert!(authorized(&host)[0].off, "kept, off");
         assert!(matches!(
@@ -918,5 +1059,49 @@ mod tests {
             Verified::Key(_)
         ));
         assert!(set_authorized(&host, "nope", true).is_err());
+    }
+
+    /// ML-DSA-65 sign-in keys are offered only to hosts announcing
+    /// `pq-identity`, verify against the handshake binding, and are refused by
+    /// SSH user-auth signing.
+    #[test]
+    fn mldsa65_login_keys_authenticate_kyokai_sessions() {
+        let host = secrets();
+        let controller = secrets();
+        let added = add_login(
+            &controller,
+            "pq-laptop",
+            &STANDARD.encode([0x42u8; 32]),
+            Some(KeyType::MlDsa65),
+        )
+        .unwrap();
+        assert_eq!(added["type"], "ml-dsa-65");
+        let id = added["id"].as_str().unwrap().to_string();
+        let public = added["public"].as_str().unwrap().to_string();
+        assert!(public.starts_with("kyokai-mldsa65 "));
+        let auth = add_authorized(&host, "", &format!("{public} alice-pq")).unwrap();
+        assert_eq!(auth.name, "alice-pq");
+        let (h2, hk, ck) = ([4u8; 32], [5u8; 32], [6u8; 32]);
+        // Classical-only hosts do not receive ML-DSA-65 proofs.
+        assert!(proofs(&controller, None, &h2, &hk, &ck, false).is_empty());
+        // Hosts with pq-identity receive and verify the ML-DSA-65 proof.
+        let offered = proofs(&controller, None, &h2, &hk, &ck, true);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].kind, Some(KeyType::MlDsa65));
+        assert_eq!(login_id(&controller, &offered[0].key), Some(id.clone()));
+        assert_eq!(
+            key_b64(&auth.public).as_deref(),
+            Some(offered[0].key.as_str())
+        );
+        let Verified::Key(k) = verify(&host, &offered, &h2, &hk, &ck) else {
+            panic!("ML-DSA-65 key should admit");
+        };
+        assert_eq!(k.name, "alice-pq");
+        assert!(matches!(
+            verify(&host, &offered, &[9u8; 32], &hk, &ck),
+            Verified::Bad
+        ));
+        // ML-DSA-65 keys never sign SSH requests.
+        assert!(sign_ssh(&controller, &id, "ssh-ed25519", &STANDARD.encode(b"x")).is_err());
     }
 }

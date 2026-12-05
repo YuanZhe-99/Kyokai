@@ -4,7 +4,7 @@
 //! host's test-pattern source.
 
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,12 +12,21 @@ use std::time::{Duration, Instant};
 /// `{`).
 pub const CHUNK_TAG: u8 = 0x01;
 
+/// First plaintext byte of a multiplexed multi-display video chunk
+/// (`multi-display`).
+pub const STREAM_CHUNK_TAG: u8 = 0x06;
+
 /// A plaintext that starts with this byte is one Opus packet of the
 /// host's sound (the rest of it).
 pub const AUDIO_TAG: u8 = 0x04;
 /// Chunk header: tag, frame number (u32), chunk index and count (u16 each),
 /// flags (u8), presentation time in microseconds (u64).
 const HEADER: usize = 1 + 4 + 2 + 2 + 1 + 8;
+/// Multiplexed chunk header: tag (u8), stream_id (u8), frame (u32), chunk
+/// index and count (u16 each), flags (u8), presentation time (u64).
+const STREAM_HEADER: usize = 1 + 1 + 4 + 2 + 2 + 1 + 8;
+/// Maximum simultaneous multiplexed streams accepted per session.
+const MAX_STREAMS: usize = 16;
 /// The frame is a key frame (decodable on its own).
 pub const KEY_FRAME: u8 = 1;
 /// Largest frame accepted (a 4K frame of raw test pattern fits).
@@ -65,6 +74,9 @@ pub mod packet {
     /// engine → GUI: `{id, markdown}` JSON, the host's task as Markdown
     /// (the answer to an `export` command).
     pub const AI_EXPORT: u8 = 16;
+    /// engine → GUI (`multi-display`): stream_id (u8), flags (u8),
+    /// presentation time (u64 µs), frame bytes.
+    pub const STREAM_FRAME: u8 = 17;
 }
 
 /// What a video stream carries, sent before its first frame.
@@ -93,6 +105,10 @@ pub struct VideoStart {
     /// hosts, whose viewers then offer no choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Display index when multiplexed in multi-display mode (`multi-display`);
+    /// absent in single-display mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<usize>,
 }
 
 /// Splits one frame into chunks that each fit one Noise message.
@@ -110,6 +126,34 @@ pub fn chunks(
             let part = &data[(i * room).min(data.len())..((i + 1) * room).min(data.len())];
             let mut c = Vec::with_capacity(HEADER + part.len());
             c.push(CHUNK_TAG);
+            c.extend_from_slice(&frame.to_be_bytes());
+            c.extend_from_slice(&(i as u16).to_be_bytes());
+            c.extend_from_slice(&(count as u16).to_be_bytes());
+            c.push(flags);
+            c.extend_from_slice(&pts_us.to_be_bytes());
+            c.extend_from_slice(part);
+            c
+        })
+        .collect()
+}
+
+/// Splits one multiplexed display frame into `STREAM_CHUNK_TAG` chunks.
+pub fn stream_chunks(
+    stream_id: u8,
+    frame: u32,
+    flags: u8,
+    pts_us: u64,
+    data: &[u8],
+    max_plaintext: usize,
+) -> Vec<Vec<u8>> {
+    let room = max_plaintext - STREAM_HEADER;
+    let count = data.len().div_ceil(room).max(1);
+    (0..count)
+        .map(|i| {
+            let part = &data[(i * room).min(data.len())..((i + 1) * room).min(data.len())];
+            let mut c = Vec::with_capacity(STREAM_HEADER + part.len());
+            c.push(STREAM_CHUNK_TAG);
+            c.push(stream_id);
             c.extend_from_slice(&frame.to_be_bytes());
             c.extend_from_slice(&(i as u16).to_be_bytes());
             c.extend_from_slice(&(count as u16).to_be_bytes());
@@ -140,6 +184,22 @@ pub fn last_chunk(chunk: &[u8]) -> Option<u32> {
         .then(|| u32::from_be_bytes([chunk[1], chunk[2], chunk[3], chunk[4]]))
 }
 
+/// Reads a multiplexed chunk's `(stream_id, frame)` when it is the frame's
+/// last chunk.
+pub fn last_stream_chunk(chunk: &[u8]) -> Option<(u8, u32)> {
+    if chunk.len() < STREAM_HEADER || chunk[0] != STREAM_CHUNK_TAG {
+        return None;
+    }
+    let index = u16::from_be_bytes([chunk[6], chunk[7]]);
+    let count = u16::from_be_bytes([chunk[8], chunk[9]]);
+    (index.checked_add(1) == Some(count)).then(|| {
+        (
+            chunk[1],
+            u32::from_be_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]),
+        )
+    })
+}
+
 /// Collects one frame at a time; a chunk of a newer frame drops the
 /// unfinished older one (latest frame wins).
 #[derive(Default)]
@@ -165,7 +225,19 @@ impl Reassembler {
         let count = u16::from_be_bytes(chunk[7..9].try_into().ok()?);
         let flags = chunk[9];
         let pts_us = u64::from_be_bytes(chunk[10..18].try_into().ok()?);
-        let part = &chunk[HEADER..];
+        self.push_parts(frame, index, count, flags, pts_us, &chunk[HEADER..])
+    }
+
+    /// Reassembles a parsed chunk payload into a complete `Frame`.
+    fn push_parts(
+        &mut self,
+        frame: u32,
+        index: u16,
+        count: u16,
+        flags: u8,
+        pts_us: u64,
+        part: &[u8],
+    ) -> Option<Frame> {
         if index == 0 {
             self.frame = Some(frame);
             self.next = 0;
@@ -195,6 +267,40 @@ impl Reassembler {
     }
 }
 
+/// Reassembles multiplexed multi-display frames independently per stream ID.
+#[derive(Default)]
+pub struct StreamReassemblers {
+    streams: HashMap<u8, Reassembler>,
+}
+
+impl StreamReassemblers {
+    /// Adds one multiplexed chunk (`STREAM_CHUNK_TAG`).
+    /// Returns: `(stream_id, Frame)` when that stream's frame is complete.
+    pub fn push(&mut self, chunk: &[u8]) -> Option<(u8, Frame)> {
+        if chunk.len() < STREAM_HEADER || chunk[0] != STREAM_CHUNK_TAG {
+            return None;
+        }
+        let stream_id = chunk[1];
+        if !self.streams.contains_key(&stream_id) && self.streams.len() >= MAX_STREAMS {
+            return None;
+        }
+        let frame = u32::from_be_bytes(chunk[2..6].try_into().ok()?);
+        let index = u16::from_be_bytes(chunk[6..8].try_into().ok()?);
+        let count = u16::from_be_bytes(chunk[8..10].try_into().ok()?);
+        let flags = chunk[10];
+        let pts_us = u64::from_be_bytes(chunk[11..19].try_into().ok()?);
+        let assembled = self.streams.entry(stream_id).or_default().push_parts(
+            frame,
+            index,
+            count,
+            flags,
+            pts_us,
+            &chunk[STREAM_HEADER..],
+        )?;
+        Some((stream_id, assembled))
+    }
+}
+
 /// The controller's media for its GUI: packets waiting to be read; a
 /// reader that falls behind loses the stale frames and goes on from the
 /// next key frame.
@@ -211,6 +317,10 @@ struct Inner {
     /// Frames were dropped for a slow reader: the frames up to the next
     /// key frame cannot be decoded without them, so they are left out too.
     skipping: bool,
+    /// Per-stream drop state for multiplexed multi-display frames
+    /// (`packet::STREAM_FRAME`), isolated so a slow stream does not disrupt
+    /// another display.
+    skipping_streams: HashMap<u8, bool>,
     /// When a reader last took a packet: a session with no viewer open
     /// drops frames too, but asks for no key frames.
     read: Option<Instant>,
@@ -337,6 +447,44 @@ impl Queue {
                     }
                 }
             }
+            Some(&packet::STREAM_FRAME) if packet.len() >= 3 => {
+                let stream = packet[1];
+                let key = packet[2] & KEY_FRAME != 0;
+                if key {
+                    q.skipping_streams.insert(stream, false);
+                } else if q.skipping_streams.get(&stream).copied().unwrap_or(false) {
+                    return;
+                }
+                let frames = q
+                    .packets
+                    .iter()
+                    .filter(|p| {
+                        p.first() == Some(&packet::STREAM_FRAME) && p.get(1) == Some(&stream)
+                    })
+                    .count();
+                if frames >= KEEP_FRAMES {
+                    let keep = if key {
+                        None
+                    } else {
+                        q.packets.iter().rposition(|p| {
+                            p.first() == Some(&packet::STREAM_FRAME)
+                                && p.get(1) == Some(&stream)
+                                && p.get(2).is_some_and(|f| f & KEY_FRAME != 0)
+                        })
+                    };
+                    let mut at = 0;
+                    q.packets.retain(|p| {
+                        at += 1;
+                        p.first() != Some(&packet::STREAM_FRAME)
+                            || p.get(1) != Some(&stream)
+                            || Some(at - 1) == keep
+                    });
+                    if !key {
+                        q.skipping_streams.insert(stream, true);
+                        return;
+                    }
+                }
+            }
             _ => {}
         }
         q.packets.push_back(packet);
@@ -350,6 +498,26 @@ impl Queue {
         self.inner
             .lock()
             .is_ok_and(|q| q.skipping && q.read.is_some_and(|t| t.elapsed() < READER_GONE))
+    }
+
+    /// Multiplexed display streams that dropped frames for a slow reader
+    /// and are waiting for a key frame.
+    pub fn waiting_for_key_streams(&self) -> Vec<u8> {
+        self.inner
+            .lock()
+            .map(|q| {
+                if !q.read.is_some_and(|t| t.elapsed() < READER_GONE) {
+                    return Vec::new();
+                }
+                let mut out: Vec<u8> = q
+                    .skipping_streams
+                    .iter()
+                    .filter_map(|(&s, &skip)| skip.then_some(s))
+                    .collect();
+                out.sort_unstable();
+                out
+            })
+            .unwrap_or_default()
     }
 
     /// Waits up to `timeout` for the next packet.
@@ -603,6 +771,82 @@ mod tests {
                 vec![packet::CURSOR, 99],
                 vec![packet::AI_ERROR, 1],
                 vec![packet::AI_ERROR, 2],
+            ]
+        );
+    }
+
+    #[test]
+    fn stream_chunks_reassemble_independently_per_stream() {
+        let mut r = StreamReassemblers::default();
+        let a: Vec<u8> = (0..200).map(|i| (i % 251) as u8).collect();
+        let b: Vec<u8> = (0..180).map(|i| (255 - (i % 251)) as u8).collect();
+        let ca = stream_chunks(0, 7, KEY_FRAME, 111, &a, 80);
+        let cb = stream_chunks(1, 3, 0, 222, &b, 80);
+        assert!(ca.len() > 1 && cb.len() > 1);
+        assert_eq!(last_stream_chunk(&ca[0]), None);
+        assert_eq!(last_stream_chunk(ca.last().unwrap()), Some((0, 7)));
+        assert_eq!(last_stream_chunk(cb.last().unwrap()), Some((1, 3)));
+        // Interleave stream 0 and stream 1 chunks.
+        let mut got = Vec::new();
+        for i in 0..ca.len().max(cb.len()) {
+            if let Some(c) = ca.get(i)
+                && let Some(f) = r.push(c)
+            {
+                got.push(f);
+            }
+            if let Some(c) = cb.get(i)
+                && let Some(f) = r.push(c)
+            {
+                got.push(f);
+            }
+        }
+        assert_eq!(got.len(), 2);
+        let f0 = got.iter().find(|(id, _)| *id == 0).unwrap();
+        let f1 = got.iter().find(|(id, _)| *id == 1).unwrap();
+        assert_eq!(f0.1.flags, KEY_FRAME);
+        assert_eq!(f0.1.pts_us, 111);
+        assert_eq!(f0.1.data, a);
+        assert_eq!(f1.1.flags, 0);
+        assert_eq!(f1.1.pts_us, 222);
+        assert_eq!(f1.1.data, b);
+    }
+
+    #[test]
+    fn stream_frames_isolate_slow_reader_drops_per_stream() {
+        let q = Queue::default();
+        // Prime reader activity so waiting_for_key_streams reports.
+        q.push(vec![packet::VIDEO_START, 1]);
+        let _ = q.pop(Duration::ZERO).unwrap();
+
+        let sf = |stream: u8, n: u8, key: bool| {
+            vec![
+                packet::STREAM_FRAME,
+                stream,
+                if key { KEY_FRAME } else { 0 },
+                n,
+            ]
+        };
+        // Stream 0 overflows KEEP_FRAMES (3), stream 1 stays within budget.
+        q.push(sf(0, 1, true));
+        q.push(sf(1, 1, true));
+        q.push(sf(0, 2, false));
+        q.push(sf(0, 3, false));
+        q.push(sf(0, 4, false)); // overflows stream 0 only
+        q.push(sf(1, 2, false)); // stream 1 stays intact
+        assert_eq!(q.waiting_for_key_streams(), vec![0]);
+
+        // A key frame on stream 0 clears its skip state.
+        q.push(sf(0, 5, true));
+        assert!(q.waiting_for_key_streams().is_empty());
+
+        let got: Vec<Vec<u8>> = std::iter::from_fn(|| q.pop(Duration::ZERO).ok()).collect();
+        assert_eq!(
+            got,
+            vec![
+                sf(0, 1, true),
+                sf(1, 1, true),
+                sf(1, 2, false),
+                sf(0, 5, true)
             ]
         );
     }

@@ -109,6 +109,33 @@ stay in memory, and only for the hosts its GUI shows while its main window is op
 - The Device ID is derived from the public key: SHA-256 over `kyokai/device-id/v1` and the key, its
   first 8 bytes as a number, reduced into 100 000 000–999 999 999. It locates a device; it never
   proves one. The fingerprint (SHA-256 of the public key) is the full identity.
+- From 0.8.4 an ML-DSA-65 key (FIPS 204) beside it, created the same way from a 32-byte seed kept
+  in the secrets store (`device_pq_key`) and in identity backups; the Device ID still comes from the
+  Ed25519 key alone, so it does not change. Its fingerprint (SHA-256 of the ML-DSA-65 public key)
+  shows in Security next to the Ed25519 one.
+
+## Post-quantum cryptography
+
+Kyokai follows the migration to post-quantum algorithms (NIST FIPS 203 and 204, CNSA 2.0), so that
+traffic recorded today cannot be decrypted by a future quantum computer and signatures cannot be
+forged by one. Each part is hybrid: it stays as strong as the classical algorithm even if the new
+one were broken.
+
+| Where | Classical | Post-quantum added |
+|---|---|---|
+| Sessions between Kyokai devices | Noise XX with X25519 | ML-KEM-1024, both layers sealing every plaintext ([protocol.md](protocol.md), "Post-quantum encryption") |
+| Device identity | Ed25519 | ML-DSA-65, pinned beside the device key ([identity-and-access.md](identity-and-access.md)) |
+| Sign-in keys | Ed25519 | ML-DSA-65 keys (`kyokai-mldsa65`) |
+| Helper bundles | Ed25519 (`bundle.sig`) | ML-DSA-65 (`bundle.pqsig`), both required once the build embeds its release key ([run-modes.md](run-modes.md), "Updates") |
+| HTTPS from the Rust core (AI providers) | X25519 | `X25519MLKEM768` (TLS 1.3, `rustls`), offered first |
+| HTTPS from Go and the sidecar | X25519 | `X25519MLKEM768`, the default of Go 1.27 and Bun 1.4 |
+| The built-in SSH client | curve25519 | `mlkem768x25519-sha256` where the server offers it |
+
+A session with a peer that has no post-quantum support still works, encrypted classically; the
+viewer then shows **Legacy encryption** and its tooltip says why. Security, **Require post-quantum
+encryption** (off by default, `require_pq` in the secrets store) refuses such sessions in both
+directions. Shared secrets and keys derived from ML-KEM are zeroized after use; the ML-DSA-65
+seed never leaves the secrets store except inside an encrypted identity backup.
 
 ## Temporary password
 

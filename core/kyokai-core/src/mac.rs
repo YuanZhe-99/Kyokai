@@ -1342,6 +1342,7 @@ impl Injector {
                 button,
                 x,
                 y,
+                ..
             } => {
                 let p = point_in(self.area.unwrap_or_else(main_area), *x, *y);
                 let at = (p.x, p.y);

@@ -365,7 +365,9 @@ when `SCREENSHOT_DIR` is set.
 - **Security & privacy:** **Device identity** — Device ID with Copy, friendly name with Save,
   Show in my networks (a switch, off by default: the devices of the joined networks see the name
   before any login, [identity-and-access.md](identity-and-access.md), "Friendly names"),
-  fingerprint with Copy, back up or restore with a passphrase through a file dialog, and reset
+  fingerprint with Copy, from 0.8.4 the Post-quantum fingerprint (ML-DSA-65) with Copy and the
+  **Require post-quantum encryption** switch ([identity-and-access.md](identity-and-access.md),
+  "Post-quantum policy"), back up or restore with a passphrase through a file dialog, and reset
   after a warning; **Your keys**, Generate a key and Import a key beside the title (name, type and
   `SHA256:` fingerprint, Copy public key, Remove after a confirmation; Generate — Ed25519, its
   private part shown once in OpenSSH form with Copy and Save to a file…, encrypted with the
@@ -422,6 +424,14 @@ when `SCREENSHOT_DIR` is set.
 
 ## Connections
 
+- From 0.8.4 the Display menu also offers **All displays** and **Select & arrange displays…**
+  when the host announces `multi-display`: the pane then shows the chosen displays on one canvas
+  ([computer-use.md](computer-use.md), "Video"). On the desktop the choice opens as a card over the
+  picture, on Android inside the session's menu sheet: a pill per display (number, Primary, size),
+  the layouts Host layout, Side by side, Stacked and Grid, a preview whose tiles can be dragged into
+  an arrangement of the person's own, and Reset to host layout. A drag can also leave one pane for
+  another of the same host on the desktop. The control bar shows **Legacy encryption** (amber) for a
+  session without post-quantum encryption; the connection's tooltip names the encryption in use.
 - One connection per device, shown as a pane from the start, as RustDesk shows a tab; a host with
   several displays may have one desktop pane per display, opened from the Display menu's "Open
   Display 2 in a new pane" (its header names the display; [computer-use.md](computer-use.md),

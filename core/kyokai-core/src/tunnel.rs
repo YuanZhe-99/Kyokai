@@ -5,7 +5,9 @@
 //! a fast side waits for a slow one instead of growing memory.
 
 use crate::access::Permission;
-use crate::session::{Failure, MAX_FRAME, MAX_PLAINTEXT, PING_EVERY, read_frame, write_frame};
+use crate::session::{
+    Failure, MAX_FRAME, MAX_PLAINTEXT, PING_EVERY, Transport, read_frame, write_frame,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,8 +109,8 @@ pub fn pipe() -> (Ends, Wire) {
 pub trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Conn for T {}
 
-/// A resumed tunnel's new connection and its Noise state.
-pub type Taken = (Box<dyn Conn>, snow::TransportState);
+/// A resumed tunnel's new connection and its transport cipher state.
+pub type Taken = (Box<dyn Conn>, Transport);
 
 /// How long a host's tunnel waits for its controller to resume it, as a
 /// desktop session's resume token lasts.
@@ -330,7 +332,7 @@ pub struct Relay<'a> {
 /// the loop, so a write waiting on a dead path cannot hold it up.
 pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
-    noise: snow::TransportState,
+    noise: Transport,
     how: Relay<'_>,
     wire: &mut Wire,
 ) -> Result<(), Failure> {
@@ -569,8 +571,8 @@ pub(crate) mod tests {
 
     /// Two ends of an established Noise session over an in-memory pipe.
     fn noise_pair() -> (
-        (tokio::io::DuplexStream, snow::TransportState),
-        (tokio::io::DuplexStream, snow::TransportState),
+        (tokio::io::DuplexStream, Transport),
+        (tokio::io::DuplexStream, Transport),
     ) {
         let params: snow::params::NoiseParams =
             "Noise_XX_25519_ChaChaPoly_BLAKE2s".parse().unwrap();
@@ -597,8 +599,8 @@ pub(crate) mod tests {
         }
         let (a, b) = tokio::io::duplex(1 << 16);
         (
-            (a, i.into_transport_mode().unwrap()),
-            (b, r.into_transport_mode().unwrap()),
+            (a, Transport::Classical(i.into_transport_mode().unwrap())),
+            (b, Transport::Classical(r.into_transport_mode().unwrap())),
         )
     }
 
@@ -751,7 +753,7 @@ pub(crate) mod tests {
     /// ends the current one as a resume would.
     async fn carry(
         mut wire: Wire,
-        mut conns: mpsc::Receiver<(tokio::io::DuplexStream, snow::TransportState)>,
+        mut conns: mpsc::Receiver<(tokio::io::DuplexStream, Transport)>,
         cut: Arc<Notify>,
         watches: bool,
     ) {

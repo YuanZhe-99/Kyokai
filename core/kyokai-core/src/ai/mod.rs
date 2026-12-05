@@ -177,10 +177,11 @@ struct Client {
 }
 
 impl Client {
-    /// Builds the client: rustls with the ring provider, the system's roots.
+    /// Builds the client: rustls with ring plus pure-Rust X25519MLKEM768, the
+    /// system's roots.
     fn new() -> Result<Self, String> {
         // Several parts of the process may install it; the first one wins.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::pq::rustls_provider().install_default();
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
             .timeout(REQUEST_TIMEOUT)

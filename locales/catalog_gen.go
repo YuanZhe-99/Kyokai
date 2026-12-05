@@ -14384,3 +14384,233 @@ func MobileSettingsSummaryNetworks(count int) string {
 func (msgs Messages) MobileSettingsSummaryNetworks(count int) string {
 	return Catalog.Format(msgs.locale, "MobileSettingsSummaryNetworks", map[string]any{"count": count})
 }
+
+// IdentityPQFingerprint says "Post-quantum fingerprint"
+// in the language the app shows.
+func IdentityPQFingerprint() string { return In(i18n.Locale()).IdentityPQFingerprint() }
+
+// IdentityPQFingerprint says "Post-quantum fingerprint"
+// in the language of msgs.
+func (msgs Messages) IdentityPQFingerprint() string {
+	return Catalog.Format(msgs.locale, "IdentityPQFingerprint", nil)
+}
+
+// IdentityPQFingerprintHint says "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your E…"
+// in the language the app shows.
+func IdentityPQFingerprintHint() string { return In(i18n.Locale()).IdentityPQFingerprintHint() }
+
+// IdentityPQFingerprintHint says "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your E…"
+// in the language of msgs.
+func (msgs Messages) IdentityPQFingerprintHint() string {
+	return Catalog.Format(msgs.locale, "IdentityPQFingerprintHint", nil)
+}
+
+// RequirePQTitle says "Require post-quantum encryption"
+// in the language the app shows.
+func RequirePQTitle() string { return In(i18n.Locale()).RequirePQTitle() }
+
+// RequirePQTitle says "Require post-quantum encryption"
+// in the language of msgs.
+func (msgs Messages) RequirePQTitle() string {
+	return Catalog.Format(msgs.locale, "RequirePQTitle", nil)
+}
+
+// RequirePQAbout says "Refuse connections with older Kyokai devices that only support traditional encryption."
+// in the language the app shows.
+func RequirePQAbout() string { return In(i18n.Locale()).RequirePQAbout() }
+
+// RequirePQAbout says "Refuse connections with older Kyokai devices that only support traditional encryption."
+// in the language of msgs.
+func (msgs Messages) RequirePQAbout() string {
+	return Catalog.Format(msgs.locale, "RequirePQAbout", nil)
+}
+
+// RequirePQHint says "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65…"
+// in the language the app shows.
+func RequirePQHint() string { return In(i18n.Locale()).RequirePQHint() }
+
+// RequirePQHint says "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65…"
+// in the language of msgs.
+func (msgs Messages) RequirePQHint() string {
+	return Catalog.Format(msgs.locale, "RequirePQHint", nil)
+}
+
+// FailPQRequired says "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption."
+// in the language the app shows.
+func FailPQRequired() string { return In(i18n.Locale()).FailPQRequired() }
+
+// FailPQRequired says "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption."
+// in the language of msgs.
+func (msgs Messages) FailPQRequired() string {
+	return Catalog.Format(msgs.locale, "FailPQRequired", nil)
+}
+
+// ViewerPQActive says "Post-quantum encrypted (ML-KEM-1024)"
+// in the language the app shows.
+func ViewerPQActive() string { return In(i18n.Locale()).ViewerPQActive() }
+
+// ViewerPQActive says "Post-quantum encrypted (ML-KEM-1024)"
+// in the language of msgs.
+func (msgs Messages) ViewerPQActive() string {
+	return Catalog.Format(msgs.locale, "ViewerPQActive", nil)
+}
+
+// ViewerPQLegacyWarning says "Traditional encryption only — update the other device for post-quantum protection"
+// in the language the app shows.
+func ViewerPQLegacyWarning() string { return In(i18n.Locale()).ViewerPQLegacyWarning() }
+
+// ViewerPQLegacyWarning says "Traditional encryption only — update the other device for post-quantum protection"
+// in the language of msgs.
+func (msgs Messages) ViewerPQLegacyWarning() string {
+	return Catalog.Format(msgs.locale, "ViewerPQLegacyWarning", nil)
+}
+
+// ViewerPQLegacyChip says "Legacy encryption"
+// in the language the app shows.
+func ViewerPQLegacyChip() string { return In(i18n.Locale()).ViewerPQLegacyChip() }
+
+// ViewerPQLegacyChip says "Legacy encryption"
+// in the language of msgs.
+func (msgs Messages) ViewerPQLegacyChip() string {
+	return Catalog.Format(msgs.locale, "ViewerPQLegacyChip", nil)
+}
+
+// KeysAlgoLabel says "Key algorithm"
+// in the language the app shows.
+func KeysAlgoLabel() string { return In(i18n.Locale()).KeysAlgoLabel() }
+
+// KeysAlgoLabel says "Key algorithm"
+// in the language of msgs.
+func (msgs Messages) KeysAlgoLabel() string {
+	return Catalog.Format(msgs.locale, "KeysAlgoLabel", nil)
+}
+
+// KeysAlgoPQ says "ML-DSA-65 (Post-quantum, Kyokai)"
+// in the language the app shows.
+func KeysAlgoPQ() string { return In(i18n.Locale()).KeysAlgoPQ() }
+
+// KeysAlgoPQ says "ML-DSA-65 (Post-quantum, Kyokai)"
+// in the language of msgs.
+func (msgs Messages) KeysAlgoPQ() string {
+	return Catalog.Format(msgs.locale, "KeysAlgoPQ", nil)
+}
+
+// KeysAlgoEd25519 says "Ed25519 (Kyokai & SSH)"
+// in the language the app shows.
+func KeysAlgoEd25519() string { return In(i18n.Locale()).KeysAlgoEd25519() }
+
+// KeysAlgoEd25519 says "Ed25519 (Kyokai & SSH)"
+// in the language of msgs.
+func (msgs Messages) KeysAlgoEd25519() string {
+	return Catalog.Format(msgs.locale, "KeysAlgoEd25519", nil)
+}
+
+// ViewerAllDisplays says "All displays"
+// in the language the app shows.
+func ViewerAllDisplays() string { return In(i18n.Locale()).ViewerAllDisplays() }
+
+// ViewerAllDisplays says "All displays"
+// in the language of msgs.
+func (msgs Messages) ViewerAllDisplays() string {
+	return Catalog.Format(msgs.locale, "ViewerAllDisplays", nil)
+}
+
+// ViewerArrangeDisplays says "Select & arrange displays…"
+// in the language the app shows.
+func ViewerArrangeDisplays() string { return In(i18n.Locale()).ViewerArrangeDisplays() }
+
+// ViewerArrangeDisplays says "Select & arrange displays…"
+// in the language of msgs.
+func (msgs Messages) ViewerArrangeDisplays() string {
+	return Catalog.Format(msgs.locale, "ViewerArrangeDisplays", nil)
+}
+
+// ViewerArrangeTitle says "Displays in this view"
+// in the language the app shows.
+func ViewerArrangeTitle() string { return In(i18n.Locale()).ViewerArrangeTitle() }
+
+// ViewerArrangeTitle says "Displays in this view"
+// in the language of msgs.
+func (msgs Messages) ViewerArrangeTitle() string {
+	return Catalog.Format(msgs.locale, "ViewerArrangeTitle", nil)
+}
+
+// ViewerArrangeHint says "Choose which monitors to show together and drag tiles to customize their arrangement."
+// in the language the app shows.
+func ViewerArrangeHint() string { return In(i18n.Locale()).ViewerArrangeHint() }
+
+// ViewerArrangeHint says "Choose which monitors to show together and drag tiles to customize their arrangement."
+// in the language of msgs.
+func (msgs Messages) ViewerArrangeHint() string {
+	return Catalog.Format(msgs.locale, "ViewerArrangeHint", nil)
+}
+
+// ViewerLayoutHost says "Host layout"
+// in the language the app shows.
+func ViewerLayoutHost() string { return In(i18n.Locale()).ViewerLayoutHost() }
+
+// ViewerLayoutHost says "Host layout"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutHost() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutHost", nil)
+}
+
+// ViewerLayoutHorizontal says "Side by side"
+// in the language the app shows.
+func ViewerLayoutHorizontal() string { return In(i18n.Locale()).ViewerLayoutHorizontal() }
+
+// ViewerLayoutHorizontal says "Side by side"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutHorizontal() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutHorizontal", nil)
+}
+
+// ViewerLayoutVertical says "Stacked"
+// in the language the app shows.
+func ViewerLayoutVertical() string { return In(i18n.Locale()).ViewerLayoutVertical() }
+
+// ViewerLayoutVertical says "Stacked"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutVertical() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutVertical", nil)
+}
+
+// ViewerLayoutGrid says "Grid"
+// in the language the app shows.
+func ViewerLayoutGrid() string { return In(i18n.Locale()).ViewerLayoutGrid() }
+
+// ViewerLayoutGrid says "Grid"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutGrid() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutGrid", nil)
+}
+
+// ViewerLayoutCustom says "Custom"
+// in the language the app shows.
+func ViewerLayoutCustom() string { return In(i18n.Locale()).ViewerLayoutCustom() }
+
+// ViewerLayoutCustom says "Custom"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutCustom() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutCustom", nil)
+}
+
+// ViewerLayoutReset says "Reset to host layout"
+// in the language the app shows.
+func ViewerLayoutReset() string { return In(i18n.Locale()).ViewerLayoutReset() }
+
+// ViewerLayoutReset says "Reset to host layout"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutReset() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutReset", nil)
+}
+
+// ViewerDisplayPrimary says "Primary"
+// in the language the app shows.
+func ViewerDisplayPrimary() string { return In(i18n.Locale()).ViewerDisplayPrimary() }
+
+// ViewerDisplayPrimary says "Primary"
+// in the language of msgs.
+func (msgs Messages) ViewerDisplayPrimary() string {
+	return Catalog.Format(msgs.locale, "ViewerDisplayPrimary", nil)
+}

@@ -117,6 +117,7 @@ const PASSWORD_GRANTS_NAME: &str = "password_grants";
 const PASSWORD_GRANTS_KNOWN_NAME: &str = "password_grants_known";
 const PASSWORD_MODE_NAME: &str = "password_mode";
 const WITHOUT_ASKING_NAME: &str = "connect_without_asking";
+const REQUIRE_PQ_NAME: &str = "require_pq";
 const BY_ADDRESS_NAME: &str = "connect_by_address";
 const SERVICE_PORTS_NAME: &str = "service_ports";
 /// The NanoKVM USB the host's user offers (`crate::kvm::Settings`).
@@ -336,6 +337,10 @@ pub struct Trusted {
     /// What the controller last said about itself.
     #[serde(default)]
     pub about: About,
+    /// Pinned ML-DSA-65 public device key (base64), once seen over a
+    /// post-quantum authenticated handshake (`pq-identity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_key: Option<String>,
 }
 
 /// The host user's answer to a confirmation: the granted permissions, or
@@ -371,6 +376,10 @@ pub struct KnownHost {
     /// so Home knows what it offers before dialing.
     #[serde(default)]
     pub features: Vec<String>,
+    /// Pinned ML-DSA-65 public device key (base64), once seen over a
+    /// post-quantum authenticated handshake (`pq-identity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_key: Option<String>,
 }
 
 /// Most addresses a known host keeps.
@@ -809,6 +818,22 @@ impl Access {
         self.store(WITHOUT_ASKING_NAME, &on)
     }
 
+    /// Whether sessions must negotiate hybrid post-quantum key exchange
+    /// (`pq-kem`, ML-KEM-1024); off by default so older Kyokai peers still
+    /// connect with a warning.
+    pub fn require_pq(&self) -> bool {
+        self.secrets
+            .get(REQUIRE_PQ_NAME)
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(false)
+    }
+
+    /// Sets whether sessions must negotiate post-quantum key exchange.
+    /// Side effects: rewrites the secrets store.
+    pub fn set_require_pq(&self, on: bool) -> Result<(), String> {
+        self.store(REQUIRE_PQ_NAME, &on)
+    }
+
     /// The ports of this host's services (standard unless its user set
     /// others).
     pub fn service_ports(&self) -> ServicePorts {
@@ -1142,7 +1167,8 @@ impl Access {
             .unwrap_or_default()
     }
 
-    /// Records an accepted controller.
+    /// Records an accepted controller, pinning its post-quantum device key
+    /// (`pq_key`) on first post-quantum authenticated session.
     /// Side effects: rewrites the secrets store.
     pub fn trust(
         &self,
@@ -1150,6 +1176,7 @@ impl Access {
         device_id: &str,
         granted: &[Permission],
         about: &About,
+        pq_key: Option<&str>,
     ) -> Result<(), String> {
         let now = unix_now();
         let _editing = self.edit()?;
@@ -1160,11 +1187,15 @@ impl Access {
             last: now,
             granted: Vec::new(),
             about: About::default(),
+            pq_key: None,
         });
         entry.about = about.clone();
         entry.last = now;
         entry.device_id = device_id.to_owned();
         entry.granted = granted.to_vec();
+        if let Some(pq) = pq_key {
+            entry.pq_key = Some(pq.to_owned());
+        }
         self.store_history(TRUSTED_NAME, &all)
     }
 
@@ -1241,6 +1272,7 @@ impl Access {
     }
 
     /// The host key pinned for a Device ID, if any (controller side).
+    #[cfg(test)]
     pub fn known_host(&self, device_id: &str) -> Option<String> {
         self.known_hosts().remove(device_id).map(|h| h.key)
     }
@@ -1361,6 +1393,7 @@ impl Access {
         about: &About,
         address: &str,
         features: &[String],
+        pq_key: Option<&str>,
     ) -> Result<(), String> {
         let _editing = self.edit()?;
         let mut all = self.known_hosts();
@@ -1375,7 +1408,13 @@ impl Access {
                 network: RouteStats::default(),
                 prefer: String::new(),
                 features: Vec::new(),
+                pq_key: None,
             });
+        if host.key != key {
+            host.pq_key = pq_key.map(str::to_owned);
+        } else if let Some(pq) = pq_key {
+            host.pq_key = Some(pq.to_owned());
+        }
         host.key = key.to_owned();
         host.last = unix_now();
         host.about = about.clone();
@@ -1517,7 +1556,7 @@ mod tests {
     #[test]
     fn concurrent_history_changes_all_land() {
         let a = access();
-        a.pin_host("123456789", "k", &About::default(), "", &[])
+        a.pin_host("123456789", "k", &About::default(), "", &[], None)
             .unwrap();
         std::thread::scope(|s| {
             for i in 0..8 {
@@ -1550,10 +1589,10 @@ mod tests {
         assert_eq!(h.routes[0].address, "10.0.0.5");
         assert_eq!(h.prefer, "");
         let about = About::default();
-        a.pin_host("123456789", "k", &about, "", &[]).unwrap();
-        a.pin_host("123456789", "k", &about, "host.example:4000", &[])
+        a.pin_host("123456789", "k", &about, "", &[], None).unwrap();
+        a.pin_host("123456789", "k", &about, "host.example:4000", &[], None)
             .unwrap();
-        a.pin_host("123456789", "k", &about, "10.0.0.5", &[])
+        a.pin_host("123456789", "k", &about, "10.0.0.5", &[], None)
             .unwrap();
         let h = a.known("123456789").unwrap();
         let addresses: Vec<_> = h.routes.iter().map(|r| r.address.as_str()).collect();
@@ -1662,6 +1701,7 @@ mod tests {
             "100000002",
             &[Permission::ViewScreen],
             &About::default(),
+            None,
         )
         .unwrap();
         let (id, mut rx) = a
@@ -1725,7 +1765,7 @@ mod tests {
         for (key, id, want, expected) in cases {
             assert_eq!(a.admits_by_password(key, id, want), *expected, "{want:?}");
         }
-        a.trust("key-A", "100000002", &[ViewScreen], &About::default())
+        a.trust("key-A", "100000002", &[ViewScreen], &About::default(), None)
             .unwrap();
         assert!(a.admits_by_password("key-A", "100000002", &[ViewScreen]));
         assert!(
@@ -1991,11 +2031,27 @@ mod tests {
     fn pinned_hosts_persist_and_can_be_forgotten() {
         let a = access();
         assert_eq!(a.known_host("100000002"), None);
-        a.pin_host("100000002", "key-H", &About::default(), "", &[])
-            .unwrap();
+        a.pin_host(
+            "100000002",
+            "key-H",
+            &About::default(),
+            "",
+            &[],
+            Some("pq-H"),
+        )
+        .unwrap();
         assert_eq!(a.known_host("100000002").as_deref(), Some("key-H"));
+        assert_eq!(
+            a.known("100000002").and_then(|h| h.pq_key).as_deref(),
+            Some("pq-H")
+        );
         a.forget_host("100000002").unwrap();
         assert_eq!(a.known_host("100000002"), None);
+        assert!(!a.require_pq());
+        a.set_require_pq(true).unwrap();
+        assert!(a.require_pq());
+        a.set_require_pq(false).unwrap();
+        assert!(!a.require_pq());
     }
 
     /// Connections by address are accepted only while on, and only from
@@ -2053,13 +2109,14 @@ mod tests {
     fn no_logs_keeps_the_history_in_memory() {
         let secrets = Arc::new(Secrets::memory());
         let a = Access::load(secrets.clone()).unwrap();
-        a.pin_host("100000002", "key-H", &About::default(), "", &[])
+        a.pin_host("100000002", "key-H", &About::default(), "", &[], None)
             .unwrap();
         a.trust(
             "key-C",
             "100000003",
             &[Permission::ViewScreen],
             &About::default(),
+            None,
         )
         .unwrap();
         a.keep_history(false).unwrap();
@@ -2068,7 +2125,7 @@ mod tests {
         assert!(secrets.get(TRUSTED_NAME).is_none());
         // Still known for this run, and new connections stay in memory.
         assert_eq!(a.known_host("100000002").as_deref(), Some("key-H"));
-        a.pin_host("100000004", "key-J", &About::default(), "", &[])
+        a.pin_host("100000004", "key-J", &About::default(), "", &[], None)
             .unwrap();
         assert!(secrets.get(KNOWN_HOSTS_NAME).is_none());
         assert_eq!(a.recent().len(), 2);

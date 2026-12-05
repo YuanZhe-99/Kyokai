@@ -279,6 +279,7 @@ pub fn plan(
             button,
             x,
             y,
+            display: None,
         })
     };
     let mut steps = Vec::new();

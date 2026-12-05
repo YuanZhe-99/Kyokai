@@ -151,6 +151,10 @@ func verifiedBundle(from, running string) (bundlesig.Bundle, error) {
 	if err != nil {
 		return bundlesig.Bundle{}, err
 	}
+	pqKey, err := bundlesig.PublicKeyPQ()
+	if err != nil {
+		return bundlesig.Bundle{}, err
+	}
 	s, err := ReadSettings()
 	if err != nil {
 		return bundlesig.Bundle{}, err
@@ -159,7 +163,7 @@ func verifiedBundle(from, running string) (bundlesig.Bundle, error) {
 	if err != nil {
 		return bundlesig.Bundle{}, err
 	}
-	b, err := bundlesig.Read(dir, key)
+	b, err := bundlesig.ReadHybrid(dir, key, pqKey)
 	if err != nil {
 		return b, err
 	}

@@ -9,14 +9,10 @@ import (
 // displaysOf is a host's display list of n displays showing current (an
 // index), as the host sends it.
 func displaysOf(n, current int) hostDisplays {
-	var d hostDisplays
-	d.List = make([]struct {
-		Width   int  `json:"width"`
-		Height  int  `json:"height"`
-		Primary bool `json:"primary"`
-	}, n)
-	d.Current = current
-	return d
+	return hostDisplays{
+		List:    make([]hostDisplay, n),
+		Current: current,
+	}
 }
 
 // A pane keeps to its display when the host opens another (a new or resumed
