@@ -8,7 +8,7 @@ require (
 	github.com/cloudflare/circl v1.6.2
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v0.11.1
-	github.com/pkg/sftp v1.13.12
+	github.com/pkg/sftp v1.13.13
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
 )
