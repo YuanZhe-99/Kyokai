@@ -18,8 +18,8 @@ Kyokai 采用 AGPL-3.0-only 许可。本清单列出它复用或内嵌的每个�
 | smoltcp | `smoltcp-rs/smoltcp` 0.14.0，提交 `cbfe05f835cfc75bf781addc1c0eb2e1a0df1ea3`（crates.io 上的发布），内置于 `core/third_party/smoltcp` | EasyTier 的进程内 TCP/IP 协议栈，承载 Kyokai 网络上的每个会话；Kyokai 启用其 CUBIC 拥塞控制 | 0BSD | 重传超时的下限 `RTTE_MIN_RTO` 为 200 毫秒而不是 1000（`src/socket/tcp.rs` 中的一行，标有 `Kyokai:`；`KYOKAI.md` 说明如何更新） | 无（0BSD 不要求保留声明）；其许可证文本随源代码提供 |
 | arboard | `1Password/arboard` 3.7.0 | 剪贴板（文本与图片，借助 `image` crate） | MIT OR Apache-2.0；其 Windows 依赖 `clipboard-win` 与 `error-code` 为 BSL-1.0 | 无 | 其声明随 `RUST_LICENSES.txt` 提供 |
 | RustCrypto 后量子 crate | `RustCrypto` `ml-kem` 0.3.4、`ml-dsa` 0.1.2、`hkdf` 0.13.0 | 混合 ML-KEM-1024 会话、`rustls` 的 `X25519MLKEM768`、ML-DSA-65 身份与登录密钥（`core/kyokai-core/src/pq.rs`） | MIT OR Apache-2.0 | 无 | 其声明随 `RUST_LICENSES.txt` 提供 |
-| CIRCL | `cloudflare/circl` v1.6.2 | 助手程序包的 ML-DSA-65 签名与验证（`internal/bundlesig`、`tools/sign`），以及界面中的 ML-DSA-65 公钥 | BSD-3-Clause | 无 | 保留版权声明 |
-| notify | `notify-rs/notify` 8.2.2（以及 `notify-types`） | AI 范围的文件夹：授权了文件夹时主文件夹中被更改的文件 | CC0-1.0（`notify-types`：MIT OR Apache-2.0） | 无 | 其声明随 `RUST_LICENSES.txt` 一起提供 |
+| CIRCL | `cloudflare/circl` v1.6.5 | 助手程序包的 ML-DSA-65 签名与验证（`internal/bundlesig`、`tools/sign`），以及界面中的 ML-DSA-65 公钥 | BSD-3-Clause | 无 | 保留版权声明 |
+| notify | `notify-rs/notify` 9.0.0（以及 `notify-types`） | AI 范围的文件夹：授权了文件夹时主文件夹中被更改的文件 | CC0-1.0（`notify-types`：MIT OR Apache-2.0） | 无 | 其声明随 `RUST_LICENSES.txt` 一起提供 |
 | cros-codecs、cros-libva | `chromeos/cros-codecs` 0.0.6、`chromeos/cros-libva` 0.0.12 | Linux 被控端的 VA-API：`cros-codecs` 的 H.264 编码器，以及 `cros-libva` 的 libva 绑定（核心构建时生成），HEVC 编码器直接调用它；链接进核心；libva 本身（MIT，Intel）用系统的，随核心加载 | BSD-3-Clause | 无 | 其声明随 `RUST_LICENSES.txt` 提供 |
 | FFmpeg | 系统的 `libavcodec`（58 到 62），不随应用提供 | Linux 查看窗口中的 H.264 与 HEVC 解码，运行时加载；参照 FFmpeg 的 `hevc_vaapi` 设计，未复制代码：HEVC 的编码选择、编码缓冲区的大小 | LGPL-2.1+ 或 GPL，取决于系统的构建 | 无 | 无：Kyokai 不提供也不链接 FFmpeg 的代码 |
 | libvpx | `webmproject/libvpx` 1.16.0，由 vcpkg 构建（`microsoft/vcpkg` 2026.10.16，提交 `5d4a3dc`，启用其 `realtime` 特性） | 软件 VP8 与 VP9，静态链接进核心 | BSD-3-Clause，附 Google 的额外专利授权 | 无 | 随附 `libvpx-LICENSE.txt` 与 `libvpx-PATENTS.txt`（`third_party/licenses`） |
@@ -29,7 +29,7 @@ Kyokai 采用 AGPL-3.0-only 许可。本清单列出它复用或内嵌的每个�
 | open-screen-sharing | `nekohasekai/open-screen-sharing`，提交 `ce6408d` | 内置的远程桌面与 VNC 客户端：`internal/rdp`（含 `codec/*` 与 `ntlm`）、`internal/rfb`（客户端部分）、`internal/bgra`、`internal/outbox` | GPL-3.0-or-later，附加条款：未经事先同意，衍生作品不得使用该应用的名称或暗示与其有关联 | 只保留客户端：去掉 rdpeudp、multitransport 与 UDP、磁盘上的图形缓存、RFB 服务器、媒体流、虚拟显示器、文件复制与 Kerberos；`sagernet/sing` 换成标准库（`internal/exceptions`）；`Conn` 选项使用 Kyokai 的隧道；RDP 客户端以 Kyokai 自称；每个文件保留来源文件头并加上 “Modified by Kyokai” 说明 | GPL-3.0 的条款，由 Kyokai 的 AGPL-3.0 源码满足；产品中绝不出现上游的名称（只出现在来源文件头与这些记录中）；随附 `open-screen-sharing-LICENSE.txt` 与 `GPL-3.0.txt` |
 | NanoKVM-USB | `sipeed/NanoKVM-USB`，提交 `1d1dd5e` | 仅作为设计参照，未复制代码：CH9329 命令帧、键盘与绝对指针报告、速率与 GET_INFO 的应答（`core/kyokai-core/src/kvm.rs`） | GPL-3.0 | 无（未复制任何内容） | 无 |
 | libghostty-vt | `ghostty-org/ghostty`，经由 MyGo 的终端插件（MyGo 发布的构建） | SSH 终端的模拟器，运行时加载 | MIT | 无 | 保留版权声明 |
-| pkg/sftp | `pkg/sftp` v1.13.12，含 `kr/fs` v0.1.0 | SSH 小窗通过 SFTP 传输文件（`internal/gui/sshfiles.go`） | BSD-2-Clause（`kr/fs`：BSD-3-Clause） | 无 | 保留版权声明 |
+| pkg/sftp | `pkg/sftp` v1.13.13，含 `kr/fs` v0.1.0 | SSH 小窗通过 SFTP 传输文件（`internal/gui/sshfiles.go`） | BSD-2-Clause（`kr/fs`：BSD-3-Clause） | 无 | 保留版权声明 |
 | Ghostty 的主题 | iTerm2-Color-Schemes，即 MyGo 终端插件所绑定的 Ghostty 附带的版本 | 可供选择的 SSH 终端主题 | MIT | 无 | 保留版权声明 |
 
 ## 绝不使用

@@ -14,13 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Whether anything but documentation changed: a docs-only push or pull
-  # request runs the checks (the docs mirror among them) but not the builds.
+  # Whether anything outside docs/non-CI config changed, and which build
+  # legs (Rust, Android) need to run.
   changes:
     name: Changes
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      rust: ${{ steps.diff.outputs.rust }}
+      android: ${{ steps.diff.outputs.android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,14 +33,25 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           code=true
+          rust=true
+          android=true
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ -n "$BEFORE" ] &&
             git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            if ! git diff --name-only "$BEFORE" HEAD | grep -qvE '^doc/|\.md$'; then
+            changed=$(git diff --name-only "$BEFORE" HEAD)
+            if ! echo "$changed" | grep -qvE '^doc/|\.md$|^\.github/(dependabot\.yml|workflows/(release|upstream)\.yml)$'; then
               code=false
+            fi
+            if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|rust-toolchain\.toml$|sidecar/|\.github/(workflows/ci\.yml|actions/codecs/))'; then
+              rust=false
+            fi
+            if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|go\.(mod|sum)$|mygo\.json$|locales/|scripts/|sidecar/|\.github/workflows/ci\.yml$|internal/(androidhost|gui|engine|core|version)/)'; then
+              android=false
             fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "code changed: $code"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "code=$code rust=$rust android=$android"
 
   check:
     name: Checks
@@ -83,7 +96,7 @@ jobs:
         run: cd sidecar && bun install --frozen-lockfile && bun test
 
       - name: Dependency licenses and advisories
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: core/Cargo.toml
 
@@ -110,7 +123,7 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -163,6 +176,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: sidecar/package.json
+          no-cache: ${{ runner.os == 'Windows' }}
       - name: Rust tests
         run: |
           bun install --cwd sidecar --frozen-lockfile
@@ -204,6 +218,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: sidecar/package.json
+          no-cache: ${{ runner.os == 'Windows' }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: "1.100.1"
@@ -305,15 +320,15 @@ jobs:
           dbus-run-session -- bash -c 'gnome-keyring-daemon --start --components=secrets >/dev/null && scripts/smoke.sh user'
 
       # Packages ship every Rust crate's license text (scripts/build.sh).
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        if: matrix.package
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        if: matrix.package && github.event_name != 'pull_request'
         with:
           tool: cargo-about
       # The core built above goes in as is (CORE_PREBUILT): a second cargo
       # run rebuilt EasyTier and the core on windows-latest, and a restored
       # codec tree leaves no vcpkg for scripts/codecs.sh.
       - name: Package (unsigned)
-        if: matrix.package
+        if: matrix.package && github.event_name != 'pull_request'
         shell: bash
         env:
           CORE_PREBUILT: "1"
@@ -325,7 +340,7 @@ jobs:
           scripts/build.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.package
+        if: matrix.package && github.event_name != 'pull_request'
         with:
           name: unsigned-${{ matrix.os }}
           path: |
@@ -337,7 +352,7 @@ jobs:
   android:
     name: Android (arm64-v8a)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
@@ -371,7 +386,7 @@ jobs:
           workspaces: core
           key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-about
       - name: Android SDK & NDK

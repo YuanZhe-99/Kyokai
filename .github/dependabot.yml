@@ -14,6 +14,9 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
     ignore:
       - dependency-name: github.com/egoist/mygo
 
@@ -21,3 +24,10 @@ updates:
     directory: "/core"
     schedule:
       interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+    ignore:
+      # windows-rs >= 0.63 has breaking API changes and rustdesk-dxgi pins 0.62.
+      - dependency-name: windows
+        versions: [">= 0.63.0"]
