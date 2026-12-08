@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // fakeTab is a tab that only has a name.
@@ -16,7 +14,7 @@ func (f fakeTab) tabTitle() string           { return string(f) }
 func (f fakeTab) head() paneHead             { return paneHead{title: string(f)} }
 func (f fakeTab) tabWindow() *viewerWindow   { return nil }
 func (f fakeTab) setTabWindow(*viewerWindow) {}
-func (f fakeTab) view(*ui.Context)           {}
+func (f fakeTab) view()                      {}
 func (f fakeTab) live() bool                 { return false }
 func (f fakeTab) disconnect()                {}
 func (f fakeTab) syncGrab(bool)              {}

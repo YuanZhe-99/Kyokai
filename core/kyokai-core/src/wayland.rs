@@ -11,18 +11,24 @@
 //! when one shows anyway (`set_kyokai_shown`), and then the picture holds
 //! still and no remote or AI input is injected.
 
+use crate::clipboard::{self, Item};
 use crate::input::{Area, Event, LocalInput, Mods, PointerAction};
 use crate::video::{Display, Got, Take, order};
 use ashpd::desktop::PersistMode;
+use ashpd::desktop::clipboard::{
+    Clipboard as PortalClipProxy, RequestClipboardOptions, SetSelectionOptions,
+};
 use ashpd::desktop::remote_desktop::{
     Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions,
 };
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use futures_util::StreamExt as _;
 use pipewire as pw;
 use std::collections::BTreeSet;
+use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -87,14 +93,215 @@ struct Shared {
     display: Display,
 }
 
+/// Longest clipboard read from the Wayland portal (matches local PNG cap).
+const MAX_PORTAL_READ: usize = 32 << 20;
+/// How long a portal clipboard read or write call waits for a reply.
+const PORTAL_CLIP_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// What the portal thread is asked to do.
 enum Cmd {
-    Motion { node: u32, x: f64, y: f64 },
-    Button { code: i32, down: bool },
-    Axis { vertical: bool, steps: i32 },
-    Key { code: i32, down: bool },
-    Keysym { sym: i32, down: bool },
+    Motion {
+        node: u32,
+        x: f64,
+        y: f64,
+    },
+    Button {
+        code: i32,
+        down: bool,
+    },
+    Axis {
+        vertical: bool,
+        steps: i32,
+    },
+    Key {
+        code: i32,
+        down: bool,
+    },
+    Keysym {
+        sym: i32,
+        down: bool,
+    },
+    ClipSet {
+        mimes: Vec<String>,
+        reply: std::sync::mpsc::Sender<bool>,
+    },
+    ClipRead {
+        mime: String,
+        reply: std::sync::mpsc::Sender<Option<Vec<u8>>>,
+    },
+    ClipWriteDone {
+        serial: u32,
+        ok: bool,
+    },
     Close,
+}
+
+/// Shared state of the active `org.freedesktop.portal.Clipboard` session.
+struct PortalClip {
+    cmds: tokio::sync::mpsc::UnboundedSender<Cmd>,
+    /// Incremented whenever another application takes ownership of the Wayland
+    /// clipboard; not incremented for Kyokai's own writes.
+    serial: AtomicU32,
+    /// MIME types advertised by the current non-Kyokai clipboard owner.
+    mimes: Mutex<Vec<String>>,
+    /// Payloads currently owned by Kyokai on the portal clipboard.
+    owned: Mutex<Option<Vec<(String, Arc<[u8]>)>>>,
+}
+
+static PORTAL_CLIP: Mutex<Option<Arc<PortalClip>>> = Mutex::new(None);
+
+/// Clears [`PORTAL_CLIP`] when the portal session loop exits.
+struct PortalClipGuard(Arc<PortalClip>);
+
+impl Drop for PortalClipGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = PORTAL_CLIP.lock()
+            && slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &self.0))
+        {
+            *slot = None;
+        }
+    }
+}
+
+/// Whether the Wayland RemoteDesktop portal session has an active
+/// `org.freedesktop.portal.Clipboard` channel (GNOME / KDE Wayland).
+pub(crate) fn clipboard_active() -> bool {
+    PORTAL_CLIP.lock().ok().is_some_and(|g| g.is_some())
+}
+
+/// Current change counter of the Wayland portal clipboard, when active.
+pub(crate) fn clipboard_serial() -> Option<u32> {
+    let pc = PORTAL_CLIP.lock().ok()?.clone()?;
+    Some(pc.serial.load(Ordering::Relaxed))
+}
+
+/// Reads one MIME type from the active portal clipboard.
+fn portal_read_bytes(pc: &PortalClip, mime: &str) -> Option<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    pc.cmds
+        .send(Cmd::ClipRead {
+            mime: mime.to_owned(),
+            reply: tx,
+        })
+        .ok()?;
+    rx.recv_timeout(PORTAL_CLIP_TIMEOUT).ok().flatten()
+}
+
+/// Reads the current item from the active Wayland portal clipboard.
+/// Returns: None when Kyokai currently owns the selection or no supported MIME
+/// type is offered.
+pub(crate) fn clipboard_item(allow_files: bool) -> Option<Item> {
+    let pc = PORTAL_CLIP.lock().ok()?.clone()?;
+    if pc.owned.lock().ok()?.is_some() {
+        return None;
+    }
+    let mimes = pc.mimes.lock().ok()?.clone();
+    if mimes.is_empty() {
+        return None;
+    }
+    let has = |m: &str| mimes.iter().any(|x| x == m);
+    if allow_files {
+        for mime in ["text/uri-list", "x-special/gnome-copied-files"] {
+            if has(mime)
+                && let Some(bytes) = portal_read_bytes(&pc, mime)
+            {
+                let files = clipboard::x11::paths_from_uri_list(&bytes);
+                if !files.is_empty() {
+                    return Some(Item::Files(files));
+                }
+            }
+        }
+    }
+    for mime in ["image/png", "image/bmp", "image/x-bmp", "image/x-MS-bmp"] {
+        if has(mime)
+            && let Some(bytes) = portal_read_bytes(&pc, mime)
+        {
+            let img = if mime == "image/png" {
+                clipboard::from_local_png_bytes(&bytes)
+            } else {
+                clipboard::dib_to_image(&bytes)
+            };
+            if let Some(img) = img {
+                return Some(Item::Image(img));
+            }
+        }
+    }
+    for mime in [
+        "text/plain;charset=utf-8",
+        "text/plain;charset=UTF-8",
+        "text/plain",
+        "UTF8_STRING",
+        "STRING",
+        "TEXT",
+    ] {
+        if has(mime)
+            && let Some(bytes) = portal_read_bytes(&pc, mime)
+        {
+            let text = if mime == "STRING" {
+                bytes.into_iter().map(|b| b as char).collect::<String>()
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                }
+            };
+            let text = text.trim_end_matches('\0').to_owned();
+            if !text.is_empty() {
+                return Some(Item::Text(text));
+            }
+        }
+    }
+    None
+}
+
+/// Sets the Wayland clipboard through the active RemoteDesktop portal session.
+pub(crate) fn clipboard_set(item: &Item) -> bool {
+    let Some(pc) = PORTAL_CLIP.lock().ok().and_then(|g| g.clone()) else {
+        return false;
+    };
+    let targets: Vec<(String, Arc<[u8]>)> = match item {
+        Item::Text(text) => {
+            let b: Arc<[u8]> = Arc::from(text.as_bytes());
+            vec![
+                ("text/plain;charset=utf-8".into(), b.clone()),
+                ("text/plain".into(), b.clone()),
+                ("UTF8_STRING".into(), b.clone()),
+                ("STRING".into(), b.clone()),
+                ("TEXT".into(), b),
+            ]
+        }
+        Item::Image(img) => {
+            let Some(png) = clipboard::encode_png(img, png::Compression::Fast) else {
+                return false;
+            };
+            vec![("image/png".into(), Arc::from(png))]
+        }
+        Item::Files(paths) => {
+            let Some((uri_list, gnome, plain)) = clipboard::x11::encode_file_list(paths) else {
+                return false;
+            };
+            let uri_b: Arc<[u8]> = Arc::from(uri_list.into_bytes());
+            let gnome_b: Arc<[u8]> = Arc::from(gnome.into_bytes());
+            let plain_b: Arc<[u8]> = Arc::from(plain.into_bytes());
+            vec![
+                ("text/uri-list".into(), uri_b),
+                ("x-special/gnome-copied-files".into(), gnome_b),
+                ("text/plain;charset=utf-8".into(), plain_b),
+            ]
+        }
+        Item::Png(_) => return false,
+    };
+    let mimes: Vec<String> = targets.iter().map(|(m, _)| m.clone()).collect();
+    if let Ok(mut owned) = pc.owned.lock() {
+        *owned = Some(targets);
+    } else {
+        return false;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if pc.cmds.send(Cmd::ClipSet { mimes, reply: tx }).is_err() {
+        return false;
+    }
+    rx.recv_timeout(PORTAL_CLIP_TIMEOUT).unwrap_or(false)
 }
 
 /// An open portal session.
@@ -194,7 +401,8 @@ fn sources() -> SelectSourcesOptions {
         .set_multiple(true)
 }
 
-/// Starts a RemoteDesktop session sharing the screen too.
+/// Starts a RemoteDesktop session sharing the screen and requesting the
+/// Clipboard portal where the compositor provides it (GNOME Wayland, KDE).
 async fn start_remote(
     rd: &RemoteDesktop,
     sc: &Screencast,
@@ -203,6 +411,7 @@ async fn start_remote(
     ashpd::desktop::Session<RemoteDesktop>,
     ashpd::desktop::remote_desktop::SelectedDevices,
     OwnedFd,
+    Option<PortalClipProxy>,
 )> {
     let session = rd.create_session(Default::default()).await?;
     let mut devices =
@@ -214,6 +423,19 @@ async fn start_remote(
     }
     rd.select_devices(&session, devices).await?;
     sc.select_sources(&session, sources()).await?;
+    let cb = match PortalClipProxy::new().await {
+        Ok(cb) => match cb
+            .request(&session, RequestClipboardOptions::default())
+            .await
+        {
+            Ok(()) => Some(cb),
+            Err(e) => {
+                log::info!("wayland: clipboard portal unavailable: {e}");
+                None
+            }
+        },
+        Err(_) => None,
+    };
     let started = rd
         .start(&session, None, Default::default())
         .await?
@@ -221,7 +443,8 @@ async fn start_remote(
     let remote = sc
         .open_pipe_wire_remote(&session, Default::default())
         .await?;
-    Ok((session, started, remote))
+    let cb = cb.filter(|_| started.is_clipboard_enabled());
+    Ok((session, started, remote, cb))
 }
 
 /// Starts a ScreenCast session alone (no input).
@@ -279,75 +502,216 @@ async fn serve(ready: std::sync::mpsc::Sender<Result<Portal, String>>) {
     if let Ok(rd) = RemoteDesktop::new().await {
         for persist in [Some(saved.as_str()), None] {
             match start_remote(&rd, &sc, persist).await {
-                Ok((session, started, remote)) => {
+                Ok((session, started, remote, cb)) => {
                     if persist.is_some() {
                         save_token(started.restore_token());
                     }
+                    let portal_clip = cb.as_ref().map(|_| {
+                        let pc = Arc::new(PortalClip {
+                            cmds: cmds.clone(),
+                            serial: AtomicU32::new(1),
+                            mimes: Mutex::new(Vec::new()),
+                            owned: Mutex::new(None),
+                        });
+                        if let Ok(mut slot) = PORTAL_CLIP.lock() {
+                            *slot = Some(pc.clone());
+                        }
+                        PortalClipGuard(pc)
+                    });
                     let _ = ready.send(Ok(Portal {
-                        cmds,
+                        cmds: cmds.clone(),
                         streams: shared(started.streams()),
                         remote,
                         input: started.devices().contains(DeviceType::POINTER),
                     }));
-                    while let Some(cmd) = rx.recv().await {
-                        let r = match cmd {
-                            Cmd::Close => break,
-                            Cmd::Motion { node, x, y } => {
-                                rd.notify_pointer_motion_absolute(
-                                    &session,
-                                    node,
-                                    x,
-                                    y,
-                                    Default::default(),
-                                )
-                                .await
-                            }
-                            Cmd::Button { code, down } => {
-                                rd.notify_pointer_button(
-                                    &session,
-                                    code,
-                                    state(down),
-                                    Default::default(),
-                                )
-                                .await
-                            }
-                            Cmd::Axis { vertical, steps } => {
-                                let axis = if vertical {
-                                    Axis::Vertical
-                                } else {
-                                    Axis::Horizontal
+                    let session_id = format!("{session:?}");
+                    let mut owner_stream = match &cb {
+                        Some(c) => c
+                            .receive_selection_owner_changed::<RemoteDesktop>()
+                            .await
+                            .ok()
+                            .map(|s| {
+                                Box::pin(s)
+                                    as std::pin::Pin<Box<dyn futures_util::Stream<Item = _> + '_>>
+                            }),
+                        None => None,
+                    };
+                    let mut transfer_stream = match &cb {
+                        Some(c) => c
+                            .receive_selection_transfer::<RemoteDesktop>()
+                            .await
+                            .ok()
+                            .map(|s| {
+                                Box::pin(s)
+                                    as std::pin::Pin<Box<dyn futures_util::Stream<Item = _> + '_>>
+                            }),
+                        None => None,
+                    };
+                    loop {
+                        tokio::select! {
+                            cmd = rx.recv() => {
+                                let Some(cmd) = cmd else { break };
+                                let r = match cmd {
+                                    Cmd::Close => break,
+                                    Cmd::Motion { node, x, y } => {
+                                        rd.notify_pointer_motion_absolute(
+                                            &session,
+                                            node,
+                                            x,
+                                            y,
+                                            Default::default(),
+                                        )
+                                        .await
+                                    }
+                                    Cmd::Button { code, down } => {
+                                        rd.notify_pointer_button(
+                                            &session,
+                                            code,
+                                            state(down),
+                                            Default::default(),
+                                        )
+                                        .await
+                                    }
+                                    Cmd::Axis { vertical, steps } => {
+                                        let axis = if vertical {
+                                            Axis::Vertical
+                                        } else {
+                                            Axis::Horizontal
+                                        };
+                                        rd.notify_pointer_axis_discrete(
+                                            &session,
+                                            axis,
+                                            steps,
+                                            Default::default(),
+                                        )
+                                        .await
+                                    }
+                                    Cmd::Key { code, down } => {
+                                        rd.notify_keyboard_keycode(
+                                            &session,
+                                            code,
+                                            state(down),
+                                            Default::default(),
+                                        )
+                                        .await
+                                    }
+                                    Cmd::Keysym { sym, down } => {
+                                        rd.notify_keyboard_keysym(
+                                            &session,
+                                            sym,
+                                            state(down),
+                                            Default::default(),
+                                        )
+                                        .await
+                                    }
+                                    Cmd::ClipSet { mimes, reply } => {
+                                        let ok = if let Some(c) = &cb {
+                                            let refs: Vec<&str> = mimes.iter().map(String::as_str).collect();
+                                            c.set_selection(
+                                                &session,
+                                                SetSelectionOptions::default().set_mime_types(&refs),
+                                            )
+                                            .await
+                                            .is_ok()
+                                        } else {
+                                            false
+                                        };
+                                        let _ = reply.send(ok);
+                                        Ok(())
+                                    }
+                                    Cmd::ClipRead { mime, reply } => {
+                                        if let Some(c) = &cb
+                                            && let Ok(fd) = c.selection_read(&session, &mime).await
+                                        {
+                                            std::thread::spawn(move || {
+                                                let mut f = std::fs::File::from(OwnedFd::from(fd));
+                                                let mut buf = Vec::new();
+                                                let ok = f
+                                                    .by_ref()
+                                                    .take((MAX_PORTAL_READ + 1) as u64)
+                                                    .read_to_end(&mut buf)
+                                                    .is_ok()
+                                                    && buf.len() <= MAX_PORTAL_READ;
+                                                let _ = reply.send(ok.then_some(buf));
+                                            });
+                                        } else {
+                                            let _ = reply.send(None);
+                                        }
+                                        Ok(())
+                                    }
+                                    Cmd::ClipWriteDone { serial, ok } => {
+                                        if let Some(c) = &cb {
+                                            let _ = c.selection_write_done(&session, serial, ok).await;
+                                        }
+                                        Ok(())
+                                    }
                                 };
-                                rd.notify_pointer_axis_discrete(
-                                    &session,
-                                    axis,
-                                    steps,
-                                    Default::default(),
-                                )
-                                .await
+                                if let Err(e) = r {
+                                    log::info!("wayland: input through the portal failed: {e}");
+                                }
                             }
-                            Cmd::Key { code, down } => {
-                                rd.notify_keyboard_keycode(
-                                    &session,
-                                    code,
-                                    state(down),
-                                    Default::default(),
-                                )
-                                .await
+                            Some((s, changed)) = async {
+                                match owner_stream.as_mut() {
+                                    Some(st) => st.next().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                if format!("{s:?}") == session_id
+                                    && let Some(guard) = &portal_clip
+                                    && changed.session_is_owner() != Some(true)
+                                {
+                                    if let Ok(mut owned) = guard.0.owned.lock() {
+                                        *owned = None;
+                                    }
+                                    if let Ok(mut mimes) = guard.0.mimes.lock() {
+                                        *mimes = changed.mime_types().to_vec();
+                                    }
+                                    guard.0.serial.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
-                            Cmd::Keysym { sym, down } => {
-                                rd.notify_keyboard_keysym(
-                                    &session,
-                                    sym,
-                                    state(down),
-                                    Default::default(),
-                                )
-                                .await
+                            Some((s, mime, serial)) = async {
+                                match transfer_stream.as_mut() {
+                                    Some(st) => st.next().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                if format!("{s:?}") == session_id
+                                    && let Some(c) = &cb
+                                {
+                                    let bytes = portal_clip.as_ref().and_then(|g| {
+                                        g.0.owned.lock().ok().and_then(|o| {
+                                            o.as_ref().and_then(|list| {
+                                                list.iter()
+                                                    .find(|(m, _)| *m == mime)
+                                                    .map(|(_, b)| b.clone())
+                                            })
+                                        })
+                                    });
+                                    match bytes {
+                                        Some(bytes) => match c.selection_write(&session, serial).await {
+                                            Ok(fd) => {
+                                                let cmds_tx = cmds.clone();
+                                                std::thread::spawn(move || {
+                                                    let mut f =
+                                                        std::fs::File::from(OwnedFd::from(fd));
+                                                    let ok = f.write_all(&bytes).is_ok();
+                                                    drop(f);
+                                                    let _ = cmds_tx.send(Cmd::ClipWriteDone { serial, ok });
+                                                });
+                                            }
+                                            Err(_) => {
+                                                let _ = c.selection_write_done(&session, serial, false).await;
+                                            }
+                                        },
+                                        None => {
+                                            let _ = c.selection_write_done(&session, serial, false).await;
+                                        }
+                                    }
+                                }
                             }
-                        };
-                        if let Err(e) = r {
-                            log::info!("wayland: input through the portal failed: {e}");
                         }
                     }
+                    drop(portal_clip);
                     let _ = session.close().await;
                     return;
                 }

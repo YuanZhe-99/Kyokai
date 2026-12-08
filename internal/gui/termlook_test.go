@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	L "github.com/YuanZhe-99/Kyokai/locales"
@@ -111,8 +112,8 @@ func TestLookView(t *testing.T) {
 	a.setTermLook("", TermLook{Size: 15, Dark: "Dracula"})
 	a.setTermLook("657365333", TermLook{Cursor: "bar"})
 	s := &serviceTab{app: a, device: "657365333", name: "Studio Mac · 657 365 333", key: "657365333/ssh"}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(termLookW).Padding(16).Gap(10).Children(func() { s.lookView(c) })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(termLookW), style.Padding(16), style.Gap(10)).Children(func() { s.lookView() })
 	}, 420, 1000)
 	tt.Frame()
 	tt.Frame()
@@ -134,7 +135,7 @@ func TestLookView(t *testing.T) {
 	if !ok {
 		t.Fatal("no font row")
 	}
-	tt.Press(title.X+20, title.Y+title.H+16)
+	tt.Press(ui.Point{X: title.X + 20, Y: title.Y + title.H + 16}, 0)
 	tt.Frame()
 	if !tt.Focused(L.TermFont()) {
 		t.Fatal("the font field did not take the focus")

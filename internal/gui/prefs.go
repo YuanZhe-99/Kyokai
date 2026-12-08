@@ -351,7 +351,7 @@ func (a *App) setAlias(device, name string) {
 // Returns: nil; a caller that needs to know whether gui.json took the
 // change uses setPrefsNow.
 func (a *App) setPrefs(p Prefs) error {
-	a.update(func() {
+	a.updatePrefs(func() {
 		a.prefs = p
 		a.prefsChangedLocked()
 	})
@@ -364,7 +364,7 @@ func (a *App) setPrefs(p Prefs) error {
 // Returns: the error writing gui.json, if any (the change holds for this
 // run).
 func (a *App) setPrefsNow(p Prefs) error {
-	a.update(func() {
+	a.updatePrefs(func() {
 		a.prefs = p
 		a.prefsGen++
 	})

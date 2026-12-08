@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -35,7 +36,7 @@ func TestCardsMeetCorners(t *testing.T) {
 		a := demoApp(t)
 		a.prefs.SidebarHidden = tc.hidden
 		tc.setup(a)
-		tt := ui.NewTester(a.main.view, w, h)
+		tt := ui.NewTester(a.main.view, float32(w), float32(h))
 		tt.Frame()
 		img := tt.Image()
 		// 3 in from the top-right corner of what sits there, paneMargin in.
@@ -49,7 +50,7 @@ func TestCardsMeetCorners(t *testing.T) {
 }
 
 // near reports whether a pixel is within a few levels of c.
-func near(p color.RGBA, c ui.Color) bool {
+func near(p color.RGBA, c s.Color) bool {
 	d := func(a, b uint8) bool { return a-b < 6 || b-a < 6 }
 	return d(p.R, c.R) && d(p.G, c.G) && d(p.B, c.B)
 }

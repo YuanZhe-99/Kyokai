@@ -1199,9 +1199,10 @@ mod windows_impl {
     }
 
     fn keyboard(code: u16, up: bool) -> INPUT {
-        // Extended keys (arrows, Insert/Delete, Home/End, Page Up/Down) need
-        // the flag, or the numpad's twins are pressed instead.
-        let extended = matches!(code, 0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5D);
+        // Extended keys (arrows, Insert/Delete, Home/End, Page Up/Down,
+        // Windows and Menu keys) need the flag, or the numpad's twins are
+        // pressed instead.
+        let extended = matches!(code, 0x21..=0x28 | 0x2D | 0x2E | 0x5B..=0x5D);
         let mut flags = KEYBD_EVENT_FLAGS(0);
         if up {
             flags |= KEYEVENTF_KEYUP;

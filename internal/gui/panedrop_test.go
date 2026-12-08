@@ -40,7 +40,8 @@ func TestPaneDropZones(t *testing.T) {
 		{"from elsewhere", group2(), out, []dropZone{zoneLeft, zoneRight, zoneTop, zoneBottom, zoneMiddle}, L.DropHere()},
 		{"full group", full, out, []dropZone{zoneMiddle}, L.DropHere()},
 	} {
-		zones, here, _ := paneDraw{g: tc.g, from: tc.from}.zones(a)
+		g := tc.g
+		zones, here, _ := (&viewerWindow{cur: &g}).zonesFor(a, tc.from)
 		var got []dropZone
 		for _, z := range zones {
 			got = append(got, z.zone)
@@ -88,20 +89,20 @@ func TestPaneDropInTheWindow(t *testing.T) {
 		if !ok {
 			t.Fatalf("no row %q", title)
 		}
-		tt.Move(r.X+10, r.Y+r.H/2)
-		tt.Press(r.X+10, r.Y+r.H/2)
+		tt.MoveTo(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
+		tt.Press(ui.Point{X: r.X + 10, Y: r.Y + r.H/2}, 0)
 		for _, x := range []float32{r.X + 40, 500, 700} {
-			tt.Move(x, 450)
+			tt.MoveTo(ui.Point{X: x, Y: 450})
 			tt.Frame()
 		}
 		z, ok := tt.Find(zone)
 		if !ok {
-			tt.Release(700, 450)
+			tt.Release(ui.Point{X: 700, Y: 450})
 			t.Fatalf("dragging %s: no zone %q in %v", title, zone, tt.Texts())
 		}
-		tt.Move(z.X+z.W/2, z.Y+z.H/2)
+		tt.MoveTo(ui.Point{X: z.X + z.W/2, Y: z.Y + z.H/2})
 		tt.Frame()
-		tt.Release(z.X+z.W/2, z.Y+z.H/2)
+		tt.Release(ui.Point{X: z.X + z.W/2, Y: z.Y + z.H/2})
 		tt.Frame()
 		tt.Frame()
 	}

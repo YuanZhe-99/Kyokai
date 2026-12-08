@@ -4,8 +4,18 @@ What Kyokai relies on from each upstream, verified by reading the pinned source 
 documentation on 2026-10-16. Measured results from the Phase 0 spikes are added to each section
 when they run; anything not listed here is not assumed.
 
-## MyGo v0.9.1
+## MyGo v1.0.0-beta.7
 
+- **v1.0.0-beta.7 (migrated 2026-12-08).** Retained, signal-driven native UI engine: views run once
+  to construct an element tree whose attributes, subtrees (`ui.Dynamic`, `ui.DynamicOn`, `ui.Show`)
+  and side effects (`ui.Watch`, `ui.Effect`) subscribe fine-grained to `*ui.Signal[T]` updates
+  instead of rebuilding the whole window per frame. Elements are constructed without passing a
+  `*ui.Context` (`ui.Current()` is ambient during view construction, and `c.SetThemes(light, dark)` /
+  `ui.Themed(...)` follow system appearance reactively); styling lives in `github.com/egoist/mygo/style`
+  (`style.Palette`, `style.Dynamic`); `ui.Element` exposes typed event hooks (`OnKey`, `OnKeyUp`,
+  `OnText`, `OnPointer`, `OnPointerMove`, `OnScroll`, `OnCommand`, `OnPressInside`, `OnHover`,
+  `TextInputClient`, `Draggable`, `Size()`). `Window.Update(fn)` runs `fn` on the main thread so
+  signal bumps schedule only affected bindings and repaints.
 - **Windows chrome and materials (spike, 2026-10-23).** A window created with `Vibrancy` shows the
   material where the view draws no background (`Context.Vibrancy` true on Windows 11; the root
   must be `ui.Transparent`); `PrintWindow` captures leave the backdrop out. With a hidden title bar,
@@ -167,7 +177,11 @@ when they run; anything not listed here is not assumed.
   license field (the repository is LGPL-3.0), and its pins keep hickory-proto at 0.25 and zip at 8,
   whose advisories `core/deny.toml` records with the reason each does not apply.
 
-## RustDesk 1.5.3
+## RustDesk 1.5.4
+
+- **1.5.4 review (checked 2026-12-08).** Reviewed vendored `scrap` (DXGI), `enigo` and codec
+  sources against RustDesk `1.5.4` (`244a2dc`); mirrored `VK_RWIN` (`0x5B..=0x5D`) in
+  `core/kyokai-core/src/input.rs`.
 
 | Module | License status | Kyokai's use |
 |---|---|---|

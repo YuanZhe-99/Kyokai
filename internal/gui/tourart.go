@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	L "github.com/YuanZhe-99/Kyokai/locales"
@@ -36,18 +37,18 @@ const (
 // their finish in both appearances; the light's; the check's; the input of
 // someone let in (orange, as uploads are); the screens of other systems.
 var (
-	artLED      = ui.Hex("#34D399")
-	artLEDSleep = ui.Hex("#F59E0B")
-	artSunInk   = ui.Hex("#D97706")
-	artWhite    = ui.Hex("#FFFFFF")
-	artInput    = ui.Hex("#EA7A12")
-	artTerminal = ui.Hex("#16171B")
-	artPrompt   = ui.Hex("#3A4150")
-	artSignIn   = ui.Hex("#1E3A6E")
-	artRDP      = ui.Hex("#1F4E8C")
-	artVNC      = ui.Hex("#3B3F57")
-	artBar      = ui.Hex("#C9CDD3")
-	artGreen    = ui.Hex("#7EE2A8")
+	artLED      = style.Hex("#34D399")
+	artLEDSleep = style.Hex("#F59E0B")
+	artSunInk   = style.Hex("#D97706")
+	artWhite    = style.Hex("#FFFFFF")
+	artInput    = style.Hex("#EA7A12")
+	artTerminal = style.Hex("#16171B")
+	artPrompt   = style.Hex("#3A4150")
+	artSignIn   = style.Hex("#1E3A6E")
+	artRDP      = style.Hex("#1F4E8C")
+	artVNC      = style.Hex("#3B3F57")
+	artBar      = style.Hex("#C9CDD3")
+	artGreen    = style.Hex("#7EE2A8")
 )
 
 // artPlatform is the system whose computer the illustrations show (and
@@ -71,7 +72,7 @@ type artState struct {
 
 // artColors are an illustration's theme colors.
 type artColors struct {
-	text, muted, card, edge, surface, flow, accent, good, warn ui.Color
+	text, muted, card, edge, surface, flow, accent, good, warn style.Color
 }
 
 // artPainter draws in the illustration's space.
@@ -91,7 +92,7 @@ func drawArt(p *ui.Painter, r ui.Rect, s artState, col artColors) {
 		p.AnimationFrame()
 	}
 	d := artPainter{p: p, col: col, now: p.Now(), st: s}
-	p.Transform(ui.Scaling(scale, scale).Then(ui.Translation(ox, oy)), 0, 0, func() {
+	p.Transform(ui.Scaling(scale, scale).Then(ui.Translation(ox, oy)).Around(0, 0), func() {
 		switch s.step {
 		case tourNetwork:
 			d.networkScene()
@@ -133,24 +134,23 @@ func (d artPainter) bob() float32 {
 
 // text draws s with its top-left corner at x, y (align 0), centred on x
 // (align 1) or ending at x (align 2), wrapping at width when it is not 0.
-func (d artPainter) text(x, y float32, s string, size float32, weight int, c ui.Color, align int, width float32) {
+func (d artPainter) text(x, y float32, s string, size float32, weight int, c style.Color, align int, width float32) {
 	if c.A == 0 { // a span without a color would take the default one
 		return
 	}
-	span := ui.Span{Text: s, Size: size, Weight: weight, Color: c}
-	w, _ := d.p.MeasureText(width, span)
+	l := d.p.ShapeText(s, style.Of(style.FontSize(size), style.FontWeight(style.Weight(weight))), width)
 	switch align {
 	case 1:
-		x -= w / 2
+		x -= l.Width / 2
 	case 2:
-		x -= w
+		x -= l.Width
 	}
-	d.p.RichText(x, y, width, span)
+	d.p.Text(l, x, y, c)
 }
 
 // flow draws a dashed line from (x0, y0) to (x1, y1) whose dashes move
 // toward its end, as data going that way.
-func (d artPainter) flow(x0, y0, x1, y1 float32, c ui.Color, moving bool) {
+func (d artPainter) flow(x0, y0, x1, y1 float32, c style.Color, moving bool) {
 	dx, dy := x1-x0, y1-y0
 	n := float32(math.Hypot(float64(dx), float64(dy)))
 	if n == 0 || c.A == 0 {
@@ -182,29 +182,28 @@ func (d artPainter) peer(x, y float32, icon *ui.SVG) {
 
 // chip draws a rounded label centred on (x, y), in face with its words in
 // ink, an icon before them when there is one.
-func (d artPainter) chip(x, y float32, icon *ui.SVG, s string, face, ink ui.Color) {
-	span := ui.Span{Text: s, Size: sizeSmall, Weight: 600, Color: ink}
-	w, h := d.p.MeasureText(0, span)
+func (d artPainter) chip(x, y float32, icon *ui.SVG, s string, face, ink style.Color) {
+	l := d.p.ShapeText(s, style.Of(style.FontSize(sizeSmall), style.FontWeight(600)), 0)
 	iw := float32(0)
 	if icon != nil {
 		iw = 18
 	}
-	cw := w + 20 + iw
+	cw := l.Width + 20 + iw
 	x0 := min(max(x-cw/2, 4), artW-4-cw)
 	d.p.Fill(ui.Rect{X: x0, Y: y - 12, W: cw, H: 24}, face, 12)
 	if icon != nil {
 		d.p.Icon(icon, ui.Rect{X: x0 + 9, Y: y - 6, W: 12, H: 12}, ink)
 	}
-	d.p.RichText(x0+10+iw, y-h/2, 0, span)
+	d.p.Text(l, x0+10+iw, y-l.Height/2, ink)
 }
 
 // bar draws a rounded line of text's place, w wide.
-func (d artPainter) bar(x, y, w float32, c ui.Color) {
+func (d artPainter) bar(x, y, w float32, c style.Color) {
 	d.p.Fill(ui.Rect{X: x, Y: y, W: w, H: 6}, c, 3)
 }
 
 // pointer draws a mouse pointer with its tip at (x, y).
-func (d artPainter) pointer(x, y float32, c ui.Color) {
+func (d artPainter) pointer(x, y float32, c style.Color) {
 	var p ui.Path
 	p.MoveTo(x, y).LineTo(x, y+15).LineTo(x+4, y+11.3).LineTo(x+6.8, y+17.5).LineTo(x+9.4, y+16.3).LineTo(x+6.6, y+10.3).LineTo(x+12, y+9.9).Close()
 	d.p.FillPath(&p, c)
@@ -220,9 +219,9 @@ func (d artPainter) roam(dx, dy float32) (float32, float32) {
 }
 
 // window draws an app's window on a screen: its face and its title strip.
-func (d artPainter) window(r ui.Rect, face, strip ui.Color) {
+func (d artPainter) window(r ui.Rect, face, strip style.Color) {
 	d.p.Fill(r, face, 5)
-	d.p.Stroke(r, d.col.edge, 5, 1)
+	d.p.Border(r, d.col.edge, 1, 5)
 	d.p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 12}, strip, 5)
 }
 
@@ -259,10 +258,10 @@ func (d artPainter) welcomeScene() {
 }
 
 // desktop draws a screen with two windows and a pointer going round it.
-func (d artPainter) desktop(r ui.Rect, ptr ui.Color) {
+func (d artPainter) desktop(r ui.Rect, ptr style.Color) {
 	c := d.col
 	d.p.Fill(r, c.card, artScreenR)
-	d.p.Stroke(r, c.edge, artScreenR, 1.5)
+	d.p.Border(r, c.edge, 1.5, artScreenR)
 	d.p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 20}, c.surface, artScreenR)
 	for i := range 3 {
 		d.p.FillPath((&ui.Path{}).Circle(r.X+14+float32(i)*10, r.Y+10, 3), c.edge)
@@ -299,7 +298,7 @@ func (d artPainter) connectScene() {
 	c := d.col
 	pane := ui.Rect{X: 20, Y: 100, W: 280, H: 300}
 	d.p.Fill(pane, c.card, paneRadius)
-	d.p.Stroke(pane, c.edge, paneRadius, 1.5)
+	d.p.Border(pane, c.edge, 1.5, paneRadius)
 	icons := []*ui.SVG{kindDesktop, kindSSH, kindRDP, kindVNC, navAI}
 	names := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI()}
 	k := min(max(d.st.kind, 0), len(icons)-1)
@@ -328,17 +327,17 @@ func (d artPainter) connectScene() {
 		}
 	case 2:
 		d.p.Fill(r, artRDP, 6)
-		d.p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 22, W: r.W, H: 22}, ui.Hex("#20232A"), 0)
-		d.window(ui.Rect{X: r.X + 24, Y: r.Y + 24, W: 150, H: 110}, ui.Hex("#F3F4F6"), artWhite)
+		d.p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 22, W: r.W, H: 22}, style.Hex("#20232A"), 0)
+		d.window(ui.Rect{X: r.X + 24, Y: r.Y + 24, W: 150, H: 110}, style.Hex("#F3F4F6"), artWhite)
 		d.bar(r.X+36, r.Y+52, 96, artBar)
 		d.bar(r.X+36, r.Y+66, 120, artBar)
 		d.pointer(r.X+150, r.Y+150, c.text)
 	case 3:
 		d.p.Fill(r, artVNC, 6)
-		d.p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 14}, ui.Hex("#E9E9EE"), 0)
-		d.window(ui.Rect{X: r.X + 50, Y: r.Y + 36, W: 160, H: 110}, ui.Hex("#F7F7F9"), ui.Hex("#F7F7F9"))
+		d.p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 14}, style.Hex("#E9E9EE"), 0)
+		d.window(ui.Rect{X: r.X + 50, Y: r.Y + 36, W: 160, H: 110}, style.Hex("#F7F7F9"), style.Hex("#F7F7F9"))
 		for i, col := range []string{"#FF5F57", "#FEBC2E", "#28C840"} {
-			d.p.FillPath((&ui.Path{}).Circle(r.X+62+float32(i)*10, r.Y+46, 3), ui.Hex(col))
+			d.p.FillPath((&ui.Path{}).Circle(r.X+62+float32(i)*10, r.Y+46, 3), style.Hex(col))
 		}
 		d.bar(r.X+62, r.Y+66, 110, artBar)
 		d.bar(r.X+62, r.Y+80, 80, artBar)
@@ -351,14 +350,14 @@ func (d artPainter) connectScene() {
 		d.bar(r.X+8, r.Y+78, 130, c.muted.Alpha(0.6))
 		card := ui.Rect{X: r.X + 8, Y: r.Y + 100, W: 248, H: 66}
 		d.p.Fill(card, c.surface, 10)
-		d.p.Stroke(card, c.edge, 10, 1)
+		d.p.Border(card, c.edge, 1, 10)
 		d.bar(card.X+12, card.Y+14, 120, c.muted.Alpha(0.6))
 		d.p.Fill(ui.Rect{X: card.X + 140, Y: card.Y + 38, W: 46, H: 20}, c.card, 6)
-		d.p.Stroke(ui.Rect{X: card.X + 140, Y: card.Y + 38, W: 46, H: 20}, c.edge, 6, 1)
+		d.p.Border(ui.Rect{X: card.X + 140, Y: card.Y + 38, W: 46, H: 20}, c.edge, 1, 6)
 		d.p.Fill(ui.Rect{X: card.X + 192, Y: card.Y + 38, W: 46, H: 20}, c.accent, 6)
 		box := ui.Rect{X: r.X + 8, Y: r.Y + 186, W: 248, H: 32}
 		d.p.Fill(box, c.card, 9)
-		d.p.Stroke(box, c.edge, 9, 1)
+		d.p.Border(box, c.edge, 1, 9)
 	default:
 		d.p.Fill(r, c.accent.Alpha(0.14), 6)
 		d.window(ui.Rect{X: r.X + 16, Y: r.Y + 18, W: 130, H: 96}, c.card, c.surface)
@@ -390,7 +389,7 @@ func (d artPainter) letInScene() {
 				face, ink = c.card.Alpha(with), c.muted.Alpha(0.5*with)
 			}
 			d.p.Fill(ui.Rect{X: x, Y: 226, W: 40, H: 40}, face, 10)
-			d.p.Stroke(ui.Rect{X: x, Y: 226, W: 40, H: 40}, c.edge.Alpha(with), 10, 1)
+			d.p.Border(ui.Rect{X: x, Y: 226, W: 40, H: 40}, c.edge.Alpha(with), 1, 10)
 			d.p.Icon(icon, ui.Rect{X: x + 11, Y: 237, W: 18, H: 18}, ink)
 		}
 		d.text(160, 278, L.TourArtGrants(), sizeSmall, 400, c.muted.Alpha(with), 1, 280)
@@ -400,7 +399,7 @@ func (d artPainter) letInScene() {
 		d.flow(160, 116, 160, 150, artInput.Alpha(k), true)
 		card := ui.Rect{X: 30, Y: 154, W: 260, H: 140}
 		d.p.Fill(card, c.card.Alpha(k), 12)
-		d.p.Stroke(card, c.accent.Alpha(k), 12, 1.5)
+		d.p.Border(card, c.accent.Alpha(k), 1.5, 12)
 		d.p.FillPath((&ui.Path{}).Circle(card.X+26, card.Y+28, 13), c.surface.Alpha(k))
 		d.bar(card.X+48, card.Y+20, 150, c.text.Alpha(0.6*k))
 		d.bar(card.X+48, card.Y+32, 90, c.muted.Alpha(0.5*k))
@@ -408,13 +407,13 @@ func (d artPainter) letInScene() {
 			r := ui.Rect{X: card.X + 16 + float32(i)*60, Y: card.Y + 54, W: 52, H: 28}
 			if i < 2 {
 				d.p.Fill(r, c.accent.Alpha(0.14*k), 7)
-				d.p.Stroke(r, c.accent.Alpha(k), 7, 1)
+				d.p.Border(r, c.accent.Alpha(k), 1, 7)
 			} else {
-				d.p.Stroke(r, c.edge.Alpha(k), 7, 1)
+				d.p.Border(r, c.edge.Alpha(k), 1, 7)
 			}
 		}
 		deny := ui.Rect{X: card.X + 136, Y: card.Y + 100, W: 52, H: 26}
-		d.p.Stroke(deny, c.edge.Alpha(k), 7, 1)
+		d.p.Border(deny, c.edge.Alpha(k), 1, 7)
 		d.text(deny.X+deny.W/2, deny.Y+5, L.ActionDeny(), sizeSmall, 400, c.text.Alpha(k), 1, 0)
 		allow := ui.Rect{X: card.X + 196, Y: card.Y + 100, W: 52, H: 26}
 		d.p.Fill(allow, c.accent.Alpha(k), 7)
@@ -433,7 +432,7 @@ func (d artPainter) aiScene() {
 	d.flow(106, 330, 66, 122, c.flow, true)
 	screen := ui.Rect{X: 100, Y: 124, W: 200, H: 124}
 	d.p.Fill(screen, c.card, artScreenR)
-	d.p.Stroke(screen, c.edge, artScreenR, 1.5)
+	d.p.Border(screen, c.edge, 1.5, artScreenR)
 	d.p.Fill(ui.Rect{X: screen.X, Y: screen.Y, W: screen.W, H: 20}, c.surface, artScreenR)
 	d.p.Fill(ui.Rect{X: screen.X + 14, Y: screen.Y + 32, W: 88, H: 58}, c.surface, 5)
 	d.p.Fill(ui.Rect{X: screen.X + 112, Y: screen.Y + 32, W: 74, H: 80}, c.accent.Alpha(0.16), 5)
@@ -458,11 +457,11 @@ func (d artPainter) aiScene() {
 
 // textToneOn is a status colour for words, darker over a light text
 // colour's page, lighter over a dark one (as textTone does for the theme).
-func textToneOn(col, text ui.Color) ui.Color {
+func textToneOn(col, text style.Color) style.Color {
 	if text.R > 128 { // a dark page
 		return col.Mix(artWhite, 0.3)
 	}
-	return col.Mix(ui.RGB(0, 0, 0), 0.3)
+	return col.Mix(style.RGB(0, 0, 0), 0.3)
 }
 
 // privacyScene: this Mac and the four permissions macOS asks for, each
@@ -479,7 +478,7 @@ func (d artPainter) privacyScene() {
 			n++
 		}
 		d.p.Fill(ui.Rect{X: x - 62, Y: y - 17, W: 124, H: 34}, face, 17)
-		d.p.Stroke(ui.Rect{X: x - 62, Y: y - 17, W: 124, H: 34}, c.edge, 17, 1)
+		d.p.Border(ui.Rect{X: x - 62, Y: y - 17, W: 124, H: 34}, c.edge, 1, 17)
 		d.p.Icon(icon, ui.Rect{X: x - 50, Y: y - 7, W: 14, H: 14}, ink)
 		d.text(x-30, y-8, name, sizeSmall, 600, ink, 0, 90)
 	}
@@ -523,9 +522,9 @@ func (d artPainter) awayScene() {
 			d.bar(r.X+80, r.Y+60, 60, artWhite.Alpha(0.7*a))
 			field := ui.Rect{X: r.X + 66, Y: r.Y + 76, W: 88, H: 18}
 			d.p.Fill(field, artWhite.Alpha(0.18*a), 9)
-			d.p.Stroke(field, artWhite.Alpha(0.4*a), 9, 1)
+			d.p.Border(field, artWhite.Alpha(0.4*a), 1, 9)
 		}
-		d.p.Stroke(r, c.edge, artScreenR, 1)
+		d.p.Border(r, c.edge, 1, artScreenR)
 		if on > 0.5 {
 			dx, dy := d.roam(30, 14)
 			d.pointer(r.X+86+dx, r.Y+46+dy, artInput)
@@ -598,7 +597,7 @@ func (d artPainter) readyScene() {
 	d.computer(160, 330+d.bob(), 0)
 	if d.st.pop > 0 {
 		k := d.st.pop
-		d.p.Transform(ui.Scaling(k, k), 222, 300, func() {
+		d.p.Transform(ui.Scaling(k, k).Around(222, 300), func() {
 			badge := (&ui.Path{}).Circle(222, 300, 17)
 			d.p.FillPath(badge, c.good)
 			d.p.StrokePath(badge, 3, c.card)
@@ -620,11 +619,11 @@ func (d artPainter) readyScene() {
 type boxModel struct {
 	w, d, h, r float64
 	zoom       float64
-	top        [2]ui.Color // the top, from its back to its front
-	side       ui.Color    // the sides, before the light falls on them
-	edge       ui.Color    // the top's rim
-	logo       string      // the system's mark on the top (assets/logos)
-	logoColor  ui.Color
+	top        [2]style.Color // the top, from its back to its front
+	side       style.Color    // the sides, before the light falls on them
+	edge       style.Color    // the top's rim
+	logo       string         // the system's mark on the top (assets/logos)
+	logoColor  style.Color
 	logoSize   float32
 }
 
@@ -642,16 +641,16 @@ var (
 // the back, as on the real thing.
 func computerModel(goos string) projectedBox {
 	m := boxModel{w: 150, d: 110, h: 12, r: 10, zoom: 1.25,
-		top: [2]ui.Color{ui.Hex("#6E6E72"), ui.Hex("#3A3A3D")}, side: ui.RGB(58, 58, 61), edge: ui.RGBA(255, 255, 255, 0.18),
-		logo: "windows", logoColor: ui.RGBA(18, 18, 20, 0.5), logoSize: 20}
+		top: [2]style.Color{style.Hex("#6E6E72"), style.Hex("#3A3A3D")}, side: style.RGB(58, 58, 61), edge: style.RGBA(255, 255, 255, 0.18),
+		logo: "windows", logoColor: style.RGBA(18, 18, 20, 0.5), logoSize: 20}
 	led := [2]float64{55, -6} // the light, on the front face: x and height
 	if goos == "linux" {
 		m.logo, m.logoSize = "linux", 26
 	}
 	if goos == "darwin" {
 		m = boxModel{w: 110, d: 110, h: 34, r: 20, zoom: 1.25,
-			top: [2]ui.Color{ui.Hex("#FBFBFC"), ui.Hex("#D2D2D6")}, side: ui.RGB(230, 230, 234), edge: ui.RGBA(0, 0, 0, 0.1),
-			logo: "apple", logoColor: ui.Hex("#1D1D1F"), logoSize: 30}
+			top: [2]style.Color{style.Hex("#FBFBFC"), style.Hex("#D2D2D6")}, side: style.RGB(230, 230, 234), edge: style.RGBA(0, 0, 0, 0.1),
+			logo: "apple", logoColor: style.Hex("#1D1D1F"), logoSize: 30}
 		led = [2]float64{38, -19}
 	}
 	pb := m.project()
@@ -668,7 +667,7 @@ type projectedBox struct {
 	quads  [][4][2]float32
 	stops  []ui.GradientStop
 	led    [2]float32
-	logoT  ui.Transform
+	logoT  ui.Matrix
 	at     func(x, y, z float64) [2]float32
 }
 
@@ -698,7 +697,7 @@ func (m boxModel) project() projectedBox {
 	// picture), lit from the front left.
 	type lit struct {
 		x float32
-		c ui.Color
+		c style.Color
 	}
 	var shades []lit
 	lx, lz := -0.35, -0.94
@@ -753,9 +752,9 @@ func affineParts(a, b, c, d float64) (sx, sy, skew, turn float64) {
 }
 
 // scaleColor darkens or lightens c by k.
-func scaleColor(c ui.Color, k float32) ui.Color {
+func scaleColor(c style.Color, k float32) style.Color {
 	f := func(v uint8) uint8 { return uint8(min(255, max(0, float32(v)*k+0.5))) }
-	return ui.Color{R: f(c.R), G: f(c.G), B: f(c.B), A: c.A}
+	return style.RGBA(f(c.R), f(c.G), f(c.B), float32(c.A)/255)
 }
 
 // poly is a closed path through pts, moved by (x, y).
@@ -781,9 +780,9 @@ func (pb projectedBox) draw(p *ui.Painter, x, y float32) {
 	}
 	// A soft oval on the ground, two of them for a blur.
 	cx, cy, rx := x+(x0+x1)/2, y+y1+3, (x1-x0)/2
-	p.Transform(ui.Scaling(1, 0.13), cx, cy, func() {
-		p.FillPath((&ui.Path{}).Circle(cx, cy, rx*1.02), ui.RGBA(0, 0, 0, 0.07))
-		p.FillPath((&ui.Path{}).Circle(cx, cy, rx*0.82), ui.RGBA(0, 0, 0, 0.08))
+	p.Transform(ui.Scaling(1, 0.13).Around(cx, cy), func() {
+		p.FillPath((&ui.Path{}).Circle(cx, cy, rx*1.02), style.RGBA(0, 0, 0, 0.07))
+		p.FillPath((&ui.Path{}).Circle(cx, cy, rx*0.82), style.RGBA(0, 0, 0, 0.08))
 	})
 	var sides ui.Path
 	for _, q := range pb.quads {
@@ -799,7 +798,7 @@ func (pb projectedBox) draw(p *ui.Painter, x, y float32) {
 	p.StrokePath(top, 1, m.edge)
 	if logo := loadLogo(m.logo); logo != nil {
 		s := m.logoSize
-		p.Transform(pb.logoT, x, y, func() {
+		p.Transform(pb.logoT.Around(x, y), func() {
 			p.Icon(logo, ui.Rect{X: x - s/2, Y: y - s/2, W: s, H: s}, m.logoColor)
 		})
 	}

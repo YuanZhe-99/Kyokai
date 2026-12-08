@@ -250,7 +250,7 @@ func TestViewsRender(t *testing.T) {
 				case "access-nanokvm":
 					height = 1300 // the NanoKVM USB comes after the sign-ins, the grants and the ports
 				}
-				tt := ui.NewTester(a.View, 1000, height)
+				tt := ui.NewTester(a.View, 1000, float32(height))
 				tt.SetDark(dark)
 				tt.Frame()
 				if dir == "" {
@@ -416,7 +416,7 @@ func TestViewerRenders(t *testing.T) {
 		if name == "viewer-narrow" {
 			width = 560
 		}
-		tt := ui.NewTester(v.view, width, 560)
+		tt := ui.NewTester(v.view, float32(width), 560)
 		tt.Frame()
 		tt.Frame() // the pointer marker uses the first frame's layout
 		// At its original size the picture's box is the picture, one point
@@ -573,44 +573,43 @@ func TestViewerInputMapping(t *testing.T) {
 	held := map[ui.Key]bool{}
 	cases := []struct {
 		name    string
-		ev      ui.InputEvent
+		ev      remoteEv
 		grabbed string
 		want    *inputEvent
 	}{
-		{"click centre", ui.InputEvent{Kind: ui.InputPointerDown, X: 400, Y: 300}, "", &inputEvent{Kind: "pointer", Action: "down", X: 0.5, Y: 0.5}},
-		{"press on the bar", ui.InputEvent{Kind: ui.InputPointerDown, X: 400, Y: 20}, "", nil},
-		{"release on the bar still goes", ui.InputEvent{Kind: ui.InputPointerUp, X: 400, Y: 20}, "", &inputEvent{Kind: "pointer", Action: "up", X: 0.5, Y: 0}},
-		{"right button", ui.InputEvent{Kind: ui.InputPointerDown, Button: 1, X: 0, Y: 75}, "", &inputEvent{Kind: "pointer", Action: "down", Button: 1, X: 0, Y: 0}},
-		// MyGo reports a move with no button held as button -1: the pointer
-		// follows it (it used to be dropped, so the pointer moved on clicks only).
-		{"hover moves the pointer", ui.InputEvent{Kind: ui.InputPointerMove, Button: -1, X: 200, Y: 300}, "", &inputEvent{Kind: "pointer", Action: "move", X: 0.25, Y: 0.5}},
-		{"a drag keeps its button", ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, X: 400, Y: 300}, "", &inputEvent{Kind: "pointer", Action: "move", X: 0.5, Y: 0.5}},
-		{"hover on the bar", ui.InputEvent{Kind: ui.InputPointerMove, Button: -1, X: 400, Y: 20}, "", nil},
-		{"no button pressed is no press", ui.InputEvent{Kind: ui.InputPointerDown, Button: -1, X: 400, Y: 300}, "", nil},
-		{"letter types as text", ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyA}, "", nil},
-		{"text", ui.InputEvent{Kind: ui.InputText, Text: "é"}, "", &inputEvent{Kind: "text", Text: "é"}},
-		{"shortcut goes as a key", ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, Mods: ui.Ctrl}, "",
+		{"click centre", remoteEv{kind: evPointerDown, x: 400, y: 300}, "", &inputEvent{Kind: "pointer", Action: "down", X: 0.5, Y: 0.5}},
+		{"press on the bar", remoteEv{kind: evPointerDown, x: 400, y: 20}, "", nil},
+		{"release on the bar still goes", remoteEv{kind: evPointerUp, x: 400, y: 20}, "", &inputEvent{Kind: "pointer", Action: "up", X: 0.5, Y: 0}},
+		{"right button", remoteEv{kind: evPointerDown, button: 1, x: 0, y: 75}, "", &inputEvent{Kind: "pointer", Action: "down", Button: 1, X: 0, Y: 0}},
+		// Hover moves come with button -1: the pointer follows them.
+		{"hover moves the pointer", remoteEv{kind: evPointerMove, button: -1, x: 200, y: 300}, "", &inputEvent{Kind: "pointer", Action: "move", X: 0.25, Y: 0.5}},
+		{"a drag keeps its button", remoteEv{kind: evPointerMove, button: 0, x: 400, y: 300}, "", &inputEvent{Kind: "pointer", Action: "move", X: 0.5, Y: 0.5}},
+		{"hover on the bar", remoteEv{kind: evPointerMove, button: -1, x: 400, y: 20}, "", nil},
+		{"no button pressed is no press", remoteEv{kind: evPointerDown, button: -1, x: 400, y: 300}, "", nil},
+		{"letter types as text", remoteEv{kind: evKeyDown, key: ui.KeyA}, "", nil},
+		{"text", remoteEv{kind: evText, text: "é"}, "", &inputEvent{Kind: "text", Text: "é"}},
+		{"shortcut goes as a key", remoteEv{kind: evKeyDown, key: ui.KeyC, mods: ui.Ctrl}, "",
 			&inputEvent{Kind: "key", Key: "c", Down: true, Mods: &inputMods{Ctrl: true}}},
-		{"its release follows", ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeyC}, "",
+		{"its release follows", remoteEv{kind: evKeyUp, key: ui.KeyC}, "",
 			&inputEvent{Kind: "key", Key: "c", Down: false, Mods: &inputMods{}}},
-		{"a release never pressed is dropped", ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeyC}, "", nil},
-		{"enter", ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEnter}, "", &inputEvent{Kind: "key", Key: "enter", Down: true, Mods: &inputMods{}}},
-		{"touchpad scroll in pixels", ui.InputEvent{Kind: ui.InputScroll, DY: 2 * notchDIPs(), Precise: true}, "", &inputEvent{Kind: "scroll", DY: 2}},
-		// Regression: a notch\x27s DIPs went out as about 99 notches.
-		{"one wheel notch", ui.InputEvent{Kind: ui.InputScroll, DY: -notchDIPs()}, "", &inputEvent{Kind: "scroll", DY: -1}},
+		{"a release never pressed is dropped", remoteEv{kind: evKeyUp, key: ui.KeyC}, "", nil},
+		{"enter", remoteEv{kind: evKeyDown, key: ui.KeyEnter}, "", &inputEvent{Kind: "key", Key: "enter", Down: true, Mods: &inputMods{}}},
+		{"touchpad scroll in pixels", remoteEv{kind: evScroll, dy: 2 * notchDIPs(), precise: true}, "", &inputEvent{Kind: "scroll", DY: 2}},
+		// Regression: a notch's DIPs went out as about 99 notches.
+		{"one wheel notch", remoteEv{kind: evScroll, dy: -notchDIPs()}, "", &inputEvent{Kind: "scroll", DY: -1}},
 		// While the core grabs the keyboard, keys come from the grab; text that
 		// still reaches the window (characters another program injects as text)
 		// goes as text, and a release whose press was sent still goes.
-		{"held before the grab", ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyF5}, "", &inputEvent{Kind: "key", Key: "f5", Down: true, Mods: &inputMods{}}},
-		{"map: no keys", ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEnter}, "map", nil},
-		{"map: injected text", ui.InputEvent{Kind: ui.InputText, Text: "a"}, "map", &inputEvent{Kind: "text", Text: "a"}},
-		{"map: the release of a sent press", ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeyF5}, "map", &inputEvent{Kind: "key", Key: "f5", Mods: &inputMods{}}},
-		{"translate: no keys", ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, Mods: ui.Ctrl}, "translate", nil},
-		{"translate: text", ui.InputEvent{Kind: ui.InputText, Text: "ü"}, "translate", &inputEvent{Kind: "text", Text: "ü"}},
+		{"held before the grab", remoteEv{kind: evKeyDown, key: ui.KeyF5}, "", &inputEvent{Kind: "key", Key: "f5", Down: true, Mods: &inputMods{}}},
+		{"map: no keys", remoteEv{kind: evKeyDown, key: ui.KeyEnter}, "map", nil},
+		{"map: injected text", remoteEv{kind: evText, text: "a"}, "map", &inputEvent{Kind: "text", Text: "a"}},
+		{"map: the release of a sent press", remoteEv{kind: evKeyUp, key: ui.KeyF5}, "map", &inputEvent{Kind: "key", Key: "f5", Mods: &inputMods{}}},
+		{"translate: no keys", remoteEv{kind: evKeyDown, key: ui.KeyC, mods: ui.Ctrl}, "translate", nil},
+		{"translate: text", remoteEv{kind: evText, text: "ü"}, "translate", &inputEvent{Kind: "text", Text: "ü"}},
 	}
 	// At its original size the box is the picture: a point is a pixel.
 	original := ui.Rect{W: 1600, H: 900}
-	if got, ok := toEvent(ui.InputEvent{Kind: ui.InputPointerDown, X: 400, Y: 225}, original, 1600, 900, held, ""); !ok || got.X != 0.25 || got.Y != 0.25 {
+	if got, ok := toEvent(remoteEv{kind: evPointerDown, x: 400, y: 225}, original, 1600, 900, held, ""); !ok || got.X != 0.25 || got.Y != 0.25 {
 		t.Fatalf("original size: %+v %v", got, ok)
 	}
 	for _, c := range cases {
@@ -1047,7 +1046,7 @@ func TestShellRenders(t *testing.T) {
 				if shot.width > 0 {
 					width = shot.width
 				}
-				tt := ui.NewTester(vw.view, width, 800)
+				tt := ui.NewTester(vw.view, float32(width), 800)
 				tt.SetDark(dark)
 				switch {
 				case shot.mac && shot.own:
@@ -1060,9 +1059,9 @@ func TestShellRenders(t *testing.T) {
 				if shot.drag {
 					// NUC's sidebar row dragged over the lower right pane.
 					r, _ := tt.Find("NUC")
-					tt.Press(r.X+r.W/2, r.Y+r.H/2)
+					tt.Press(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0)
 					for _, x := range []float32{400, 800, 1200, 1450} {
-						tt.Move(x, 600)
+						tt.MoveTo(ui.Point{X: x, Y: 600})
 						tt.Frame()
 					}
 				}
@@ -1156,7 +1155,7 @@ func TestViewerPictureTakesText(t *testing.T) {
 	box := v.box
 	v.mu.Unlock()
 	tt.SetFocused(true)
-	tt.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+	tt.ClickAt(ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2})
 	tt.Frame()
 	if active, _ := tt.TextInputActive(); !active {
 		t.Fatal("the focused picture does not take text")
@@ -1218,19 +1217,19 @@ func TestViewerToolbarDrags(t *testing.T) {
 	const width = 1100
 	// drag presses on the grip and moves the pointer by dx.
 	drag := func(v *viewer, tt *ui.Tester, dx float32) {
-		x := (width-v.barW)/2 + v.barOff.X + 14
+		x := (width-v.barW)/2 + v.barOffSig.Peek().X + 14
 		y := barTop + 16
-		tt.Move(x, y)
-		tt.Press(x, y)
+		tt.MoveTo(ui.Point{X: x, Y: y})
+		tt.Press(ui.Point{X: x, Y: y}, 0)
 		for i := 1; i <= 10; i++ {
-			tt.Move(x+dx*float32(i)/10, y)
+			tt.MoveTo(ui.Point{X: x + dx*float32(i)/10, Y: y})
 		}
-		tt.Release(x+dx, y)
+		tt.Release(ui.Point{X: x + dx, Y: y})
 		tt.Frame()
 	}
 	v, tt := open()
-	if v.barW == 0 || v.barOff.X != 0 {
-		t.Fatalf("the toolbar opens %v wide at %v, want in the middle", v.barW, v.barOff)
+	if v.barW == 0 || v.barOffSig.Peek().X != 0 {
+		t.Fatalf("the toolbar opens %v wide at %v, want in the middle", v.barW, v.barOffSig.Peek())
 	}
 	free := width - v.barW - 2*barMargin
 	drag(v, tt, -200)
@@ -1241,16 +1240,16 @@ func TestViewerToolbarDrags(t *testing.T) {
 		t.Errorf("a press on the toolbar sent %d packets to the host", len(v.out))
 	}
 	drag(v, tt, 2000)
-	if at := a.toolbarAt(); at != 0.5 || v.barOff.X != free/2 {
-		t.Errorf("dragged past the right edge: kept at %v (offset %v), want 0.5 (%v)", at, v.barOff.X, free/2)
+	if at := a.toolbarAt(); at != 0.5 || v.barOffSig.Peek().X != free/2 {
+		t.Errorf("dragged past the right edge: kept at %v (offset %v), want 0.5 (%v)", at, v.barOffSig.Peek().X, free/2)
 	}
 	// Another viewer opens it where it was left.
 	a.mu.Lock()
 	delete(a.viewers, "482916735")
 	a.mu.Unlock()
 	other, ott := open()
-	if other.barOff.X != free/2 {
-		t.Errorf("another viewer opens it at %v, want %v", other.barOff.X, free/2)
+	if other.barOffSig.Peek().X != free/2 {
+		t.Errorf("another viewer opens it at %v, want %v", other.barOffSig.Peek().X, free/2)
 	}
 	if err := ott.Click(L.ViewerHideBar()); err != nil {
 		t.Fatal(err)
@@ -1260,8 +1259,8 @@ func TestViewerToolbarDrags(t *testing.T) {
 		t.Fatal("⌃ did not fold the toolbar")
 	}
 	ott.Frame()
-	if want := (width - other.barW - 2*barMargin) / 2; other.barOff.X != want {
-		t.Errorf("folded, the handle is at %v, want %v at the right", other.barOff.X, want)
+	if want := (width - other.barW - 2*barMargin) / 2; other.barOffSig.Peek().X != want {
+		t.Errorf("folded, the handle is at %v, want %v at the right", other.barOffSig.Peek().X, want)
 	}
 	if err := ott.Click(L.ViewerShowBar()); err != nil {
 		t.Fatal(err)

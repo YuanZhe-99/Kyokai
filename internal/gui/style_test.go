@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,15 +15,15 @@ import (
 // tint, as pills and chosen tiles show it.
 func TestWordsContrast(t *testing.T) {
 	for _, th := range []*ui.Theme{readableTheme(ui.LightTheme()), readableTheme(ui.DarkTheme())} {
-		check := func(name string, fg, bg ui.Color) {
+		check := func(name string, fg, bg style.Color) {
 			t.Helper()
 			if r := contrast(fg, bg); r < 4.5 {
 				t.Errorf("dark %v: %s: %.2f:1, under 4.5:1", th.Dark, name, r)
 			}
 		}
-		for g, bg := range map[string]ui.Color{"page": th.Background, "surface": th.Surface} {
+		for g, bg := range map[string]style.Color{"page": th.Background, "surface": th.Surface} {
 			check("muted on the "+g, th.TextMuted, bg)
-			for name, col := range map[string]ui.Color{"warning": th.Warning, "success": th.Success, "danger": th.Danger, "accent": th.Accent} {
+			for name, col := range map[string]style.Color{"warning": th.Warning, "success": th.Success, "danger": th.Danger, "accent": th.Accent} {
 				check(name+" on the "+g, textTone(th, col), bg)
 				check(name+" on its tint over the "+g, textTone(th, col), over(col.Alpha(0.12), bg))
 			}
@@ -33,20 +34,20 @@ func TestWordsContrast(t *testing.T) {
 }
 
 // over is fg, with its alpha, laid over an opaque bg.
-func over(fg, bg ui.Color) ui.Color {
+func over(fg, bg style.Color) style.Color {
 	a := float64(fg.A) / 255
 	mix := func(f, b uint8) uint8 { return uint8(math.Round(float64(f)*a + float64(b)*(1-a))) }
-	return ui.Color{R: mix(fg.R, bg.R), G: mix(fg.G, bg.G), B: mix(fg.B, bg.B), A: 255}
+	return style.RGB(mix(fg.R, bg.R), mix(fg.G, bg.G), mix(fg.B, bg.B))
 }
 
 // contrast is WCAG's contrast ratio of two opaque colours.
-func contrast(a, b ui.Color) float64 {
+func contrast(a, b style.Color) float64 {
 	la, lb := luminance(a), luminance(b)
 	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 }
 
 // luminance is WCAG's relative luminance of an sRGB colour.
-func luminance(c ui.Color) float64 {
+func luminance(c style.Color) float64 {
 	lin := func(v uint8) float64 {
 		s := float64(v) / 255
 		if s <= 0.04045 {

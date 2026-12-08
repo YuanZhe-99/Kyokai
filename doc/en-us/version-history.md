@@ -1,5 +1,40 @@
 # Version history
 
+## 0.8.5 (2026-12-08)
+
+MyGo 1.0 retained UI migration, cross-platform clipboard sharing fixes, and dependency updates.
+
+- **MyGo 1.0 migration (`internal/gui`, `cmd/kyokai`, `tools/icon`)**: migrated all desktop and
+  Android mobile views to MyGo `v1.0.0-beta.7`'s retained, fine-grained signal architecture
+  (`*ui.Signal[T]`, `ui.Dynamic` / `ui.DynamicOn` / `ui.Show`, `ui.Watch`, `style.Palette`,
+  `c.SetThemes` / `ui.Themed`, `bindRemoteInput`), eliminating per-frame full-window view rebuilds
+  and passing `go tool mygo vet .` with zero issues.
+- **Cross-platform clipboard sharing fixes (`core/kyokai-core`, `cmd/kyokai-svc`, `internal/gui`)**:
+  - **Linux**: added GNOME Wayland XDG Desktop Portal clipboard integration
+    (`org.freedesktop.portal.Clipboard` on `RemoteDesktop` sessions in `wayland.rs`), upgraded X11
+    `INCR` transfers to 64 KiB chunks with server timestamps, generation tracking, per-requestor
+    isolation and `PROPERTY_CHANGE` preservation for sibling transfers, and skipped file-list
+    formats when `files` is not granted.
+  - **macOS**: converted non-PNG pasteboard image formats (TIFF/JPEG/HEIC) via `NSBitmapImageRep`
+    on read and wrote both `public.png` and `public.tiff` inside `autoreleasepool` on write.
+  - **Windows**: added `OpenClipboard` lock-contention retries, fixed `CF_DIBV5` 12-byte bitfields
+    offset handling on heap-padded allocations, and enabled incoming controller clipboard images in
+    privileged helper modes without decoding remote media in a privileged process (spawning
+    protected `kyokai-svc clip-image` under the active console user's non-elevated limited token via
+    `WTSQueryUserToken` / `TokenLinkedToken`).
+  - **General & GUI**: shortened clipboard polling to 200 ms with immediate wakeups on incoming
+    remote items, added read/write contention retries and large screenshot PNG compression +
+    downscaling (up to 32 MiB / 64 MP → ≤ 3 MiB / 3840×2160), ensured detached viewer windows and
+    split-pane clicks activate clipboard front ownership immediately, ensured `sendClipUse` does not
+    drop updates when `v.out` is briefly full, re-synced changed local clipboard text on RDP/VNC
+    refocus, and stopped marking desktop/mobile clipboard history Copy actions as Kyokai secrets.
+- **Android**: `versionCode = 805`.
+- **Upstreams & dependencies**: MyGo `v0.11.1` → `v1.0.0-beta.7`, RustDesk `1.5.3` → `1.5.4`
+  (`244a2dc`; mirrored `VK_RWIN` in `input.rs`), `golang.org/x/crypto` `v0.59.0` → `v0.60.0`,
+  `golang.org/x/net` `v0.62.0` → `v0.63.0`, Cargo workspace crates updated within semver (and
+  `ashpd` `clipboard` feature enabled); checked, unchanged: EasyTier v2.7.1 (`0d9c52b`), Rust
+  1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun 1.4.5, Pi 1.8.0 (checked 2026-12-08).
+
 ## 0.8.4 (2026-12-05)
 
 Post-quantum cryptography and multi-display viewing.

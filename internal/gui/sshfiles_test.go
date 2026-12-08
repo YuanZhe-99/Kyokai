@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -397,12 +398,13 @@ func TestFilesPanel(t *testing.T) {
 	c.opening.Do(func() {})
 	c.files.Store(r)
 	c.panel.open = true
-	tt := ui.NewTester(func(ctx *ui.Context) {
-		ui.Row(ctx).Fill().Children(func() { c.panelView(ctx, "k", false) })
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { c.panelView("k", false) })
 	}, 360, 640)
 	frames := func(until func() bool) {
 		t.Helper()
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			c.panel.bump()
 			tt.Frame()
 			if until() {
 				return
@@ -429,10 +431,10 @@ func TestFilesPanel(t *testing.T) {
 		tt.SetDark(false)
 	}
 	shot("tree")
-	c.panel.tab = tabSettings
+	c.panel.setTab(tabSettings)
 	frames(func() bool { return tt.HasText(L.TermLookFor("Studio Mac")) && tt.HasText(L.TermPreview()) })
 	shot("settings")
-	c.panel.tab = tabFiles
+	c.panel.setTab(tabFiles)
 	frames(func() bool { return tt.HasText("a.txt") })
 	if tt.HasText(".profile") {
 		t.Fatal("a hidden file shows")
@@ -445,7 +447,7 @@ func TestFilesPanel(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "drop.txt")
 	_ = os.WriteFile(local, []byte("dropped"), 0o644)
 	docs, _ := tt.Find("docs")
-	if !tt.DropFiles(docs.X+4, docs.Y+4, local) {
+	if !tt.DropFiles(ui.Point{X: docs.X + 4, Y: docs.Y + 4}, local) {
 		t.Fatal("the folder took no files")
 	}
 	tt.Frame()
@@ -458,7 +460,7 @@ func TestFilesPanel(t *testing.T) {
 	}
 	shot("transfers")
 
-	c.panel.tab = tabFiles
+	c.panel.setTab(tabFiles)
 	frames(func() bool { return tt.HasText("a.txt") })
 	if err := tt.RightClick("a.txt"); err != nil {
 		t.Fatal(err)

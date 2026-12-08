@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -71,87 +72,107 @@ func parseTarget(s string) (device, address string) {
 // for a Device ID known here, macOS permissions missing) in one callout;
 // what it asks for as tiles that toggle, as wide as the card
 // (askColumns).
-func (a *App) requestsView(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	var reqs []localapi.HostRequest
-	if a.connected && a.status != nil {
-		reqs = a.status.Requests
-	}
-	grants, prefs := a.grants, a.prefs
-	a.mu.Unlock()
-	var perms *localapi.Permissions
-	if len(reqs) > 0 {
-		perms = a.status.Permissions
-	}
-	for _, r := range reqs {
-		key := "req-" + itoa(r.ID)
-		name, facts := whoIs(prefs.named(r.DeviceID, r.About), r.DeviceID)
-		var warnings []string
-		switch {
-		case r.NewKey:
-			warnings = append(warnings, L.RequestNewKey())
-		case r.Known:
-			facts = append(facts, L.RequestKnown())
-		default:
-			facts = append(facts, L.RequestFirstTime())
+func (a *App) requestsView() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.prefsRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		var reqs []localapi.HostRequest
+		var perms *localapi.Permissions
+		if a.connected && a.status != nil {
+			reqs = a.status.Requests
+			if len(reqs) > 0 {
+				perms = a.status.Permissions
+			}
 		}
-		if !r.Password {
-			warnings = append(warnings, L.RequestNoPassword())
-		}
-		if perms != nil && (slices.Contains(r.Want, localapi.PermViewScreen) && !perms.Screen ||
-			slices.Contains(r.Want, localapi.PermControlInput) && !perms.Accessibility) {
-			warnings = append(warnings, L.RequestPermissionsMissing())
-		}
-		chosen, ok := grants[r.ID]
-		if !ok {
-			chosen = slices.Clone(r.Want)
-		}
-		a.noticeCard(c, key, t.Accent, func() {
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				deviceAvatar(c, r.About)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, L.RequestTitle(name)).FontWeight(600)
-					ui.Text(c, strings.Join(facts, " · ")).FontSize(sizeSmall).TextColor(t.TextMuted)
-				})
-				if ui.Button(c.Key(key+"-deny"), L.ActionDeny()).Clicked() {
-					a.decide(r.ID, false, nil)
-				}
-				if ui.PrimaryButton(c.Key(key+"-allow"), L.ActionAllow()).Clicked() {
-					a.decide(r.ID, true, chosen)
-				}
-			})
-			if len(warnings) > 0 {
-				// The warning's tint on the page's face, not on the accent's.
-				ui.Column(c.Key(key + "-warn")).FillWidth().Radius(tileRadius).Clip().Background(t.Background).Children(func() {
-					ui.Column(c).FillWidth().Gap(6).Padding(10, 12).Background(t.Warning.Alpha(0.12)).Children(func() {
-						for i, w := range warnings {
-							ui.Row(c.Key(key + "-warn-" + strconv.Itoa(i))).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-								ui.Icon(c, rowAlert).FontSize(statusIconSize).TextColor(t.Warning).Shrink(0).Margin(1, 0, 0, 0)
-								ui.Text(c, w).FontSize(sizeSmall).Grow(1).MinWidth(0)
-							})
+		grants, prefs := a.grants, a.prefs
+		a.mu.Unlock()
+		for _, r := range reqs {
+			key := "req-" + itoa(r.ID)
+			name, facts := whoIs(prefs.named(r.DeviceID, r.About), r.DeviceID)
+			var warnings []string
+			switch {
+			case r.NewKey:
+				warnings = append(warnings, L.RequestNewKey())
+			case r.Known:
+				facts = append(facts, L.RequestKnown())
+			default:
+				facts = append(facts, L.RequestFirstTime())
+			}
+			if !r.Password {
+				warnings = append(warnings, L.RequestNoPassword())
+			}
+			if perms != nil && (slices.Contains(r.Want, localapi.PermViewScreen) && !perms.Screen ||
+				slices.Contains(r.Want, localapi.PermControlInput) && !perms.Accessibility) {
+				warnings = append(warnings, L.RequestPermissionsMissing())
+			}
+			chosen, ok := grants[r.ID]
+			if !ok {
+				chosen = slices.Clone(r.Want)
+			}
+			a.noticeCard(key, style.Palette.Accent, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					deviceAvatar(r.About)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(L.RequestTitle(name)).Style(style.FontWeight(600))
+						ui.Text(strings.Join(facts, " · ")).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+					})
+					ui.Button(L.ActionDeny()).Key(key + "-deny").OnClick(func() {
+						a.decide(r.ID, false, nil)
+					})
+					ui.PrimaryButton(L.ActionAllow()).Key(key + "-allow").OnClick(func() {
+						a.mu.Lock()
+						cur, ok := a.grants[r.ID]
+						if !ok {
+							cur = slices.Clone(r.Want)
+						} else {
+							cur = slices.Clone(cur)
 						}
+						a.mu.Unlock()
+						a.decide(r.ID, true, cur)
 					})
 				})
-			}
-			ui.Text(c, L.RequestAsks()).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Margin(2, 0, 0, 0)
-			asks := ui.Grid(c.Key(key + "-asks")).FillWidth().Gap(tileGap)
-			asks.Columns(askColumns(asks.LayoutBounds().W, len(r.Want))).Children(func() {
-				for _, p := range r.Want {
-					on := slices.Contains(chosen, p)
-					if toggleTile(c, key+"-"+p, permissionIcon(p), permissionShort(p), &on, false) {
-						next := slices.DeleteFunc(slices.Clone(chosen), func(x string) bool { return x == p })
-						if on {
-							next = append(next, p)
-						}
-						a.mu.Lock()
-						a.grants[r.ID] = next
-						a.mu.Unlock()
-					}
+				if len(warnings) > 0 {
+					// The warning's tint on the page's face, not on the accent's.
+					ui.Column().Key(key+"-warn").Style(style.Width(style.Fill), style.Radius(tileRadius), style.Overflow(style.Clip), style.Background(style.Palette.Background)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(10, 12), style.Background(style.Palette.Warning.Alpha(0.12))).Children(func() {
+							for i, w := range warnings {
+								ui.Row().Key(key+"-warn-"+strconv.Itoa(i)).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+									ui.Icon(rowAlert).Style(style.FontSize(statusIconSize), style.TextColor(style.Palette.Warning), style.NoShrink(true), style.Margin(1, 0, 0, 0))
+									ui.Text(w).Style(style.FontSize(sizeSmall), style.Grow(1), style.MinWidth(0))
+								})
+							}
+						})
+					})
 				}
+				ui.Text(L.RequestAsks()).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Margin(2, 0, 0, 0))
+				asks := ui.Box().Key(key+"-asks").Style(style.Width(style.Fill), style.Gap(tileGap))
+				asksSize := asks.Size()
+				asks.Style(style.Columns(func() style.TrackList {
+					return style.Repeat(askColumns(asksSize.Get().Width, len(r.Want)), style.Fr(1))
+				})).Children(func() {
+					for _, p := range r.Want {
+						onSig := ui.NewSignal(slices.Contains(chosen, p))
+						toggleTile(key+"-"+p, permissionIcon(p), permissionShort(p), onSig, nil, func(on bool) {
+							a.mu.Lock()
+							cur, ok := a.grants[r.ID]
+							if !ok {
+								cur = slices.Clone(r.Want)
+							}
+							next := slices.DeleteFunc(slices.Clone(cur), func(x string) bool { return x == p })
+							if on {
+								next = append(next, p)
+							}
+							a.grants[r.ID] = next
+							a.mu.Unlock()
+						})
+					}
+				})
 			})
-		})
-	}
+		}
+	})
 }
 
 // askColumns are how many of a request's n permission tiles stand side by
@@ -183,37 +204,42 @@ func whoIs(about localapi.About, id string) (name string, facts []string) {
 // right now as a card in the warning colour (noticeCard): who it is, what
 // it may do, and Disconnect, so the host's user always sees who is here
 // and can end it.
-func (a *App) hostBanner(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	var here []localapi.SessionInfo
-	if a.connected && a.status != nil {
-		for _, s := range a.status.Sessions {
-			if s.Role == "host" && (s.State == "connected" || s.State == "reconnecting") {
-				here = append(here, s)
+func (a *App) hostBanner() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.prefsRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		var here []localapi.SessionInfo
+		if a.connected && a.status != nil {
+			for _, s := range a.status.Sessions {
+				if s.Role == "host" && (s.State == "connected" || s.State == "reconnecting") {
+					here = append(here, s)
+				}
 			}
 		}
-	}
-	prefs := a.prefs
-	a.mu.Unlock()
-	for _, s := range here {
-		key := "here-" + itoa(s.ID)
-		name, facts := whoIs(prefs.named(s.DeviceID, s.Peer), s.DeviceID)
-		facts = append(facts, sessionState(s, a.outdatedHelper()))
-		a.noticeCard(c, key, t.Warning, func() {
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-				deviceAvatar(c, s.Peer)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, L.HostConnected(name)).FontWeight(600)
-					ui.Text(c, strings.Join(facts, " · ")).FontSize(sizeSmall).TextColor(t.TextMuted)
+		prefs := a.prefs
+		a.mu.Unlock()
+		for _, s := range here {
+			key := "here-" + itoa(s.ID)
+			name, facts := whoIs(prefs.named(s.DeviceID, s.Peer), s.DeviceID)
+			facts = append(facts, sessionState(s, a.outdatedHelper()))
+			a.noticeCard(key, style.Palette.Warning, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+					deviceAvatar(s.Peer)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(L.HostConnected(name)).Style(style.FontWeight(600))
+						ui.Text(strings.Join(facts, " · ")).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+					})
+					ui.Button(L.ActionDisconnect()).Key(key + "-close").OnClick(func() {
+						id := s.ID
+						go func() { _, _ = a.requestWith(localapi.Request{Type: localapi.RequestClose, ID: id}) }()
+					})
 				})
-				if ui.Button(c.Key(key+"-close"), L.ActionDisconnect()).Clicked() {
-					id := s.ID
-					go func() { _, _ = a.requestWith(localapi.Request{Type: localapi.RequestClose, ID: id}) }()
-				}
 			})
-		})
-	}
+		}
+	})
 }
 
 // decide answers a host confirmation.
@@ -237,6 +263,7 @@ func (a *App) identify(address string, open func(device, address string)) {
 	a.mu.Lock()
 	a.connect.identifying = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestIdentify, Address: address})
 		a.update(func() {
@@ -356,42 +383,51 @@ func (a *App) forgetPassword(device string) {
 // card of Home's over its devices, the device's avatar and what the name
 // is for, then the name (taking the keys: Enter saves it, Escape leaves
 // it), Cancel and Save.
-func (a *App) renameCard(c *ui.Context, f renameForm) {
-	t := c.Theme()
+func (a *App) renameCard(device string) {
 	a.mu.Lock()
+	initial := a.rename.name
 	var about localapi.About
-	for _, r := range deviceRows(a.status, Prefs{}) {
-		if r.id == f.device {
-			about = r.about
+	if a.status != nil {
+		for _, r := range deviceRows(a.status, Prefs{}) {
+			if r.id == device {
+				about = r.about
+			}
 		}
 	}
 	a.mu.Unlock()
-	homeCard(c, "rename-"+f.device).FillWidth().Children(func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			deviceAvatar(c, about)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, L.RenameTitle(deviceTitle(about, f.device))).FontWeight(600)
-				ui.Text(c, L.RenameHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
+	nameSig := ui.NewSignal(initial)
+	cancel := func() {
+		a.mu.Lock()
+		a.rename = renameForm{}
+		a.mu.Unlock()
+		a.bumpUI()
+	}
+	save := func() {
+		n := nameSig.Peek()
+		a.mu.Lock()
+		a.rename = renameForm{}
+		a.mu.Unlock()
+		a.bumpUI()
+		a.setAlias(device, strings.TrimSpace(n))
+	}
+	homeCard("rename-" + device).Style(style.Width(style.Fill)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			deviceAvatar(about)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(L.RenameTitle(deviceTitle(about, device))).Style(style.FontWeight(600))
+				ui.Text(L.RenameHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 			})
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			in := ui.TextInput(c.Key("rename-in"), &f.name).Placeholder(about.Name).Label(L.RenameTitle(deviceTitle(about, f.device))).Grow(1).MinWidth(0).AutoFocus()
-			if in.Changed() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+			ui.TextInput(nameSig).Placeholder(about.Name).OnSubmit(save).Key("rename-in").Label(L.RenameTitle(deviceTitle(about, device))).
+				Style(style.Grow(1), style.MinWidth(0)).AutoFocus().OnShortcut(0, ui.KeyEscape, cancel).OnChange(func() {
+				v := nameSig.Peek()
 				a.mu.Lock()
-				a.rename.name = f.name
+				a.rename.name = v
 				a.mu.Unlock()
-			}
-			if ui.Button(c.Key("rename-cancel"), L.ActionCancel()).Clicked() || in.Shortcut(0, ui.KeyEscape) {
-				a.mu.Lock()
-				a.rename = renameForm{}
-				a.mu.Unlock()
-			}
-			if ui.PrimaryButton(c.Key("rename-save"), L.ActionSave()).Clicked() || in.Submitted() {
-				a.mu.Lock()
-				a.rename = renameForm{}
-				a.mu.Unlock()
-				a.setAlias(f.device, strings.TrimSpace(f.name))
-			}
+			})
+			ui.Button(L.ActionCancel()).Key("rename-cancel").OnClick(cancel)
+			ui.PrimaryButton(L.ActionSave()).Key("rename-save").OnClick(save)
 		})
 	})
 }
@@ -559,116 +595,178 @@ func (a *App) protected() bool {
 
 // protectedSetting is Privacy's protected mode: on only with a permanent
 // password, after a confirmation.
-func (a *App) protectedSetting(c *ui.Context, r *rows) {
-	a.mu.Lock()
-	hasPermanent, busy := a.status.PermanentPassword, a.busy["access"]
-	a.mu.Unlock()
-	on := false
-	s := setting{title: L.ProtectedTitle(), about: L.ProtectedAbout(), more: L.ProtectedHint()}
-	if !hasPermanent {
-		s.about = L.ProtectedNeedsPermanent()
+func (a *App) protectedSetting(r *rows) {
+	a.ensureSigs()
+	hasPerm := func() bool {
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.PermanentPassword
 	}
-	r.row(c, "protected", tile(navSecurity), s, func() {
-		if ui.Switch(c.Key("protected-sw"), &on).Label(L.ProtectedTitle()).Disabled(busy || !hasPermanent).Changed() && on {
-			// A dialog: off the main thread.
-			go func() {
-				if a.confirm(L.ProtectedConfirm(), L.ProtectedTurnOn()) {
-					a.accessCommand(localapi.Request{Type: localapi.RequestProtect, Protect: &localapi.ProtectRequest{On: true}}, nil)
-				}
-			}()
+	onSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.protected()
+	}, a.statusRev, a.uiRev)
+	ui.DynamicOn(hasPerm, func(hasPermanent bool) {
+		s := setting{title: L.ProtectedTitle(), about: L.ProtectedAbout(), more: L.ProtectedHint()}
+		if !hasPermanent {
+			s.about = L.ProtectedNeedsPermanent()
 		}
+		r.row("protected", tile(navSecurity), s, func() {
+			ui.Switch(onSig, "").Key("protected-sw").Label(L.ProtectedTitle()).Disabled(func() bool {
+				return a.isBusy("access") || !hasPermanent
+			}).OnChange(func() {
+				if !onSig.Peek() {
+					return
+				}
+				// A dialog: off the main thread.
+				go func() {
+					if a.confirm(L.ProtectedConfirm(), L.ProtectedTurnOn()) {
+						a.accessCommand(localapi.Request{Type: localapi.RequestProtect, Protect: &localapi.ProtectRequest{On: true}}, nil)
+					} else {
+						a.update(func() {})
+					}
+				}()
+			})
+		})
 	})
 }
 
 // protectedCard tops protected mode's session (noticeCard): what it is,
 // and across from it the permanent password to turn it off (Enter too).
-func (a *App) protectedCard(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	password, busy := a.unlock, a.busy["access"]
-	a.mu.Unlock()
-	a.noticeCard(c, "protected-card", ui.Color{}, func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			noticeIcon(c, aiShield, t.Accent)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, L.ProtectedTitle()).FontWeight(600)
-				ui.Text(c, L.ProtectedOnHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
+func (a *App) protectedCard() {
+	a.ensureSigs()
+	pwSig := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.unlock
+	}, a.uiRev)
+	busy := func() bool { return a.isBusy("access") }
+	submit := func() {
+		pw := pwSig.Peek()
+		if pw == "" || a.isBusy("access") {
+			return
+		}
+		a.mu.Lock()
+		a.unlock = ""
+		a.busy["access"] = true
+		a.mu.Unlock()
+		pwSig.Set("")
+		a.bumpUI()
+		go func() {
+			_, err := a.requestWith(localapi.Request{Type: localapi.RequestProtect, Protect: &localapi.ProtectRequest{Password: pw}})
+			a.update(func() {
+				delete(a.busy, "access")
+				if err != nil {
+					a.setToast(L.ProtectedWrongPassword(), true)
+				}
 			})
-			in := ui.TextInput(c.Key("unlock-in"), &password).Password().Placeholder(L.PermanentTitle()).Label(L.PermanentTitle()).Width(unlockW).Shrink(1).MinWidth(0).Disabled(busy)
-			if in.Changed() {
+		}()
+	}
+	a.noticeCard("protected-card", style.Color{}, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			noticeIcon(aiShield, style.Palette.Accent)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(L.ProtectedTitle()).Style(style.FontWeight(600))
+				ui.Text(L.ProtectedOnHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			})
+			ui.TextInput(pwSig).Password(true).Placeholder(L.PermanentTitle()).OnSubmit(submit).Key("unlock-in").Label(L.PermanentTitle()).
+				Style(style.Width(unlockW), style.Shrink(1), style.MinWidth(0)).Disabled(busy).OnChange(func() {
+				v := pwSig.Peek()
 				a.mu.Lock()
-				a.unlock = password
+				a.unlock = v
 				a.mu.Unlock()
-			}
-			if ui.Button(c.Key("unlock-go"), L.ProtectedTurnOff()).Disabled(busy || password == "").Clicked() || in.Submitted() && password != "" && !busy {
-				a.mu.Lock()
-				a.unlock = ""
-				a.busy["access"] = true
-				a.mu.Unlock()
-				go func() {
-					_, err := a.requestWith(localapi.Request{Type: localapi.RequestProtect, Protect: &localapi.ProtectRequest{Password: password}})
-					a.update(func() {
-						delete(a.busy, "access")
-						if err != nil {
-							a.setToast(L.ProtectedWrongPassword(), true)
-						}
-					})
-				}()
-			}
+			})
+			ui.Button(L.ProtectedTurnOff()).Key("unlock-go").Disabled(func() bool {
+				return busy() || pwSig.Get() == ""
+			}).OnClick(submit)
 		})
 	})
 }
 
 // byAddressRows are the Network page's connections by address: the switch,
 // and while it is on the ranges they are accepted from (edited, then saved).
-func (a *App) byAddressRows(c *ui.Context, r *rows) {
-	t := c.Theme()
-	a.mu.Lock()
-	by, edited, busy := a.status.ByAddress, a.access.ranges, a.busy["access"]
-	a.mu.Unlock()
-	on := by.On
-	s := setting{title: L.ByAddressTitle(), about: L.ByAddressAbout(), more: L.ByAddressHint()}
-	if by.On && by.Port == 0 {
-		s.about, s.col = L.ByAddressFailed(), t.Warning
+func (a *App) byAddressRows(r *rows) {
+	a.ensureSigs()
+	busy := func() bool { return a.isBusy("access") }
+	byOn := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.ByAddress.On
+	}, a.statusRev, a.uiRev)
+	byFailed := func() bool {
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.ByAddress.On && a.status.ByAddress.Port == 0
 	}
-	r.row(c, "by-address", tile(rowGlobe), s, func() {
-		if ui.Switch(c.Key("by-address-sw"), &on).Label(L.ByAddressTitle()).Disabled(busy).Changed() {
-			a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings,
-				ByAddress: &localapi.ByAddress{On: on, Ranges: by.Ranges}}, nil)
+	ui.DynamicOn(byFailed, func(failed bool) {
+		s := setting{title: L.ByAddressTitle(), about: L.ByAddressAbout(), more: L.ByAddressHint()}
+		if failed {
+			s.about, s.col = L.ByAddressFailed(), style.Palette.Warning
 		}
-	})
-	if !by.On {
-		return
-	}
-	ranges := strings.Join(by.Ranges, "\n")
-	if edited != nil {
-		ranges = *edited
-	}
-	r.block(c, "by-address-ranges", func() {
-		ui.Text(c, L.ByAddressRanges()).FontWeight(500)
-		if ui.TextArea(c.Key("by-address-ranges-in"), &ranges).FillWidth().MinHeight(inputAreaH).Disabled(busy).Changed() {
-			a.mu.Lock()
-			a.access.ranges = &ranges
-			a.mu.Unlock()
-		}
-		ui.Text(c, L.ByAddressRangesHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		if edited == nil {
-			return
-		}
-		ui.Row(c).Gap(gap).FillWidth().Children(func() {
-			ui.Box(c).Grow(1)
-			if ui.Button(c.Key("by-address-cancel"), L.ActionCancel()).Disabled(busy).Clicked() {
+		r.row("by-address", tile(rowGlobe), s, func() {
+			ui.Switch(byOn, "").Key("by-address-sw").Label(L.ByAddressTitle()).Disabled(busy).OnChange(func() {
+				on := byOn.Peek()
 				a.mu.Lock()
-				a.access.ranges = nil
+				var ranges []string
+				if a.status != nil {
+					ranges = a.status.ByAddress.Ranges
+				}
 				a.mu.Unlock()
-			}
-			if ui.PrimaryButton(c.Key("by-address-save"), L.ActionSave()).Disabled(busy).Clicked() {
 				a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings,
-					ByAddress: &localapi.ByAddress{On: true, Ranges: append([]string{}, lines(ranges)...)}}, func() {
-					a.access.ranges = nil
-					a.setToast(L.ByAddressSaved(), false)
-				})
+					ByAddress: &localapi.ByAddress{On: on, Ranges: ranges}}, nil)
+			})
+		})
+	})
+	ui.Show(byOn.Get, func() {
+		rangesSig := syncedSignal(func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.access.ranges != nil {
+				return *a.access.ranges
 			}
+			if a.status == nil {
+				return ""
+			}
+			return strings.Join(a.status.ByAddress.Ranges, "\n")
+		}, a.statusRev, a.uiRev)
+		edited := func() bool {
+			a.uiRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.access.ranges != nil
+		}
+		r.block("by-address-ranges", func() {
+			ui.Text(L.ByAddressRanges()).Style(style.FontWeight(500))
+			ui.TextArea(rangesSig).Key("by-address-ranges-in").Style(style.Width(style.Fill), style.MinHeight(inputAreaH)).Disabled(busy).OnChange(func() {
+				v := rangesSig.Peek()
+				a.mu.Lock()
+				a.access.ranges = &v
+				a.mu.Unlock()
+				a.bumpUI()
+			})
+			ui.Text(L.ByAddressRangesHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			ui.Show(edited, func() {
+				ui.Row().Style(style.Gap(gap), style.Width(style.Fill)).Children(func() {
+					ui.Box().Style(style.Grow(1))
+					ui.Button(L.ActionCancel()).Key("by-address-cancel").Disabled(busy).OnClick(func() {
+						a.mu.Lock()
+						a.access.ranges = nil
+						a.mu.Unlock()
+						a.bumpUI()
+					})
+					ui.PrimaryButton(L.ActionSave()).Key("by-address-save").Disabled(busy).OnClick(func() {
+						v := rangesSig.Peek()
+						a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings,
+							ByAddress: &localapi.ByAddress{On: true, Ranges: append([]string{}, lines(v)...)}}, func() {
+							a.access.ranges = nil
+							a.setToast(L.ByAddressSaved(), false)
+						})
+					})
+				})
+			})
 		})
 	})
 }
@@ -717,6 +815,7 @@ func (a *App) accessCommand(req localapi.Request, then func()) {
 	a.mu.Lock()
 	a.busy["access"] = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		_, err := a.requestWith(req)
 		a.update(func() {

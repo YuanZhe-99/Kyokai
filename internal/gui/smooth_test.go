@@ -114,7 +114,7 @@ func TestShrunkPicturePointer(t *testing.T) {
 		v.mu.Lock()
 		box := v.box
 		v.mu.Unlock()
-		tt.Move(box.X+box.W/2+100, box.Y+box.H/2-50)
+		tt.MoveTo(ui.Point{X: box.X + box.W/2 + 100, Y: box.Y + box.H/2 - 50})
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if v.move == nil {

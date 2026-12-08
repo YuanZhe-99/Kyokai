@@ -298,6 +298,8 @@ func TestAIAnswersKeepTheirPlace(t *testing.T) {
 	tt.Frame()
 	order(tt, "I see Home.", "Now wait.")
 	task.Text, task.State = "Still Home.", "done"
+	tb.bump()
+	a.bumpUI()
 	tt.Frame()
 	order(tt, "I see Home.", "Now wait.", "Still Home.")
 }
@@ -347,12 +349,14 @@ func TestAIFinishedTaskChoices(t *testing.T) {
 		t.Error("a task not compacting says it is")
 	}
 	tb.thinking = "low"
+	tb.bump()
 	tt.Frame()
 	if want := L.AIThinking(L.AIThinkingLow()); !tt.HasText(want) {
 		t.Errorf("the chosen thinking is not shown: no %q", want)
 	}
 
 	a.ai.tasks[0].Compacting = true
+	a.bumpUI()
 	tt.Frame()
 	if !tt.HasText(L.AICompacting()) {
 		t.Error("a compacting task does not say so")

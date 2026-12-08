@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
@@ -62,56 +63,62 @@ func (a *App) currentMode() int {
 // Kyokai and Background service: each a row, the one in use marked, the
 // others with Switch; while switching, its progress; a helper behind the
 // app, with Update.
-func (a *App) runModeSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	busy := a.busy["mode"]
-	a.mu.Unlock()
-	cur := a.currentMode()
+func (a *App) runModeSection() {
+	a.ensureSigs()
 	available := runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux"
-	a.section(c, "run-mode", L.RunModeWhere(), nil, func(r *rows) {
-		for mode, m := range []struct {
-			icon         *ui.SVG
-			title, about string
-		}{
-			{rowUser, L.RunModeUser(), L.RunModeUserAbout()},
-			{navSecurity, L.RunModeFollow(), L.RunModeFollowAbout()},
-			{rowServer, L.RunModeBackground(), L.RunModeBackgroundAbout()},
-		} {
-			s := setting{title: m.title, about: m.about}
-			if mode == modeFollow {
-				s.more = L.RunModeNote()
-			}
-			r.row(c, "mode-"+strconv.Itoa(mode), tile(m.icon), s, func() {
-				if mode == cur {
-					ui.Text(c, L.RunModeInUse()).FontSize(sizeSmall).TextColor(textTone(t, t.Success))
-					return
+	a.section("run-mode", L.RunModeWhere(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			busy := a.busy["mode"]
+			a.mu.Unlock()
+			cur := a.currentMode()
+			for mode, m := range []struct {
+				icon         *ui.SVG
+				title, about string
+			}{
+				{rowUser, L.RunModeUser(), L.RunModeUserAbout()},
+				{navSecurity, L.RunModeFollow(), L.RunModeFollowAbout()},
+				{rowServer, L.RunModeBackground(), L.RunModeBackgroundAbout()},
+			} {
+				s := setting{title: m.title, about: m.about}
+				if mode == modeFollow {
+					s.more = L.RunModeNote()
 				}
-				if ui.Button(c.Key("mode-use-"+strconv.Itoa(mode)), L.RunModeSwitch()).Disabled(busy || !available).Clicked() {
-					a.switchMode(cur, mode)
-				}
-			})
-		}
-		switch {
-		case !available:
-			r.block(c, "mode-unavailable", func() { ui.Text(c, L.RunModeUnavailable()).FontSize(sizeSmall).TextColor(t.TextMuted) })
-		case busy:
-			r.block(c, "mode-busy", func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					busyMark(c, L.RunModeSwitching(), busySize)
-					ui.Text(c, L.RunModeSwitching()).FontSize(sizeSmall).TextColor(t.TextMuted)
+				r.row("mode-"+strconv.Itoa(mode), tile(m.icon), s, func() {
+					if mode == cur {
+						ui.Text(L.RunModeInUse()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Success))
+						return
+					}
+					ui.Button(L.RunModeSwitch()).Key("mode-use-" + strconv.Itoa(mode)).Disabled(busy || !available).OnClick(func() {
+						a.switchMode(cur, mode)
+					})
 				})
-			})
-		}
-		// A helper behind the app is updated on request too: from a signed
-		// build without a prompt, from an unsigned one with one.
-		if behind := a.outdatedHelper(); behind.helper != "" {
-			r.row(c, "mode-update", tile(rowDownload), setting{title: L.RunModeOutdated(behind.helper, behind.app)}, func() {
-				if ui.Button(c.Key("mode-update-btn"), L.RunModeUpdate()).Disabled(busy).Clicked() {
-					a.updateHelper()
-				}
-			})
-		}
+			}
+			switch {
+			case !available:
+				r.block("mode-unavailable", func() {
+					ui.Text(L.RunModeUnavailable()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+			case busy:
+				r.block("mode-busy", func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						busyMark(L.RunModeSwitching(), busySize)
+						ui.Text(L.RunModeSwitching()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+					})
+				})
+			}
+			// A helper behind the app is updated on request too: from a signed
+			// build without a prompt, from an unsigned one with one.
+			if behind := a.outdatedHelper(); behind.helper != "" {
+				r.row("mode-update", tile(rowDownload), setting{title: L.RunModeOutdated(behind.helper, behind.app)}, func() {
+					ui.Button(L.RunModeUpdate()).Key("mode-update-btn").Disabled(busy).OnClick(func() {
+						a.updateHelper()
+					})
+				})
+			}
+		})
 	})
 }
 
@@ -533,16 +540,15 @@ func movedToHelper(stateDir string) bool {
 // identity and settings moved to Kyokai Helper, which is not there. The
 // person installs the helper again (its state may still be there) or starts
 // over here with a new identity.
-func (a *App) movedCard(c *ui.Context) {
-	t := c.Theme()
+func (a *App) movedCard() {
 	a.mu.Lock()
 	busy := a.busy["mode"]
 	a.mu.Unlock()
-	emptyState(c, "moved", func() { noticeIcon(c, rowServer, t.Warning) }, L.RunModeMovedTitle(), L.RunModeMovedHint(), func() {
-		if ui.PrimaryButton(c.Key("moved-install"), L.RunModeMovedInstall()).Disabled(busy).Clicked() {
+	emptyState("moved", func() { noticeIcon(rowServer, style.Palette.Warning) }, L.RunModeMovedTitle(), L.RunModeMovedHint(), func() {
+		ui.PrimaryButton(L.RunModeMovedInstall()).Key("moved-install").Disabled(busy).OnClick(func() {
 			a.reinstallHelper()
-		}
-		if ui.Button(c.Key("moved-start-over"), L.RunModeMovedStartOver()).Disabled(busy).Clicked() {
+		})
+		ui.Button(L.RunModeMovedStartOver()).Key("moved-start-over").Disabled(busy).OnClick(func() {
 			go func() {
 				if !a.confirm(L.RunModeMovedStartOverConfirm(), L.RunModeMovedStartOver()) {
 					return
@@ -551,9 +557,9 @@ func (a *App) movedCard(c *ui.Context) {
 					a.update(func() { a.setToast(err.Error(), true) })
 				}
 			}()
-		}
+		})
 		if busy {
-			busyMark(c, L.RunModeSwitching(), busySize)
+			busyMark(L.RunModeSwitching(), busySize)
 		}
 	})
 }

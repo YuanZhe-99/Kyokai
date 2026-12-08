@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -264,7 +265,7 @@ func (a *App) watchLoop() {
 		watching := a.status != nil && len(a.status.Watching) > 0
 		a.mu.Unlock()
 		if watching {
-			a.update(func() {})
+			a.updateStatus(func() {})
 		}
 	}
 }
@@ -272,42 +273,49 @@ func (a *App) watchLoop() {
 // homeView is Home (doc/en-us/gui.md, "Home"): This device and Connect to a
 // device side by side (one above the other in a narrow pane), the privacy
 // permissions macOS still lacks, then the devices.
-func (a *App) homeView(c *ui.Context) {
-	if !a.engineState(c) {
-		return
-	}
-	box := ui.Column(c.Key("home")).FillWidth().MaxWidth(homeMaxW).Gap(gap)
-	w := box.LayoutBounds().W
-	box.Children(func() {
-		top := ui.Grid(c.Key("home-top")).FillWidth().Gap(homeTopGap)
-		// Not measured yet (the first frame), as wide as a window most often
-		// is: side by side, not a jump from one above the other.
-		if w == 0 || w >= homeTwoColumnsW {
-			top.ColumnTracks(ui.Fr(5), ui.Fr(7))
-		} else {
-			top.Columns(1)
-		}
-		top.Children(func() {
-			a.thisDeviceCard(c)
-			a.connectCard(c)
+func (a *App) homeView() {
+	a.withEngineReady(func() {
+		box := ui.Column().Key("home").Style(style.Width(style.Fill), style.MaxWidth(homeMaxW), style.Gap(gap))
+		boxSize := box.Size()
+		box.Children(func() {
+			// Not measured yet (the first frame), as wide as a window most often
+			// is: side by side, not a jump from one above the other.
+			top := ui.Box().Key("home-top").Style(
+				style.Width(style.Fill), style.Gap(homeTopGap),
+				style.Columns(func() style.TrackList {
+					w := boxSize.Get().Width
+					if w == 0 || w >= homeTwoColumnsW {
+						return style.Tracks(style.Fr(5), style.Fr(7))
+					}
+					return style.Repeat(1, style.Fr(1))
+				}),
+			)
+			top.Children(func() {
+				a.thisDeviceCard()
+				a.connectCard()
+			})
+			a.permissionsCard()
+			a.devicesSection()
 		})
-		a.permissionsCard(c)
-		a.devicesSection(c)
 	})
 }
 
 // homeCard is a card of Home's grids: as wide as its cell, the theme's
 // surface, rounded and outlined.
-func homeCard(c *ui.Context, key string) ui.Element {
-	t := c.Theme()
-	return ui.Column(c.Key(key)).MinWidth(0).Padding(16, 18).Gap(10).Radius(cardRadius).Background(t.Surface).Border(1, t.Border)
+func homeCard(key string) ui.Element {
+	return ui.Column().Key(key).Style(style.MinWidth(0), style.Padding(16, 18), style.Gap(10), style.Radius(cardRadius), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
 }
 
 // statePill is a state in a pill of its colour: Online, Connected,
 // Offline.
-func statePill(c *ui.Context, text string, col ui.Color) {
-	ui.Text(c, text).FontSize(sizeSmall).TextColor(textTone(c.Theme(), col)).SingleLine().Shrink(0).MaxWidth(homeCardMinW/2).Tooltip(text).
-		Padding(2, 8).Radius(chipRadius).Background(col.Alpha(0.12))
+func statePill(text string, col style.Color) {
+	ui.Text(text).Style(
+		style.FontSize(sizeSmall),
+		toneTextColor(col),
+		style.SingleLine(true), style.NoShrink(true),
+		style.MaxWidth(homeCardMinW/2), style.Padding(2, 8), style.Radius(chipRadius),
+		style.Background(col.Alpha(0.12)),
+	).Tooltip(text)
 }
 
 // thisDeviceCard is Home's This device: the networks' state, the Device ID
@@ -315,101 +323,114 @@ func statePill(c *ui.Context, text string, col ui.Color) {
 // password (or what stands in for it when only the permanent password, or
 // neither, lets devices in); a warning when secrets are not kept, and Start
 // over when the saved identity cannot be unlocked.
-func (a *App) thisDeviceCard(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	st := *a.status
-	startingOver := a.busy["start-over"]
-	a.mu.Unlock()
-	word, col := a.networkState(t)
-	homeCard(c, "this-device").Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, L.HomeThisDevice()).Bold().Grow(1)
-			statePill(c, word, col)
-		})
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, groupDigits(st.DeviceID)).FontSize(sizeDeviceID).Bold().FontFeatures("tnum").NoWrap().Selectable().MinWidth(0)
-			if iconButton(c, "copy-id", rowCopy, L.ActionCopy()) {
-				a.copyText(st.DeviceID)
-				a.update(func() { a.setToast(L.Copied(), false) })
+func (a *App) thisDeviceCard() {
+	a.ensureSigs()
+	homeCard("this-device").Children(func() {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			if a.status == nil {
+				a.mu.Unlock()
+				return
+			}
+			st := *a.status
+			startingOver := a.busy["start-over"]
+			a.mu.Unlock()
+			word, col := a.networkState()
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(L.HomeThisDevice()).Style(style.FontWeight(style.Bold), style.Grow(1))
+				statePill(word, col)
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(groupDigits(st.DeviceID)).Style(style.FontSize(sizeDeviceID), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.NoWrap(true), style.MinWidth(0)).Selectable()
+				iconButton("copy-id", rowCopy, L.ActionCopy(), func() {
+					a.copyText(st.DeviceID)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
+			})
+			ui.Divider()
+			// With only the permanent password accepted, or neither, the
+			// temporary one opens nothing and is not shown.
+			switch {
+			case st.PasswordMode == "none":
+				ui.Text(L.HomePasswordsOff()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			case st.PasswordMode == "permanent" && st.PermanentPassword:
+				ui.Text(L.HomePermanentOnly()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			case st.PasswordMode == "permanent":
+				ui.Text(L.HomePermanentMissing()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
+			default:
+				a.passwordRow("")
+			}
+			// The NanoKVM USB plugged in here, once its devices are chosen.
+			if k := st.Nanokvm; k != nil && k.Video != "" && k.Serial != "" {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Icon(kindNanokvm).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
+					ui.Text(L.ServiceNanokvm()).Style(style.Grow(1))
+					ui.Button(L.ActionOpen()).Key("own-kvm").OnClick(func() {
+						a.openOwnNanokvm()
+					})
+				})
+			}
+			if note := secretsNote(st.Persistence); note != "" && st.Persistence != "os-store" {
+				ui.Text(note).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
+			}
+			if st.Persistence == "unreadable" {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Center)).Children(func() {
+					ui.Text(L.StartOverHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					ui.Button(L.ActionStartOver()).Key("start-over").Disabled(startingOver).OnClick(func() {
+						a.startOver()
+					})
+				})
 			}
 		})
-		ui.Divider(c)
-		// With only the permanent password accepted, or neither, the
-		// temporary one opens nothing and is not shown.
-		switch {
-		case st.PasswordMode == "none":
-			ui.Text(c, L.HomePasswordsOff()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		case st.PasswordMode == "permanent" && st.PermanentPassword:
-			ui.Text(c, L.HomePermanentOnly()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		case st.PasswordMode == "permanent":
-			ui.Text(c, L.HomePermanentMissing()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning))
-		default:
-			a.passwordRow(c, "")
-		}
-		// The NanoKVM USB plugged in here, once its devices are chosen.
-		if k := st.Nanokvm; k != nil && k.Video != "" && k.Serial != "" {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, kindNanokvm).FontSize(navIconSize).TextColor(t.TextMuted)
-				ui.Text(c, L.ServiceNanokvm()).Grow(1)
-				if ui.Button(c.Key("own-kvm"), L.ActionOpen()).Clicked() {
-					a.openOwnNanokvm()
-				}
-			})
-		}
-		if note := secretsNote(st.Persistence); note != "" && st.Persistence != "os-store" {
-			ui.Text(c, note).FontSize(sizeSmall).TextColor(textTone(t, t.Warning))
-		}
-		if st.Persistence == "unreadable" {
-			ui.Row(c).FillWidth().Gap(gap).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, L.StartOverHint()).FontSize(sizeSmall).TextColor(t.TextMuted).Grow(1)
-				if ui.Button(c.Key("start-over"), L.ActionStartOver()).Disabled(startingOver).Clicked() {
-					a.startOver()
-				}
-			})
-		}
 	})
 }
 
 // passwordRow is the temporary password, masked, with Show (Hide), Copy
 // and New password, its controls keyed with prefix (Home's This device and
 // the tour's).
-func (a *App) passwordRow(c *ui.Context, prefix string) {
-	t := c.Theme()
-	a.mu.Lock()
-	pw, show := a.password, a.showPassword && a.status != nil && a.passwordFor == a.status.PasswordSerial
-	a.mu.Unlock()
-	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-		// Short of room it wraps, a word a line, rather than losing words.
-		ui.Text(c, L.HomeTemporaryPassword()).FontSize(sizeSmall).TextColor(t.TextMuted).Shrink(1)
-		shown := strings.Repeat("•", 8)
-		if show {
-			shown = pw
-		}
-		ui.Text(c, shown).FontSize(sizeHeading).FontFeatures("tnum").Selectable().Margin(0, 0, 0, 8)
-		ui.Box(c).Grow(1)
-		icon, label := rowEye, L.ActionShow()
-		if show {
-			icon, label = rowEyeOff, L.ActionHide()
-		}
-		if iconButton(c, prefix+"show-pw", icon, label) {
+func (a *App) passwordRow(prefix string) {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		pw, show := a.password, a.showPassword && a.status != nil && a.passwordFor == a.status.PasswordSerial
+		a.mu.Unlock()
+		ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
+			// Short of room it wraps, a word a line, rather than losing words.
+			ui.Text(L.HomeTemporaryPassword()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Shrink(1))
+			shown := strings.Repeat("•", 8)
 			if show {
-				a.mu.Lock()
-				a.showPassword = false
-				a.mu.Unlock()
-			} else {
-				a.revealPassword(func(string) { a.update(func() { a.showPassword = true }) })
+				shown = pw
 			}
-		}
-		if iconButton(c, prefix+"copy-pw", rowCopy, L.ActionCopy()) {
-			a.revealPassword(func(p string) {
-				a.copyText(p)
-				a.update(func() { a.setToast(L.Copied(), false) })
+			ui.Text(shown).Style(style.FontSize(sizeHeading), style.FontFeatures("tnum"), style.Margin(0, 0, 0, 8)).Selectable()
+			ui.Box().Style(style.Grow(1))
+			icon, label := rowEye, L.ActionShow()
+			if show {
+				icon, label = rowEyeOff, L.ActionHide()
+			}
+			iconButton(prefix+"show-pw", icon, label, func() {
+				if show {
+					a.mu.Lock()
+					a.showPassword = false
+					a.mu.Unlock()
+					a.bumpUI()
+				} else {
+					a.revealPassword(func(string) { a.update(func() { a.showPassword = true }) })
+				}
 			})
-		}
-		if iconButton(c, prefix+"new-pw", rowRefresh, L.ActionNewPassword()) {
-			go func() { _, _ = a.request(localapi.RequestPasswordRegenerate) }()
-		}
+			iconButton(prefix+"copy-pw", rowCopy, L.ActionCopy(), func() {
+				a.revealPassword(func(p string) {
+					a.copyText(p)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
+			})
+			iconButton(prefix+"new-pw", rowRefresh, L.ActionNewPassword(), func() {
+				go func() { _, _ = a.request(localapi.RequestPasswordRegenerate) }()
+			})
+		})
 	})
 }
 
@@ -420,58 +441,112 @@ var openAs = []string{"", serviceSSH, serviceRDP, serviceVNC, actionAI, serviceN
 // connectCard is Home's Connect to a device: a Device ID or an address,
 // Connect (Enter too), and what to open there (Open as). The password is
 // asked for in the pane that opens when the device wants one.
-func (a *App) connectCard(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	f, online := a.connect, a.status.Network.State == "online"
-	a.mu.Unlock()
-	device, address := parseTarget(f.target)
-	ready := (online && device != "" || address != "") && !f.identifying
-	homeCard(c, "connect").Gap(12).Children(func() {
-		ui.Text(c, L.SidebarNew()).Bold()
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			id := ui.TextInput(c.Key("conn-id"), &f.target).Placeholder(L.ConnectPlaceholder()).Label(L.ConnectPlaceholder()).
-				Grow(1).MinWidth(0).FontFeatures("tnum").Disabled(f.identifying)
-			if id.Changed() {
-				a.mu.Lock()
-				a.connect.target = f.target
-				a.mu.Unlock()
-			}
-			if ui.PrimaryButton(c.Key("conn-go"), L.ActionConnect()).Disabled(!ready).Clicked() || id.Submitted() && ready {
-				a.connectAs(device, address, f.as, nil)
-			}
-		})
-		// Too narrow for its five segments (a pane beside another, a small
-		// window), Open as is a menu.
-		as := ui.Row(c.Key("conn-as-row")).FillWidth().Gap(10).AlignItems(ui.Center).Wrap()
-		narrow := as.LayoutBounds().W > 0 && as.LayoutBounds().W < openAsSegmentsW
-		as.Children(func() {
-			ui.Text(c, L.HomeOpenAs()).FontSize(sizeSmall).TextColor(t.TextMuted)
-			idx := max(slices.Index(openAs, f.as), 0)
-			kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI(), L.ServiceNanokvm()}
-			var changed bool
-			if narrow {
-				cur := kinds[idx]
-				changed = ui.Select(c.Key("conn-as-sel"), &cur, kinds).Width(openAsMenuW).Label(L.HomeOpenAs()).Changed()
-				idx = max(slices.Index(kinds, cur), 0)
-			} else {
-				changed = ui.Segmented(c.Key("conn-as"), &idx, kinds...).Changed()
-			}
-			if changed {
-				a.mu.Lock()
-				a.connect.as = openAs[idx]
-				a.mu.Unlock()
-			}
-		})
-		switch {
-		case f.identifying:
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				busyMark(c, L.ConnectIdentifying(), busySize)
-				ui.Text(c, L.ConnectIdentifying()).FontSize(sizeSmall).TextColor(t.TextMuted)
-			})
-		case !online && address == "":
-			ui.Text(c, L.ConnectNeedsNetwork()).FontSize(sizeSmall).TextColor(t.TextMuted)
+func (a *App) connectCard() {
+	a.ensureSigs()
+	target := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.connect.target
+	}, a.uiRev)
+	asIdx := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return max(slices.Index(openAs, a.connect.as), 0)
+	}, a.uiRev)
+	kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI(), L.ServiceNanokvm()}
+	asLabel := syncedSignal(func() string {
+		return kinds[asIdx.Get()]
+	})
+	identifying := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.connect.identifying
+	}
+	isOnline := func() bool {
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.Network.State == "online"
+	}
+	isReady := func() bool {
+		device, address := parseTarget(target.Get())
+		return (isOnline() && device != "" || address != "") && !identifying()
+	}
+	submit := func() {
+		a.mu.Lock()
+		f := a.connect
+		online := a.status != nil && a.status.Network.State == "online"
+		a.mu.Unlock()
+		device, address := parseTarget(f.target)
+		if (online && device != "" || address != "") && !f.identifying {
+			a.connectAs(device, address, f.as, nil)
 		}
+	}
+
+	homeCard("connect").Style(style.Gap(12)).Children(func() {
+		ui.Text(L.SidebarNew()).Style(style.FontWeight(style.Bold))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.TextInput(target).Placeholder(L.ConnectPlaceholder()).OnSubmit(submit).Key("conn-id").Label(L.ConnectPlaceholder()).
+				Style(style.Grow(1), style.MinWidth(0), style.FontFeatures("tnum")).Disabled(identifying).OnChange(func() {
+				v := target.Peek()
+				a.mu.Lock()
+				a.connect.target = v
+				a.mu.Unlock()
+			})
+			ui.PrimaryButton(L.ActionConnect()).Key("conn-go").Disabled(func() bool { return !isReady() }).OnClick(submit)
+		})
+		// Too narrow for its six segments (a pane beside another, a small
+		// window), Open as is a menu.
+		as := ui.Row().Key("conn-as-row").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true))
+		asSize := as.Size()
+		narrow := ui.NewMemo(func() bool {
+			w := asSize.Get().Width
+			return w > 0 && w < openAsSegmentsW
+		})
+		as.Children(func() {
+			ui.Text(L.HomeOpenAs()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			ui.DynamicOn(narrow.Get, func(isNarrow bool) {
+				if isNarrow {
+					ui.Select(asLabel, kinds).Key("conn-as-sel").Style(style.Width(openAsMenuW)).Label(L.HomeOpenAs()).OnChange(func() {
+						i := max(slices.Index(kinds, asLabel.Peek()), 0)
+						asIdx.Set(i)
+						a.mu.Lock()
+						a.connect.as = openAs[i]
+						a.mu.Unlock()
+					})
+				} else {
+					ui.Segmented(asIdx, kinds...).Key("conn-as").OnChange(func() {
+						i := asIdx.Peek()
+						asLabel.Set(kinds[i])
+						a.mu.Lock()
+						a.connect.as = openAs[i]
+						a.mu.Unlock()
+					})
+				}
+			})
+		})
+		noteKind := func() string {
+			if identifying() {
+				return "identifying"
+			}
+			_, address := parseTarget(target.Get())
+			if !isOnline() && address == "" {
+				return "offline"
+			}
+			return ""
+		}
+		ui.DynamicOn(noteKind, func(kind string) {
+			switch kind {
+			case "identifying":
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					busyMark(L.ConnectIdentifying(), busySize)
+					ui.Text(L.ConnectIdentifying()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+			case "offline":
+				ui.Text(L.ConnectNeedsNetwork()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			}
+		})
 	})
 }
 
@@ -507,92 +582,141 @@ func (a *App) connectAs(device, address, as string, placed func(key string)) {
 // open; a grid of cards of equal height, one per device, up to three side by
 // side (homeColumnsFor); and, with Others in my networks on, the Kyokai
 // devices the joined networks reach that this one never connected to.
-func (a *App) devicesSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	rows := deviceRows(a.status, a.prefs)
-	rename, routesEdit := a.rename, a.routesEdit
-	onNetwork := len(a.status.Network.Networks) > 0
-	online := map[string]localapi.NetworkDevice{}
-	for _, d := range a.status.Network.Devices {
-		online[d.DeviceID] = d
-	}
-	watched := map[string]localapi.Watched{}
-	for _, w := range a.status.Watching {
-		watched[w.DeviceID] = w
-	}
-	rings := map[string]hostRings{}
-	for id, r := range a.watch.rings {
-		rings[id] = *r
-	}
-	p, onlyOnline := a.prefs, a.homeOnline
-	nets, self := a.status.Network.Networks, a.status.DeviceID
-	a.mu.Unlock()
-	known := rows
-	if onlyOnline {
-		rows = slices.DeleteFunc(slices.Clone(rows), func(r deviceRow) bool {
-			_, on := online[r.id]
-			return !on && r.session == nil
-		})
-	}
-	ui.Row(c.Key("devices-head")).FillWidth().Gap(10).AlignItems(ui.Center).Padding(14, 2, 0, 2).Children(func() {
-		ui.Text(c, L.HomeDevices()).FontSize(sizeHeading).Bold()
-		ui.Text(c, strconv.Itoa(len(rows))).FontSize(sizeSmall).TextColor(t.TextMuted)
-		ui.Box(c).Grow(1)
-		others := p.OthersInNetworks
-		ui.Text(c, L.HomeOthersSwitch()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		if ui.Switch(c.Key("others-sw"), &others).Label(L.HomeOthersSwitch()).Changed() {
-			p.OthersInNetworks = others
-			a.setPrefs(p)
+func (a *App) devicesSection() {
+	a.ensureSigs()
+	filteredRows := func() ([]deviceRow, []deviceRow, map[string]localapi.NetworkDevice, map[string]localapi.Watched, map[string]hostRings, bool, Prefs, []localapi.NetworkState, string) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.status == nil {
+			return nil, nil, nil, nil, nil, false, a.prefs, nil, ""
 		}
-		idx := 0
+		rows := deviceRows(a.status, a.prefs)
+		onNetwork := len(a.status.Network.Networks) > 0
+		online := map[string]localapi.NetworkDevice{}
+		for _, d := range a.status.Network.Devices {
+			online[d.DeviceID] = d
+		}
+		watched := map[string]localapi.Watched{}
+		for _, w := range a.status.Watching {
+			watched[w.DeviceID] = w
+		}
+		rings := map[string]hostRings{}
+		for id, r := range a.watch.rings {
+			rings[id] = *r
+		}
+		p, onlyOnline := a.prefs, a.homeOnline
+		nets, self := a.status.Network.Networks, a.status.DeviceID
+		known := rows
 		if onlyOnline {
-			idx = 1
+			rows = slices.DeleteFunc(slices.Clone(rows), func(r deviceRow) bool {
+				_, on := online[r.id]
+				return !on && r.session == nil
+			})
 		}
-		if ui.Segmented(c.Key("devices-filter"), &idx, L.HomeFilterAll(), L.CardOnline()).Changed() {
+		return rows, known, online, watched, rings, onNetwork, p, nets, self
+	}
+
+	othersSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.prefs.OthersInNetworks
+	}, a.prefsRev)
+	filterSig := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.homeOnline {
+			return 1
+		}
+		return 0
+	}, a.uiRev)
+
+	ui.Row().Key("devices-head").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Padding(14, 2, 0, 2)).Children(func() {
+		ui.Text(L.HomeDevices()).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
+		ui.Text(func() string {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			rows, _, _, _, _, _, _, _, _ := filteredRows()
+			return strconv.Itoa(len(rows))
+		}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		ui.Box().Style(style.Grow(1))
+		ui.Text(L.HomeOthersSwitch()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		ui.Switch(othersSig, "").Key("others-sw").Label(L.HomeOthersSwitch()).OnChange(func() {
 			a.mu.Lock()
-			a.homeOnline = idx == 1
+			p := a.prefs
 			a.mu.Unlock()
+			p.OthersInNetworks = othersSig.Peek()
+			a.setPrefs(p)
+		})
+		ui.Segmented(filterSig, L.HomeFilterAll(), L.CardOnline()).Key("devices-filter").OnChange(func() {
+			a.mu.Lock()
+			a.homeOnline = filterSig.Peek() == 1
+			a.mu.Unlock()
+			a.bumpUI()
+		})
+	})
+
+	ui.DynamicOn(func() string {
+		a.uiRev.Get()
+		a.mu.Lock()
+		d := a.rename.device
+		a.mu.Unlock()
+		return d
+	}, func(dev string) {
+		if dev != "" {
+			a.renameCard(dev)
 		}
 	})
-	if rename.device != "" {
-		a.renameCard(c, rename)
-	}
-	if routesEdit.device != "" {
-		a.routesCard(c, routesEdit)
-	}
+	ui.DynamicOn(func() string {
+		a.uiRev.Get()
+		a.mu.Lock()
+		d := a.routesEdit.device
+		a.mu.Unlock()
+		return d
+	}, func(dev string) {
+		if dev != "" {
+			a.routesCard(dev)
+		}
+	})
+
 	// The columns have fixed widths, from the room the box had in the last
 	// frame: tracks that share the room would grow with their content.
-	box := ui.Column(c.Key("devices-box")).FillWidth()
-	w := box.LayoutBounds().W
-	now := time.Now()
-	cols := homeColumnsFor(w)
-	cardW := max((w-gap*float32(cols-1))/float32(cols), homeCardMinW)
-	tracks := make([]ui.Track, cols)
-	for i := range tracks {
-		tracks[i] = ui.Fixed(cardW)
+	box := ui.Column().Key("devices-box").Style(style.Width(style.Fill))
+	boxSize := box.Size()
+	tracksFn := func() style.TrackList {
+		w := boxSize.Get().Width
+		cols := homeColumnsFor(w)
+		cardW := max((w-gap*float32(cols-1))/float32(cols), homeCardMinW)
+		return style.Repeat(cols, style.Fixed(cardW))
 	}
 	box.Children(func() {
-		if len(rows) == 0 {
-			ui.Text(c, L.HomeDevicesNone()).FontSize(sizeSmall).TextColor(t.TextMuted).Padding(4, 2)
-			return
-		}
-		ui.Grid(c.Key("devices")).ColumnTracks(tracks...).Gap(gap).Children(func() {
-			for _, r := range rows {
-				w, ok := watched[r.id]
-				var wp *localapi.Watched
-				if ok {
-					wp = &w
-				}
-				path, on := online[r.id]
-				ring := rings[r.id]
-				a.deviceCard(c, r, path, on, onNetwork, wp, &ring, now)
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			rows, known, online, watched, rings, onNetwork, p, nets, self := filteredRows()
+			now := time.Now()
+			if len(rows) == 0 {
+				ui.Text(L.HomeDevicesNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+			} else {
+				ui.Box().Key("devices").Style(style.Columns(tracksFn), style.Gap(gap)).Children(func() {
+					for _, r := range rows {
+						w, ok := watched[r.id]
+						var wp *localapi.Watched
+						if ok {
+							wp = &w
+						}
+						path, on := online[r.id]
+						ring := rings[r.id]
+						a.deviceCard(r, path, on, onNetwork, wp, &ring, now)
+					}
+				})
+			}
+			if p.OthersInNetworks {
+				a.othersSection(networkOthers(nets, known, self), tracksFn)
 			}
 		})
 	})
-	if p.OthersInNetworks {
-		a.othersSection(c, networkOthers(nets, known, self), tracks)
-	}
 }
 
 // deviceCard is one device's card, as high as the others: its header
@@ -600,8 +724,7 @@ func (a *App) devicesSection(c *ui.Context) {
 // reaches it, four figures from its live status (a click opens its status
 // in a pane) or why there are none, and its actions — Open while
 // connected, else Connect, then its services and AI as icons.
-func (a *App) deviceCard(c *ui.Context, r deviceRow, path localapi.NetworkDevice, online, onNetwork bool, w *localapi.Watched, rings *hostRings, now time.Time) {
-	t := c.Theme()
+func (a *App) deviceCard(r deviceRow, path localapi.NetworkDevice, online, onNetwork bool, w *localapi.Watched, rings *hostRings, now time.Time) {
 	live := r.session != nil && (r.session.State == "connecting" || r.session.State == "confirming" || r.session.State == "reconnecting")
 	connected := r.session != nil && r.session.State == "connected"
 	tunnels := slices.Contains(r.features, "tunnel")
@@ -617,39 +740,41 @@ func (a *App) deviceCard(c *ui.Context, r deviceRow, path localapi.NetworkDevice
 	uses := a.prefs.Uses[r.id]
 	a.mu.Unlock()
 	actions := cardActions(sample, tunnels, uses)
-	ui.Column(c.Key("device-"+r.id)).MinWidth(0).Height(homeCardH).Padding(14, 14, 14, 16).Gap(8).Radius(cardRadius).
-		Background(t.Surface).Border(1, t.Border).Children(func() {
-		a.cardHeader(c, r, online, live, connected, menuServices(sample, r.features))
-		a.cardPath(c, r, path, online, onNetwork, live)
-		a.cardFigures(c, r, w, rings, fresh, now)
-		ui.Box(c).Grow(1)
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Key("device-"+r.id).Style(style.MinWidth(0), style.Height(homeCardH), style.Padding(14, 14, 14, 16), style.Gap(8), style.Radius(cardRadius), style.Background(style.Palette.
+		Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
+		Border)).Children(func() {
+		a.cardHeader(r, online, live, connected, menuServices(sample, r.features))
+		a.cardPath(r, path, online, onNetwork, live)
+		a.cardFigures(r, w, rings, fresh, now)
+		ui.Box().Style(style.Grow(1))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 			var main ui.Element
 			switch {
 			case connected || live:
-				main = ui.Button(c.Key("device-go-"+r.id), L.ActionOpen())
+				main = ui.Button(L.ActionOpen()).Key("device-go-" + r.id)
 			case online:
-				main = ui.PrimaryButton(c.Key("device-go-"+r.id), L.ActionConnect())
+				main = ui.PrimaryButton(L.ActionConnect()).Key("device-go-" + r.id)
 			default:
-				main = ui.Button(c.Key("device-go-"+r.id), L.ActionConnect())
+				main = ui.Button(L.ActionConnect()).Key("device-go-" + r.id)
 			}
-			if main.Grow(1).Clicked() {
+			main.Style(style.Grow(1)).OnClick(func() {
 				a.connectDevice(r.id, "", r.about)
-			}
+			})
 			for _, act := range actions {
 				icon, tip := navAI, L.ActionConnectAI()
 				if act != actionAI {
 					icon, tip = serviceIcon(act), L.CardOpenService(serviceName(act))
 				}
-				b := ui.ButtonBase(c.Key("device-"+act+"-"+r.id)).Size(homeActionW, homeActionW).Radius(8).Center().Shrink(0).
-					Border(1, t.Border).Label(tip).Tooltip(tip)
-				if b.Hovered() {
-					b.Background(t.SurfaceHover)
-				}
-				b.Children(func() { ui.Icon(c, icon).FontSize(navIconSize).TextColor(t.TextMuted) })
-				if b.Clicked() {
+				b := ui.ButtonBase().Key("device-"+act+"-"+r.id).Style(
+					style.Width(homeActionW), style.Height(homeActionW), style.Radius(8),
+					style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+					style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+					style.Hover(style.Background(style.Palette.SurfaceHover)),
+				).Label(tip).Tooltip(tip)
+				b.Children(func() { ui.Icon(icon).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted)) })
+				b.OnClick(func() {
 					a.runAction(r, act)
-				}
+				})
 			}
 		})
 	})
@@ -721,12 +846,11 @@ func (r deviceRow) name() string {
 
 // cardHeader is a device card's top: avatar, name, Device ID and system,
 // its state as a pill, and the ⋯ menu.
-func (a *App) cardHeader(c *ui.Context, r deviceRow, online, live, connected bool, services []string) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		deviceAvatar(c, r.about)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, r.name()).Bold().SingleLine()
+func (a *App) cardHeader(r deviceRow, online, live, connected bool, services []string) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+		deviceAvatar(r.about)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(r.name()).Style(style.FontWeight(style.Bold), style.SingleLine(true))
 			var sub []string
 			if r.about.Name != "" {
 				sub = append(sub, groupDigits(r.id))
@@ -735,20 +859,20 @@ func (a *App) cardHeader(c *ui.Context, r deviceRow, online, live, connected boo
 				sub = append(sub, os)
 			}
 			if len(sub) > 0 {
-				ui.Text(c, strings.Join(sub, " · ")).FontSize(sizeSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+				ui.Text(strings.Join(sub, " · ")).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}
 		})
-		text, col := L.CardOffline(), t.TextMuted
+		text, col := L.CardOffline(), style.Palette.TextMuted
 		switch {
 		case connected:
-			text, col = L.CardConnected(), t.Success
+			text, col = L.CardConnected(), style.Palette.Success
 		case live:
-			text, col = sessionState(*r.session, a.outdatedHelper()), t.Accent
+			text, col = sessionState(*r.session, a.outdatedHelper()), style.Palette.Accent
 		case online:
-			text, col = L.CardOnline(), t.Success
+			text, col = L.CardOnline(), style.Palette.Success
 		}
-		statePill(c, text, col)
-		a.deviceMenu(c, r, services)
+		statePill(text, col)
+		a.deviceMenu(r, services)
 	})
 }
 
@@ -771,7 +895,7 @@ func osName(os string) string {
 type figure struct {
 	name, value, unit string
 	fill              float32
-	col               ui.Color
+	col               style.Color
 }
 
 // compactFigures are a card's four figures: the processor, the memory, the
@@ -815,41 +939,40 @@ func compactFigures(s *localapi.SystemSample, r *hostRings) []figure {
 // cardFigures are a device's live status on its card: four figures with a
 // bar each, which open its status in a pane, dimmed with their age while
 // stale; else the watch's state in words.
-func (a *App) cardFigures(c *ui.Context, r deviceRow, w *localapi.Watched, rings *hostRings, fresh freshness, now time.Time) {
-	t := c.Theme()
+func (a *App) cardFigures(r deviceRow, w *localapi.Watched, rings *hostRings, fresh freshness, now time.Time) {
 	if w == nil {
 		return
 	}
 	if fresh == statusNone || w.Sample == nil {
-		a.statusWords(c, w)
+		a.statusWords(w)
 		return
 	}
-	b := ui.ButtonBase(c.Key("figures-" + r.id)).FillWidth().Radius(6).Label(L.StatusOpen()).Tooltip(L.StatusOpen())
+	b := ui.ButtonBase().Key("figures-"+r.id).Style(style.Width(style.Fill), style.Radius(6)).Label(L.StatusOpen()).Tooltip(L.StatusOpen())
 	if fresh == statusDim {
-		b.Opacity(0.5)
+		b.Style(style.Opacity(0.5))
 	}
 	b.Children(func() {
-		ui.Grid(c.Key("figures-grid-" + r.id)).Columns(4).Gap(10).FillWidth().Children(func() {
+		ui.Box().Key("figures-grid-"+r.id).Style(style.Columns(style.Repeat(4, style.Fr(1))), style.Gap(10), style.Width(style.Fill)).Children(func() {
 			for _, f := range compactFigures(w.Sample, rings) {
-				ui.Column(c).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, f.name).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-					ui.Row(c).Gap(3).AlignItems(ui.End).MinWidth(0).Children(func() {
-						ui.Text(c, f.value).Bold().FontFeatures("tnum").SingleLine()
-						ui.Text(c, f.unit).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
+				ui.Column().Style(style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(f.name).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					ui.Row().Style(style.Gap(3), style.Align(style.End), style.MinWidth(0)).Children(func() {
+						ui.Text(f.value).Style(style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.SingleLine(true))
+						ui.Text(f.unit).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					ui.Box(c).Height(3).Radius(2).Margin(3, 0, 0, 0).Background(t.SurfaceHover).Children(func() {
-						ui.Box(c).Height(3).WidthPercent(f.fill * 100).Radius(2).Background(f.col)
+					ui.Box().Style(style.Height(3), style.Radius(2), style.Margin(3, 0, 0, 0), style.Background(style.Palette.SurfaceHover)).Children(func() {
+						ui.Box().Style(style.Height(3), style.Width(style.Percent(f.fill*100)), style.Radius(2), style.Background(f.col))
 					})
 				})
 			}
 		})
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.openStatus(r.id)
-	}
+	})
 	if fresh == statusDim {
 		age := int(now.Sub(time.UnixMilli(w.ReceivedAt)).Seconds())
-		ui.Text(c, L.StatusUpdatedAgo(strconv.Itoa(age))).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.Text(L.StatusUpdatedAgo(strconv.Itoa(age))).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 	}
 }
 
@@ -893,37 +1016,36 @@ func networkOthers(nets []localapi.NetworkState, known []deviceRow, self string)
 // many, then dashed cards in the devices' columns — the name the device
 // shows in its networks, if it does, beside its Device ID, the network
 // and how it reaches the device, and Connect.
-func (a *App) othersSection(c *ui.Context, others []networkOther, tracks []ui.Track) {
-	t := c.Theme()
-	ui.Row(c.Key("others-head")).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 2, 0, 2).Children(func() {
-		ui.Text(c, L.HomeOthersTitle()).Bold()
-		ui.Text(c, L.HomeOthersNote(len(others))).FontSize(sizeSmall).TextColor(t.TextMuted)
+func (a *App) othersSection(others []networkOther, tracks func() style.TrackList) {
+	ui.Row().Key("others-head").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Padding(10, 2, 0, 2)).Children(func() {
+		ui.Text(L.HomeOthersTitle()).Style(style.FontWeight(style.Bold))
+		ui.Text(L.HomeOthersNote(len(others))).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 	})
 	if len(others) == 0 {
-		ui.Text(c, L.HomeOthersNone()).FontSize(sizeSmall).TextColor(t.TextMuted).Padding(0, 2)
+		ui.Text(L.HomeOthersNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 2))
 		return
 	}
-	ui.Grid(c.Key("others")).ColumnTracks(tracks...).Gap(gap).Children(func() {
+	ui.Box().Key("others").Style(style.Columns(tracks), style.Gap(gap)).Children(func() {
 		for _, o := range others {
-			dot, path := t.Success, L.PathDirect()
+			dot, path := style.Palette.Success, L.PathDirect()
 			if o.path.Path != "direct" {
-				dot, path = t.Warning, L.PathRelay()
+				dot, path = style.Palette.Warning, L.PathRelay()
 			}
-			ui.Row(c.Key("other-"+o.id)).MinWidth(0).Height(homeOtherH).Padding(0, 10, 0, 12).Gap(10).AlignItems(ui.Center).
-				Radius(cardRadius).Border(1, t.Border).BorderStyle(ui.BorderDashed).Children(func() {
-				ui.Box(c).Size(30, 30).Shrink(0).Radius(8).Center().Background(tileBackground(t)).Children(func() {
-					ui.Icon(c, kindDesktop).FontSize(navIconSize).TextColor(t.TextMuted)
+			ui.Row().Key("other-"+o.id).Style(style.MinWidth(0), style.Height(homeOtherH), style.Padding(0, 10, 0, 12), style.Gap(10), style.Align(style.Center), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.
+				Border), style.BorderStyle(style.Dashed)).Children(func() {
+				ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(tileBgColor)).Children(func() {
+					ui.Icon(kindDesktop).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, deviceTitle(localapi.About{Name: o.path.Name}, o.id)).Bold().FontFeatures("tnum").SingleLine().MinWidth(0)
-					ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
-						ui.Box(c).Size(onlineDot, onlineDot).Shrink(0).Radius(onlineDot / 2).Background(dot)
-						ui.Text(c, o.network+" · "+path+" · "+L.LatencyMS(o.path.LatencyMS)).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine().MinWidth(0)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(deviceTitle(localapi.About{Name: o.path.Name}, o.id)).Style(style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.SingleLine(true), style.MinWidth(0))
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+						ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.NoShrink(true), style.Radius(onlineDot/2), style.Background(dot))
+						ui.Text(o.network+" · "+path+" · "+L.LatencyMS(o.path.LatencyMS)).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0))
 					})
 				})
-				if ui.Button(c.Key("other-go-"+o.id), L.ActionConnect()).Clicked() {
+				ui.Button(L.ActionConnect()).Key("other-go-" + o.id).OnClick(func() {
 					a.connectDevice(o.id, "", localapi.About{Name: o.path.Name})
-				}
+				})
 			})
 		}
 	})
@@ -949,43 +1071,47 @@ func menuServices(s *localapi.SystemSample, features []string) []string {
 
 // deviceMenu is a device card's ⋯ menu: Connect, Connect with AI, the
 // services it opens (menuServices), then the device's own entries.
-func (a *App) deviceMenu(c *ui.Context, r deviceRow, services []string) {
+func (a *App) deviceMenu(r deviceRow, services []string) {
 	keyChanged := r.session != nil && r.session.State == "failed" && string(r.session.Failure) == `"key-changed"`
-	more := iconButtonBase(c, "device-menu-"+r.id, rowMore, L.ActionMore())
+	more := iconButtonBase("device-menu-"+r.id, rowMore, L.ActionMore())
 	more.Menu(func(m *ui.Menu) {
-		if m.Item(L.ActionConnect()).Chosen() {
+		m.Item(L.ActionConnect()).OnClick(func() {
 			a.connectDevice(r.id, "", r.about)
-		}
-		if m.Item(L.ActionConnectAI()).Chosen() {
+		})
+		m.Item(L.ActionConnectAI()).OnClick(func() {
 			a.runAction(r, actionAI)
-		}
+		})
 		for _, s := range services {
-			if m.Item(L.CardOpenService(serviceName(s))).Chosen() {
+			m.Item(L.CardOpenService(serviceName(s))).OnClick(func() {
 				a.runAction(r, s)
-			}
+			})
 		}
 		m.Separator()
-		if m.Item(L.ActionRename()).Chosen() {
+		m.Item(L.ActionRename()).OnClick(func() {
 			a.mu.Lock()
 			a.rename = renameForm{device: r.id, name: a.prefs.Aliases[r.id]}
 			a.mu.Unlock()
-		}
-		if m.Item(L.RouteAddresses()).Chosen() {
+			a.bumpUI()
+		})
+		m.Item(L.RouteAddresses()).OnClick(func() {
 			a.mu.Lock()
 			a.routesEdit = routesForm{device: r.id}
 			a.mu.Unlock()
-		}
-		if m.Item(L.CardSaved()).Chosen() {
+			a.bumpUI()
+		})
+		m.Item(L.CardSaved()).OnClick(func() {
 			a.openSettings(pageSecurity)
 			a.homeVisibilityChanged()
+		})
+		if keyChanged {
+			m.Item(L.ActionForgetIdentity()).OnClick(func() {
+				device := r.id
+				go func() { _, _ = a.requestWith(localapi.Request{Type: localapi.RequestHostForget, DeviceID: device}) }()
+			})
 		}
-		if keyChanged && m.Item(L.ActionForgetIdentity()).Chosen() {
-			device := r.id
-			go func() { _, _ = a.requestWith(localapi.Request{Type: localapi.RequestHostForget, DeviceID: device}) }()
-		}
-		if m.Item(L.ActionRemove()).Chosen() {
+		m.Item(L.ActionRemove()).OnClick(func() {
 			a.removeDevice(r.id)
-		}
+		})
 	})
 }
 
@@ -993,10 +1119,9 @@ func (a *App) deviceMenu(c *ui.Context, r deviceRow, services []string) {
 // else the one chosen by hand or the one Auto would take now (direct or
 // relayed through the network, or an address, with its latency), or when
 // it was last connected. It opens the route menu (`routeMenu`).
-func (a *App) cardPath(c *ui.Context, r deviceRow, path localapi.NetworkDevice, online, onNetwork, live bool) {
-	t := c.Theme()
+func (a *App) cardPath(r deviceRow, path localapi.NetworkDevice, online, onNetwork, live bool) {
 	views := routeViews(r, path, online, onNetwork)
-	dot, text := t.TextMuted.Alpha(0.5), L.CardNotOnNetwork()
+	dot, text := style.Palette.TextMuted.Alpha(0.5), L.CardNotOnNetwork()
 	pick, ok := bestRoute(views)
 	if r.prefer != "" {
 		want := r.prefer
@@ -1017,9 +1142,9 @@ func (a *App) cardPath(c *ui.Context, r deviceRow, path localapi.NetworkDevice, 
 	}
 	switch {
 	case ok && pick.answers:
-		dot, text = t.Success, routeText(pick)
+		dot, text = style.Palette.Success, routeText(pick)
 		if pick.address == "" && !pick.direct {
-			dot = t.Warning
+			dot = style.Palette.Warning
 		}
 	case ok && pick.address != "":
 		text = routeText(pick)
@@ -1030,18 +1155,18 @@ func (a *App) cardPath(c *ui.Context, r deviceRow, path localapi.NetworkDevice, 
 		text = L.RouteFixed(text)
 	}
 	if r.session != nil && r.session.State == "failed" {
-		dot, text = t.Danger, failureText(*r.session, helperGap{})
+		dot, text = style.Palette.Danger, failureText(*r.session, helperGap{})
 	}
-	b := ui.ButtonBase(c.Key("device-route-" + r.id)).FillWidth().Radius(6).Label(L.RouteChoose()).Tooltip(text)
+	b := ui.ButtonBase().Key("device-route-"+r.id).Style(style.Width(style.Fill), style.Radius(6)).Label(L.RouteChoose()).Tooltip(text)
 	b.Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 			if live {
-				busyMark(c, text, busySize)
+				busyMark(text, busySize)
 			} else {
-				ui.Box(c).Width(onlineDot).Height(onlineDot).Radius(onlineDot / 2).Background(dot)
+				ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(dot))
 			}
-			ui.Text(c, text).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
-			ui.Text(c, "▾").FontSize(sizeSmall).TextColor(t.TextMuted)
+			ui.Text(text).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Text("▾").Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 		})
 	})
 	if len(r.features) > 0 || len(r.routes) > 0 || r.last != 0 {
@@ -1052,17 +1177,16 @@ func (a *App) cardPath(c *ui.Context, r deviceRow, path localapi.NetworkDevice, 
 // statusWords says in words why a host's status does not show: getting
 // it, no saved password or key, an older Kyokai, refused, or how old the
 // last one is.
-func (a *App) statusWords(c *ui.Context, w *localapi.Watched) {
-	t := c.Theme()
+func (a *App) statusWords(w *localapi.Watched) {
 	if w == nil {
 		return
 	}
 	text := ""
 	switch w.State {
 	case "connecting":
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			busyMark(c, L.StatusGetting(), busySize)
-			ui.Text(c, L.StatusGetting()).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			busyMark(L.StatusGetting(), busySize)
+			ui.Text(L.StatusGetting()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 		})
 		return
 	case "no-credential":
@@ -1076,7 +1200,7 @@ func (a *App) statusWords(c *ui.Context, w *localapi.Watched) {
 		text = L.StatusFrom(time.UnixMilli(w.ReceivedAt).Local().Format("15:04"))
 	}
 	if text != "" {
-		ui.Text(c, text).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.Text(text).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -36,7 +37,7 @@ const selfID = "self"
 type pickRow struct {
 	key, device, address string
 	name, note           string
-	dot                  ui.Color
+	dot                  style.Color
 	ok, peer             bool
 }
 
@@ -89,7 +90,7 @@ func kindIcon(kind string) *ui.SVG {
 // reason when they do not offer the kind); then for the desktop, the
 // devices of my networks never connected to. The words match a name, a
 // Device ID (spaces aside) or an address.
-func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[string]*localapi.SystemSample, online map[string]localapi.NetworkDevice, others []networkOther, success, warning, muted ui.Color) []pickRow {
+func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[string]*localapi.SystemSample, online map[string]localapi.NetworkDevice, others []networkOther, success, warning, muted style.Color) []pickRow {
 	words := strings.Fields(strings.ToLower(query))
 	match := func(texts ...string) bool {
 		hay := strings.ToLower(strings.Join(texts, " "))
@@ -164,6 +165,7 @@ func (a *App) openPicker(at string, beside bool, target string, z dropZone) {
 	a.mu.Lock()
 	a.picker = pickerState{at: at, beside: beside, target: target, zone: z, kind: a.picker.kind}
 	a.mu.Unlock()
+	a.bumpUI()
 }
 
 // nextRow is the row ↓ (step 1) or ↑ (step -1) chooses from row i (-1:
@@ -187,200 +189,292 @@ func nextRow(rows []pickRow, i, step int) int {
 // Desktop, VNC, AI task); a search by name, Device ID or address, where ↑
 // and ↓ choose a device and Enter opens it (or the first that can); the
 // devices (pickRows); then On its own or Beside current, and Open.
-func (a *App) pickerView(c *ui.Context, at string, anchor ui.Element) {
-	t := c.Theme()
-	a.mu.Lock()
-	p := a.picker
-	if p.at != at {
-		a.mu.Unlock()
-		return
-	}
-	st := a.status
-	if st == nil || !a.connected {
-		st = &localapi.Status{}
-	}
-	rows := deviceRows(st, a.prefs)
-	watched := map[string]*localapi.SystemSample{}
-	now := time.Now()
-	for _, w := range st.Watching {
-		if statusFreshness(w.ReceivedAt, now) != statusNone {
-			watched[w.DeviceID] = w.Sample
-		}
-	}
-	online := map[string]localapi.NetworkDevice{}
-	for _, d := range st.Network.Devices {
-		online[d.DeviceID] = d
-	}
-	others := networkOthers(st.Network.Networks, rows, st.DeviceID)
-	a.mu.Unlock()
-	list := pickRows(p.kind, p.query, a.ownKvmReady(), rows, watched, online, others, t.Success, t.Warning, t.TextMuted)
-	chosen := slices.IndexFunc(list, func(r pickRow) bool { return r.key == p.chosen && r.ok })
-	moved := false
-	open := true
-	set := func(change func(p *pickerState)) {
+func (a *App) pickerView(at string, anchor ui.Element) {
+	a.ensureSigs()
+	open := syncedSignal(func() bool {
 		a.mu.Lock()
-		change(&a.picker)
+		defer a.mu.Unlock()
+		return a.picker.at == at
+	}, a.uiRev)
+	ui.Watch(open.Get, func(on, prev bool) {
+		if prev && !on {
+			a.mu.Lock()
+			changed := a.picker.at == at
+			if changed {
+				a.picker = pickerState{kind: a.picker.kind}
+			}
+			a.mu.Unlock()
+			if changed {
+				a.bumpUI()
+			}
+		}
+	})
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		panel.Style(
+			style.Width(pickerW),
+			style.Margin(6, 0, 0, 0),
+			style.Radius(paneRadius),
+			style.Background(style.Palette.Background),
+			style.BorderWidth(1),
+			style.BorderColor(style.Palette.Border),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 50, Spread: 0, Color: sheetShadow}),
+			style.Overflow(style.Clip),
+		)
+		a.mu.Lock()
+		initP := a.picker
 		a.mu.Unlock()
-	}
-	ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
-		panel.Width(pickerW).Margin(6, 0, 0, 0).Radius(paneRadius).Background(t.Background).Border(1, t.Border).Shadow(0, 18, 50, 0, sheetShadow).Clip()
-		ui.Column(c.Key("picker")).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Padding(14, 14, 8, 14).Gap(8).Children(func() {
-				ui.Text(c, L.ActionOpen()).FontSize(sizeSmall).Bold().TextColor(t.TextMuted)
-				ui.Grid(c.Key("picker-kinds")).Columns(len(openAs)).Gap(6).FillWidth().Children(func() {
+		kindSig := syncedSignal(func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.picker.kind
+		}, a.uiRev)
+		qSig := ui.NewSignal(initP.query)
+		chosenSig := ui.NewSignal(initP.chosen)
+		movedSig := ui.NewSignal(uint64(0))
+		whereInit := 0
+		if initP.beside {
+			whereInit = 1
+		}
+		whereSig := ui.NewSignal(whereInit)
+
+		computeList := func() []pickRow {
+			a.mu.Lock()
+			st := a.status
+			if st == nil || !a.connected {
+				st = &localapi.Status{}
+			}
+			rows := deviceRows(st, a.prefs)
+			watched := map[string]*localapi.SystemSample{}
+			now := time.Now()
+			for _, w := range st.Watching {
+				if statusFreshness(w.ReceivedAt, now) != statusNone {
+					watched[w.DeviceID] = w.Sample
+				}
+			}
+			online := map[string]localapi.NetworkDevice{}
+			for _, d := range st.Network.Devices {
+				online[d.DeviceID] = d
+			}
+			others := networkOthers(st.Network.Networks, rows, st.DeviceID)
+			a.mu.Unlock()
+			return pickRows(kindSig.Peek(), qSig.Peek(), a.ownKvmReady(), rows, watched, online, others, style.Palette.Success, style.Palette.Warning, style.Palette.TextMuted)
+		}
+		currentPicker := func() pickerState {
+			a.mu.Lock()
+			p := a.picker
+			a.mu.Unlock()
+			p.kind = kindSig.Peek()
+			p.query = qSig.Peek()
+			p.chosen = chosenSig.Peek()
+			p.beside = whereSig.Peek() == 1
+			return p
+		}
+		move := func(step int) {
+			list := computeList()
+			cur := slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenSig.Peek() && r.ok })
+			if i := nextRow(list, cur, step); i >= 0 {
+				chosenSig.Set(list[i].key)
+				a.mu.Lock()
+				a.picker.chosen = list[i].key
+				a.mu.Unlock()
+				bumpSignal(movedSig)
+			}
+		}
+		submit := func() {
+			list := computeList()
+			i := slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenSig.Peek() && r.ok })
+			if i < 0 {
+				i = slices.IndexFunc(list, func(r pickRow) bool { return r.ok })
+			}
+			if i >= 0 {
+				p := currentPicker()
+				open.Set(false)
+				a.pickOpen(p, list[i])
+			}
+		}
+
+		ui.Column().Key("picker").Style(style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(14, 14, 8, 14), style.Gap(8)).Children(func() {
+				ui.Text(L.ActionOpen()).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+				ui.Box().Key("picker-kinds").Style(style.Columns(style.Repeat(len(openAs), style.Fr(1))), style.Gap(6), style.Width(style.Fill)).Children(func() {
 					for _, k := range openAs {
-						on := p.kind == k
-						if pickerKind(c, k, on) {
-							set(func(p *pickerState) { p.kind, p.chosen = k, "" })
-							a.pickSearch.Focus(c)
-						}
+						k := k
+						pickerKind(k, kindSig, func() {
+							kindSig.Set(k)
+							chosenSig.Set("")
+							a.mu.Lock()
+							a.picker.kind, a.picker.chosen = k, ""
+							a.mu.Unlock()
+							a.pickSearch.Focus()
+						})
 					}
 				})
 			})
-			ui.Row(c.Key("picker-search")).Height(34).Margin(4, 14, 2, 14).Gap(8).Padding(0, 10).Radius(9).Border(1, t.Border).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, shellSearch).FontSize(sizeSmall + 2).TextColor(t.TextMuted)
-				q := p.query
-				in := ui.TextInputBase(c.Key("picker-search-in"), &q).Grow(1).Placeholder(L.PickSearch()).Label(L.PickSearch()).AutoFocus().Bind(&a.pickSearch)
-				if in.Changed() {
-					set(func(p *pickerState) { p.query = q })
-				}
-				step := 0
-				if in.Shortcut(0, ui.KeyDown) {
-					step = 1
-				}
-				if in.Shortcut(0, ui.KeyUp) {
-					step = -1
-				}
-				if i := nextRow(list, chosen, step); step != 0 && i >= 0 {
-					chosen, moved = i, true
-					set(func(p *pickerState) { p.chosen = list[i].key })
-				}
-				if in.Submitted() {
-					i := chosen
-					if i < 0 {
-						i = slices.IndexFunc(list, func(r pickRow) bool { return r.ok })
+			ui.Row().Key("picker-search").Style(style.Height(34), style.Margin(4, 14, 2, 14), style.Gap(8), style.Padding(0, 10), style.Radius(9), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center)).Children(func() {
+				ui.Icon(shellSearch).Style(style.FontSize(sizeSmall+2), style.TextColor(style.Palette.TextMuted))
+				ui.TextInputBase(qSig).Placeholder(L.PickSearch()).OnSubmit(submit).Key("picker-search-in").Style(style.Grow(1)).Label(L.PickSearch()).AutoFocus().Ref(&a.pickSearch).OnChange(func() {
+					a.mu.Lock()
+					a.picker.query = qSig.Peek()
+					a.mu.Unlock()
+				}).OnShortcut(0, ui.KeyDown, func() { move(1) }).OnShortcut(0, ui.KeyUp, func() { move(-1) })
+			})
+			ui.ScrollView().Key("picker-rows").Style(style.Width(style.Fill), style.MaxHeight(pickerRowsMaxH), style.Padding(4, 8), style.Gap(2)).Children(func() {
+				ui.Dynamic(func() {
+					kindSig.Get()
+					qSig.Get()
+					chosenKey := chosenSig.Get()
+					a.statusRev.Get()
+					a.prefsRev.Get()
+					list := computeList()
+					chosenIdx := slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenKey && r.ok })
+					peers := false
+					// Peers come last: a list that starts with one has no devices.
+					if len(list) == 0 || !list[0].peer {
+						ui.Text(L.HomeDevices()).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Padding(6, 8, 4, 8))
 					}
+					if len(list) == 0 {
+						ui.Text(L.PickNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 8))
+					}
+					for i, r := range list {
+						r := r
+						if r.peer && !peers {
+							peers = true
+							ui.Text(L.HomeOthersTitle()).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Padding(8, 8, 4, 8))
+						}
+						pickerRow(r, i == chosenIdx, movedSig, func() {
+							chosenSig.Set(r.key)
+							a.mu.Lock()
+							a.picker.chosen = r.key
+							a.mu.Unlock()
+						})
+					}
+				})
+			})
+			ui.Divider()
+			ui.Row().Key("picker-foot").Style(style.Width(style.Fill), style.Padding(10, 14), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Segmented(whereSig, L.PickAlone(), L.PickBeside()).Key("picker-where").OnChange(func() {
+					a.mu.Lock()
+					a.picker.beside = whereSig.Peek() == 1
+					a.mu.Unlock()
+				})
+				ui.Box().Style(style.Grow(1))
+				ui.PrimaryButton(func() string {
+					kind := kindSig.Get()
+					qSig.Get()
+					chosenKey := chosenSig.Get()
+					a.statusRev.Get()
+					list := computeList()
+					if slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenKey && r.ok }) < 0 {
+						return L.PickChoose()
+					}
+					if kind == actionAI {
+						return L.PickStartAI()
+					}
+					return L.PickOpenKind(kindName(kind))
+				}).Key("picker-go").Disabled(func() bool {
+					kindSig.Get()
+					qSig.Get()
+					chosenKey := chosenSig.Get()
+					a.statusRev.Get()
+					list := computeList()
+					return slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenKey && r.ok }) < 0
+				}).OnClick(func() {
+					list := computeList()
+					i := slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenSig.Peek() && r.ok })
 					if i >= 0 {
-						open = false
+						p := currentPicker()
+						open.Set(false)
 						a.pickOpen(p, list[i])
 					}
-				}
-			})
-			ui.Scroll(c.Key("picker-rows")).FillWidth().MaxHeight(pickerRowsMaxH).Padding(4, 8).Gap(2).Children(func() {
-				peers := false
-				// Peers come last: a list that starts with one has no devices.
-				if len(list) == 0 || !list[0].peer {
-					ui.Text(c, L.HomeDevices()).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Padding(6, 8, 4, 8)
-				}
-				if len(list) == 0 {
-					ui.Text(c, L.PickNone()).FontSize(sizeSmall).TextColor(t.TextMuted).Padding(4, 8)
-				}
-				for i, r := range list {
-					if r.peer && !peers {
-						peers = true
-						ui.Text(c, L.HomeOthersTitle()).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Padding(8, 8, 4, 8)
-					}
-					if pickerRow(c, r, i == chosen, moved && i == chosen) {
-						set(func(p *pickerState) { p.chosen = r.key })
-					}
-				}
-			})
-			ui.Divider(c)
-			ui.Row(c.Key("picker-foot")).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-				where := 0
-				if p.beside {
-					where = 1
-				}
-				if ui.Segmented(c.Key("picker-where"), &where, L.PickAlone(), L.PickBeside()).Changed() {
-					set(func(p *pickerState) { p.beside = where == 1 })
-				}
-				ui.Box(c).Grow(1)
-				label := L.PickChoose()
-				if chosen >= 0 {
-					label = L.PickOpenKind(kindName(p.kind))
-					if p.kind == actionAI {
-						label = L.PickStartAI()
-					}
-				}
-				if ui.PrimaryButton(c.Key("picker-go"), label).Disabled(chosen < 0).Clicked() {
-					open = false
-					a.pickOpen(p, list[chosen])
-				}
+				})
 			})
 		})
 	})
-	if !open {
-		a.mu.Lock()
-		if a.picker.at == at {
-			a.picker = pickerState{kind: a.picker.kind}
-		}
-		a.mu.Unlock()
-	}
 }
 
 // pickerKind is one of the picker's kinds: its icon over its name, in the
-// accent's tint while chosen. Returns: whether it was clicked.
-func pickerKind(c *ui.Context, kind string, on bool) bool {
-	t := c.Theme()
-	b := ui.ToggleBase(c.Key("picker-kind-"+kind), &on).MinHeight(56).Radius(10).Padding(8, 4).Label(kindName(kind))
-	fg, face, edge := t.TextMuted, t.Background, t.Border
-	switch {
-	case on:
-		fg, face, edge = t.Accent, t.Accent.Alpha(0.12), t.Accent
-	case b.Hovered():
-		face = t.SurfaceHover
-	}
-	b.Background(face).Border(1, edge)
+// accent's tint while chosen.
+func pickerKind(kind string, activeKind *ui.Signal[string], onPick func()) {
+	on := ui.NewSignal(activeKind.Peek() == kind)
+	ui.Watch(func() bool { return activeKind.Get() == kind }, func(v, _ bool) {
+		on.Set(v)
+	})
+	b := ui.ToggleBase(on).Key("picker-kind-"+kind).Style(
+		style.MinHeight(56), style.Radius(10), style.Padding(8, 4), style.BorderWidth(1),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Dynamic(func() style.Attr {
+			if on.Get() {
+				return style.Of(style.Background(style.Palette.Accent.Alpha(0.12)), style.BorderColor(style.Palette.Accent))
+			}
+			return style.Of(style.Background(style.Palette.Background), style.BorderColor(style.Palette.Border))
+		}),
+	).Label(kindName(kind)).OnChange(func() {
+		onPick()
+	})
 	b.Children(func() {
-		ui.Column(c).Fill().Gap(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Icon(c, kindIcon(kind)).FontSize(navIconSize + 2).TextColor(fg)
-			ui.Text(c, kindName(kind)).FontSize(sizeSmall).TextColor(textTone(t, fg)).TextAlign(ui.Center)
+		c := ui.Current()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(4), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(kindIcon(kind)).Style(style.FontSize(navIconSize+2), style.Dynamic(func() style.Attr {
+				if on.Get() {
+					return style.TextColor(style.Palette.Accent)
+				}
+				return style.TextColor(style.Palette.TextMuted)
+			}))
+			ui.Text(kindName(kind)).Style(style.FontSize(sizeSmall), style.TextAlign(style.Center), style.Dynamic(func() style.Attr {
+				fg := style.Palette.TextMuted
+				if on.Get() {
+					fg = style.Palette.Accent
+				}
+				return style.TextColor(textTone(c.Theme(), fg))
+			}))
 		})
 	})
-	return b.Changed()
 }
 
 // pickerRow is one of the picker's devices: its icon (dashed for one only in
 // my networks), name and the line under it with its dot, a check while
-// chosen; greyed and inert when it does not offer the kind. reveal scrolls
-// it into view (chosen with a key). Returns: whether it was clicked.
-func pickerRow(c *ui.Context, r pickRow, chosen, reveal bool) bool {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("picker-row-"+r.key)).Height(pickerRowH).FillWidth().Radius(9).Padding(0, 10).Label(r.name).Disabled(!r.ok)
-	if reveal {
-		b.ScrollIntoView()
-	}
-	switch {
-	case chosen:
-		b.Background(t.Accent.Alpha(0.12))
-	case r.ok && b.Hovered():
-		b.Background(t.SurfaceHover)
+// chosen; greyed and inert when it does not offer the kind.
+func pickerRow(r pickRow, chosen bool, movedSig *ui.Signal[uint64], onClick func()) {
+	attrs := []style.Attr{style.Height(pickerRowH), style.Width(style.Fill), style.Radius(9), style.Padding(0, 10)}
+	if chosen {
+		attrs = append(attrs, style.Background(style.Palette.Accent.Alpha(0.12)))
+	} else if r.ok {
+		attrs = append(attrs, style.Hover(style.Background(style.Palette.SurfaceHover)))
 	}
 	if !r.ok {
-		b.Opacity(0.55)
+		attrs = append(attrs, style.Opacity(0.55))
+	}
+	b := ui.ButtonBase().Key("picker-row-" + r.key).Style(attrs...).Label(r.name).Disabled(!r.ok).OnClick(onClick)
+	if chosen && movedSig != nil {
+		ui.WatchFunc(func() uint64 { return movedSig.Get() }, func(v, _ uint64) {
+			if v > 0 {
+				b.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+		}, nil)
 	}
 	b.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			icon := ui.Box(c).Size(30, 30).Shrink(0).Radius(8).Center()
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+			iconStyle := []style.Attr{style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center)}
 			if r.peer {
-				icon.Border(1, t.Border).BorderStyle(ui.BorderDashed)
+				iconStyle = append(iconStyle, style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.BorderStyle(style.Dashed))
 			} else {
-				icon.Background(tileBackground(t))
+				iconStyle = append(iconStyle, style.Background(tileBgColor))
 			}
-			icon.Children(func() { ui.Icon(c, kindDesktop).FontSize(navIconSize).TextColor(t.TextMuted) })
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, r.name).FontWeight(500).FontFeatures("tnum").SingleLine()
-				ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
-					ui.Box(c).Size(onlineDot, onlineDot).Shrink(0).Radius(onlineDot / 2).Background(r.dot)
-					ui.Text(c, r.note).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine().MinWidth(0)
+			ui.Box().Style(iconStyle...).Children(func() {
+				ui.Icon(kindDesktop).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
+			})
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(r.name).Style(style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+					ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.NoShrink(true), style.Radius(onlineDot/2), style.Background(r.dot))
+					ui.Text(r.note).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0))
 				})
 			})
 			if chosen {
-				ui.Icon(c, rowCheck).FontSize(navIconSize).TextColor(t.Accent)
+				ui.Icon(rowCheck).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.Accent))
 			}
 		})
 	})
-	return b.Clicked()
 }
 
 // pickOpen opens what the picker chose: a session with this computer's
@@ -393,6 +487,7 @@ func (a *App) pickOpen(p pickerState, r pickRow) {
 	a.mu.Lock()
 	a.picker = pickerState{kind: p.kind}
 	a.mu.Unlock()
+	a.bumpUI()
 	var target tab
 	if p.beside {
 		target = a.tabFor(p.target)

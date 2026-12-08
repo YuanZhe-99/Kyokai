@@ -4364,7 +4364,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let (text_ok, files_ok) = clipboard
         .as_ref()
         .map_or((false, false), |s| (s.text, s.files));
-    let mut clip = clipboard.map(|s| crate::clipboard::share(s.board));
+    let mut clip = clipboard.map(|s| crate::clipboard::share(s.board, files_ok));
     let mut transfers =
         files_ok.then(|| crate::files::Transfers::new(MAX_PLAINTEXT - crate::files::HEADER));
     // The viewer's clipboard choice (a controller's; a host keeps both on),
@@ -5584,25 +5584,35 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                     }
                     Message::ClipboardImage { png } => {
-                        // The helper is privileged and never decodes remote
-                        // media: images from a controller are not taken there.
                         if let Some(c) = &clip
                             && text_ok
                             && clip_use.share
                             && clip_use.front
-                            && crate::agent::link().is_none()
                         {
-                            // Decoding takes a while for a large image: off
-                            // the network's threads.
-                            let (png, img) = tokio::task::spawn_blocking(move || {
-                                let img = crate::clipboard::from_png(&png);
-                                (png, img)
-                            })
-                            .await
-                            .map_err(|_| Failure::Broken)?;
-                            if let Some(img) = img {
-                                clip_history(&queue, "host", Crossed::Png(&png));
-                                let _ = c.writes.send(crate::clipboard::Item::Image(img));
+                            if crate::agent::link().is_some() {
+                                // The helper is privileged and never decodes remote
+                                // media: forward the bounded opaque base64 PNG to
+                                // the session agent, which decodes it only in an
+                                // unprivileged user process.
+                                if !png.is_empty()
+                                    && png.len() <= crate::clipboard::MAX_PNG * 4 / 3 + 4
+                                {
+                                    clip_history(&queue, "host", Crossed::Png(&png));
+                                    let _ = c.writes.send(crate::clipboard::Item::Png(png));
+                                }
+                            } else {
+                                // Decoding takes a while for a large image: off
+                                // the network's threads.
+                                let (png, img) = tokio::task::spawn_blocking(move || {
+                                    let img = crate::clipboard::from_png(&png);
+                                    (png, img)
+                                })
+                                .await
+                                .map_err(|_| Failure::Broken)?;
+                                if let Some(img) = img {
+                                    clip_history(&queue, "host", Crossed::Png(&png));
+                                    let _ = c.writes.send(crate::clipboard::Item::Image(img));
+                                }
                             }
                         }
                     }

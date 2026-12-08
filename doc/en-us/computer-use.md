@@ -530,28 +530,45 @@ hardware, outside Kyokai.
 
 ## Clipboard
 
-While a session has `clipboard`, both engines look at their clipboard twice a second (on Windows
-and macOS reading it only when its sequence number or change count changed; on Linux through X11,
-or Wayland's data-control protocol where the desktop has it — KDE, wlroots; GNOME's Wayland
-clipboard reaches Kyokai through Xwayland) and offer what was copied since the session
-began to the other side, which puts it on its own clipboard; what arrived this way is not offered
-back. What was on a clipboard before the session is not offered,
-nor is text that Kyokai itself copied (the Device ID, a password: on Windows the clipboard's owner
-is a Kyokai process). Text up to 1 MiB, or an image up to 3840×2160 sent as PNG (at most 3 MiB; an image wins when a text fallback such as a URL or title is there beside it; files are under Files). In the helper modes images from a controller are not taken, because the
-helper and its agent are privileged and never decode remote media ([run-modes.md](run-modes.md)).
+While a session has `clipboard`, both engines watch their clipboard every 200 ms and wake
+immediately on incoming remote items (on Windows and macOS reading only when the sequence number or
+change count changed, retrying transient lock/empty reads across polls and retrying clipboard writes
+on contention; on Linux via the XDG Desktop Portal `org.freedesktop.portal.Clipboard` on GNOME
+Wayland when a RemoteDesktop session is active, Wayland's `ext-data-control` / `wlr-data-control`
+protocol on KDE and wlroots desktops, or X11 with 64 KiB `INCR` chunked transfers, server timestamps
+and per-requestor transfer isolation) and offer what was copied since the session began to the other
+side, which puts it on its own clipboard; what arrived this way is not offered back. What was on a
+clipboard before the session is not offered, nor is text that Kyokai itself copied (the Device ID,
+a password: on Windows the clipboard's owner is a Kyokai process; copying an entry from the viewer's
+clipboard history writes without `clipboard.mine` so it can be pasted into another host). When
+`files` is not granted, file-list formats are ignored during clipboard reads so image and text
+representations (such as macOS screenshots or browser image copies that also place a file URL on
+the pasteboard) are not shadowed. Text up to 1 MiB, or an image sent as PNG up to 3 MiB on the wire
+(large local screenshots up to 32 MiB / 64 MP are recompressed and scaled down to fit within 3 MiB
+and 3840×2160; on Windows reading `PNG` / `image/png`, `CF_DIBV5` with proper `bV5Size` /
+bitfields offset handling and `CF_DIB`; on macOS converting TIFF/JPEG/HEIC via `NSBitmapImageRep`
+and writing both `public.png` and `public.tiff` so every app can paste; an image wins when a text
+fallback such as a URL or title is there beside it; files are under Files). In the helper modes the
+privileged helper forwards image bytes opaquely without decoding them: on macOS and Linux the
+unprivileged user session agent decodes and writes them (refusing to run as root), and on Windows
+the agent spawns its protected `kyokai-svc clip-image` binary under the active console user's
+non-elevated token ([run-modes.md](run-modes.md)).
 
 On a controller with several connections, only the one whose pane is in front — the one in focus in
-the Kyokai window used last; none while that is Home — exchanges the clipboard, as
-RustDesk's client does: what is copied here goes to that device alone, and only that device's
-copies reach this computer's clipboard. A copy made while a pane is behind waits, and goes when the
-pane comes to the front (copied in another program, then pasted there); the other device's copies
-that arrive meanwhile are dropped. The viewer's **Share the clipboard with this device** switch
-(kept for each device) stops it altogether: nothing is offered or taken, transfers of files under
-way end (`files-cancel`, `files-stop`), and switching it on again sends only later copies. The GUI
-tells its engine both with `{"type": "clipboard-use", share, front}` on the session's media
-connection, which the engine keeps for the session (a resumed one included) and never sends to the
-host, so the wire protocol is unchanged; an engine that does not know it shares as before. A
-host's side is unchanged: it offers its copies to every controller allowed `clipboard`.
+the Kyokai window used last (opening or showing a detached viewer window or clicking inside a split
+pane moves front ownership immediately; refocusing an RDP or VNC pane re-reads and pushes changed
+local text); none while that is Home — exchanges the clipboard, as RustDesk's client does: what is
+copied here goes to that device alone, and only that device's copies reach this computer's
+clipboard. A copy made while a pane is behind waits, and goes when the pane comes to the front
+(copied in another program, then pasted there); the other device's copies that arrive meanwhile are
+dropped. The viewer's **Share the clipboard with this device** switch (kept for each device) stops
+it altogether: nothing is offered or taken, transfers of files under way end (`files-cancel`,
+`files-stop`), and switching it on again sends only later copies. The GUI tells its engine both with
+`{"type": "clipboard-use", share, front}` on the session's media connection (retrying asynchronously
+with the latest state if the outbound control queue is briefly full), which the engine keeps for the
+session (a resumed one included) and never sends to the host, so the wire protocol is unchanged; an
+engine that does not know it shares as before. A host's side is unchanged: it offers its copies to
+every controller allowed `clipboard`.
 
 The controller's engine reports what crossed — text, an image as PNG, or files as the offer lists
 them — with its side (`from`: `controller` or `host`) and time to its GUI (media packet 13), which

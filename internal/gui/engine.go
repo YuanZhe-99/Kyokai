@@ -172,7 +172,7 @@ func (a *App) connectLoop() {
 			err = a.engine.ensure(a.ctx, socket)
 		}
 		if err != nil {
-			a.update(func() { a.connected, a.engineErr = false, err.Error() })
+			a.updateStatus(func() { a.connected, a.engineErr = false, err.Error() })
 		} else {
 			attach, stop := context.WithCancel(a.ctx)
 			a.mu.Lock()
@@ -186,7 +186,7 @@ func (a *App) connectLoop() {
 			if attach.Err() != nil {
 				continue // switched to another engine
 			}
-			a.update(func() { a.connected, a.engineErr = false, fmt.Sprint(err) })
+			a.updateStatus(func() { a.connected, a.engineErr = false, fmt.Sprint(err) })
 		}
 		select {
 		case <-a.ctx.Done():
@@ -236,7 +236,7 @@ func (a *App) attachedStatus(ctx context.Context) func(*localapi.Status) error {
 func (a *App) statusPushed(st *localapi.Status) {
 	var asking string
 	var approval bool
-	a.update(func() {
+	a.updateStatus(func() {
 		if a.status == nil || a.status.PasswordSerial != st.PasswordSerial {
 			a.password, a.showPassword = "", false
 		}

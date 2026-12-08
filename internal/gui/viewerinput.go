@@ -94,15 +94,109 @@ func pictureBox(box ui.Rect, pw, ph int) (ox, oy, w, h float32) {
 	return (box.W - w) / 2, (box.H - h) / 2, w, h
 }
 
+// remoteEvKind classifies a local UI input event routed to a remote host
+// (desktop viewer, Remote Desktop, or VNC).
+type remoteEvKind uint8
+
+const (
+	evPointerMove remoteEvKind = iota + 1
+	evPointerDown
+	evPointerUp
+	evScroll
+	evKeyDown
+	evKeyUp
+	evText
+	evCommand
+)
+
+// remoteEv is a normalized local input event translated from MyGo 1.0's
+// separate pointer, scroll, key, and text-client callbacks.
+type remoteEv struct {
+	kind    remoteEvKind
+	x, y    float32
+	dx, dy  float32
+	button  int
+	key     ui.Key
+	mods    ui.Modifiers
+	text    string
+	precise bool
+}
+
+// remoteTextClient adapts a remote screen element to MyGo 1.0's
+// TextInputClient: it disables the local OS input method (so keys compose on
+// the remote host instead) and forwards typed characters and macOS Edit menu
+// commands to handle.
+type remoteTextClient struct {
+	handle func(remoteEv) bool
+}
+
+func (*remoteTextClient) TextForRange(ui.TextInputRange) (string, ui.TextInputRange) {
+	return "", ui.TextInputRange{}
+}
+func (*remoteTextClient) Selection() ui.TextInputSelection       { return ui.TextInputSelection{} }
+func (*remoteTextClient) MarkedRange() (ui.TextInputRange, bool) { return ui.TextInputRange{}, false }
+func (c *remoteTextClient) ReplaceText(_ *ui.TextInputRange, text string) {
+	if text != "" {
+		c.handle(remoteEv{kind: evText, text: text})
+	}
+}
+func (*remoteTextClient) SetMarkedText(_ *ui.TextInputRange, _ string, _ ui.TextInputRange) {}
+func (*remoteTextClient) UnmarkText()                                                       {}
+func (*remoteTextClient) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
+	return ui.Rect{W: 1, H: 16}, r, true
+}
+func (*remoteTextClient) IndexForPoint(ui.Point) (int, bool) { return 0, false }
+func (*remoteTextClient) NoInputMethod() bool                { return true }
+func (*remoteTextClient) ReadOnly() bool                     { return false }
+func (c *remoteTextClient) Command(name string, run bool) bool {
+	if _, ok := commandKeys[name]; !ok {
+		return false
+	}
+	if !run {
+		return true
+	}
+	return c.handle(remoteEv{kind: evCommand, text: name})
+}
+
+// bindRemoteInput attaches focus, IME-disabled text input, pointer, scroll,
+// and key handlers to a remote screen element, routing every event to handle.
+func bindRemoteInput(el ui.Element, handle func(remoteEv) bool) {
+	el.Focusable().
+		TextInputClient(&remoteTextClient{handle: handle}).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				el.Focus()
+				handle(remoteEv{kind: evPointerDown, x: ev.X, y: ev.Y, button: ev.Button, mods: ev.Mods})
+			case ui.PointerMove:
+				handle(remoteEv{kind: evPointerMove, x: ev.X, y: ev.Y, button: ev.Button, mods: ev.Mods})
+			case ui.PointerRelease, ui.PointerCancel:
+				handle(remoteEv{kind: evPointerUp, x: ev.X, y: ev.Y, button: ev.Button, mods: ev.Mods})
+			}
+		}).
+		OnPointerMove(func(x, y float32) {
+			handle(remoteEv{kind: evPointerMove, x: x, y: y, button: -1})
+		}).
+		OnScroll(func(ev ui.ScrollEvent) bool {
+			return handle(remoteEv{kind: evScroll, x: ev.X, y: ev.Y, dx: ev.DX, dy: ev.DY, precise: ev.Precise, mods: ev.Mods})
+		}).
+		OnKey(func(ev ui.KeyEvent) bool {
+			return handle(remoteEv{kind: evKeyDown, key: ev.Key, mods: ev.Mods})
+		}).
+		OnKeyUp(func(ev ui.KeyEvent) bool {
+			return handle(remoteEv{kind: evKeyUp, key: ev.Key, mods: ev.Mods})
+		})
+}
+
 // wheelNotches is a scroll in wheel notches, the unit the host and the
 // Remote Desktop and VNC clients take, from the DIPs MyGo reports: one
 // notch is 3 lines of 33 DIPs on Windows (at the system's default lines
 // per notch, so the controller's own setting carries over), a line of 40
 // on macOS and a step of 50 in GTK; a touchpad's pixels count the same.
 // Regression: the wheel's DIPs went out as notches, about 99 for one.
-func wheelNotches(ev ui.InputEvent) (dx, dy float32) {
+func wheelNotches(ev remoteEv) (dx, dy float32) {
 	per := notchDIPs()
-	return ev.DX / per, ev.DY / per
+	return ev.dx / per, ev.dy / per
 }
 
 // notchDIPs is how many DIPs MyGo reports for one wheel notch here.
@@ -125,60 +219,60 @@ func notchDIPs() float32 {
 // program injects as text (the
 // grab leaves those alone; regression: Kyokai inside a RustDesk session
 // dropped them in Map mode).
-func toEvent(ev ui.InputEvent, box ui.Rect, pw, ph int, held map[ui.Key]bool, grabbed string) (inputEvent, bool) {
+func toEvent(ev remoteEv, box ui.Rect, pw, ph int, held map[ui.Key]bool, grabbed string) (inputEvent, bool) {
 	ox, oy, w, h := pictureBox(box, pw, ph)
 	pos := func() (float32, float32, bool) {
 		if w <= 0 || h <= 0 {
 			return 0, 0, false
 		}
-		x, y := (ev.X-ox)/w, (ev.Y-oy)/h
+		x, y := (ev.x-ox)/w, (ev.y-oy)/h
 		return min(max(x, 0), 1), min(max(y, 0), 1), x >= 0 && x <= 1 && y >= 0 && y <= 1
 	}
-	mods := &inputMods{Shift: ev.Mods&ui.Shift != 0, Ctrl: ev.Mods&ui.Ctrl != 0, Alt: ev.Mods&ui.Alt != 0, Meta: ev.Mods&ui.Super != 0}
-	switch ev.Kind {
-	case ui.InputPointerMove, ui.InputPointerDown, ui.InputPointerUp:
+	mods := &inputMods{Shift: ev.mods&ui.Shift != 0, Ctrl: ev.mods&ui.Ctrl != 0, Alt: ev.mods&ui.Alt != 0, Meta: ev.mods&ui.Super != 0}
+	switch ev.kind {
+	case evPointerMove, evPointerDown, evPointerUp:
 		x, y, inside := pos()
-		action := map[ui.InputKind]string{ui.InputPointerMove: "move", ui.InputPointerDown: "down", ui.InputPointerUp: "up"}[ev.Kind]
+		action := map[remoteEvKind]string{evPointerMove: "move", evPointerDown: "down", evPointerUp: "up"}[ev.kind]
 		// Presses outside the picture (the black bars) do nothing; a release
 		// always goes, so nothing stays held.
-		if !inside && ev.Kind != ui.InputPointerUp {
+		if !inside && ev.kind != evPointerUp {
 			return inputEvent{}, false
 		}
-		button := ev.Button
+		button := ev.button
 		// A move with no button held (-1) moves the pointer; the host
 		// knows which buttons it holds.
-		if ev.Kind == ui.InputPointerMove && button < 0 {
+		if ev.kind == evPointerMove && button < 0 {
 			button = 0
 		}
 		if button < 0 || button > 2 {
 			return inputEvent{}, false
 		}
 		return inputEvent{Kind: "pointer", Action: action, Button: button, X: x, Y: y}, true
-	case ui.InputScroll:
+	case evScroll:
 		dx, dy := wheelNotches(ev)
 		if dx == 0 && dy == 0 {
 			return inputEvent{}, false
 		}
 		return inputEvent{Kind: "scroll", DX: min(max(dx, -100), 100), DY: min(max(dy, -100), 100)}, true
-	case ui.InputKeyDown:
-		name, ok := keyNames[ev.Key]
-		if !ok || grabbed != "" || (typing[ev.Key] && !mods.Ctrl && !mods.Alt && !mods.Meta) {
+	case evKeyDown:
+		name, ok := keyNames[ev.key]
+		if !ok || grabbed != "" || (typing[ev.key] && !mods.Ctrl && !mods.Alt && !mods.Meta) {
 			return inputEvent{}, false
 		}
-		held[ev.Key] = true
+		held[ev.key] = true
 		return inputEvent{Kind: "key", Key: name, Down: true, Mods: mods}, true
-	case ui.InputKeyUp:
-		name, ok := keyNames[ev.Key]
-		if !ok || !held[ev.Key] {
+	case evKeyUp:
+		name, ok := keyNames[ev.key]
+		if !ok || !held[ev.key] {
 			return inputEvent{}, false
 		}
-		delete(held, ev.Key)
+		delete(held, ev.key)
 		return inputEvent{Kind: "key", Key: name, Down: false, Mods: mods}, true
-	case ui.InputText:
-		if ev.Text == "" {
+	case evText:
+		if ev.text == "" {
 			return inputEvent{}, false
 		}
-		return inputEvent{Kind: "text", Text: ev.Text}, true
+		return inputEvent{Kind: "text", Text: ev.text}, true
 	}
 	return inputEvent{}, false
 }
@@ -529,17 +623,17 @@ func controlPacket(e inputEvent) []byte {
 // In multi-display mode it maps pointer positions to the target monitor tile;
 // on Desktop, dragging a pressed mouse button outside this pane targets sibling
 // panes or windows connected to the same host (`multi-display`).
-func (v *viewer) sendInput(ev ui.InputEvent) bool {
-	if ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerDown {
+func (v *viewer) sendInput(ev remoteEv) bool {
+	if ev.kind == evPointerMove || ev.kind == evPointerDown {
 		if v.app != nil {
 			v.app.menuClosed() // a native menu takes the pointer while it is open
 		}
 	}
 	if v.ai != nil {
 		// The host user always wins: their input on the pane takes over.
-		v.ai.local(ev.Kind == ui.InputPointerMove)
+		v.ai.local(ev.kind == evPointerMove)
 	}
-	if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+	if ev.kind == evPointerDown || ev.kind == evPointerMove || ev.kind == evPointerUp {
 		return v.sendPointerInput(ev)
 	}
 	now := time.Now()
@@ -554,10 +648,10 @@ func (v *viewer) sendInput(ev ui.InputEvent) bool {
 	grabbed := v.grabbed
 	held := grabbed != "" && now.Sub(v.grabbedAt) > grabMissGrace
 	passed := held && grabLetPass(grabbed, ev, runtime.GOOS)
-	command := ev.Kind == ui.InputCommand && runtime.GOOS == "darwin" && (grabbed == "" || held)
+	command := ev.kind == evCommand && runtime.GOOS == "darwin" && (grabbed == "" || held)
 	if passed || command && grabbed != "" {
-		name := ev.Text
-		if n, ok := keyNames[ev.Key]; ok && passed {
+		name := ev.text
+		if n, ok := keyNames[ev.key]; ok && passed {
 			name = n
 		}
 		v.missedKeyLocked(name, now)
@@ -565,11 +659,14 @@ func (v *viewer) sendInput(ev ui.InputEvent) bool {
 	}
 	e, ok := toEvent(ev, box, start.Width, start.Height, v.held, grabbed)
 	v.mu.Unlock()
+	if passed || command && grabbed != "" {
+		v.bumpStats()
+	}
 	// A Mac's menu takes Cmd+C and the like before the picture sees the
 	// keys: they come back as the menu's commands (Legacy mode, or a grab
 	// they got past).
 	if command {
-		es := commandEvents(ev.Text)
+		es := commandEvents(ev.text)
 		for _, c := range es {
 			if may {
 				v.queue(c)
@@ -586,9 +683,9 @@ func (v *viewer) sendInput(ev ui.InputEvent) bool {
 
 // sendPointerInput handles pointer down/move/up for single-display,
 // multi-display composite canvases, and Desktop cross-pane/cross-window drags.
-func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
-	button := ev.Button
-	if ev.Kind == ui.InputPointerMove && button < 0 {
+func (v *viewer) sendPointerInput(ev remoteEv) bool {
+	button := ev.button
+	if ev.kind == evPointerMove && button < 0 {
 		button = 0
 	}
 	if button < 0 || button > 2 {
@@ -609,7 +706,7 @@ func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
 	var hasPic bool
 	if multi {
 		hasPic = true
-		if idx, x, y, ok := hitTestDisplayLayout(tiles, ev.X, ev.Y); ok {
+		if idx, x, y, ok := hitTestDisplayLayout(tiles, ev.x, ev.y); ok {
 			d := idx
 			fx, fy, dispPtr, inside = x, y, &d, true
 		}
@@ -617,14 +714,14 @@ func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
 		ox, oy, pw, ph := pictureBox(box, start.Width, start.Height)
 		if pw > 0 && ph > 0 {
 			hasPic = true
-			rx, ry := (ev.X-ox)/pw, (ev.Y-oy)/ph
+			rx, ry := (ev.x-ox)/pw, (ev.y-oy)/ph
 			inside = rx >= 0 && rx <= 1 && ry >= 0 && ry <= 1
 			fx, fy = min(max(rx, 0), 1), min(max(ry, 0), 1)
 		}
 	}
 
-	switch ev.Kind {
-	case ui.InputPointerDown:
+	switch ev.kind {
+	case evPointerDown:
 		if !inside {
 			return false
 		}
@@ -638,7 +735,7 @@ func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
 		v.queue(inputEvent{Kind: "pointer", Action: "down", Button: button, X: fx, Y: fy, Display: dispPtr})
 		return true
 
-	case ui.InputPointerMove:
+	case evPointerMove:
 		if inside {
 			if dragTarget != nil {
 				v.mu.Lock()
@@ -666,7 +763,7 @@ func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
 		}
 		return false
 
-	case ui.InputPointerUp:
+	case evPointerUp:
 		v.mu.Lock()
 		v.dragButtons &^= 1 << uint(button)
 		remaining := v.dragButtons
@@ -705,7 +802,7 @@ func (v *viewer) sendPointerInput(ev ui.InputEvent) bool {
 			return true
 		}
 		if multi {
-			if d, nx, ny, ok := nearestDisplayInLayout(tiles, ev.X, ev.Y); ok {
+			if d, nx, ny, ok := nearestDisplayInLayout(tiles, ev.x, ev.y); ok {
 				if !may {
 					return false
 				}
@@ -1104,7 +1201,7 @@ func (v *viewer) askGrabState(now time.Time) {
 				v.noteGrabState(s, time.Now())
 			}
 		}
-		v.update(func() {
+		v.updateStats(func() {
 			v.mu.Lock()
 			v.kb.asking = false
 			v.mu.Unlock()
@@ -1157,22 +1254,22 @@ func holderNote(holder string) string {
 // did — Cmd or Ctrl on a Mac; Win, Ctrl or Alt on Linux (AltGr is a key of
 // its own there); Win, or Ctrl or Alt alone, on Windows (Ctrl and Alt
 // together are AltGr, which types).
-func grabLetPass(mode string, ev ui.InputEvent, goos string) bool {
-	if ev.Kind != ui.InputKeyDown {
+func grabLetPass(mode string, ev remoteEv, goos string) bool {
+	if ev.kind != evKeyDown {
 		return false
 	}
-	if _, ok := keyNames[ev.Key]; !ok {
+	if _, ok := keyNames[ev.key]; !ok {
 		return false
 	}
 	if mode == "map" {
 		return true
 	}
-	ctrl, alt, meta := ev.Mods&ui.Ctrl != 0, ev.Mods&ui.Alt != 0, ev.Mods&ui.Super != 0
+	ctrl, alt, meta := ev.mods&ui.Ctrl != 0, ev.mods&ui.Alt != 0, ev.mods&ui.Super != 0
 	switch {
 	case meta, goos == "darwin" && ctrl, goos == "linux" && (ctrl || alt), goos == "windows" && ctrl != alt:
 		return true
 	}
-	return !typing[ev.Key] && !punctuation[ev.Key]
+	return !typing[ev.key] && !punctuation[ev.key]
 }
 
 // punctuation are the named keys besides the letters and digits (typing)
@@ -1331,8 +1428,8 @@ func scanEvent(ev core.KeyEvent) inputEvent {
 // over the panes takes the keyboard (covered): typed text then goes to the
 // session the grab sends the keys to, with panes side by side the one under
 // the pointer (doc/en-us/computer-use.md, "Keyboard modes").
-func pointerKeys(img ui.Element, inPane, covered bool) {
-	if (inPane || img.Hovered()) && !covered && !img.Focused() {
+func pointerKeys(img ui.Element, inPane, hovered, covered bool) {
+	if (inPane || hovered) && !covered && !img.Focused() {
 		img.Focus()
 	}
 }

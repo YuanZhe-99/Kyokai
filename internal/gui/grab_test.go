@@ -40,7 +40,7 @@ func TestGrabFollowsThePane(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	under := func(x, y float32) tab {
-		tt.Move(x, y)
+		tt.MoveTo(ui.Point{X: x, Y: y})
 		tt.Frame()
 		tt.Frame()
 		vw.mu.Lock()
@@ -88,7 +88,7 @@ func TestPaneMenuTakesTheKeyboard(t *testing.T) {
 		t.Fatal("a chosen item leaves the panes without the keyboard")
 	}
 	a.menuOpened()
-	v.sendInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 10, Y: 10})
+	v.sendInput(remoteEv{kind: evPointerMove, x: 10, y: 10})
 	if a.covered() {
 		t.Fatal("the pointer back over a picture leaves the panes without the keyboard")
 	}
@@ -123,19 +123,19 @@ func TestGrabCall(t *testing.T) {
 // on a Mac; Win, Ctrl or Alt on Linux; Win, or Ctrl or Alt alone, on
 // Windows (Ctrl+Alt is AltGr there).
 func TestGrabLetPass(t *testing.T) {
-	down := func(k ui.Key, m ui.Modifiers) ui.InputEvent {
-		return ui.InputEvent{Kind: ui.InputKeyDown, Key: k, Mods: m}
+	down := func(k ui.Key, m ui.Modifiers) remoteEv {
+		return remoteEv{kind: evKeyDown, key: k, mods: m}
 	}
 	for _, c := range []struct {
 		mode, goos string
-		ev         ui.InputEvent
+		ev         remoteEv
 		passed     bool
 	}{
 		{"map", "darwin", down(ui.KeyEnter, 0), true},
 		{"map", "darwin", down(ui.KeyA, 0), true},
 		{"map", "windows", down(ui.KeyBackspace, 0), true},
-		{"map", "darwin", ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeyEnter}, false},
-		{"map", "darwin", ui.InputEvent{Kind: ui.InputText, Text: "a"}, false},
+		{"map", "darwin", remoteEv{kind: evKeyUp, key: ui.KeyEnter}, false},
+		{"map", "darwin", remoteEv{kind: evText, text: "a"}, false},
 		{"translate", "darwin", down(ui.KeyEnter, 0), true},
 		{"translate", "darwin", down(ui.KeyTab, 0), true},
 		{"translate", "darwin", down(ui.KeyF5, 0), true},
@@ -236,7 +236,7 @@ func TestKeysPastTheGrabStillGo(t *testing.T) {
 		v := &viewer{device: "213559601", control: true, grabbed: c.mode, grabbedAt: time.Now().Add(-c.since),
 			out: make(chan []byte, 4), moved: make(chan struct{}, 1)}
 		v.start = videoStart{Width: 320, Height: 180}
-		v.sendInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: c.key})
+		v.sendInput(remoteEv{kind: evKeyDown, key: c.key})
 		sent := len(v.out) > 0
 		if sent != c.sent || v.renew != c.renewed {
 			t.Errorf("%s: sent %v renewed %v, want %v %v", c.name, sent, v.renew, c.sent, c.renewed)

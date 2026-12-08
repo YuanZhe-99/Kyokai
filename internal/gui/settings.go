@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -19,6 +20,7 @@ func (a *App) openSettings(p page) {
 	a.mu.Lock()
 	a.settingsOpen, a.page, a.settingsFocus = true, p, settingsFocus{}
 	a.mu.Unlock()
+	a.bumpUI()
 }
 
 // covered reports whether something over the panes takes the keyboard, so
@@ -45,10 +47,14 @@ func (a *App) menuOpened() {
 		return
 	}
 	a.mu.Lock()
+	changed := !a.paneMenu
 	a.paneMenu = true
 	a.mu.Unlock()
 	for _, t := range a.allTabs() {
 		t.endGrab()
+	}
+	if changed {
+		a.bumpUI()
 	}
 }
 
@@ -59,8 +65,12 @@ func (a *App) menuClosed() {
 		return
 	}
 	a.mu.Lock()
+	changed := a.paneMenu
 	a.paneMenu = false
 	a.mu.Unlock()
+	if changed {
+		a.bumpUI()
+	}
 }
 
 // settingsItem is a page of the Settings sheet's sections.
@@ -110,32 +120,67 @@ func pageName(p page) string {
 // field, the page chosen beside them. While it is up, its header ends with
 // the window's buttons on Windows, as the panes' it covers did. Escape, a
 // click outside or × closes it.
-func (a *App) settingsSheet(c *ui.Context, win *mygo.Window) {
-	a.mu.Lock()
-	open, pg := a.settingsOpen, a.page
-	a.mu.Unlock()
-	if !open {
-		return
-	}
-	t := c.Theme()
-	w, h := c.Size()
-	ui.DialogBase(c, &open, func(back, panel ui.Element) {
-		back.Background(sheetScrim).Padding(sheetTop, sheetX, sheetBottom, sheetX)
-		panel.Radius(paneRadius).Background(t.Background).Shadow(0, 10, 30, 0, sheetShadow).Clip()
-		ui.Column(c.Key("sheet")).Width(max(w-2*sheetX, 560)).Height(max(h-sheetTop-sheetBottom, 400)).Children(func() {
-			ui.Row(c.Key("sheet-head")).Height(sheetHeaderH).Shrink(0).Padding(0, 12, 0, 20).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, L.NavSettings()).FontSize(sizeHeading).Bold().Grow(1)
-				if iconButton(c, "sheet-close", paneClose, L.ActionClose()) {
-					open = false
-				}
-			})
-			ui.Divider(c)
-			ui.Row(c.Key("sheet-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-				ui.Scroll(c.Key("sheet-nav")).Width(settingsNavW).Shrink(0).Padding(14, 12).Gap(2).Children(func() {
-					a.settingsNav(c, pg)
+func (a *App) settingsSheet(win *mygo.Window) {
+	a.ensureSigs()
+	c := ui.Current()
+	size := c.Size()
+	open := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.settingsOpen
+	}, a.uiRev)
+	ui.Watch(open.Get, func(on, prev bool) {
+		if prev && !on {
+			a.mu.Lock()
+			was := a.settingsOpen
+			a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
+			a.mu.Unlock()
+			if was {
+				a.bumpUI()
+			}
+		}
+	})
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(style.Background(sheetScrim), style.Padding(sheetTop, sheetX, sheetBottom, sheetX))
+		panel.Style(
+			style.Radius(paneRadius),
+			style.Background(style.Palette.Background),
+			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: 0, Color: sheetShadow}),
+			style.Overflow(style.Clip),
+		)
+		ui.Column().Key("sheet").Style(style.Dynamic(func() style.Attr {
+			sz := size.Get()
+			return style.Of(
+				style.Width(max(sz.Width-2*sheetX, 560)),
+				style.Height(max(sz.Height-sheetTop-sheetBottom, 400)),
+			)
+		})).Children(func() {
+			ui.Row().Key("sheet-head").Style(style.Height(sheetHeaderH), style.NoShrink(true), style.Padding(0, 12, 0, 20), style.Align(style.Center)).Children(func() {
+				ui.Text(L.NavSettings()).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold), style.Grow(1))
+				iconButton("sheet-close", paneClose, L.ActionClose(), func() {
+					open.Set(false)
 				})
-				ui.Box(c).Width(1).Shrink(0).Background(t.Border)
-				ui.Column(c.Key("sheet-page")).Grow(1).MinWidth(0).Children(func() { a.pageView(c, pg) })
+			})
+			ui.Divider()
+			ui.Row().Key("sheet-body").Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+				ui.ScrollView().Key("sheet-nav").Style(style.Width(settingsNavW), style.NoShrink(true), style.Padding(14, 12), style.Gap(2)).Children(func() {
+					a.settingsNav()
+				})
+				ui.Box().Style(style.Width(1), style.NoShrink(true), style.Background(style.Palette.Border))
+				ui.Column().Key("sheet-page").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.DynamicOn(func() page {
+						a.uiRev.Get()
+						a.prefsRev.Get()
+						a.mu.Lock()
+						defer a.mu.Unlock()
+						if a.protected() {
+							return pageAI
+						}
+						return a.page
+					}, func(pg page) {
+						a.pageView(pg)
+					})
+				})
 			})
 		})
 	})
@@ -143,90 +188,100 @@ func (a *App) settingsSheet(c *ui.Context, win *mygo.Window) {
 	// them, above the dimmed window: never beside the sheet's ×, where
 	// closing Settings could close the window instead.
 	if ownWindowButtons {
-		ui.Overlay(c, func() {
-			ui.Row(c.Key("sheet-win")).Absolute().Top(paneMargin + (paneHeaderH-winButtonH)/2).Right(2 * paneMargin).Gap(4).Children(func() {
-				windowButtons(c, "sheet-win", win, true)
+		ui.Show(open, func() {
+			ui.Overlay(func() {
+				ui.Row().Key("sheet-win").Style(style.Position(style.Absolute), style.Top(paneMargin+(paneHeaderH-winButtonH)/2), style.Right(2*paneMargin), style.Gap(4)).Children(func() {
+					windowButtons("sheet-win", win, true)
+				})
 			})
 		})
-	}
-	if !open {
-		a.mu.Lock()
-		a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
-		a.mu.Unlock()
 	}
 }
 
 // settingsNav is the sheet's navigation: the search field, then the
 // sections, or while it holds words the settings they find, each with
 // its page.
-func (a *App) settingsNav(c *ui.Context, pg page) {
-	t := c.Theme()
-	a.mu.Lock()
-	q, protected := a.settingsQuery, a.protected()
-	a.mu.Unlock()
-	ui.Row(c.Key("sheet-search")).Height(34).Shrink(0).Gap(8).Padding(0, 10).Radius(9).Border(1, t.Border).AlignItems(ui.Center).Margin(0, 0, 6, 0).Children(func() {
-		ui.Icon(c, shellSearch).FontSize(sizeSmall + 2).TextColor(t.TextMuted)
-		in := ui.TextInputBase(c.Key("sheet-search-in"), &q).Grow(1).Placeholder(L.SettingsSearch()).Label(L.SettingsSearch())
-		if in.Changed() {
+func (a *App) settingsNav() {
+	a.ensureSigs()
+	qSig := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.settingsQuery
+	}, a.uiRev)
+	ui.Row().Key("sheet-search").Style(style.Height(34), style.NoShrink(true), style.Gap(8), style.Padding(0, 10), style.Radius(9), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Margin(0, 0, 6, 0)).Children(func() {
+		ui.Icon(shellSearch).Style(style.FontSize(sizeSmall+2), style.TextColor(style.Palette.TextMuted))
+		ui.TextInputBase(qSig).Placeholder(L.SettingsSearch()).Key("sheet-search-in").Style(style.Grow(1)).Label(L.SettingsSearch()).OnChange(func() {
 			a.mu.Lock()
-			a.settingsQuery = q
+			a.settingsQuery = qSig.Peek()
 			a.mu.Unlock()
+		})
+	})
+	ui.Dynamic(func() {
+		q := qSig.Get()
+		a.uiRev.Get()
+		a.prefsRev.Get()
+		a.mu.Lock()
+		pg, protected := a.page, a.protected()
+		a.mu.Unlock()
+		if strings.TrimSpace(q) != "" {
+			hits := searchSettings(settingsHits(), q)
+			if protected {
+				hits = slices.DeleteFunc(hits, func(h settingsHit) bool { return h.page != pageAI })
+			}
+			if len(hits) == 0 {
+				ui.Text(L.SettingsSearchNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(10))
+			}
+			for i, h := range hits {
+				h := h
+				row := ui.ButtonBase().Key("sheet-hit-"+strconv.Itoa(i)).Style(
+					style.Width(style.Fill), style.Radius(8), style.Padding(6, 10),
+					style.Hover(style.Background(style.Palette.SurfaceHover)),
+				).Label(h.title)
+				row.Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+						ui.Text(h.title).Style(style.SingleLine(true))
+						ui.Text(pageName(h.page)).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					})
+				})
+				row.OnClick(func() {
+					a.showSetting(h)
+				})
+			}
+			return
+		}
+		for _, sec := range settingsSections() {
+			// Protected mode leaves only the AI settings.
+			if protected && !slices.ContainsFunc(sec.items, func(it settingsItem) bool { return it.page == pageAI }) {
+				continue
+			}
+			ui.Text(sec.title).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Padding(12, 10, 4, 10))
+			for _, it := range sec.items {
+				it := it
+				active := it.page == pg
+				fg := style.Palette.TextMuted
+				bgAttr := style.Hover(style.Background(style.Palette.SurfaceHover.Alpha(0.6)))
+				if active {
+					fg = style.Palette.Text
+					bgAttr = style.Background(style.Palette.SurfaceHover)
+				}
+				row := ui.ButtonBase().Key("sheet-nav-"+strconv.Itoa(int(it.page))).Style(
+					style.Height(sbRowH), style.Width(style.Fill), style.Radius(8), style.Padding(0, 10), bgAttr,
+				).Label(it.label)
+				row.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+						ui.Icon(it.icon).Style(style.FontSize(navIconSize), style.TextColor(fg))
+						ui.Text(it.label).Style(style.TextColor(fg), style.SingleLine(true))
+					})
+				})
+				row.OnClick(func() {
+					a.mu.Lock()
+					a.page, a.settingsFocus = it.page, settingsFocus{}
+					a.mu.Unlock()
+					a.bumpUI()
+				})
+			}
 		}
 	})
-	if strings.TrimSpace(q) != "" {
-		hits := searchSettings(settingsHits(), q)
-		if protected {
-			hits = slices.DeleteFunc(hits, func(h settingsHit) bool { return h.page != pageAI })
-		}
-		if len(hits) == 0 {
-			ui.Text(c, L.SettingsSearchNone()).FontSize(sizeSmall).TextColor(t.TextMuted).Padding(10)
-		}
-		for i, h := range hits {
-			row := ui.ButtonBase(c.Key("sheet-hit-"+strconv.Itoa(i))).FillWidth().Radius(8).Padding(6, 10).Label(h.title)
-			if row.Hovered() {
-				row.Background(t.SurfaceHover)
-			}
-			row.Children(func() {
-				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					ui.Text(c, h.title).SingleLine()
-					ui.Text(c, pageName(h.page)).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-				})
-			})
-			if row.Clicked() {
-				a.showSetting(h)
-			}
-		}
-		return
-	}
-	for _, s := range settingsSections() {
-		// Protected mode leaves only the AI settings.
-		if protected && !slices.ContainsFunc(s.items, func(it settingsItem) bool { return it.page == pageAI }) {
-			continue
-		}
-		ui.Text(c, s.title).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Padding(12, 10, 4, 10)
-		for _, it := range s.items {
-			row := ui.ButtonBase(c.Key("sheet-nav-"+strconv.Itoa(int(it.page)))).Height(sbRowH).FillWidth().Radius(8).Padding(0, 10).Label(it.label)
-			fg := t.TextMuted
-			switch {
-			case it.page == pg:
-				row.Background(t.SurfaceHover)
-				fg = t.Text
-			case row.Hovered():
-				row.Background(t.SurfaceHover.Alpha(0.6))
-			}
-			row.Children(func() {
-				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, it.icon).FontSize(navIconSize).TextColor(fg)
-					ui.Text(c, it.label).TextColor(fg).SingleLine()
-				})
-			})
-			if row.Clicked() {
-				a.mu.Lock()
-				a.page, a.settingsFocus = it.page, settingsFocus{}
-				a.mu.Unlock()
-			}
-		}
-	}
 }
 
 // settingsFocus is the setting a search hit leads to: its title, until
@@ -247,6 +302,10 @@ func (a *App) showSetting(h settingsHit) {
 	a.mu.Lock()
 	a.page, a.settingsFocus = h.page, settingsFocus{title: h.title, until: time.Now().Add(focusTime)}
 	a.mu.Unlock()
+	a.bumpUI()
+	time.AfterFunc(focusTime+50*time.Millisecond, func() {
+		a.later(func() { a.bumpUI() })
+	})
 }
 
 // focused reports whether a setting is the one a search hit leads to and
@@ -265,12 +324,11 @@ func (a *App) focused(title string) (hit, scroll bool) {
 
 // settingsPage is a page of Settings: its title, one sentence on what it
 // is for, then its sections, as wide as settingsPageW at most.
-func settingsPage(c *ui.Context, title, about string, body func()) {
-	t := c.Theme()
-	ui.Column(c.Key("settings-page")).FillWidth().MaxWidth(settingsPageW).Children(func() {
-		ui.Text(c, title).FontSize(sizePageTitle).Bold()
+func settingsPage(title, about string, body func()) {
+	ui.Column().Key("settings-page").Style(style.Width(style.Fill), style.MaxWidth(settingsPageW)).Children(func() {
+		ui.Text(title).Style(style.FontSize(sizePageTitle), style.FontWeight(style.Bold))
 		if about != "" {
-			ui.Text(c, about).TextColor(t.TextMuted).Margin(4, 0, 0, 0)
+			ui.Text(about).Style(style.TextColor(style.Palette.TextMuted), style.Margin(4, 0, 0, 0))
 		}
 		body()
 	})
@@ -279,14 +337,16 @@ func settingsPage(c *ui.Context, title, about string, body func()) {
 // sectionHead is a section's title on a Settings page, muted, with aside
 // on its right (a note or a button; nil for none). A search hit on the
 // title scrolls it into view.
-func (a *App) sectionHead(c *ui.Context, key, title string, aside func()) {
-	t := c.Theme()
-	head := ui.Row(c.Key(key+"-head")).FillWidth().MinHeight(28).AlignItems(ui.Center).Padding(18, 4, 8, 4).Gap(gap)
-	if _, scroll := a.focused(title); scroll {
-		head.ScrollIntoView()
-	}
+func (a *App) sectionHead(key, title string, aside func()) {
+	a.ensureSigs()
+	head := ui.Row().Key(key+"-head").Style(style.Width(style.Fill), style.MinHeight(28), style.Align(style.Center), style.Padding(18, 4, 8, 4), style.Gap(gap))
+	ui.WatchFunc(func() uint64 { return a.uiRev.Get() }, func(_, _ uint64) {
+		if _, scroll := a.focused(title); scroll {
+			head.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
+	}, nil)
 	head.Children(func() {
-		ui.Text(c, title).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Grow(1)
+		ui.Text(title).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Grow(1))
 		if aside != nil {
 			aside()
 		}
@@ -295,48 +355,52 @@ func (a *App) sectionHead(c *ui.Context, key, title string, aside func()) {
 
 // section is a titled group of rows on a Settings page: its head
 // (sectionHead), then its rows in one rounded list (list).
-func (a *App) section(c *ui.Context, key, title string, aside func(), body func(r *rows)) {
-	a.sectionHead(c, key, title, aside)
-	a.list(c, key, body)
+func (a *App) section(key, title string, aside func(), body func(r *rows)) {
+	a.sectionHead(key, title, aside)
+	a.list(key, body)
 }
 
 // list is rows in one rounded list, a line between each: lighter than the
 // sheet in the dark theme, as white as it in the light one, with a border.
-func (a *App) list(c *ui.Context, key string, body func(r *rows)) {
-	t := c.Theme()
-	bg := t.Background
-	if t.Dark {
-		bg = t.Surface
-	}
-	ui.Column(c.Key(key)).FillWidth().Radius(listRadius).Border(1, t.Border).Background(bg).Clip().Children(func() {
+func (a *App) list(key string, body func(r *rows)) {
+	c := ui.Current()
+	ui.Column().Key(key).Style(
+		style.Width(style.Fill), style.Gap(1), style.Radius(listRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip),
+		style.Dynamic(func() style.Attr {
+			if c.Theme().Dark {
+				return style.Background(style.Palette.Surface)
+			}
+			return style.Background(style.Palette.Background)
+		}),
+	).Dividers(style.Rule{Width: 1, Color: style.Palette.Border}).Children(func() {
 		body(&rows{a: a})
 	})
 }
 
-// rows adds a list's rows (App.list), a line between each; each call
-// takes the frame's context, which a struct must not keep.
+// rows adds a list's rows (App.list), separated by the list's Dividers.
 type rows struct {
 	a *App
-	n int
 }
 
 // setting is a row's words: its title; its one sentence, in col when set,
 // else muted; and the longer explanation How it works opens ("" for none).
 type setting struct {
 	title, about, more string
-	col                ui.Color
+	col                style.Color
 }
 
 // lead is what a row starts with: an icon in a tile, a letter, or a
 // device's avatar.
-type lead func(c *ui.Context)
+type lead func()
+
+// tileBgColor is a tile's face in light and dark themes.
+var tileBgColor = style.LightDark(style.RGBA(9, 9, 11, 0.045), style.RGBA(255, 255, 255, 0.06))
 
 // tile is an icon in a rounded tile, as a row starts.
 func tile(icon *ui.SVG) lead {
-	return func(c *ui.Context) {
-		t := c.Theme()
-		ui.Box(c).Size(tileSize, tileSize).Shrink(0).Radius(8).Center().Background(tileBackground(t)).Children(func() {
-			ui.Icon(c, icon).FontSize(navIconSize).TextColor(t.TextMuted)
+	return func() {
+		ui.Box().Style(style.Width(tileSize), style.Height(tileSize), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(tileBgColor)).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
 		})
 	}
 }
@@ -344,70 +408,70 @@ func tile(icon *ui.SVG) lead {
 // letterTile is a name's first letter in a tile, as a provider's row
 // starts.
 func letterTile(name string) lead {
-	return func(c *ui.Context) {
-		t := c.Theme()
+	return func() {
 		letter := "?"
 		if r := []rune(strings.TrimSpace(name)); len(r) > 0 {
 			letter = strings.ToUpper(string(r[0]))
 		}
-		ui.Box(c).Size(tileSize, tileSize).Shrink(0).Radius(8).Center().Background(tileBackground(t)).Children(func() {
-			ui.Text(c, letter).Bold().TextColor(t.TextMuted)
+		ui.Box().Style(style.Width(tileSize), style.Height(tileSize), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(tileBgColor)).Children(func() {
+			ui.Text(letter).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
 		})
 	}
 }
 
 // avatarLead is a device's avatar, as a device's row starts.
 func avatarLead(about localapi.About) lead {
-	return func(c *ui.Context) { deviceAvatar(c, about) }
+	return func() { deviceAvatar(about) }
 }
 
 // tileBackground is a tile's face: a shade off whatever it sits on — on
 // white the light theme's surface, on a card's surface a little darker.
-func tileBackground(t *ui.Theme) ui.Color {
+func tileBackground(t *ui.Theme) style.Color {
 	if t.Dark {
-		return ui.RGBA(255, 255, 255, 0.06)
+		return style.RGBA(255, 255, 255, 0.06)
 	}
-	return ui.RGBA(9, 9, 11, 0.045)
-}
-
-// line draws the line above every row but the first.
-func (r *rows) line(c *ui.Context) {
-	if r.n > 0 {
-		ui.Box(c).Height(1).FillWidth().Shrink(0).Background(c.Theme().Border)
-	}
-	r.n++
+	return style.RGBA(9, 9, 11, 0.045)
 }
 
 // row is one setting: what it starts with (nil for nothing), its words,
 // and its control on the right (nil for none). A search hit on it scrolls
 // it into view and tints it for a moment.
-func (r *rows) row(c *ui.Context, key string, ld lead, s setting, control func()) {
-	t := c.Theme()
-	r.line(c)
-	e := ui.Row(c.Key(key)).FillWidth().MinHeight(rowMinH).Padding(9, 16).Gap(14).AlignItems(ui.Center)
-	if hit, scroll := r.a.focused(s.title); hit {
-		e.Background(t.Accent.Alpha(0.1))
-		if scroll {
-			e.ScrollIntoView()
+func (r *rows) row(key string, ld lead, s setting, control func()) {
+	r.a.ensureSigs()
+	hitSig := ui.NewSignal(false)
+	e := ui.Row().Key(key).Style(
+		style.Width(style.Fill), style.MinHeight(rowMinH), style.Padding(9, 16), style.Gap(14), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			if hitSig.Get() {
+				return style.Background(style.Palette.Accent.Alpha(0.1))
+			}
+			return style.Attr{}
+		}),
+	)
+	ui.WatchFunc(func() uint64 { return r.a.uiRev.Get() }, func(_, _ uint64) {
+		hit, scroll := r.a.focused(s.title)
+		hitSig.Set(hit)
+		if hit && scroll {
+			e.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		}
-	}
+	}, nil)
 	e.Children(func() {
 		if ld != nil {
-			ld(c)
+			ld()
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.Start).Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).MinWidth(0).Children(func() {
-				ui.Text(c, s.title).FontWeight(500).MinWidth(0)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Align(style.Start)).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				ui.Text(s.title).Style(style.FontWeight(500), style.MinWidth(0))
 				if s.more != "" {
-					r.a.howItWorks(c, key+"-more", s.more)
+					r.a.howItWorks(key+"-more", s.more)
 				}
 			})
 			if s.about != "" {
 				col := s.col
-				if col.A == 0 {
-					col = t.TextMuted
+				if !col.IsSet() {
+					col = style.Palette.TextMuted
 				}
-				ui.Text(c, s.about).FontSize(sizeSmall).TextColor(textTone(t, col))
+				ui.Text(s.about).Style(style.FontSize(sizeSmall), toneTextColor(col))
 			}
 		})
 		if control != nil {
@@ -418,72 +482,94 @@ func (r *rows) row(c *ui.Context, key string, ld lead, s setting, control func()
 
 // block is a row of free content across the list: a form, a list of
 // devices, a key shown once.
-func (r *rows) block(c *ui.Context, key string, body func()) {
-	r.line(c)
-	ui.Column(c.Key(key)).FillWidth().Padding(12, 16).Gap(gap).Children(body)
+func (r *rows) block(key string, body func()) {
+	ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(gap)).Children(body)
 }
 
 // howItWorks is a row's "How it works": a small ⓘ beside its title that
 // opens its longer explanation in a popover.
-func (a *App) howItWorks(c *ui.Context, key, text string) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key(key)).Size(20, 20).Radius(10).Center().Shrink(0).Label(L.HowItWorks()).Tooltip(L.HowItWorks())
-	a.mu.Lock()
-	open := a.more == key
-	a.mu.Unlock()
-	if b.Hovered() || open {
-		b.Background(t.SurfaceHover)
-	}
-	b.Children(func() { ui.Icon(c, navAbout).FontSize(sizeSmall + 2).TextColor(t.TextMuted) })
-	if b.Clicked() {
-		open = !open
-	}
-	ui.Popover(c, b, &open, func() {
-		ui.Text(c, text).FontSize(sizeSmall).MaxWidth(moreW)
+func (a *App) howItWorks(key, text string) {
+	a.ensureSigs()
+	open := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.more == key
+	}, a.uiRev)
+	ui.Watch(open.Get, func(on, prev bool) {
+		if prev == on {
+			return
+		}
+		a.mu.Lock()
+		switch {
+		case on:
+			a.more = key
+		case a.more == key:
+			a.more = ""
+		}
+		a.mu.Unlock()
 	})
-	a.mu.Lock()
-	switch {
-	case open:
-		a.more = key
-	case a.more == key:
-		a.more = ""
-	}
-	a.mu.Unlock()
+	b := ui.ButtonBase().Key(key).Style(
+		style.Width(20), style.Height(20), style.Radius(10), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Dynamic(func() style.Attr {
+			if open.Get() {
+				return style.Background(style.Palette.SurfaceHover)
+			}
+			return style.Attr{}
+		}),
+	).Label(L.HowItWorks()).Tooltip(L.HowItWorks()).OnClick(func() {
+		open.Set(!open.Peek())
+	})
+	b.Children(func() { ui.Icon(navAbout).Style(style.FontSize(sizeSmall+2), style.TextColor(style.Palette.TextMuted)) })
+	ui.Popover(b, open, func(panel ui.Element) {
+		ui.Text(text).Style(style.FontSize(sizeSmall), style.MaxWidth(moreW))
+	})
 }
 
 // toggleTile is a permission as a tile that toggles: its icon and name,
-// in the accent's tint with a check while on. Returns: whether it was
-// clicked, the new state in *on.
-func toggleTile(c *ui.Context, key string, icon *ui.SVG, label string, on *bool, disabled bool) bool {
-	t := c.Theme()
-	b := ui.ToggleBase(c.Key(key), on).Height(permTileH).Radius(11).Padding(10, 12).Label(label).Disabled(disabled)
-	fg, edge, face := t.TextMuted, t.Border, t.Background
-	if t.Dark {
-		face = t.Surface
+// in the accent's tint with a check while on.
+func toggleTile(key string, icon *ui.SVG, label string, on *ui.Signal[bool], disabled func() bool, onChange func(bool)) {
+	c := ui.Current()
+	b := ui.ToggleBase(on).Key(key).Style(
+		style.Height(permTileH), style.Radius(11), style.Padding(10, 12), style.BorderWidth(1),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Dynamic(func() style.Attr {
+			if on.Get() {
+				return style.Of(style.BorderColor(style.Palette.Accent), style.Background(style.Palette.Accent.Alpha(0.12)))
+			}
+			face := style.Palette.Background
+			if c.Theme().Dark {
+				face = style.Palette.Surface
+			}
+			return style.Of(style.BorderColor(style.Palette.Border), style.Background(face))
+		}),
+	).Label(label).OnChange(func() {
+		if onChange != nil {
+			onChange(on.Peek())
+		}
+	})
+	if disabled != nil {
+		b.Disabled(disabled)
 	}
-	switch {
-	case *on:
-		fg, edge, face = t.Accent, t.Accent, t.Accent.Alpha(0.12)
-	case b.Hovered():
-		face = t.SurfaceHover
-	}
-	b.Border(1, edge).Background(face)
-	changed := b.Changed()
 	b.Children(func() {
-		ui.Column(c).Fill().Justify(ui.SpaceBetween).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).FontSize(navIconSize + 2).TextColor(fg)
-				ui.Box(c).Grow(1)
-				if *on {
-					ui.Box(c).Size(16, 16).Radius(8).Center().Background(t.Accent).Children(func() {
-						ui.Icon(c, rowCheck).FontSize(10).TextColor(t.AccentText)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Icon(icon).Style(style.FontSize(navIconSize+2), style.Dynamic(func() style.Attr {
+					if on.Get() {
+						return style.TextColor(style.Palette.Accent)
+					}
+					return style.TextColor(style.Palette.TextMuted)
+				}))
+				ui.Box().Style(style.Grow(1))
+				ui.Show(on, func() {
+					ui.Box().Style(style.Width(16), style.Height(16), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Palette.Accent)).Children(func() {
+						ui.Icon(rowCheck).Style(style.FontSize(10), style.TextColor(style.Palette.AccentText))
 					})
-				}
+				})
 			})
-			ui.Text(c, label).FontSize(sizeSmall).SingleLine()
+			ui.Text(label).Style(style.FontSize(sizeSmall), style.SingleLine(true))
 		})
 	})
-	return changed
 }
 
 // settingsHit is a setting search finds: the page it is on, its title

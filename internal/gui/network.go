@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -51,52 +52,60 @@ const maxNetworks = 8
 // networkView is the Network page: how the networks are doing, every
 // network kept with its Join switch and the devices it reaches, other ways
 // in (by address), and the choices few people need.
-func (a *App) networkView(c *ui.Context) {
-	settingsPage(c, L.NavNetwork(), L.SettingsAboutNetwork(), func() {
-		if !a.engineState(c) {
-			return
-		}
-		a.mu.Lock()
-		loaded, busy := a.net.loaded, a.busy["network"]
-		a.mu.Unlock()
-		if !loaded && !busy {
-			a.loadNetworks()
-		}
-		a.networkSummary(c)
-		a.engineSection(c)
-		a.networksSection(c)
-		a.section(c, "ways-in", L.SectionOtherWays(), nil, func(r *rows) { a.byAddressRows(c, r) })
-		a.advancedSection(c)
+func (a *App) networkView() {
+	settingsPage(L.NavNetwork(), L.SettingsAboutNetwork(), func() {
+		a.withEngineReady(func() {
+			a.ensureSigs()
+			a.mu.Lock()
+			needLoad := !a.net.loaded && !a.busy["network"]
+			a.mu.Unlock()
+			if needLoad {
+				a.loadNetworks()
+			}
+			a.networkSummary()
+			a.engineSection()
+			a.networksSection()
+			a.section("ways-in", L.SectionOtherWays(), nil, func(r *rows) { a.byAddressRows(r) })
+			a.advancedSection()
+		})
 	})
 }
 
 // networkSummary is how the networks are doing at a glance: online,
 // connecting, failing or offline, and in how many of those joined.
-func (a *App) networkSummary(c *ui.Context) {
-	t := c.Theme()
-	word, col := a.networkState(t)
-	a.mu.Lock()
-	joined, online := 0, 0
-	for _, n := range a.status.Network.Networks {
-		if n.Joined {
-			joined++
-			if n.State == "online" {
-				online++
+func (a *App) networkSummary() {
+	a.ensureSigs()
+	ui.Box().Style(style.Height(18), style.NoShrink(true))
+	a.list("net-summary", func(r *rows) {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.uiRev.Get()
+			word, col := a.networkState()
+			a.mu.Lock()
+			joined, online := 0, 0
+			if a.status != nil {
+				for _, n := range a.status.Network.Networks {
+					if n.Joined {
+						joined++
+						if n.State == "online" {
+							online++
+						}
+					}
+				}
 			}
-		}
-	}
-	a.mu.Unlock()
-	about := L.NetworkSummary(joined, online)
-	if joined == 0 {
-		about = L.NetworkSummaryNone()
-	}
-	state := func(c *ui.Context) {
-		ui.Box(c).Size(40, 40).Shrink(0).Radius(10).Center().Background(col.Alpha(0.14)).Children(func() {
-			ui.Icon(c, navNetwork).FontSize(20).TextColor(col)
+			a.mu.Unlock()
+			about := L.NetworkSummary(joined, online)
+			if joined == 0 {
+				about = L.NetworkSummaryNone()
+			}
+			state := func() {
+				ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true), style.Radius(10), style.Align(style.Center), style.Justify(style.Center), style.Background(col.Alpha(0.14))).Children(func() {
+					ui.Icon(navNetwork).Style(style.FontSize(20), style.TextColor(col))
+				})
+			}
+			r.row("net-state", state, setting{title: word, about: about}, nil)
 		})
-	}
-	ui.Box(c).Height(18).Shrink(0)
-	a.list(c, "net-summary", func(r *rows) { r.row(c, "net-state", state, setting{title: word, about: about}, nil) })
+	})
 }
 
 // advancedSection holds the network choices few people need: Try direct
@@ -104,31 +113,55 @@ func (a *App) networkSummary(c *ui.Context) {
 // them, so it is on and fixed in its modes), which makes this device listen
 // and is said to, and Latency-first routing, which only changes how routes
 // are chosen.
-func (a *App) advancedSection(c *ui.Context) {
-	a.mu.Lock()
-	net, netBusy, modeBusy := a.net, a.busy["network"], a.busy["mode"]
-	a.mu.Unlock()
-	helperMode := a.currentMode() != modeUser
-	a.section(c, "advanced", L.NetworkAdvanced(), nil, func(r *rows) {
-		// Unlike a choice of protocol, direct connections make this device
-		// listen on the network and answer strangers' packets: said plainly.
-		direct := setting{title: L.NetworkDirect(), about: L.NetworkDirectAbout(), more: L.NetworkDirectHint() + "\n\n" + L.NetworkDirectWarning()}
-		if helperMode {
-			direct.about, direct.more = L.NetworkDirectHelper(), ""
-		}
-		on := net.direct || helperMode
-		r.row(c, "net-direct", tile(barActions), direct, func() {
-			if ui.Switch(c.Key("net-direct-sw"), &on).Label(L.NetworkDirect()).
-				Disabled(modeBusy || netBusy || helperMode || !net.loaded).Changed() {
-				a.setDirect(on)
+func (a *App) advancedSection() {
+	a.ensureSigs()
+	isHelper := func() bool {
+		a.statusRev.Get()
+		return a.currentMode() != modeUser
+	}
+	directSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		d := a.net.direct
+		a.mu.Unlock()
+		return d || a.currentMode() != modeUser
+	}, a.uiRev, a.statusRev)
+	latencySig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.net.latencyFirst
+	}, a.uiRev)
+	disabledDirect := func() bool {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		a.mu.Lock()
+		d := a.busy["mode"] || a.busy["network"] || !a.net.loaded
+		a.mu.Unlock()
+		return d || a.currentMode() != modeUser
+	}
+	disabledLatency := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.busy["mode"] || a.busy["network"] || !a.net.loaded
+	}
+	a.section("advanced", L.NetworkAdvanced(), nil, func(r *rows) {
+		ui.DynamicOn(isHelper, func(helperMode bool) {
+			// Unlike a choice of protocol, direct connections make this device
+			// listen on the network and answer strangers' packets: said plainly.
+			direct := setting{title: L.NetworkDirect(), about: L.NetworkDirectAbout(), more: L.NetworkDirectHint() + "\n\n" + L.NetworkDirectWarning()}
+			if helperMode {
+				direct.about, direct.more = L.NetworkDirectHelper(), ""
 			}
+			r.row("net-direct", tile(barActions), direct, func() {
+				ui.Switch(directSig, "").Key("net-direct-sw").Label(L.NetworkDirect()).Disabled(disabledDirect).OnChange(func() {
+					a.setDirect(directSig.Peek())
+				})
+			})
 		})
-		latency := net.latencyFirst
-		r.row(c, "net-latency", tile(rowPulse), setting{title: L.NetworkLatencyFirst(), about: L.NetworkLatencyFirstHint()}, func() {
-			if ui.Switch(c.Key("net-latency-sw"), &latency).Label(L.NetworkLatencyFirst()).
-				Disabled(modeBusy || netBusy || !net.loaded).Changed() {
-				a.setLatencyFirst(latency)
-			}
+		r.row("net-latency", tile(rowPulse), setting{title: L.NetworkLatencyFirst(), about: L.NetworkLatencyFirstHint()}, func() {
+			ui.Switch(latencySig, "").Key("net-latency-sw").Label(L.NetworkLatencyFirst()).Disabled(disabledLatency).OnChange(func() {
+				a.setLatencyFirst(latencySig.Peek())
+			})
 		})
 	})
 }
@@ -139,6 +172,7 @@ func (a *App) setLatencyFirst(on bool) {
 	a.mu.Lock()
 	a.net.latencyFirst = on
 	a.mu.Unlock()
+	a.bumpUI()
 	a.changeNetworks(localapi.Request{Type: localapi.RequestNetworkLatencyFirst, LatencyFirst: &on}, func() {
 		a.setToast(L.NetworkSaved(), false)
 	})
@@ -148,51 +182,64 @@ func (a *App) setLatencyFirst(on bool) {
 // each with its state, Join and a menu of Edit and Remove, the devices it
 // reaches under it while online, and its form under it while edited (a new
 // network's on top).
-func (a *App) networksSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	st, busy := a.net, a.busy["network"]
-	states := map[string]localapi.NetworkState{}
-	for _, n := range a.status.Network.Networks {
-		states[n.ID] = n
-	}
-	// What a device said about itself in its last session here (verified
-	// then); a device never connected to shows only its Device ID.
-	known := map[string]localapi.About{}
-	for _, r := range a.status.Recent {
-		known[r.DeviceID] = a.prefs.named(r.DeviceID, r.About)
-	}
-	a.mu.Unlock()
+func (a *App) networksSection() {
+	a.ensureSigs()
 	aside := func() {
-		if len(st.profiles) >= maxNetworks {
-			return
-		}
-		if ui.Button(c.Key("net-add"), L.NetworkAdd()).Disabled(busy || st.form != nil || !st.loaded).Clicked() {
+		ui.Show(func() bool {
+			a.uiRev.Get()
 			a.mu.Lock()
-			a.net.form = &netForm{}
+			n := len(a.net.profiles)
 			a.mu.Unlock()
-		}
-	}
-	a.section(c, "networks", L.NetworkTitle(), aside, func(r *rows) {
-		if !st.loaded {
-			r.block(c, "net-loading", func() { busyMark(c, L.NetworkTitle(), busySizeLarge) })
-			return
-		}
-		if st.form != nil && st.form.id == "" {
-			r.block(c, "net-form-new", func() { a.networkForm(c, *st.form, busy) })
-		}
-		if len(st.profiles) == 0 && st.form == nil {
-			r.block(c, "net-none", func() {
-				ui.Text(c, L.NetworkNone())
-				ui.Text(c, L.NetworksHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
+			return n < maxNetworks
+		}, func() {
+			ui.Button(L.NetworkAdd()).Key("net-add").Disabled(func() bool {
+				a.uiRev.Get()
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.busy["network"] || a.net.form != nil || !a.net.loaded
+			}).OnClick(func() {
+				a.mu.Lock()
+				a.net.form = &netForm{}
+				a.mu.Unlock()
+				a.bumpUI()
 			})
-		}
-		for i, p := range st.profiles {
-			a.networkRows(c, r, p, states[p.ID], known, busy, i == 0)
-			if st.form != nil && st.form.id == p.ID {
-				r.block(c, "net-form-"+p.ID, func() { a.networkForm(c, *st.form, busy) })
+		})
+	}
+	a.section("networks", L.NetworkTitle(), aside, func(r *rows) {
+		ui.Dynamic(func() {
+			a.uiRev.Get()
+			a.mu.Lock()
+			st, busy := a.net, a.busy["network"]
+			profiles := slices.Clone(st.profiles)
+			var formCopy *netForm
+			if st.form != nil {
+				fc := *st.form
+				formCopy = &fc
 			}
-		}
+			a.mu.Unlock()
+			if !st.loaded {
+				if !busy {
+					a.loadNetworks()
+				}
+				r.block("net-loading", func() { busyMark(L.NetworkTitle(), busySizeLarge) })
+				return
+			}
+			if formCopy != nil && formCopy.id == "" {
+				r.block("net-form-new", func() { a.networkForm(*formCopy) })
+			}
+			if len(profiles) == 0 && formCopy == nil {
+				r.block("net-none", func() {
+					ui.Text(L.NetworkNone())
+					ui.Text(L.NetworksHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+			}
+			for i, p := range profiles {
+				a.networkRows(r, p, busy, i == 0)
+				if formCopy != nil && formCopy.id == p.ID {
+					r.block("net-form-"+p.ID, func() { a.networkForm(*formCopy) })
+				}
+			}
+		})
 	})
 }
 
@@ -200,156 +247,193 @@ func (a *App) networksSection(c *ui.Context) {
 // devices, address, NAT type and port while online; why it failed), Join
 // and a menu of Edit and Remove; while online, the devices it reaches, each
 // with Copy and Connect.
-func (a *App) networkRows(c *ui.Context, r *rows, p localapi.NetworkProfile, s localapi.NetworkState, known map[string]localapi.About, busy, first bool) {
-	t := c.Theme()
-	state := s.State
-	if !p.Joined {
-		state = "off"
-	}
-	var parts []string
-	if p.Label != "" {
-		parts = append(parts, p.Name)
-	}
-	var col ui.Color
-	switch state {
-	case "online":
-		parts = append(parts, L.NetworkDeviceCount(len(s.Devices)))
-		if s.Address != "" {
-			parts = append(parts, s.Address)
+func (a *App) networkRows(r *rows, p localapi.NetworkProfile, busy, first bool) {
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.prefsRev.Get()
+		a.mu.Lock()
+		var s localapi.NetworkState
+		known := map[string]localapi.About{}
+		if a.status != nil {
+			for _, n := range a.status.Network.Networks {
+				if n.ID == p.ID {
+					s = n
+					break
+				}
+			}
+			// What a device said about itself in its last session here (verified
+			// then); a device never connected to shows only its Device ID.
+			for _, rec := range a.status.Recent {
+				known[rec.DeviceID] = a.prefs.named(rec.DeviceID, rec.About)
+			}
 		}
-		parts = append(parts, natLabel(s.NAT))
-		if s.ListenPort != 0 {
-			parts = append(parts, L.NetworkListenPort(strconv.Itoa(s.ListenPort)))
+		a.mu.Unlock()
+		state := s.State
+		if !p.Joined {
+			state = "off"
 		}
-		if s.Unreachable != "" {
-			parts, col = append(parts, L.NetworkUnreachable()), t.Warning
+		var parts []string
+		if p.Label != "" {
+			parts = append(parts, p.Name)
 		}
-	case "connecting":
-		parts = append(parts, L.NetworkConnecting())
-	case "error":
-		parts, col = []string{L.NetworkErrorReason(s.Error)}, t.Danger
-	default:
-		parts = append(parts, L.NetworkNotJoined())
-	}
-	set := setting{title: networkLabel(p), about: strings.Join(parts, " · "), col: col}
-	if first {
-		set.more = L.NetworksHint()
-	}
-	r.row(c, "net-"+p.ID, tile(navNetwork), set, func() {
+		var col style.Color
 		switch state {
 		case "online":
-			ui.Text(c, L.NetworkOnline()).FontSize(sizeSmall).TextColor(textTone(t, t.Success))
+			parts = append(parts, L.NetworkDeviceCount(len(s.Devices)))
+			if s.Address != "" {
+				parts = append(parts, s.Address)
+			}
+			parts = append(parts, natLabel(s.NAT))
+			if s.ListenPort != 0 {
+				parts = append(parts, L.NetworkListenPort(strconv.Itoa(s.ListenPort)))
+			}
+			if s.Unreachable != "" {
+				parts, col = append(parts, L.NetworkUnreachable()), style.Palette.Warning
+			}
 		case "connecting":
-			busyMark(c, L.NetworkConnecting(), busySize)
+			parts = append(parts, L.NetworkConnecting())
+		case "error":
+			parts, col = []string{L.NetworkErrorReason(s.Error)}, style.Palette.Danger
+		default:
+			parts = append(parts, L.NetworkNotJoined())
 		}
-		joined := p.Joined
-		if ui.Switch(c.Key("net-join-"+p.ID), &joined).Label(L.NetworkJoin()).Disabled(busy).Changed() {
-			a.setJoined(p.ID, joined)
+		set := setting{title: networkLabel(p), about: strings.Join(parts, " · "), col: col}
+		if first {
+			set.more = L.NetworksHint()
 		}
-		iconButtonBase(c, "net-more-"+p.ID, rowMore, L.ActionMore()).Disabled(busy).Menu(func(m *ui.Menu) {
-			if m.Item(L.ActionEdit()).Chosen() {
-				a.mu.Lock()
-				a.net.form = &netForm{id: p.ID, label: p.Label, servers: strings.Join(p.Servers, "\n"), name: p.Name,
-					hasSecret: p.HasSecret, weakSecret: p.WeakSecret, toml: p.TOML}
-				a.mu.Unlock()
+		joinedSig := ui.NewSignal(p.Joined)
+		r.row("net-"+p.ID, tile(navNetwork), set, func() {
+			switch state {
+			case "online":
+				ui.Text(L.NetworkOnline()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Success))
+			case "connecting":
+				busyMark(L.NetworkConnecting(), busySize)
 			}
-			if m.Item(L.ActionRemove()).Chosen() {
-				go a.removeNetwork(p.ID, func() bool {
-					return a.confirm(L.NetworkRemoveConfirm(networkLabel(p)), L.ActionRemove())
+			ui.Switch(joinedSig, "").Key("net-join-" + p.ID).Label(L.NetworkJoin()).Disabled(busy).OnChange(func() {
+				a.setJoined(p.ID, joinedSig.Peek())
+			})
+			iconButtonBase("net-more-"+p.ID, rowMore, L.ActionMore()).Disabled(busy).Menu(func(m *ui.Menu) {
+				m.Item(L.ActionEdit()).OnClick(func() {
+					a.mu.Lock()
+					a.net.form = &netForm{id: p.ID, label: p.Label, servers: strings.Join(p.Servers, "\n"), name: p.Name,
+						hasSecret: p.HasSecret, weakSecret: p.WeakSecret, toml: p.TOML}
+					a.mu.Unlock()
+					a.bumpUI()
 				})
-			}
+				m.Item(L.ActionRemove()).OnClick(func() {
+					go a.removeNetwork(p.ID, func() bool {
+						return a.confirm(L.NetworkRemoveConfirm(networkLabel(p)), L.ActionRemove())
+					})
+				})
+			})
 		})
+		if state != "online" {
+			return
+		}
+		for i, d := range s.Devices {
+			about := known[d.DeviceID]
+			path := L.PathRelay()
+			if d.Path == "direct" {
+				path = L.PathDirect()
+			}
+			ds := setting{title: deviceTitle(about, d.DeviceID), about: path + " · " + L.LatencyMS(d.LatencyMS)}
+			if i == 0 {
+				ds.more = L.NetworkDevicesHint()
+			}
+			r.row("dev-"+p.ID+"-"+d.DeviceID, avatarLead(about), ds, func() {
+				ui.Button(L.ActionCopy()).Key("dev-copy-" + p.ID + "-" + d.DeviceID).OnClick(func() {
+					a.copyText(d.DeviceID)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
+				ui.Button(L.ActionConnect()).Key("dev-connect-" + p.ID + "-" + d.DeviceID).OnClick(func() {
+					a.connectDevice(d.DeviceID, "", about)
+				})
+			})
+		}
 	})
-	if state != "online" {
-		return
-	}
-	for i, d := range s.Devices {
-		about := known[d.DeviceID]
-		path := L.PathRelay()
-		if d.Path == "direct" {
-			path = L.PathDirect()
-		}
-		ds := setting{title: deviceTitle(about, d.DeviceID), about: path + " · " + L.LatencyMS(d.LatencyMS)}
-		if i == 0 {
-			ds.more = L.NetworkDevicesHint()
-		}
-		r.row(c, "dev-"+p.ID+"-"+d.DeviceID, avatarLead(about), ds, func() {
-			if ui.Button(c.Key("dev-copy-"+p.ID+"-"+d.DeviceID), L.ActionCopy()).Clicked() {
-				a.copyText(d.DeviceID)
-				a.update(func() { a.setToast(L.Copied(), false) })
-			}
-			if ui.Button(c.Key("dev-connect-"+p.ID+"-"+d.DeviceID), L.ActionConnect()).Clicked() {
-				a.connectDevice(d.DeviceID, "", about)
-			}
-		})
-	}
 }
 
 // networkForm adds a network (f.id "") or edits one: the name shown here,
 // its servers, network name and secret (write-only), then Save and Cancel.
 // Save needs a server and a network name.
-func (a *App) networkForm(c *ui.Context, f netForm, busy bool) {
-	t := c.Theme()
+func (a *App) networkForm(f netForm) {
 	a.mu.Lock()
 	easytier := a.net.easytier != ""
 	a.mu.Unlock()
 	key := "net-form-" + f.id
-	edit := func(e ui.Element) {
-		if e.Changed() {
-			a.mu.Lock()
-			if a.net.form != nil {
-				*a.net.form = f
-			}
-			a.mu.Unlock()
+	labelSig := ui.NewSignal(f.label)
+	serversSig := ui.NewSignal(f.servers)
+	nameSig := ui.NewSignal(f.name)
+	secretSig := ui.NewSignal(f.secret)
+	tomlSig := ui.NewSignal(f.toml)
+	busy := func() bool { return a.isBusy("network") }
+	snapshot := func() netForm {
+		out := f
+		out.label = labelSig.Peek()
+		out.servers = serversSig.Peek()
+		out.name = nameSig.Peek()
+		out.secret = secretSig.Peek()
+		out.toml = tomlSig.Peek()
+		return out
+	}
+	syncForm := func() {
+		cur := snapshot()
+		a.mu.Lock()
+		if a.net.form != nil {
+			*a.net.form = cur
 		}
+		a.mu.Unlock()
 	}
 	field := func(name, label, hint string, input func()) {
-		ui.Column(c.Key(key + "-" + name)).Gap(4).FillWidth().Children(func() {
-			ui.Text(c, label)
+		ui.Column().Key(key+"-"+name).Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+			ui.Text(label)
 			input()
 			if hint != "" {
-				ui.Text(c, hint).FontSize(sizeSmall).TextColor(t.TextMuted)
+				ui.Text(hint).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 			}
 		})
 	}
-	ui.Column(c.Key(key)).Gap(gap).FillWidth().Children(func() {
+	ui.Column().Key(key).Style(style.Gap(gap), style.Width(style.Fill)).Children(func() {
 		if f.id == "" {
-			ui.Text(c, L.NetworkAdd()).Bold()
+			ui.Text(L.NetworkAdd()).Style(style.FontWeight(style.Bold))
 		}
 		field("label", L.NetworkLabel(), L.NetworkLabelHint(), func() {
-			edit(ui.TextInput(c.Key(key+"-label-in"), &f.label).FillWidth().Disabled(busy))
+			ui.TextInput(labelSig).Key(key + "-label-in").Style(style.Width(style.Fill)).Disabled(busy).OnChange(syncForm)
 		})
 		field("servers", L.NetworkServers(), L.NetworkServersHint(), func() {
-			edit(ui.TextArea(c.Key(key+"-servers-in"), &f.servers).FillWidth().MinHeight(inputAreaH).Disabled(busy))
+			ui.TextArea(serversSig).Key(key+"-servers-in").Style(style.Width(style.Fill), style.MinHeight(inputAreaH)).Disabled(busy).OnChange(syncForm)
 		})
 		field("name", L.NetworkName(), "", func() {
-			edit(ui.TextInput(c.Key(key+"-name-in"), &f.name).FillWidth().Disabled(busy))
+			ui.TextInput(nameSig).Key(key + "-name-in").Style(style.Width(style.Fill)).Disabled(busy).OnChange(syncForm)
 		})
 		secretHint := ""
 		if f.hasSecret {
 			secretHint = L.NetworkSecretKeep()
 		}
 		field("secret", L.NetworkSecret(), secretHint, func() {
-			edit(ui.TextInput(c.Key(key+"-secret-in"), &f.secret).Password().FillWidth().Disabled(busy))
+			ui.TextInput(secretSig).Password(true).Key(key + "-secret-in").Style(style.Width(style.Fill)).Disabled(busy).OnChange(syncForm)
 		})
 		if f.weakSecret {
-			ui.Text(c, L.NetworkSecretWeak()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning))
+			ui.Text(L.NetworkSecretWeak()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
 		}
 		if easytier {
 			field("toml", L.NetworkOptions(), L.NetworkOptionsHint(), func() {
-				edit(ui.TextArea(c.Key(key+"-toml-in"), &f.toml).FillWidth().MinHeight(tomlAreaH).Disabled(busy))
+				ui.TextArea(tomlSig).Key(key+"-toml-in").Style(style.Width(style.Fill), style.MinHeight(tomlAreaH)).Disabled(busy).OnChange(syncForm)
 			})
 		}
-		ready := len(lines(f.servers)) > 0 && strings.TrimSpace(f.name) != ""
-		ui.Row(c).Gap(gap).Children(func() {
-			if ui.PrimaryButton(c.Key(key+"-save"), L.ActionSave()).Disabled(busy || !ready).Clicked() {
-				a.saveNetwork(f)
-			}
-			if ui.Button(c.Key(key+"-cancel"), L.ActionCancel()).Disabled(busy).Clicked() {
+		ui.Row().Style(style.Gap(gap)).Children(func() {
+			ui.PrimaryButton(L.ActionSave()).Key(key + "-save").Disabled(func() bool {
+				ready := len(lines(serversSig.Get())) > 0 && strings.TrimSpace(nameSig.Get()) != ""
+				return busy() || !ready
+			}).OnClick(func() {
+				a.saveNetwork(snapshot())
+			})
+			ui.Button(L.ActionCancel()).Key(key + "-cancel").Disabled(busy).OnClick(func() {
 				a.mu.Lock()
 				a.net.form = nil
 				a.mu.Unlock()
-			}
+				a.bumpUI()
+			})
 		})
 	})
 }
@@ -368,6 +452,7 @@ func (a *App) loadNetworks() {
 	a.mu.Lock()
 	a.busy["network"] = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestNetworkProfiles})
 		a.update(func() {
@@ -391,6 +476,7 @@ func (a *App) changeNetworks(req localapi.Request, done func()) {
 	a.mu.Lock()
 	a.busy["network"] = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		resp, err := a.requestWith(req)
 		a.update(func() {
@@ -443,6 +529,7 @@ func (a *App) setJoined(id string, joined bool) {
 		}
 	}
 	a.mu.Unlock()
+	a.bumpUI()
 	a.changeNetworks(localapi.Request{Type: localapi.RequestNetworkProfileSet,
 		Profile: &localapi.NetworkChange{ID: id, Joined: &joined}}, nil)
 }
@@ -469,6 +556,7 @@ func (a *App) setDirect(on bool) {
 	a.mu.Lock()
 	a.net.direct = on
 	a.mu.Unlock()
+	a.bumpUI()
 	a.changeNetworks(localapi.Request{Type: localapi.RequestNetworkDirect, Direct: &on}, func() {
 		a.setToast(L.NetworkSaved(), false)
 	})
@@ -562,33 +650,56 @@ func optionsLost(profiles []localapi.NetworkProfile) []string {
 // engineSection is Runs on: Kyokai Network, built in, or an official
 // EasyTier core, downloaded as it is chosen. The list of cores is asked
 // once the networks are loaded.
-func (a *App) engineSection(c *ui.Context) {
-	a.mu.Lock()
-	st, busy, downloading := a.net, a.busy["network"] || a.busy["cores"], a.busy["cores"]
-	a.mu.Unlock()
-	if st.loaded && !st.coresAsked {
-		a.loadCores()
-	}
-	choices := engineChoices(st.easytier, st.cores)
-	labels := make([]string, len(choices))
-	cur := ""
-	for i, e := range choices {
-		labels[i] = e.label()
-		if e.tag == st.easytier {
-			cur = labels[i]
+func (a *App) engineSection() {
+	a.ensureSigs()
+	ui.Watch(a.uiRev.Get, func(uint64, uint64) {
+		a.mu.Lock()
+		ask := a.net.loaded && !a.net.coresAsked
+		a.mu.Unlock()
+		if ask {
+			a.loadCores()
 		}
-	}
-	ui.Box(c).Height(18).Shrink(0)
-	a.list(c, "engine", func(r *rows) {
-		r.row(c, "net-engine", tile(navNetwork), setting{title: L.NetworkEngine(), about: L.NetworkEngineAbout(), more: L.NetworkEngineHint()}, func() {
-			if downloading {
-				busyMark(c, L.NetworkEngineDownloading(), busySize)
+	})
+	choicesAndLabels := func() ([]engineChoice, []string, string) {
+		a.mu.Lock()
+		st := a.net
+		a.mu.Unlock()
+		choices := engineChoices(st.easytier, st.cores)
+		labels := make([]string, len(choices))
+		cur := ""
+		for i, e := range choices {
+			labels[i] = e.label()
+			if e.tag == st.easytier {
+				cur = labels[i]
 			}
-			if ui.Select(c.Key("net-engine-sel"), &cur, labels).Width(engineSelectW).Disabled(busy || !st.loaded).Changed() {
-				if i := slices.Index(labels, cur); i >= 0 {
+		}
+		return choices, labels, cur
+	}
+	curSig := syncedSignal(func() string {
+		_, _, cur := choicesAndLabels()
+		return cur
+	}, a.uiRev)
+	ui.Box().Style(style.Height(18), style.NoShrink(true))
+	a.list("engine", func(r *rows) {
+		r.row("net-engine", tile(navNetwork), setting{title: L.NetworkEngine(), about: L.NetworkEngineAbout(), more: L.NetworkEngineHint()}, func() {
+			ui.Show(func() bool { return a.isBusy("cores") }, func() {
+				busyMark(L.NetworkEngineDownloading(), busySize)
+			})
+			ui.Select(curSig, func() []string {
+				a.uiRev.Get()
+				_, labels, _ := choicesAndLabels()
+				return labels
+			}).Key("net-engine-sel").Style(style.Width(engineSelectW)).Disabled(func() bool {
+				a.uiRev.Get()
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.busy["network"] || a.busy["cores"] || !a.net.loaded
+			}).OnChange(func() {
+				choices, labels, _ := choicesAndLabels()
+				if i := slices.Index(labels, curSig.Peek()); i >= 0 {
 					go a.setEngine(choices[i])
 				}
-			}
+			})
 		})
 	})
 }

@@ -2,9 +2,12 @@ package main
 
 import (
 	"flag"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
@@ -46,4 +49,32 @@ func agentCmd(args []string) error {
 		return lib.Call("agent.serve", map[string]any{"socket": *socket}, nil)
 	}
 	return lib.Call("agent.serve", map[string]any{"down": *down, "up": *up, "helper_pid": *helper}, nil)
+}
+
+// clipImageCmd reads a bounded base64 PNG from stdin and writes it to the
+// current user's desktop clipboard through the core library. Started on
+// Windows by the SYSTEM session agent under the console user's non-elevated
+// token so no privileged process ever decodes remote media.
+func clipImageCmd() error {
+	const maxClipInput = (4 << 20) + 64
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxClipInput+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxClipInput {
+		return fmt.Errorf("clipboard image exceeds limit")
+	}
+	png := strings.TrimSpace(string(raw))
+	if png == "" {
+		return fmt.Errorf("empty clipboard image")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	lib, err := core.Load(core.LibraryPath(filepath.Dir(exe)))
+	if err != nil {
+		return err
+	}
+	return lib.Call("clipboard.set_image", map[string]any{"png": png}, nil)
 }

@@ -1,5 +1,27 @@
 # 版本历史
 
+## 0.8.5（2026-12-08）
+
+MyGo 1.0 保留式界面引擎迁移、全平台剪贴板共享修复与依赖更新。
+
+- **MyGo 1.0 迁移（`internal/gui`、`cmd/kyokai`、`tools/icon`）**：将桌面端与 Android 移动端全部视图迁移至
+  MyGo `v1.0.0-beta.7` 的保留式、细粒度信号架构（`*ui.Signal[T]`、`ui.Dynamic` / `ui.DynamicOn` /
+  `ui.Show`、`ui.Watch`、`style.Palette`、`c.SetThemes` / `ui.Themed`、`bindRemoteInput`），消除了每帧
+  整窗重建，并通过 `go tool mygo vet .` 零告警检查。
+- **跨平台剪贴板共享修复（`core/kyokai-core`、`cmd/kyokai-svc`、`internal/gui`）**：
+  - **Linux**：在 GNOME Wayland 的 `RemoteDesktop` 会话中接入 XDG 桌面门户剪贴板协议
+    （`wayland.rs` 中的 `org.freedesktop.portal.Clipboard`）；修复 X11 `INCR` 传输（64 KiB 分块、服务端时间戳、
+    代际防竞态、按请求者隔离并保留并行传输的 `PROPERTY_CHANGE`）；未授予 `files` 权限时跳过文件列表格式避免遮蔽图片与文本。
+  - **macOS**：读取剪贴板时通过 `NSBitmapImageRep` 将 TIFF/JPEG/HEIC 转为 PNG，写入时在 `autoreleasepool` 中同时写入
+    `public.png` 与 `public.tiff`。
+  - **Windows**：为 `OpenClipboard` 增加锁冲突重试；修复 `CF_DIBV5` 在堆对齐分配下的 12 字节位掩码偏移错位；在特权助手模式下支持接收来自控制端的剪贴板图片，且特权进程本身从不解码远程媒体（通过 `WTSQueryUserToken` / `TokenLinkedToken` 以当前控制台已登录用户的非提权受限令牌启动受保护的 `kyokai-svc clip-image` 子进程完成解码与写入）。
+  - **通用与界面**：剪贴板轮询缩短至 200 毫秒并在收到对端数据时立即唤醒写入，增加读写冲突重试与大图 PNG 重压缩及等比缩放（本机最大 32 MiB / 6400 万像素 → ≤ 3 MiB / 3840×2160）；修复独立查看窗口打开/显示以及分屏点击未立即切换前台剪贴板归属的问题；`v.out` 短暂满载时 `sendClipUse` 不再静默丢弃更新；重新聚焦 RDP/VNC 小窗时重新读取并同步变更后的本机文本；桌面端与移动端剪贴板历史“复制”不再标记为 Kyokai 机密，便于粘贴至其他被控端。
+- **Android**：`versionCode = 805`。
+- **上游与依赖**：MyGo `v0.11.1` → `v1.0.0-beta.7`，RustDesk `1.5.3` → `1.5.4`（`244a2dc`；在 `input.rs`
+  中补充 `VK_RWIN`），`golang.org/x/crypto` `v0.59.0` → `v0.60.0`，`golang.org/x/net` `v0.62.0` → `v0.63.0`，
+  Rust Cargo 依赖在语义化版本范围内更新（并启用 `ashpd` 的 `clipboard` 特性）；已检查、未变化：EasyTier v2.7.1
+  （`0d9c52b`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-08 检查）。
+
 ## 0.8.4（2026-12-05）
 
 后量子密码与多显示器查看。

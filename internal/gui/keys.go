@@ -20,6 +20,7 @@ import (
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 
@@ -331,15 +332,16 @@ func keyFingerprint(line string) (fp, kind string) {
 // keysSettings are the Security & privacy page's keys: this device's keys
 // and what is saved for other devices (the keys that can connect to it are
 // in Access, among the ways to sign in).
-func (a *App) keysSettings(c *ui.Context) {
+func (a *App) keysSettings() {
+	a.ensureSigs()
 	a.mu.Lock()
-	k := a.keys
+	needLoad := !a.keys.loaded && !a.keys.busy
 	a.mu.Unlock()
-	if !k.loaded && !k.busy {
+	if needLoad {
 		a.loadKeys()
 	}
-	a.myKeys(c, k)
-	a.savedKeys(c)
+	a.myKeys()
+	a.savedKeys()
 }
 
 // loadKeys fetches this device's keys and the keys that can connect to it.
@@ -347,6 +349,7 @@ func (a *App) loadKeys() {
 	a.mu.Lock()
 	a.keys.busy = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		mine, err1 := a.requestWith(localapi.Request{Type: localapi.RequestKeysList})
 		auth, err2 := a.requestWith(localapi.Request{Type: localapi.RequestAuthorizedList})
@@ -364,58 +367,80 @@ func (a *App) loadKeys() {
 
 // keyRow is one key's row: its name, type and fingerprint, Copy public key
 // and Remove.
-func (a *App) keyRow(c *ui.Context, r *rows, key, name, public string, busy bool, remove func()) {
+func (a *App) keyRow(r *rows, key, name, public string, busy bool, remove func()) {
 	fp, kind := keyFingerprint(public)
-	r.row(c, key, tile(navPermissions), setting{title: name, about: kind + " · " + fp}, func() {
-		a.keyActions(c, key, name, public, busy, remove)
+	r.row(key, tile(navPermissions), setting{title: name, about: kind + " · " + fp}, func() {
+		a.keyActions(key, name, public, busy, remove)
 	})
 }
 
 // keyActions are a key's Copy public key and Remove (which asks first).
-func (a *App) keyActions(c *ui.Context, key, name, public string, busy bool, remove func()) {
-	if ui.Button(c.Key(key+"-copy"), L.KeysCopyPublic()).Clicked() {
+func (a *App) keyActions(key, name, public string, busy bool, remove func()) {
+	ui.Button(L.KeysCopyPublic()).Key(key + "-copy").OnClick(func() {
 		a.copyText(public)
 		a.update(func() { a.setToast(L.Copied(), false) })
-	}
-	if ui.Button(c.Key(key+"-rm"), L.ActionRemove()).Disabled(busy).Clicked() {
+	})
+	ui.Button(L.ActionRemove()).Key(key + "-rm").Disabled(busy).OnClick(func() {
 		go func() {
 			if a.confirm(L.KeysRemoveConfirm(name), L.ActionRemove()) {
 				remove()
 			}
 		}()
-	}
+	})
 }
 
 // myKeys is "Your keys": the keys this device signs in with, to other
 // Kyokai devices (Ed25519) and to SSH servers, Generate and Import beside
 // the title, and a private key just made, shown once.
-func (a *App) myKeys(c *ui.Context, k keysState) {
-	t := c.Theme()
-	forming := k.form.kind == "generate" || k.form.kind == "import"
-	aside := func() {
-		if ui.Button(c.Key("key-gen"), L.KeysGenerate()).Disabled(k.busy || forming).Clicked() {
-			a.openKeyForm("generate")
-		}
-		if ui.Button(c.Key("key-import"), L.KeysImport()).Disabled(k.busy || forming).Clicked() {
-			a.openKeyForm("import")
-		}
+func (a *App) myKeys() {
+	a.ensureSigs()
+	forming := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.keys.form.kind == "generate" || a.keys.form.kind == "import"
 	}
-	a.section(c, "my-keys", L.KeysMineTitle(), aside, func(r *rows) {
-		if k.shown != nil && !k.shown.pair {
-			r.block(c, "shown-key", func() { a.shownKey(c, *k.shown) })
-		}
-		if k.loaded && len(k.mine) == 0 && !forming {
-			r.block(c, "keys-none", func() { ui.Text(c, L.KeysMineHint()).FontSize(sizeSmall).TextColor(t.TextMuted) })
-		}
-		for _, key := range k.mine {
-			id := key.ID
-			a.keyRow(c, r, "key-"+id, key.Name, key.Public, k.busy, func() {
-				a.keysCommand(localapi.Request{Type: localapi.RequestKeysRemove, LoginKey: &localapi.LoginKey{ID: id}}, "")
-			})
-		}
-		if forming {
-			r.block(c, "key-form", func() { a.keyForm(c, k) })
-		}
+	disabled := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.keys.busy || a.keys.form.kind == "generate" || a.keys.form.kind == "import"
+	}
+	aside := func() {
+		ui.Button(L.KeysGenerate()).Key("key-gen").Disabled(disabled).OnClick(func() {
+			a.openKeyForm("generate")
+		})
+		ui.Button(L.KeysImport()).Key("key-import").Disabled(disabled).OnClick(func() {
+			a.openKeyForm("import")
+		})
+	}
+	a.section("my-keys", L.KeysMineTitle(), aside, func(r *rows) {
+		ui.Dynamic(func() {
+			a.uiRev.Get()
+			a.mu.Lock()
+			k := a.keys
+			a.mu.Unlock()
+			if !k.loaded && !k.busy {
+				a.loadKeys()
+			}
+			if k.shown != nil && !k.shown.pair {
+				r.block("shown-key", func() { a.shownKey(*k.shown) })
+			}
+			if k.loaded && len(k.mine) == 0 && k.form.kind != "generate" && k.form.kind != "import" {
+				r.block("keys-none", func() {
+					ui.Text(L.KeysMineHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+			}
+			for _, key := range k.mine {
+				id := key.ID
+				a.keyRow(r, "key-"+id, key.Name, key.Public, k.busy, func() {
+					a.keysCommand(localapi.Request{Type: localapi.RequestKeysRemove, LoginKey: &localapi.LoginKey{ID: id}}, "")
+				})
+			}
+		})
+		ui.Show(forming, func() {
+			r.block("key-form", func() { a.keyForm() })
+		})
 	})
 }
 
@@ -428,6 +453,7 @@ func (a *App) openKeyForm(kind string) {
 	a.mu.Lock()
 	a.keys.form = keyForm{kind: kind, algo: algo}
 	a.mu.Unlock()
+	a.bumpUI()
 }
 
 // keyForm is the key form open: a name, then for Import a private key
@@ -435,75 +461,137 @@ func (a *App) openKeyForm(kind string) {
 // public key line or .pub file, and for the generators an algorithm choice
 // (ML-DSA-65 post-quantum or Ed25519) and optional passphrase for the private
 // key shown once.
-func (a *App) keyForm(c *ui.Context, k keysState) {
-	t := c.Theme()
-	f := k.form
-	edit := func(e ui.Element) {
-		if e.Changed() {
+func (a *App) keyForm() {
+	a.ensureSigs()
+	formKind := func() string {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.keys.form.kind
+	}
+	ui.DynamicOn(formKind, func(kind string) {
+		if kind == "" {
+			return
+		}
+		nameSig := syncedSignal(func() string {
 			a.mu.Lock()
-			a.keys.form = f
+			defer a.mu.Unlock()
+			return a.keys.form.name
+		}, a.uiRev)
+		algoSig := syncedSignal(func() int {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.keys.form.algo == "ml-dsa-65" {
+				return 1
+			}
+			return 0
+		}, a.uiRev)
+		textSig := syncedSignal(func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.keys.form.text
+		}, a.uiRev)
+		passSig := syncedSignal(func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.keys.form.passphrase
+		}, a.uiRev)
+		snapshot := func() keyForm {
+			a.mu.Lock()
+			f := a.keys.form
+			a.mu.Unlock()
+			f.name = nameSig.Peek()
+			if algoSig.Peek() == 1 {
+				f.algo = "ml-dsa-65"
+			} else {
+				f.algo = "ed25519"
+			}
+			f.text = textSig.Peek()
+			f.passphrase = passSig.Peek()
+			return f
+		}
+		syncForm := func() {
+			cur := snapshot()
+			a.mu.Lock()
+			a.keys.form = cur
 			a.mu.Unlock()
 		}
-	}
-	ui.Column(c.Key("key-form")).Gap(8).FillWidth().Children(func() {
-		edit(ui.TextInput(c.Key("key-name"), &f.name).Placeholder(L.KeysName()).Label(L.KeysName()).FillWidth())
-		if f.kind == "generate" || f.kind == "pair" {
-			choice := 0
-			if f.algo == "ml-dsa-65" {
-				choice = 1
+		ui.Column().Key("key-form").Style(style.Gap(8), style.Width(style.Fill)).Children(func() {
+			ui.TextInput(nameSig).Placeholder(L.KeysName()).Key("key-name").Label(L.KeysName()).Style(style.Width(style.Fill)).OnChange(syncForm)
+			if kind == "generate" || kind == "pair" {
+				ui.Row().Style(style.Gap(gap), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+					ui.Text(L.KeysAlgoLabel()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					ui.Segmented(algoSig, L.KeysAlgoEd25519(), L.KeysAlgoPQ()).Key("key-algo").OnChange(syncForm)
+				})
 			}
-			ui.Row(c).Gap(gap).AlignItems(ui.Center).FillWidth().Children(func() {
-				ui.Text(c, L.KeysAlgoLabel()).FontSize(sizeSmall).TextColor(t.TextMuted).Grow(1)
-				if ui.Segmented(c.Key("key-algo"), &choice, L.KeysAlgoEd25519(), L.KeysAlgoPQ()).Changed() {
-					if choice == 1 {
-						f.algo = "ml-dsa-65"
-					} else {
-						f.algo = "ed25519"
+			switch kind {
+			case "import", "authorize":
+				hint := L.KeysPastePrivate()
+				if kind == "authorize" {
+					hint = L.KeysPastePublic()
+				}
+				ui.Row().Style(style.Gap(gap), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+					ui.Text(hint).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					ui.Button(L.KeysChooseFile()).Key("key-file").OnClick(func() {
+						a.chooseKeyFile(kind == "authorize")
+					})
+				})
+				ui.TextArea(textSig).Key("key-text").Style(style.Width(style.Fill), style.MinHeight(inputAreaH), style.FontFeatures("tnum")).OnChange(syncForm)
+			}
+			if kind != "authorize" {
+				showPass := func() bool {
+					if kind != "import" {
+						return true
 					}
+					a.uiRev.Get()
 					a.mu.Lock()
-					a.keys.form = f
-					a.mu.Unlock()
+					defer a.mu.Unlock()
+					return a.keys.form.locked
 				}
-			})
-		}
-		switch f.kind {
-		case "import", "authorize":
-			hint := L.KeysPastePrivate()
-			if f.kind == "authorize" {
-				hint = L.KeysPastePublic()
+				ui.Show(showPass, func() {
+					label := L.KeysPassphraseOptional()
+					if kind == "import" {
+						label = L.KeysPassphrase()
+					}
+					ui.TextInput(passSig).Password(true).Placeholder(label).Key("key-pass").Label(label).Style(style.Width(style.Fill)).OnChange(syncForm)
+				})
 			}
-			ui.Row(c).Gap(gap).AlignItems(ui.Center).FillWidth().Children(func() {
-				ui.Text(c, hint).FontSize(sizeSmall).TextColor(t.TextMuted).Grow(1)
-				if ui.Button(c.Key("key-file"), L.KeysChooseFile()).Clicked() {
-					a.chooseKeyFile(f.kind == "authorize")
-				}
-			})
-			edit(ui.TextArea(c.Key("key-text"), &f.text).FillWidth().MinHeight(inputAreaH).FontFeatures("tnum"))
-		}
-		if f.kind != "authorize" && (f.kind != "import" || f.locked) {
-			label := L.KeysPassphraseOptional()
-			if f.kind == "import" {
-				label = L.KeysPassphrase()
-			}
-			edit(ui.TextInput(c.Key("key-pass"), &f.passphrase).Password().Placeholder(label).Label(label).FillWidth())
-		}
-		if f.note != "" {
-			ui.Text(c, f.note).FontSize(sizeSmall).TextColor(textTone(t, t.Danger))
-		}
-		ui.Row(c).Gap(gap).Children(func() {
-			ui.Row(c).Grow(1)
-			if ui.Button(c.Key("key-cancel"), L.ActionCancel()).Clicked() {
-				a.openKeyForm("")
-			}
-			label := map[string]string{"generate": L.KeysGenerate(), "import": L.KeysImport(), "authorize": L.KeysAuthorize(), "pair": L.KeysPair()}[f.kind]
-			if ui.PrimaryButton(c.Key("key-go"), label).Disabled(k.busy || (f.kind == "import" || f.kind == "authorize") && strings.TrimSpace(f.text) == "").Clicked() {
-				// Making a key pair or opening a locked one takes up to a
-				// second (bcrypt): off the main thread, the form busy meanwhile.
+			ui.Show(func() bool {
+				a.uiRev.Get()
 				a.mu.Lock()
-				a.keys.busy = true
-				a.mu.Unlock()
-				go a.submitKeyForm(f)
-			}
+				defer a.mu.Unlock()
+				return a.keys.form.note != ""
+			}, func() {
+				ui.Text(func() string {
+					a.uiRev.Get()
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					return a.keys.form.note
+				}).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Danger))
+			})
+			ui.Row().Style(style.Gap(gap)).Children(func() {
+				ui.Row().Style(style.Grow(1))
+				ui.Button(L.ActionCancel()).Key("key-cancel").OnClick(func() {
+					a.openKeyForm("")
+				})
+				label := map[string]string{"generate": L.KeysGenerate(), "import": L.KeysImport(), "authorize": L.KeysAuthorize(), "pair": L.KeysPair()}[kind]
+				ui.PrimaryButton(label).Key("key-go").Disabled(func() bool {
+					a.uiRev.Get()
+					a.mu.Lock()
+					busy := a.keys.busy
+					a.mu.Unlock()
+					return busy || (kind == "import" || kind == "authorize") && strings.TrimSpace(textSig.Get()) == ""
+				}).OnClick(func() {
+					// Making a key pair or opening a locked one takes up to a
+					// second (bcrypt): off the main thread, the form busy meanwhile.
+					f := snapshot()
+					a.mu.Lock()
+					a.keys.busy = true
+					a.mu.Unlock()
+					a.bumpUI()
+					go a.submitKeyForm(f)
+				})
+			})
 		})
 	})
 }
@@ -637,6 +725,7 @@ func (a *App) keysCommand(req localapi.Request, done string, shown ...*shownKey)
 	a.mu.Lock()
 	a.keys.busy = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		_, err := a.requestWith(req)
 		a.update(func() {
@@ -662,26 +751,26 @@ func (a *App) keysCommand(req localapi.Request, done string, shown ...*shownKey)
 
 // shownKey shows a private key once (in a block of its list), to copy or
 // save to a file, with Done, after which it is gone.
-func (a *App) shownKey(c *ui.Context, k shownKey) {
-	t := c.Theme()
-	ui.Column(c.Key("shown-key-body")).FillWidth().Gap(8).Padding(12).Radius(10).Border(2, t.Accent).Children(func() {
-		ui.Text(c, k.title).Bold()
-		ui.Text(c, L.KeysShownHint()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning))
-		ui.Text(c, k.pem).FontSize(sizeSmall).FontFeatures("tnum").Selectable()
-		ui.Row(c).Gap(gap).Children(func() {
-			if ui.Button(c.Key("shown-copy"), L.ActionCopy()).Clicked() {
+func (a *App) shownKey(k shownKey) {
+	ui.Column().Key("shown-key-body").Style(style.Width(style.Fill), style.Gap(8), style.Padding(12), style.Radius(10), style.BorderWidth(2), style.BorderColor(style.Palette.Accent)).Children(func() {
+		ui.Text(k.title).Style(style.FontWeight(style.Bold))
+		ui.Text(L.KeysShownHint()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
+		ui.Text(k.pem).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum")).Selectable()
+		ui.Row().Style(style.Gap(gap)).Children(func() {
+			ui.Button(L.ActionCopy()).Key("shown-copy").OnClick(func() {
 				a.copyText(k.pem)
 				a.update(func() { a.setToast(L.Copied(), false) })
-			}
-			if ui.Button(c.Key("shown-save"), L.KeysSave()).Clicked() {
+			})
+			ui.Button(L.KeysSave()).Key("shown-save").OnClick(func() {
 				go a.saveKeyFile(k)
-			}
-			ui.Row(c).Grow(1)
-			if ui.PrimaryButton(c.Key("shown-done"), L.KeysDone()).Clicked() {
+			})
+			ui.Row().Style(style.Grow(1))
+			ui.PrimaryButton(L.KeysDone()).Key("shown-done").OnClick(func() {
 				a.mu.Lock()
 				a.keys.shown = nil
 				a.mu.Unlock()
-			}
+				a.bumpUI()
+			})
 		})
 	})
 }
@@ -724,59 +813,65 @@ func savedFlags(s localapi.Saved) [][2]string {
 // savedKeys is "Saved passwords and keys": per device, a chip for each
 // sign-in kept for it (flags only, never a secret), each with Forget, and
 // Forget all.
-func (a *App) savedKeys(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	var recent []localapi.RecentDevice
-	if a.status != nil {
-		recent = a.status.Recent
-	}
-	prefs := a.prefs
-	a.mu.Unlock()
-	a.section(c, "saved", L.SavedTitle(), nil, func(r *rows) {
-		listed := false
-		for _, rd := range recent {
-			flags := savedFlags(rd.Saved)
-			if rd.SavedPassword && !rd.Saved.Password {
-				flags = append([][2]string{{"password", L.SavedPassword()}}, flags...)
+func (a *App) savedKeys() {
+	a.ensureSigs()
+	a.section("saved", L.SavedTitle(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			var recent []localapi.RecentDevice
+			if a.status != nil {
+				recent = a.status.Recent
 			}
-			if len(flags) == 0 {
-				continue
-			}
-			listed = true
-			device := rd.DeviceID
-			about := prefs.named(device, rd.About)
-			r.row(c, "saved-"+device, avatarLead(about), setting{title: deviceTitle(about, device)}, func() {
-				ui.Row(c).Wrap().Gap(6).Children(func() {
-					for _, f := range flags {
-						savedChip(c, "saved-"+device+"-"+f[0], f[1], func() { a.forgetSaved(device, f[0]) })
-					}
-				})
-				if ui.Button(c.Key("saved-all-"+device), L.SavedForgetAll()).Clicked() {
-					a.forgetSaved(device, "")
+			prefs := a.prefs
+			a.mu.Unlock()
+			listed := false
+			for _, rd := range recent {
+				flags := savedFlags(rd.Saved)
+				if rd.SavedPassword && !rd.Saved.Password {
+					flags = append([][2]string{{"password", L.SavedPassword()}}, flags...)
 				}
-			})
-		}
-		if !listed {
-			r.block(c, "saved-none", func() { ui.Text(c, L.SavedHint()).FontSize(sizeSmall).TextColor(t.TextMuted) })
-		}
+				if len(flags) == 0 {
+					continue
+				}
+				listed = true
+				device := rd.DeviceID
+				about := prefs.named(device, rd.About)
+				r.row("saved-"+device, avatarLead(about), setting{title: deviceTitle(about, device)}, func() {
+					ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
+						for _, f := range flags {
+							savedChip("saved-"+device+"-"+f[0], f[1], func() { a.forgetSaved(device, f[0]) })
+						}
+					})
+					ui.Button(L.SavedForgetAll()).Key("saved-all-" + device).OnClick(func() {
+						a.forgetSaved(device, "")
+					})
+				})
+			}
+			if !listed {
+				r.block("saved-none", func() {
+					ui.Text(L.SavedHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+			}
+		})
 	})
 }
 
 // savedChip is a saved sign-in's chip: its name and × to forget it.
-func savedChip(c *ui.Context, key, text string, forget func()) {
-	t := c.Theme()
-	ui.Row(c.Key(key)).Gap(2).AlignItems(ui.Center).Padding(2, 4, 2, 10).Radius(chipRadius).Background(t.Accent.Alpha(0.12)).Children(func() {
-		ui.Text(c, text).FontSize(sizeSmall)
+func savedChip(key, text string, forget func()) {
+	ui.Row().Key(key).Style(style.Gap(2), style.Align(style.Center), style.Padding(2, 4, 2, 10), style.Radius(chipRadius), style.Background(style.Palette.Accent.Alpha(0.12))).Children(func() {
+		ui.Text(text).Style(style.FontSize(sizeSmall))
 		if forget == nil {
 			return
 		}
 		label := L.SavedForget(text)
-		x := ui.ButtonBase(c.Key(key+"-x")).Padding(1, 6).Radius(4).Label(label).Tooltip(label)
-		x.Children(func() { ui.Text(c, "×").FontSize(sizeSmall).TextColor(t.TextMuted) })
-		if x.Clicked() {
+		x := ui.ButtonBase().Key(key+"-x").Style(style.Padding(1, 6), style.Radius(4)).Label(label).Tooltip(label)
+		x.Children(func() { ui.Text("×").Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted)) })
+		x.OnClick(func() {
 			forget()
-		}
+		})
 	})
 }
 

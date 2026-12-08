@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/version"
@@ -206,58 +207,92 @@ func (a *App) installApp(auto bool) {
 // updateSection is About & updates' Updates: a new version with Install
 // and restart, installing's progress, or Check for updates; then the
 // daily check. A copy that cannot update itself says so.
-func (a *App) updateSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	up, busy, updating, progress, p := a.appUpdate, a.busy["app-update"], a.updating, a.updateProgress, a.prefs
-	a.mu.Unlock()
-	a.section(c, "updates", L.SectionUpdates(), nil, func(r *rows) {
+func (a *App) updateSection() {
+	a.ensureSigs()
+	a.section("updates", L.SectionUpdates(), nil, func(r *rows) {
 		if !mygo.Updater.Enabled() {
-			r.row(c, "update", tile(rowDownload), setting{title: L.AppUpdateInstalled(version.Version), about: L.AppUpdateUnavailable()}, nil)
+			r.row("update", tile(rowDownload), setting{title: L.AppUpdateInstalled(version.Version), about: L.AppUpdateUnavailable()}, nil)
 			return
 		}
-		switch {
-		case updating:
-			r.row(c, "update", tile(rowDownload), setting{title: L.AppUpdateInstalling(int(progress * 100))}, func() {
-				busyMark(c, L.AppUpdateInstalling(int(progress*100)), busySize)
-			})
-		case up != nil:
-			r.row(c, "update", tile(rowDownload), setting{title: L.AppUpdateAvailable(up.Version), about: L.AppUpdateInstalled(version.Version), col: t.Accent}, func() {
-				if ui.PrimaryButton(c.Key("install-update"), L.ActionInstallUpdate()).Disabled(busy).Clicked() {
-					a.installApp(false)
-				}
-			})
-		default:
-			r.row(c, "update", tile(rowDownload), setting{title: L.AppUpdateInstalled(version.Version)}, func() {
-				if ui.Button(c.Key("check-update"), L.ActionCheckAppUpdate()).Disabled(busy).Clicked() {
-					go a.checkApp(true)
-				}
-			})
-		}
-		r.row(c, "app-auto", tile(rowRefresh), setting{title: L.SettingsCheckAppUpdates(), about: L.SettingsCheckAppUpdatesHint()}, func() {
-			if ui.Switch(c.Key("app-auto-sw"), &p.CheckAppUpdates).Label(L.SettingsCheckAppUpdates()).Changed() {
-				a.setPrefs(p)
+		ui.Dynamic(func() {
+			a.uiRev.Get()
+			a.mu.Lock()
+			up, busy, updating, progress := a.appUpdate, a.busy["app-update"], a.updating, a.updateProgress
+			a.mu.Unlock()
+			switch {
+			case updating:
+				r.row("update", tile(rowDownload), setting{title: L.AppUpdateInstalling(int(progress * 100))}, func() {
+					busyMark(L.AppUpdateInstalling(int(progress*100)), busySize)
+				})
+			case up != nil:
+				r.row("update", tile(rowDownload), setting{title: L.AppUpdateAvailable(up.Version), about: L.AppUpdateInstalled(version.Version), col: style.Palette.Accent}, func() {
+					ui.PrimaryButton(L.ActionInstallUpdate()).Key("install-update").Disabled(busy).OnClick(func() {
+						a.installApp(false)
+					})
+				})
+			default:
+				r.row("update", tile(rowDownload), setting{title: L.AppUpdateInstalled(version.Version)}, func() {
+					ui.Button(L.ActionCheckAppUpdate()).Key("check-update").Disabled(busy).OnClick(func() {
+						go a.checkApp(true)
+					})
+				})
 			}
 		})
+		checkAuto := syncedSignal(func() bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.prefs.CheckAppUpdates
+		}, a.prefsRev)
+		r.row("app-auto", tile(rowRefresh), setting{title: L.SettingsCheckAppUpdates(), about: L.SettingsCheckAppUpdatesHint()}, func() {
+			ui.Switch(checkAuto, "").Key("app-auto-sw").Label(L.SettingsCheckAppUpdates()).OnChange(func() {
+				a.mu.Lock()
+				p := a.prefs
+				a.mu.Unlock()
+				p.CheckAppUpdates = checkAuto.Peek()
+				a.setPrefs(p)
+			})
+		})
 		modes, labels := []string{"", autoIdle, autoDaily}, []string{L.AutoInstallOff(), L.AutoInstallIdle(), L.AutoInstallDaily()}
-		mode := labels[max(slices.Index(modes, p.AutoInstall), 0)]
-		r.row(c, "auto-install", tile(rowDownload), setting{title: L.SettingsAutoInstall(), about: L.SettingsAutoInstallHint()}, func() {
-			ui.Row(c.Key("auto-install-ctl")).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Select(c.Key("auto-install-sel"), &mode, labels).Width(240).Changed() {
-					p.AutoInstall = modes[slices.Index(labels, mode)]
-					a.setPrefs(p)
-				}
-				if p.AutoInstall == autoDaily {
-					hours := make([]string, 24)
-					for h := range hours {
-						hours[h] = fmt.Sprintf("%02d:00", h)
-					}
-					hour := hours[min(max(p.AutoInstallHour, 0), 23)]
-					if ui.Select(c.Key("auto-install-hour"), &hour, hours).Width(96).Changed() {
-						p.AutoInstallHour = slices.Index(hours, hour)
+		modeSig := syncedSignal(func() string {
+			a.mu.Lock()
+			v := a.prefs.AutoInstall
+			a.mu.Unlock()
+			return labels[max(slices.Index(modes, v), 0)]
+		}, a.prefsRev)
+		hours := make([]string, 24)
+		for h := range hours {
+			hours[h] = fmt.Sprintf("%02d:00", h)
+		}
+		hourSig := syncedSignal(func() string {
+			a.mu.Lock()
+			h := a.prefs.AutoInstallHour
+			a.mu.Unlock()
+			return hours[min(max(h, 0), 23)]
+		}, a.prefsRev)
+		r.row("auto-install", tile(rowDownload), setting{title: L.SettingsAutoInstall(), about: L.SettingsAutoInstallHint()}, func() {
+			ui.Row().Key("auto-install-ctl").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Select(modeSig, labels).Key("auto-install-sel").Style(style.Width(240)).OnChange(func() {
+					if i := slices.Index(labels, modeSig.Peek()); i >= 0 {
+						a.mu.Lock()
+						p := a.prefs
+						a.mu.Unlock()
+						p.AutoInstall = modes[i]
 						a.setPrefs(p)
 					}
-				}
+				})
+				ui.Show(func() bool {
+					return modeSig.Get() == labels[2]
+				}, func() {
+					ui.Select(hourSig, hours).Key("auto-install-hour").Style(style.Width(96)).OnChange(func() {
+						if i := slices.Index(hours, hourSig.Peek()); i >= 0 {
+							a.mu.Lock()
+							p := a.prefs
+							a.mu.Unlock()
+							p.AutoInstallHour = i
+							a.setPrefs(p)
+						}
+					})
+				})
 			})
 		})
 	})

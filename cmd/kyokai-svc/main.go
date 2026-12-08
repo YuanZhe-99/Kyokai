@@ -5,6 +5,7 @@
 //	kyokai-svc run --host helper      (the KyokaiHelper service; doc/en-us/run-modes.md)
 //	kyokai-svc helper install [--from DIR] [--operator-sid SID | --operator-uid N] | uninstall [--purge] | status
 //	kyokai-svc agent --down PIPE --up PIPE --helper-pid N | --socket PATH   (started for the helper)
+//	kyokai-svc clip-image             (unprivileged child writing a controller PNG to the user clipboard)
 //	kyokai-svc ctl COMMAND [flags]   (the command line, as the console `kyokai`: internal/ctl, doc/en-us/cli.md)
 //
 // The GUI starts `run` as its child.
@@ -41,6 +42,8 @@ func main() {
 		err = helperCmd(os.Args[2:])
 	case "agent":
 		err = agentCmd(os.Args[2:])
+	case "clip-image":
+		err = clipImageCmd()
 	case "version":
 		fmt.Println(version.Version)
 	default:

@@ -1605,6 +1605,20 @@ fn call(input: &[u8]) -> Result<Value, String> {
             clipboard::mine(sha256_hex(hex).ok_or("bad digest")?);
             Ok(Value::Null)
         }
+        // Writes a base64 PNG to the system clipboard in an unprivileged child
+        // process (`kyokai-svc clip-image`); refused in the privileged helper
+        // and session agent.
+        "clipboard.set_image" => {
+            if agent::link().is_some() || agent::is_agent() {
+                return Err("privileged process cannot decode clipboard images".into());
+            }
+            let png = req.params["png"].as_str().ok_or("bad clipboard image")?;
+            if clipboard::write_png_to_system(png) {
+                Ok(json!({}))
+            } else {
+                Err("could not write clipboard image".into())
+            }
+        }
         "sound.source" => {
             let source = req.params["source"].as_str().ok_or("bad sound source")?;
             audio::set_source(source);

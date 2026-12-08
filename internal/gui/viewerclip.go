@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+
 	"image"
 	"image/png"
 	"runtime"
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	L "github.com/YuanZhe-99/Kyokai/locales"
@@ -103,7 +104,7 @@ func (v *viewer) clipPacketIn(body []byte) {
 			if runtime.GOOS == "android" && e.host {
 				e.paths = v.app.mobileHandleHostClipboard(p)
 			}
-			v.update(func() { v.addClip(e) })
+			v.updateClip(func() { v.addClip(e) })
 			return
 		}
 		thumb, w, h, ok := thumbnail(p.PNG)
@@ -119,7 +120,7 @@ func (v *viewer) clipPacketIn(body []byte) {
 				}
 			}
 		}
-		v.update(func() {
+		v.updateClip(func() {
 			e.thumb = ui.NewBitmap(thumb)
 			v.addClip(e)
 		})
@@ -190,6 +191,32 @@ func (v *viewer) clipUsePacket() []byte {
 	return append([]byte{packetControl}, body...)
 }
 
+// sendClipUse delivers a clipboard-use control packet to v.out without
+// silently dropping it if v.out is momentarily saturated by pointer/video
+// traffic; if it had to wait, it re-reads the latest clipboard state so a
+// newer toggle always wins.
+func (v *viewer) sendClipUse(p []byte) {
+	if v.out == nil {
+		return
+	}
+	select {
+	case v.out <- p:
+		return
+	default:
+	}
+	go func() {
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		v.mu.Lock()
+		latest := v.clipUsePacket()
+		v.mu.Unlock()
+		select {
+		case v.out <- latest:
+		case <-timer.C:
+		}
+	}()
+}
+
 // setFront makes the tab the one in front, or not, and tells the engine.
 func (v *viewer) setFront(on bool) {
 	v.mu.Lock()
@@ -200,10 +227,8 @@ func (v *viewer) setFront(on bool) {
 	v.clip.front = on
 	p := v.clipUsePacket()
 	v.mu.Unlock()
-	select {
-	case v.out <- p:
-	default:
-	}
+	v.bumpClip()
+	v.sendClipUse(p)
 }
 
 // setClipShare shares the clipboard with this device, or stops, kept for
@@ -213,11 +238,9 @@ func (v *viewer) setClipShare(on bool) {
 	v.clip.off = !on
 	p := v.clipUsePacket()
 	v.mu.Unlock()
+	v.bumpClip()
 	v.keepSettings()
-	select {
-	case v.out <- p:
-	default:
-	}
+	v.sendClipUse(p)
 }
 
 // syncFront makes the tab shown in the Kyokai window used last the one in
@@ -253,72 +276,96 @@ func (a *App) watchFocus(vw *viewerWindow) {
 		vw.focusGen++
 		vw.mu.Unlock()
 		a.syncFront()
-		w.Invalidate()
+		vw.bumpFocus()
 	})
 }
 
 // clipPanel is the side panel of what crossed the clipboard with this
 // device while its tab was in front, with the switch that shares it.
-func (v *viewer) clipPanel(c *ui.Context) {
-	t := c.Theme()
-	v.mu.Lock()
-	st, name := v.clip, v.title
-	st.history = slices.Clone(st.history)
-	v.mu.Unlock()
+func (v *viewer) clipPanel() {
+	v.ensureSigs()
+	shareSig := syncedSignal(func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return !v.clip.off
+	}, v.clipRev)
+	behind := func() bool {
+		v.clipRev.Get()
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return !v.clip.off && !v.clip.front
+	}
 	// The device by its name alone; its Device ID is in the tab and the bar.
-	name, _, _ = strings.Cut(name, " · ")
-	ui.Scroll(c).Width(clipPanelW).FillHeight().Background(t.Surface).Padding(cardPad).Gap(gap).Children(func() {
-		ui.Text(c, L.ViewerClipboard()).FontSize(sizeHeading).Bold()
-		share := !st.off
-		labelled(c, func() {
-			if ui.Switch(c.Key("clip-share"), &share).Label(L.ViewerClipShare()).Changed() {
-				v.setClipShare(share)
-			}
-		}, L.ViewerClipShare())
-		ui.Text(c, L.ViewerClipHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		if share && !st.front {
-			ui.Text(c, L.ViewerClipBehind()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning))
-		}
-		if len(st.history) == 0 {
-			ui.Text(c, L.ViewerClipEmpty()).FontSize(sizeSmall).TextColor(t.TextMuted)
-			return
-		}
-		if ui.Button(c.Key("clip-clear"), L.ViewerClipClear()).Clicked() {
-			v.mu.Lock()
-			v.clip.history = nil
-			v.mu.Unlock()
-		}
-		for i, e := range st.history {
-			key := "clip-" + strconv.FormatInt(e.at.UnixNano(), 36) + "-" + strconv.Itoa(i)
-			ui.Column(c.Key(key)).Gap(6).FillWidth().Padding(10).Radius(8).Border(1, t.Border).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-					from := "↑ " + L.ViewerClipFromHere()
-					if e.host {
-						from = "↓ " + L.ViewerClipFromHost(name)
-					}
-					ui.Text(c, from).FontSize(sizeSmall).Bold().Grow(1)
-					ui.Text(c, e.at.Local().Format("15:04:05")).FontSize(sizeSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-				})
-				switch {
-				case e.thumb != nil:
-					w, h := e.thumb.Size()
-					ui.Image(c, e.thumb).Width(float32(w)).Height(float32(h)).Radius(4)
-					ui.Text(c, fmt.Sprintf("%d × %d", e.width, e.height)).FontSize(sizeSmall).TextColor(t.TextMuted)
-				case e.files > 0 || len(e.names) > 0:
-					ui.Text(c, strings.Join(e.names, ", ")).FontSize(sizeSmall).Selectable()
-					ui.Text(c, L.ViewerClipFiles(e.files, sizeLabel(e.size))).FontSize(sizeSmall).TextColor(t.TextMuted)
-				default:
-					preview := e.text
-					if len(preview) > clipPreview {
-						preview = strings.ToValidUTF8(preview[:clipPreview], "") + "…"
-					}
-					ui.Text(c, preview).FontSize(sizeSmall).Selectable()
-					if ui.Button(c.Key(key+"-copy"), L.ActionCopy()).Clicked() {
-						v.app.copyText(e.text)
-					}
-				}
+	name, _, _ := strings.Cut(v.title, " · ")
+	ui.ScrollView().Style(s.Width(clipPanelW), s.Height(s.Fill), s.Background(s.Palette.Surface), s.Padding(cardPad), s.Gap(gap)).Children(func() {
+		ui.Text(L.ViewerClipboard()).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold))
+		labelled(func() {
+			ui.Switch(shareSig, "").Key("clip-share").Label(L.ViewerClipShare()).OnChange(func() {
+				v.setClipShare(shareSig.Peek())
 			})
-		}
+		}, L.ViewerClipShare())
+		ui.Text(L.ViewerClipHint()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+		ui.Show(behind, func() {
+			ui.Text(L.ViewerClipBehind()).Style(s.FontSize(sizeSmall), toneTextColor(s.Palette.Warning))
+		})
+		ui.Dynamic(func() {
+			v.clipRev.Get()
+			v.mu.Lock()
+			history := slices.Clone(v.clip.history)
+			v.mu.Unlock()
+			if len(history) == 0 {
+				ui.Text(L.ViewerClipEmpty()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+				return
+			}
+			ui.Button(L.ViewerClipClear()).Key("clip-clear").OnClick(func() {
+				v.mu.Lock()
+				v.clip.history = nil
+				v.mu.Unlock()
+				v.bumpClip()
+			})
+			for i, e := range history {
+				key := "clip-" + strconv.FormatInt(e.at.UnixNano(), 36) + "-" + strconv.Itoa(i)
+				ui.Column().Key(key).Style(s.Gap(6), s.Width(s.Fill), s.Padding(10), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+						from := "↑ " + L.ViewerClipFromHere()
+						if e.host {
+							from = "↓ " + L.ViewerClipFromHost(name)
+						}
+						ui.Text(from).Style(s.FontSize(sizeSmall), s.FontWeight(s.Bold), s.Grow(1))
+						ui.Text(e.at.Local().Format("15:04:05")).Style(s.FontSize(sizeSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
+					})
+					switch {
+					case e.thumb != nil:
+						w, h := e.thumb.Size()
+						ui.Image(e.thumb).Style(s.Width(float32(w)), s.Height(float32(h)), s.Radius(4))
+						ui.Textf("%d × %d", e.width, e.height).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+					case e.files > 0 || len(e.names) > 0:
+						ui.Text(strings.Join(e.names, ", ")).Style(s.FontSize(sizeSmall)).Selectable()
+						ui.Text(L.ViewerClipFiles(e.files, sizeLabel(e.size))).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+					default:
+						preview := e.text
+						if len(preview) > clipPreview {
+							preview = strings.ToValidUTF8(preview[:clipPreview], "") + "…"
+						}
+						ui.Text(preview).Style(s.FontSize(sizeSmall)).Selectable()
+						text := e.text
+						ui.Button(L.ActionCopy()).Key(key + "-copy").OnClick(func() {
+							// Write without markMine: clipboard history entries are
+							// shareable content, not Kyokai secrets, so copying one
+							// can paste into another host.
+							n := copies.Add(1)
+							go func() {
+								copyMu.Lock()
+								defer copyMu.Unlock()
+								if copies.Load() == n {
+									clipboardWrite(text)
+								}
+							}()
+						})
+					}
+				})
+			}
+		})
 	})
 }
 

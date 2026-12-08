@@ -304,6 +304,9 @@ const X25519_PUB_LEN: usize = 32;
 /// it, and `ActiveKeyExchange::hybrid_component` sends both shares together so
 /// classical servers incur no `HelloRetryRequest`.
 pub fn rustls_provider() -> CryptoProvider {
+    // rustls 0.23.48 deprecated `ring::default_provider` for lacking PQ KEX;
+    // this function prepends pure-Rust X25519MLKEM768 right below.
+    #[allow(deprecated)]
     let mut provider = rustls::crypto::ring::default_provider();
     let mut groups: Vec<&'static dyn SupportedKxGroup> =
         Vec::with_capacity(provider.kx_groups.len() + 1);

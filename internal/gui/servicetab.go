@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
@@ -156,7 +157,7 @@ func kept(plan credForm, typed bool) *localapi.Credentials {
 // Remote Desktop or VNC picture.
 type serviceClient interface {
 	// view draws the client in the tab.
-	view(c *ui.Context, s *serviceTab)
+	view(s *serviceTab)
 	// close ends the client's connection (any goroutine).
 	close()
 	// grabs reports whether the client takes the keyboard through the
@@ -166,7 +167,7 @@ type serviceClient interface {
 	scan(ev core.KeyEvent)
 	// keys is what takes the keyboard for the other computer: the
 	// picture or the terminal (main thread).
-	keys() *ui.Handle
+	keys() ui.Element
 	// setFront tells it whether its tab is the one in front, which alone
 	// exchanges the clipboard.
 	setFront(on bool)
@@ -218,6 +219,22 @@ type serviceTab struct {
 	noGrab  bool
 	win     uintptr
 	front   bool
+
+	sigOnce sync.Once
+	rev     *ui.Signal[uint64]
+}
+
+// ensureSigs initializes the service tab's reactive signals on first use.
+func (s *serviceTab) ensureSigs() {
+	s.sigOnce.Do(func() {
+		s.rev = ui.NewSignal[uint64](0)
+	})
+}
+
+// bump marks a phase or client change on the service tab.
+func (s *serviceTab) bump() {
+	s.ensureSigs()
+	bumpSignal(s.rev)
 }
 
 // serviceKey is a service tab's tabKey: the device's first pane of a
@@ -321,6 +338,7 @@ func (s *serviceTab) connect(typed *credForm) {
 	s.cancel = cancel
 	dial := serviceDials[s.service]
 	s.mu.Unlock()
+	s.bump()
 	go func() {
 		var client serviceClient
 		err := guard(func() (err error) {
@@ -329,14 +347,19 @@ func (s *serviceTab) connect(typed *credForm) {
 		})
 		s.update(func() {
 			s.mu.Lock()
-			defer s.mu.Unlock()
 			if try != s.try {
+				s.mu.Unlock()
 				if client != nil {
 					go client.close()
 				}
 				return
 			}
 			s.settle(client, err, typed)
+			s.mu.Unlock()
+			s.bump()
+			if s.app != nil {
+				s.app.bumpUI()
+			}
 		})
 	}()
 }
@@ -414,6 +437,10 @@ func (s *serviceTab) ended(client serviceClient, note string) {
 		s.phase, s.client, s.note = svcEnded, nil, note
 		s.mu.Unlock()
 		s.endGrab()
+		s.bump()
+		if s.app != nil {
+			s.app.bumpUI()
+		}
 		go client.close()
 	})
 }
@@ -421,13 +448,20 @@ func (s *serviceTab) ended(client serviceClient, note string) {
 // update runs fn on the main thread of the tab's window and redraws it;
 // nothing once the tab closed.
 func (s *serviceTab) update(fn func()) {
-	if w := s.home.Load(); w != nil {
+	if w := s.home.Load(); w != nil && w.win != nil {
 		w.win.Update(fn)
 	}
 }
 
-// redraw draws the tab's window anew (a client's picture changed).
-func (s *serviceTab) redraw() { s.update(func() {}) }
+// redraw notifies the tab's view and pane header on the main thread.
+func (s *serviceTab) redraw() {
+	s.update(func() {
+		s.bump()
+		if s.app != nil {
+			s.app.bumpUI()
+		}
+	})
+}
 
 // The tab interface (viewerwin.go).
 
@@ -598,31 +632,42 @@ func (a *App) takeKey(ev core.KeyEvent) bool {
 
 // view is the tab: the client, or connecting, the sign-in form, or why it
 // ended with Reconnect.
-func (s *serviceTab) view(c *ui.Context) {
-	s.mu.Lock()
-	phase, note, client := s.phase, s.note, s.client
-	s.mu.Unlock()
-	if phase == svcRunning && client != nil {
-		client.view(c, s)
-		return
+func (s *serviceTab) view() {
+	s.ensureSigs()
+	type viewKey struct {
+		phase  string
+		client serviceClient
+		note   string
 	}
-	s.syncGrab(false)
-	t := c.Theme()
-	ui.Column(c).Fill().Background(t.Background).AlignItems(ui.Center).Justify(ui.Center).Padding(0, paneMargin*2).Children(func() {
-		homeCard(c, "connect-panel-"+s.tabKey()).FillWidth().MaxWidth(connectPanelW).Children(func() {
-			ui.Text(c, s.title).FontSize(sizeHeading).Bold()
-			switch phase {
-			case svcForm:
-				s.signInForm(c, note)
-			case svcEnded:
-				s.endedPanel(c, note)
-			default:
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					text := L.ServiceConnecting(serviceName(s.service))
-					busyMark(c, text, busySize)
-					ui.Text(c, text).TextColor(t.TextMuted)
-				})
-			}
+	state := func() viewKey {
+		s.rev.Get()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return viewKey{phase: s.phase, client: s.client, note: s.note}
+	}
+	ui.DynamicOn(state, func(st viewKey) {
+		if st.phase == svcRunning && st.client != nil {
+			st.client.view(s)
+			return
+		}
+		s.syncGrab(false)
+
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, paneMargin*2)).Children(func() {
+			homeCard("connect-panel-"+s.tabKey()).Style(style.Width(style.Fill), style.MaxWidth(connectPanelW)).Children(func() {
+				ui.Text(s.title).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
+				switch st.phase {
+				case svcForm:
+					s.signInForm(st.note)
+				case svcEnded:
+					s.endedPanel(st.note)
+				default:
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						text := L.ServiceConnecting(serviceName(s.service))
+						busyMark(text, busySize)
+						ui.Text(text).Style(style.TextColor(style.Palette.TextMuted))
+					})
+				}
+			})
 		})
 	})
 }
@@ -630,81 +675,103 @@ func (s *serviceTab) view(c *ui.Context) {
 // signInForm asks how to sign in to the service — the methods it offers
 // (signInMethods) — and what that method needs: a user name (a domain for
 // Remote Desktop), a password, and whether to remember the choice.
-func (s *serviceTab) signInForm(c *ui.Context, note string) {
-	t := c.Theme()
+func (s *serviceTab) signInForm(note string) {
 	f := s.formShown()
-	edit := func(e ui.Element) {
-		if e.Changed() {
-			s.mu.Lock()
-			s.form = f
-			s.mu.Unlock()
-		}
-	}
-	if note != "" {
-		ui.Text(c, note).FontSize(sizeSmall).TextColor(textTone(t, t.Danger))
-	}
-	ui.Text(c, L.ServiceSignInHint(serviceName(s.service))).FontSize(sizeSmall).TextColor(t.TextMuted)
 	methods := signInMethods[s.service]
 	labels := make([]string, len(methods))
 	for i, m := range methods {
 		labels[i] = methodLabel(s.service, m)
 	}
-	idx := max(slices.Index(methods, f.method), 0)
-	if ui.Segmented(c.Key("svc-method"), &idx, labels...).Changed() {
-		f.method = methods[idx]
+	methodIdx := ui.NewSignal(max(slices.Index(methods, f.method), 0))
+	userSig := ui.NewSignal(f.user)
+	domainSig := ui.NewSignal(f.domain)
+	passSig := ui.NewSignal(f.password)
+	rememberSig := ui.NewSignal(f.remember)
+
+	readForm := func() credForm {
+		return credForm{
+			method:   methods[methodIdx.Get()],
+			user:     userSig.Get(),
+			domain:   domainSig.Get(),
+			password: passSig.Get(),
+			remember: rememberSig.Get(),
+		}
+	}
+	peekForm := func() credForm {
+		return credForm{
+			method:   methods[methodIdx.Peek()],
+			user:     userSig.Peek(),
+			domain:   domainSig.Peek(),
+			password: passSig.Peek(),
+			remember: rememberSig.Peek(),
+		}
+	}
+	syncForm := func() {
+		cur := peekForm()
 		s.mu.Lock()
-		s.form = f
+		s.form = cur
 		s.mu.Unlock()
 	}
-	f.method = methods[idx]
-	submit := false
-	if s.service == serviceSSH || f.method == methodAccount {
+	doSubmit := func() {
+		typed := peekForm()
+		if !typed.ready(s.service) {
+			return
+		}
+		s.mu.Lock()
+		s.form = typed
+		s.form.password = ""
+		s.mu.Unlock()
+		passSig.Set("")
+		s.connect(&typed)
+	}
+
+	if note != "" {
+		ui.Text(note).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Danger))
+	}
+	ui.Text(L.ServiceSignInHint(serviceName(s.service))).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+	ui.Segmented(methodIdx, labels...).Key("svc-method").OnChange(syncForm)
+	ui.Show(func() bool {
+		return s.service == serviceSSH || methods[methodIdx.Get()] == methodAccount
+	}, func() {
 		label := L.ServiceUser()
 		if s.service == serviceVNC {
 			label = L.ServiceUserMac()
 		}
-		edit(ui.TextInput(c.Key("svc-user"), &f.user).Placeholder(label).Label(label).FillWidth())
-	}
-	if s.service == serviceRDP && f.method == methodAccount {
-		edit(ui.TextInput(c.Key("svc-domain"), &f.domain).Placeholder(L.ServiceDomain()).Label(L.ServiceDomain()).FillWidth())
-	}
-	switch f.method {
-	case methodKey:
-		ui.Text(c, L.ServiceKeyHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
-	case methodNone:
-		hint := L.ServiceNoneHint()
-		if s.service == serviceRDP {
-			hint = L.ServiceScreenHint()
+		ui.TextInput(userSig).Placeholder(label).OnChange(syncForm).OnSubmit(doSubmit).Key("svc-user").Label(label).Style(style.Width(style.Fill))
+	})
+	ui.Show(func() bool {
+		return s.service == serviceRDP && methods[methodIdx.Get()] == methodAccount
+	}, func() {
+		ui.TextInput(domainSig).Placeholder(L.ServiceDomain()).OnChange(syncForm).OnSubmit(doSubmit).Key("svc-domain").Label(L.ServiceDomain()).Style(style.Width(style.Fill))
+	})
+	ui.DynamicOn(func() string { return methods[methodIdx.Get()] }, func(method string) {
+		switch method {
+		case methodKey:
+			ui.Text(L.ServiceKeyHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		case methodNone:
+			hint := L.ServiceNoneHint()
+			if s.service == serviceRDP {
+				hint = L.ServiceScreenHint()
+			}
+			ui.Text(hint).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		default:
+			ui.TextInput(passSig).Password(true).Placeholder(L.ServicePassword()).OnChange(syncForm).OnSubmit(doSubmit).Key("svc-password").Label(L.ServicePassword()).Style(style.Width(style.Fill))
 		}
-		ui.Text(c, hint).FontSize(sizeSmall).TextColor(t.TextMuted)
-	default:
-		pw := ui.TextInput(c.Key("svc-password"), &f.password).Password().Placeholder(L.ServicePassword()).Label(L.ServicePassword()).FillWidth()
-		edit(pw)
-		if pw.Submitted() {
-			submit = true
-		}
-	}
-	labelled(c, func() {
-		edit(ui.Switch(c.Key("svc-remember"), &f.remember).Label(L.ServiceRememberMethod()))
+	})
+	labelled(func() {
+		ui.Switch(rememberSig, "").Key("svc-remember").Label(L.ServiceRememberMethod()).OnChange(syncForm)
 	}, L.ServiceRememberMethod())
-	ui.Row(c).Gap(gap).Children(func() {
-		ui.Row(c).Grow(1)
-		if ui.Button(c.Key("svc-cancel"), L.ActionCancel()).Clicked() {
+	ui.Row().Style(style.Gap(gap)).Children(func() {
+		ui.Row().Style(style.Grow(1))
+		ui.Button(L.ActionCancel()).Key("svc-cancel").OnClick(func() {
 			if w := s.tabWindow(); w != nil {
 				w.closeTab(s)
 			}
-		}
-		if ui.PrimaryButton(c.Key("svc-go"), L.ServiceSignIn()).Disabled(!f.ready(s.service)).Clicked() {
-			submit = true
-		}
+		})
+		ui.PrimaryButton(L.ServiceSignIn()).Key("svc-go").Disabled(func() bool {
+			return !readForm().ready(s.service)
+		}).OnClick(doSubmit)
 	})
-	if submit && f.ready(s.service) {
-		typed := f
-		s.mu.Lock()
-		s.form.password = ""
-		s.mu.Unlock()
-		s.connect(&typed)
-	}
 }
 
 // ready reports whether the form holds what its method needs: a user name
@@ -737,26 +804,27 @@ func methodLabel(service, method string) string {
 
 // endedPanel says why the connection ended, with Reconnect, and Trust the
 // new key after an SSH server's key changed.
-func (s *serviceTab) endedPanel(c *ui.Context, note string) {
-	t := c.Theme()
+func (s *serviceTab) endedPanel(note string) {
 	if note == "" {
 		note = L.ServiceEnded()
 	}
-	ui.Text(c, note).TextColor(textTone(t, t.Danger))
+	ui.Text(note).Style(toneTextColor(style.Palette.Danger))
 	s.mu.Lock()
 	changed := s.changed
 	s.mu.Unlock()
-	ui.Row(c).Gap(gap).Children(func() {
-		ui.Row(c).Grow(1)
-		if changed != "" && ui.Button(c.Key("svc-trust"), L.ServiceTrustKey()).Clicked() {
-			s.mu.Lock()
-			s.hostKey, s.changed = changed, ""
-			s.mu.Unlock()
-			s.connect(nil)
+	ui.Row().Style(style.Gap(gap)).Children(func() {
+		ui.Row().Style(style.Grow(1))
+		if changed != "" {
+			ui.Button(L.ServiceTrustKey()).Key("svc-trust").OnClick(func() {
+				s.mu.Lock()
+				s.hostKey, s.changed = changed, ""
+				s.mu.Unlock()
+				s.connect(nil)
+			})
 		}
-		if ui.PrimaryButton(c.Key("svc-again"), L.ViewerReconnect()).Clicked() {
+		ui.PrimaryButton(L.ViewerReconnect()).Key("svc-again").OnClick(func() {
 			s.connect(nil)
-		}
+		})
 	})
 }
 

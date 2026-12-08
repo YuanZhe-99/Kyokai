@@ -254,7 +254,7 @@ func TestCrossPaneDragSameHost(t *testing.T) {
 	// 1. Host with `multi-display`: drag from Pane 1 -> gap -> Pane 2 -> release in Pane 2.
 	_, v1, v2 := setup([]string{featureMultiDisplay})
 	// Picture inside 500x400 for 1920x1080: scale = 500/1920, h = 281.25, oy = 59.375.
-	if !v1.sendInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 250, Y: 200}) {
+	if !v1.sendInput(remoteEv{kind: evPointerDown, button: 0, x: 250, y: 200}) {
 		t.Fatal("expected pointer down in Pane 1 to be handled")
 	}
 	downEv := decodeQueuedInput(t, <-v1.out)
@@ -262,11 +262,11 @@ func TestCrossPaneDragSameHost(t *testing.T) {
 		t.Fatalf("down event = %+v, want action=down display=nil", downEv)
 	}
 	// Drag into the 20 DIP gap between panes (X=510 relative to v1.box.X=0): dropped, drag continues.
-	if v1.sendInput(ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, X: 510, Y: 200}) {
+	if v1.sendInput(remoteEv{kind: evPointerMove, button: 0, x: 510, y: 200}) {
 		t.Fatal("expected move in gap between panes to be dropped")
 	}
 	// Drag into Pane 2's center (X = 520 + 250 = 770 relative to v1.box.X=0).
-	if !v1.sendInput(ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, X: 770, Y: 200}) {
+	if !v1.sendInput(remoteEv{kind: evPointerMove, button: 0, x: 770, y: 200}) {
 		t.Fatal("expected move over Pane 2 to be handled by Pane 1")
 	}
 	v1.mu.Lock()
@@ -276,7 +276,7 @@ func TestCrossPaneDragSameHost(t *testing.T) {
 		t.Fatalf("cross-pane move = %+v, want display=1 x≈0.5", mv)
 	}
 	// Release over Pane 2 (X = 520 + 375 = 895 -> x=0.75 on Display 2).
-	if !v1.sendInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 895, Y: 200}) {
+	if !v1.sendInput(remoteEv{kind: evPointerUp, button: 0, x: 895, y: 200}) {
 		t.Fatal("expected pointer up over Pane 2 to be handled")
 	}
 	// queue() flushes pending move then up into v1.out.
@@ -296,10 +296,10 @@ func TestCrossPaneDragSameHost(t *testing.T) {
 	}
 
 	// 2. Release in the gap after entering Pane 2 releases cleanly at last Pane 2 target.
-	_ = v1.sendInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 250, Y: 200})
+	_ = v1.sendInput(remoteEv{kind: evPointerDown, button: 0, x: 250, y: 200})
 	<-v1.out
-	_ = v1.sendInput(ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, X: 770, Y: 200})
-	if !v1.sendInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 510, Y: 200}) {
+	_ = v1.sendInput(remoteEv{kind: evPointerMove, button: 0, x: 770, y: 200})
+	if !v1.sendInput(remoteEv{kind: evPointerUp, button: 0, x: 510, y: 200}) {
 		t.Fatal("expected release in gap to still release cleanly")
 	}
 	_ = decodeQueuedInput(t, <-v1.out) // pending move
@@ -310,12 +310,12 @@ func TestCrossPaneDragSameHost(t *testing.T) {
 
 	// 3. Legacy host without `multi-display`: cross-pane move is ignored and release clamps to Pane 1.
 	_, lv1, _ := setup(nil)
-	_ = lv1.sendInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 250, Y: 200})
+	_ = lv1.sendInput(remoteEv{kind: evPointerDown, button: 0, x: 250, y: 200})
 	<-lv1.out
-	if lv1.sendInput(ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, X: 770, Y: 200}) {
+	if lv1.sendInput(remoteEv{kind: evPointerMove, button: 0, x: 770, y: 200}) {
 		t.Fatal("legacy host must not receive cross-pane moves")
 	}
-	_ = lv1.sendInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 770, Y: 200})
+	_ = lv1.sendInput(remoteEv{kind: evPointerUp, button: 0, x: 770, y: 200})
 	lup := decodeQueuedInput(t, <-lv1.out)
 	if lup.Action != "up" || lup.Display != nil || lup.X != 1 {
 		t.Fatalf("legacy host release = %+v, want action=up display=nil x=1", lup)
@@ -370,17 +370,17 @@ func TestDesktopMultiDisplayViewAndInput(t *testing.T) {
 
 	// Drag from center of Display 0 to center of Display 1 inside the single pane.
 	t0, t1 := tiles[0], tiles[1]
-	if !v.sendInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: t0.X + t0.W/2, Y: t0.Y + t0.H/2}) {
+	if !v.sendInput(remoteEv{kind: evPointerDown, button: 0, x: t0.X + t0.W/2, y: t0.Y + t0.H/2}) {
 		t.Fatal("pointer down on tile 0 failed")
 	}
 	evDown := decodeQueuedInput(t, <-v.out)
 	if evDown.Display == nil || *evDown.Display != 0 {
 		t.Fatalf("tile 0 down = %+v, want display=0", evDown)
 	}
-	if !v.sendInput(ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, X: t1.X + t1.W/2, Y: t1.Y + t1.H/2}) {
+	if !v.sendInput(remoteEv{kind: evPointerMove, button: 0, x: t1.X + t1.W/2, y: t1.Y + t1.H/2}) {
 		t.Fatal("pointer move on tile 1 failed")
 	}
-	if !v.sendInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: t1.X + t1.W/2, Y: t1.Y + t1.H/2}) {
+	if !v.sendInput(remoteEv{kind: evPointerUp, button: 0, x: t1.X + t1.W/2, y: t1.Y + t1.H/2}) {
 		t.Fatal("pointer up on tile 1 failed")
 	}
 	evMove := decodeQueuedInput(t, <-v.out)
@@ -393,6 +393,7 @@ func TestDesktopMultiDisplayViewAndInput(t *testing.T) {
 	v.mu.Lock()
 	v.arrangeOpen = true
 	v.mu.Unlock()
+	v.bumpArrange()
 	tt.Frame()
 	tt.Frame()
 	saveTestShot(t, "multidisplay-desktop-arrange", tt.Image())
@@ -476,6 +477,8 @@ func TestAndroidMultiDisplayViewAndTouch(t *testing.T) {
 	v.mu.Lock()
 	v.arrangeOpen = true
 	v.mu.Unlock()
+	v.bumpArrange()
+	a.mobile.bump()
 	for range 20 {
 		tt.Frame()
 		tt.Advance(50 * time.Millisecond)

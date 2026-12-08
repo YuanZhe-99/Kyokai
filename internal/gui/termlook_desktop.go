@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	L "github.com/YuanZhe-99/Kyokai/locales"
@@ -115,28 +116,21 @@ func (a *App) setTermLook(device string, l TermLook) {
 	}
 }
 
-// fontDrafts are the font families being typed, by form; only views (the
-// main thread) use them.
-var fontDrafts = map[string]*string{}
-
 // termLookForm edits a look, a row each (row places a control under its
 // title): the themes for light and dark windows (any of Ghostty's, typed
 // to find), the font, its size, the cursor and its blinking. With base, a
 // device's form, each choice first offers the default, which it words.
-// Returns: the look, changed or not, and whether it was.
-func termLookForm(c *ui.Context, key string, l TermLook, base *TermLook, row func(id, title string, control func())) (TermLook, bool) {
-	changed := false
+// onChange runs with the updated look whenever the user changes a field.
+func termLookForm(key string, l TermLook, base *TermLook, row func(id, title string, control func()), onChange func(TermLook)) {
 	// A device's form, in the files panel, takes the panel's width.
-	field := func(e ui.Element) ui.Element {
-		if base != nil {
-			return e.FillWidth()
-		}
-		return e.Width(termFieldW)
+	fieldWidth := style.Width(termFieldW)
+	if base != nil {
+		fieldWidth = style.Width(style.Fill)
 	}
 	// pick is a choice of values worded by labels: def is the value a zero
 	// field means in the default; a device's form adds the default first,
 	// worded by its value from.
-	pick := func(id, title string, combo bool, cur string, values, labels []string, def, from string) string {
+	pick := func(id, title string, combo bool, cur string, values, labels []string, def, from string, apply func(*TermLook, string)) {
 		options, vals := labels, values
 		if base != nil {
 			if from == "" {
@@ -152,30 +146,33 @@ func termLookForm(c *ui.Context, key string, l TermLook, base *TermLook, row fun
 			cur = def
 		}
 		at := max(slices.Index(vals, cur), 0)
-		shown := options[at]
-		row(key+"-"+id, title, func() {
-			var e ui.Element
-			if combo {
-				e = ui.Combobox(c.Key(key+"-"+id+"-in"), &shown, options)
-			} else {
-				e = ui.Select(c.Key(key+"-"+id+"-in"), &shown, options)
-			}
-			if field(e).Label(title).Changed() {
-				if i := slices.Index(options, shown); i >= 0 {
-					cur, changed = vals[i], true
+		shown := ui.NewSignal(options[at])
+		commit := func() {
+			if i := slices.Index(options, shown.Peek()); i >= 0 {
+				v := vals[i]
+				if base == nil && v == def {
+					v = ""
+				}
+				next := l
+				apply(&next, v)
+				if next != l && onChange != nil {
+					onChange(next)
 				}
 			}
-		})
-		if base == nil && cur == def {
-			return ""
 		}
-		return cur
+		row(key+"-"+id, title, func() {
+			if combo {
+				ui.Combobox(shown, options).OnChange(commit).Key(key + "-" + id + "-in").Style(fieldWidth).Label(title)
+			} else {
+				ui.Select(shown, options).Key(key + "-" + id + "-in").Style(fieldWidth).Label(title).OnChange(commit)
+			}
+		})
 	}
 	names := termNames()
 	themes := append([]string{termKyokai}, names...)
 	themeLabels := append([]string{L.TermThemeKyokai()}, names...)
-	l.Light = pick("light", L.TermLight(), true, l.Light, themes, themeLabels, termKyokai, baseOf(base).Light)
-	l.Dark = pick("dark", L.TermDark(), true, l.Dark, themes, themeLabels, termKyokai, baseOf(base).Dark)
+	pick("light", L.TermLight(), true, l.Light, themes, themeLabels, termKyokai, baseOf(base).Light, func(t *TermLook, v string) { t.Light = v })
+	pick("dark", L.TermDark(), true, l.Dark, themes, themeLabels, termKyokai, baseOf(base).Dark, func(t *TermLook, v string) { t.Dark = v })
 	row(key+"-font", L.TermFont(), func() {
 		ph := L.TermFontSystem()
 		switch {
@@ -188,20 +185,19 @@ func termLookForm(c *ui.Context, key string, l TermLook, base *TermLook, row fun
 		// is saved on Enter or as the focus leaves: saved per key, a family
 		// with a space could not be typed (the saved value was trimmed and
 		// the field took it back), and each key restyled every terminal.
-		draft, typing := fontDrafts[key]
-		if !typing {
-			draft = new(string)
-			*draft = l.Font
+		draft := ui.NewSignal(l.Font)
+		commit := func() {
+			if f := strings.TrimSpace(draft.Peek()); f != l.Font && onChange != nil {
+				next := l
+				next.Font = f
+				onChange(next)
+			}
 		}
-		in := field(ui.TextInput(c.Key(key+"-font-in"), draft).Placeholder(ph)).Label(L.TermFont())
-		if in.Focused() && !in.Submitted() {
-			fontDrafts[key] = draft
-			return
-		}
-		delete(fontDrafts, key)
-		if f := strings.TrimSpace(*draft); f != l.Font {
-			l.Font, changed = f, true
-		}
+		ui.TextInput(draft).Placeholder(ph).OnSubmit(commit).Key(key + "-font-in").Style(fieldWidth).Label(L.TermFont()).OnFocus(func(in bool) {
+			if !in {
+				commit()
+			}
+		})
 	})
 	var sizes []string
 	for s := termSizeMin; s <= termSizeMax; s++ {
@@ -215,16 +211,16 @@ func termLookForm(c *ui.Context, key string, l TermLook, base *TermLook, row fun
 	if b := baseOf(base); b.Size != 0 {
 		from = strconv.Itoa(int(b.Size))
 	}
-	size = pick("size", L.TermSize(), false, size, sizes, sizes, strconv.Itoa(int(termSize)), from)
-	l.Size = 0
-	if n, err := strconv.Atoi(size); err == nil {
-		l.Size = float32(n)
-	}
-	l.Cursor = pick("cursor", L.TermCursor(), false, l.Cursor, termCursors,
-		[]string{L.TermCursorBlock(), L.TermCursorBar(), L.TermCursorUnderline()}, termCursors[0], baseOf(base).Cursor)
-	l.Blink = pick("blink", L.TermBlink(), false, l.Blink, termBlinks,
-		[]string{L.TermBlinkOn(), L.TermBlinkOff()}, termBlinks[0], baseOf(base).Blink)
-	return l, changed
+	pick("size", L.TermSize(), false, size, sizes, sizes, strconv.Itoa(int(termSize)), from, func(t *TermLook, v string) {
+		t.Size = 0
+		if n, err := strconv.Atoi(v); err == nil {
+			t.Size = float32(n)
+		}
+	})
+	pick("cursor", L.TermCursor(), false, l.Cursor, termCursors,
+		[]string{L.TermCursorBlock(), L.TermCursorBar(), L.TermCursorUnderline()}, termCursors[0], baseOf(base).Cursor, func(t *TermLook, v string) { t.Cursor = v })
+	pick("blink", L.TermBlink(), false, l.Blink, termBlinks,
+		[]string{L.TermBlinkOn(), L.TermBlinkOff()}, termBlinks[0], baseOf(base).Blink, func(t *TermLook, v string) { t.Blink = v })
 }
 
 // baseOf is a device form's default, or none.
@@ -239,23 +235,23 @@ func baseOf(base *TermLook) TermLook {
 // mode side by side, or one above the other (stacked, where it is
 // narrow): the themes' colors, the font at its size, and the cursor's
 // shape.
-func termPreview(c *ui.Context, key string, l TermLook, stacked bool) {
+func termPreview(key string, l TermLook, stacked bool) {
 	light, dark := l.themes()
 	var box ui.Element
 	if stacked {
-		box = ui.Column(c.Key(key))
+		box = ui.Column().Key(key)
 	} else {
-		box = ui.Row(c.Key(key))
+		box = ui.Row().Key(key)
 	}
-	box.Gap(gap).FillWidth().Children(func() {
-		termSample(c, key+"-light", light, l, L.TermPreviewLight(), stacked)
-		termSample(c, key+"-dark", dark, l, L.TermPreviewDark(), stacked)
+	box.Style(style.Gap(gap), style.Width(style.Fill)).Children(func() {
+		termSample(key+"-light", light, l, L.TermPreviewLight(), stacked)
+		termSample(key+"-dark", dark, l, L.TermPreviewDark(), stacked)
 	})
 }
 
 // termSample is one theme's preview: a prompt, a listing, an error and a
 // warning in the program colors a shell uses most, then the cursor.
-func termSample(c *ui.Context, key string, th *terminal.Theme, l TermLook, label string, stacked bool) {
+func termSample(key string, th *terminal.Theme, l TermLook, label string, stacked bool) {
 	f := l.font()
 	family := f.Family
 	if family == "" {
@@ -264,7 +260,7 @@ func termSample(c *ui.Context, key string, th *terminal.Theme, l TermLook, label
 	fg, p := th.Foreground, th.Palette
 	type span struct {
 		text string
-		col  ui.Color
+		col  style.Color
 		bold bool
 	}
 	prompt := []span{{"me@studio", p[2], true}, {":", fg, false}, {"~/projects", p[4], true}, {" $", fg, false}}
@@ -275,43 +271,46 @@ func termSample(c *ui.Context, key string, th *terminal.Theme, l TermLook, label
 		{{"warning:", p[3], true}, {" disk 91% full", fg, false}},
 	}
 	cursor := th.Cursor
-	if cursor == (ui.Color{}) {
+	if cursor == (style.Color{}) {
 		cursor = fg
 	}
 	lineH := f.Size * 1.4
 	cellW := f.Size * 0.6
-	card := ui.Column(c.Key(key)).MinWidth(0).FillWidth().Padding(10, 12).Radius(chipRadius).Background(th.Background).
-		Border(1, th.Foreground.Alpha(0.12)).Clip().Label(label)
-	if !stacked {
-		card.Grow(1).Basis(0)
+	cardAttrs := []style.Attr{
+		style.MinWidth(0), style.Width(style.Fill), style.Padding(10, 12), style.Radius(chipRadius),
+		style.Background(th.Background), style.BorderWidth(1), style.BorderColor(th.Foreground.Alpha(0.12)), style.Overflow(style.Clip),
 	}
+	if !stacked {
+		cardAttrs = append(cardAttrs, style.Grow(1), style.Basis(0))
+	}
+	card := ui.Column().Key(key).Style(cardAttrs...).Label(label)
 	card.Children(func() {
 		text := func(s span) {
-			tx := ui.Text(c, strings.ReplaceAll(s.text, " ", " ")).Font(family).FontSize(f.Size).TextColor(s.col).SingleLine()
+			attrs := []style.Attr{style.Font(family), style.FontSize(f.Size), style.TextColor(s.col), style.SingleLine(true)}
 			if s.bold {
-				tx.Bold()
+				attrs = append(attrs, style.FontWeight(style.Bold))
 			}
+			ui.Text(strings.ReplaceAll(s.text, " ", "\u00a0")).Style(attrs...)
 		}
 		for _, line := range lines {
-			ui.Row(c).Height(lineH).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Height(lineH), style.Align(style.Center)).Children(func() {
 				for _, s := range line {
 					text(s)
 				}
 			})
 		}
-		ui.Row(c).Height(lineH).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Height(lineH), style.Align(style.Center)).Children(func() {
 			for _, s := range prompt {
 				text(s)
 			}
 			// A space after the prompt, then the cursor.
-			mark := ui.Box(c).Shrink(0).Margin(0, 0, 0, cellW).Background(cursor)
 			switch l.Cursor {
 			case "bar":
-				mark.Size(2, f.Size*1.2)
+				ui.Box().Style(style.NoShrink(true), style.Margin(0, 0, 0, cellW), style.Background(cursor), style.Width(2), style.Height(f.Size*1.2))
 			case "underline":
-				mark.Size(cellW, 2).AlignSelf(ui.End).Margin(0, 0, 3, 0)
+				ui.Box().Style(style.NoShrink(true), style.Margin(0, 0, 3, cellW), style.Background(cursor), style.Width(cellW), style.Height(2), style.AlignSelf(style.End))
 			default:
-				mark.Size(cellW, f.Size*1.2)
+				ui.Box().Style(style.NoShrink(true), style.Margin(0, 0, 0, cellW), style.Background(cursor), style.Width(cellW), style.Height(f.Size*1.2))
 			}
 		})
 	})

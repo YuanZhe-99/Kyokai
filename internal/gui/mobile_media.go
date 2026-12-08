@@ -220,7 +220,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 					v.sendQuality()
 				}
 				if !behind {
-					v.update(v.present)
+					v.update(func() { v.present() })
 				}
 
 			case codec == "mjpeg":
@@ -254,7 +254,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 				v.pictureAt = decoded
 				v.ready, v.readyAt = free, decoded
 				v.mu.Unlock()
-				v.update(v.present)
+				v.update(func() { v.present() })
 
 			case rawDec != nil:
 				first := fresh
@@ -478,7 +478,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				v.decoding += decoded.Sub(began)
 				v.mu.Unlock()
 				if !behind {
-					v.update(v.present)
+					v.update(func() { v.present() })
 				}
 
 			case codec == "mjpeg":
@@ -511,7 +511,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				v.bytes += len(data)
 				v.pictureAt = decoded
 				v.mu.Unlock()
-				v.update(v.present)
+				v.update(func() { v.present() })
 
 			case rawDec != nil:
 				fresh = false

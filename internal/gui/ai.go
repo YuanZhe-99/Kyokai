@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -47,38 +48,46 @@ type aiState struct {
 // (aiProviders), then how AI sessions go — what sends a prompt and the
 // recent tasks kept. The tasks themselves are AI sessions' panes
 // (aisession.go).
-func (a *App) aiView(c *ui.Context) {
-	settingsPage(c, L.AISettingsTitle(), L.SettingsAboutAI(), func() {
-		if !a.engineState(c) {
-			return
-		}
-		a.ensureAILoaded()
-		a.aiProviders(c)
-		a.aiSessionsSection(c)
+func (a *App) aiView() {
+	a.ensureSigs()
+	settingsPage(L.AISettingsTitle(), L.SettingsAboutAI(), func() {
+		a.withEngineReady(func() {
+			a.ensureAILoaded()
+			a.aiProviders()
+			a.aiSessionsSection()
+		})
 	})
 }
 
 // aiSessionsSection is how AI sessions go: what sends a prompt
 // (Prefs.SendKey), and the recent tasks — this computer's history and the
 // sessions kept here — with Clear history.
-func (a *App) aiSessionsSection(c *ui.Context) {
-	a.mu.Lock()
-	p := a.prefs
-	a.mu.Unlock()
+func (a *App) aiSessionsSection() {
+	a.ensureSigs()
 	keys := []string{"", "shift-enter", "button"}
 	names := []string{L.AISendEnter(), L.AISendShiftEnter(), L.AISendButton()}
-	cur := names[max(slices.Index(keys, p.SendKey), 0)]
-	a.section(c, "ai-sessions", L.SectionAISessions(), nil, func(r *rows) {
-		r.row(c, "ai-send-key", tile(aiSend), setting{title: L.AISendKey(), about: L.AISendKeyAbout()}, func() {
-			if ui.Select(c.Key("ai-send-key-sel"), &cur, names).Width(280).Changed() {
-				p.SendKey = keys[slices.Index(names, cur)]
-				_ = a.setPrefs(p)
-			}
+	cur := syncedSignal(func() string {
+		a.mu.Lock()
+		sk := a.prefs.SendKey
+		a.mu.Unlock()
+		return names[max(slices.Index(keys, sk), 0)]
+	}, a.prefsRev)
+	a.section("ai-sessions", L.SectionAISessions(), nil, func(r *rows) {
+		r.row("ai-send-key", tile(aiSend), setting{title: L.AISendKey(), about: L.AISendKeyAbout()}, func() {
+			ui.Select(cur, names).Key("ai-send-key-sel").Style(style.Width(280)).OnChange(func() {
+				if i := slices.Index(names, cur.Peek()); i >= 0 {
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					p.SendKey = keys[i]
+					_ = a.setPrefs(p)
+				}
+			})
 		})
-		r.row(c, "ai-recent", tile(rowArchive), setting{title: L.AIRecentTitle(), about: L.AIRecentAbout()}, func() {
-			if ui.Button(c.Key("ai-recent-clear"), L.AIHistoryClear()).Clicked() {
+		r.row("ai-recent", tile(rowArchive), setting{title: L.AIRecentTitle(), about: L.AIRecentAbout()}, func() {
+			ui.Button(L.AIHistoryClear()).Key("ai-recent-clear").OnClick(func() {
 				a.clearAIHistory()
-			}
+			})
 		})
 	})
 }
@@ -107,37 +116,47 @@ func (a *App) clearAIHistory() {
 // showing its session — or that a controller's AI task is working on this
 // computer — in the warning colour, with the emergency stop at hand —,
 // unless a session following that task shows.
-func (a *App) aiBanner(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	var active *localapi.AIActive
-	if a.connected && a.status != nil {
-		active = a.status.AI
+func (a *App) aiBanner() {
+	a.ensureSigs()
+	if a.main != nil {
+		a.main.ensureSigs()
 	}
-	a.mu.Unlock()
-	if active == nil || (active.State != "approval" && active.Origin == "") || a.aiTaskShown(active.ID) {
-		return
-	}
-	text, tone := L.AIApprovalBanner(), t.Accent
-	if active.Origin != "" && active.State != "approval" {
-		text, tone = L.AIRemoteBanner(a.deviceName(active.Origin)), t.Warning
-	}
-	a.noticeCard(c, "ai-banner", tone, func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			noticeIcon(c, navAI, tone)
-			ui.Text(c, text).FontWeight(500).Grow(1).MinWidth(0)
-			var review bool
-			if active.State == "approval" {
-				review = ui.PrimaryButton(c.Key("ai-review"), L.AIReview()).Clicked()
-			} else {
-				review = ui.Button(c.Key("ai-review"), L.AIReview()).Clicked()
-			}
-			if review {
-				a.openAITask("", active.ID, a.aiInstruction(active.ID))
-			}
-			if active.Origin != "" && ui.Button(c.Key("ai-banner-stop"), L.AIActionStop()).Clicked() {
-				a.stopAI()
-			}
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		if a.main != nil {
+			a.main.rev.Get()
+		}
+		a.mu.Lock()
+		var active *localapi.AIActive
+		if a.connected && a.status != nil {
+			active = a.status.AI
+		}
+		a.mu.Unlock()
+		if active == nil || (active.State != "approval" && active.Origin == "") || a.aiTaskShown(active.ID) {
+			return
+		}
+		id, state, origin := active.ID, active.State, active.Origin
+		text, tone := L.AIApprovalBanner(), style.Palette.Accent
+		if origin != "" && state != "approval" {
+			text, tone = L.AIRemoteBanner(a.deviceName(origin)), style.Palette.Warning
+		}
+		a.noticeCard("ai-banner", tone, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+				noticeIcon(navAI, tone)
+				ui.Text(text).Style(style.FontWeight(500), style.Grow(1), style.MinWidth(0))
+				openReview := func() { a.openAITask("", id, a.aiInstruction(id)) }
+				if state == "approval" {
+					ui.PrimaryButton(L.AIReview()).Key("ai-review").OnClick(openReview)
+				} else {
+					ui.Button(L.AIReview()).Key("ai-review").OnClick(openReview)
+				}
+				if origin != "" {
+					ui.Button(L.AIActionStop()).Key("ai-banner-stop").OnClick(func() {
+						a.stopAI()
+					})
+				}
+			})
 		})
 	})
 }

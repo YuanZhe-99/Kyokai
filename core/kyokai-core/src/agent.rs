@@ -569,9 +569,10 @@ impl Link {
 }
 
 /// A clipboard item on the pipe: text, an image as PNG (encoded by the
-/// agent from this computer's clipboard; images from a controller are not
-/// decoded in the helper modes), or the paths of copied files (the helper
-/// reads and writes the files themselves as the console's user).
+/// agent from this computer's clipboard, or forwarded opaque from a
+/// controller so the privileged helper never decodes remote media), or the
+/// paths of copied files (the helper reads and writes the files themselves as
+/// the console's user).
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum ClipItem {
@@ -589,9 +590,13 @@ impl crate::clipboard::Clipboard for RemoteClipboard {
     }
 
     fn item(&mut self) -> Option<crate::clipboard::Item> {
+        self.item_for(true)
+    }
+
+    fn item_for(&mut self, allow_files: bool) -> Option<crate::clipboard::Item> {
         match self
             .0
-            .call::<Option<ClipItem>>("clip.item", json!({}))
+            .call::<Option<ClipItem>>("clip.item", json!({ "files": allow_files }))
             .ok()??
         {
             ClipItem::Text { text } => Some(crate::clipboard::Item::Text(text)),
@@ -604,6 +609,7 @@ impl crate::clipboard::Clipboard for RemoteClipboard {
     fn set(&mut self, item: &crate::clipboard::Item) -> bool {
         let item = match item {
             crate::clipboard::Item::Text(text) => ClipItem::Text { text: text.clone() },
+            crate::clipboard::Item::Png(png) => ClipItem::Image { png: png.clone() },
             crate::clipboard::Item::Files(paths) => ClipItem::Files {
                 paths: paths.clone(),
             },
@@ -764,6 +770,7 @@ pub fn serve(input: Box<dyn Read + Send>, out: Box<dyn Write + Send>) {
         sounds: HashMap::new(),
         injectors: HashMap::new(),
         clipboard: None,
+        last_clip_image: None,
         desks: HashMap::new(),
         awake: None,
         busy: None,
@@ -804,6 +811,10 @@ struct Agent {
     sounds: HashMap<u32, crate::audio::Source>,
     injectors: HashMap<u64, Injector>,
     clipboard: Option<Box<dyn crate::clipboard::Clipboard>>,
+    /// The last image `clip.set` placed on the desktop clipboard (`(w, h, rgba
+    /// hash, wire base64 PNG)`), so `clip.item` returns the exact wire PNG
+    /// without re-encoding or echoing it back to the controller.
+    last_clip_image: Option<(u32, u32, u64, String)>,
     desks: HashMap<u64, Box<dyn crate::ai::desktop::Desktop>>,
     /// Keeps the console session's displays awake while video streams: a
     /// display request from the helper in session 0 does not count.
@@ -1069,32 +1080,110 @@ impl Agent {
                 None => crate::input::pointer(),
             }),
             "clip.serial" => json!(self.clip().and_then(|c| c.serial())),
-            "clip.item" => match self.clip().and_then(|c| c.item()) {
-                // Encoding a large picture takes a while: on a worker.
-                Some(crate::clipboard::Item::Image(img)) => {
-                    let work = self.work.clone();
-                    std::thread::spawn(move || {
-                        let png = crate::clipboard::to_png(&img).map(|png| ClipItem::Image { png });
-                        let _ = work.send(Work::Done(id, Box::new(move |_| Ok(json!(png)))));
-                    });
-                    return Ok(None);
+            "clip.item" => {
+                let allow_files = req["files"].as_bool().unwrap_or(true);
+                match self.clip().and_then(|c| c.item_for(allow_files)) {
+                    // Encoding a large picture takes a while: on a worker.
+                    Some(crate::clipboard::Item::Image(img)) => {
+                        if let Some((w, h, hash, ref png)) = self.last_clip_image
+                            && w == img.width
+                            && h == img.height
+                            && hash == image_hash(&img)
+                        {
+                            json!(ClipItem::Image { png: png.clone() })
+                        } else {
+                            let work = self.work.clone();
+                            std::thread::spawn(move || {
+                                let png = crate::clipboard::to_png(&img)
+                                    .map(|png| ClipItem::Image { png });
+                                let _ =
+                                    work.send(Work::Done(id, Box::new(move |_| Ok(json!(png)))));
+                            });
+                            return Ok(None);
+                        }
+                    }
+                    Some(crate::clipboard::Item::Text(text)) => json!(ClipItem::Text { text }),
+                    Some(crate::clipboard::Item::Png(png)) => json!(ClipItem::Image { png }),
+                    Some(crate::clipboard::Item::Files(paths)) => json!(ClipItem::Files { paths }),
+                    None => Value::Null,
                 }
-                Some(crate::clipboard::Item::Text(text)) => json!(ClipItem::Text { text }),
-                Some(crate::clipboard::Item::Png(png)) => json!(ClipItem::Image { png }),
-                Some(crate::clipboard::Item::Files(paths)) => json!(ClipItem::Files { paths }),
-                None => Value::Null,
-            },
+            }
             "clip.set" => match serde_json::from_value::<ClipItem>(req["item"].clone()) {
-                Ok(ClipItem::Text { text }) => json!(
-                    self.clip()
-                        .is_some_and(|c| c.set(&crate::clipboard::Item::Text(text)))
-                ),
-                Ok(ClipItem::Files { paths }) => json!(
-                    self.clip()
-                        .is_some_and(|c| c.set(&crate::clipboard::Item::Files(paths)))
-                ),
-                // Images from a controller are not taken in the helper modes.
-                _ => json!(false),
+                Ok(ClipItem::Text { text }) => {
+                    self.last_clip_image = None;
+                    json!(
+                        self.clip()
+                            .is_some_and(|c| c.set(&crate::clipboard::Item::Text(text)))
+                    )
+                }
+                Ok(ClipItem::Files { paths }) => {
+                    self.last_clip_image = None;
+                    json!(
+                        self.clip()
+                            .is_some_and(|c| c.set(&crate::clipboard::Item::Files(paths)))
+                    )
+                }
+                Ok(ClipItem::Image { png }) => {
+                    // Never decode remote media in a privileged process:
+                    // - macOS/Linux: the session agent runs as the unprivileged
+                    //   desktop user (refused when running as root at a login
+                    //   window).
+                    // - Windows: spawn the helper's protected `kyokai-svc
+                    //   clip-image` under the signed-in console user's limited
+                    //   token on `winsta0\default`.
+                    #[cfg(unix)]
+                    {
+                        // SAFETY: plain POSIX query for the effective UID.
+                        if unsafe { libc::geteuid() } == 0 {
+                            json!(false)
+                        } else {
+                            let work = self.work.clone();
+                            std::thread::spawn(move || {
+                                let decoded = crate::clipboard::from_png(&png);
+                                let _ = work.send(Work::Done(
+                                    id,
+                                    Box::new(move |agent| {
+                                        let Some(img) = decoded else {
+                                            return Ok(json!(false));
+                                        };
+                                        let sig = (img.width, img.height, image_hash(&img), png);
+                                        let ok = agent.clip().is_some_and(|c| {
+                                            c.set(&crate::clipboard::Item::Image(img))
+                                        });
+                                        if ok {
+                                            agent.last_clip_image = Some(sig);
+                                        }
+                                        Ok(json!(ok))
+                                    }),
+                                ));
+                            });
+                            return Ok(None);
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        let work = self.work.clone();
+                        std::thread::spawn(move || {
+                            let ok = windows_impl::write_clipboard_image_as_user(&png);
+                            let _ = work.send(Work::Done(
+                                id,
+                                Box::new(move |agent| {
+                                    if ok {
+                                        agent.last_clip_image = None;
+                                    }
+                                    Ok(json!(ok))
+                                }),
+                            ));
+                        });
+                        return Ok(None);
+                    }
+                    #[cfg(not(any(unix, windows)))]
+                    {
+                        let _ = png;
+                        json!(false)
+                    }
+                }
+                Err(_) => json!(false),
             },
             "ai.open" => {
                 let d = crate::ai::open_screen()?;
@@ -1242,6 +1331,17 @@ impl Agent {
     }
 }
 
+/// Fast hash of an RGBA clipboard image's dimensions and pixels, used by the
+/// agent to recognize an image it just placed on the desktop clipboard.
+fn image_hash(img: &crate::clipboard::Image) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    img.width.hash(&mut h);
+    img.height.hash(&mut h);
+    img.rgba.hash(&mut h);
+    h.finish()
+}
+
 #[cfg(unix)]
 pub use unix_impl::{run_agent_socket, start_helper};
 
@@ -1307,30 +1407,36 @@ mod windows_impl {
     use std::fs::File;
     use std::os::windows::io::FromRawHandle;
     use std::path::{Path, PathBuf};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_TIMEOUT};
+    use windows::Win32::Foundation::{
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::{
-        DuplicateTokenEx, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityIdentification,
-        SetTokenInformation, TOKEN_ALL_ACCESS, TokenPrimary, TokenSessionId,
+        DuplicateTokenEx, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        SecurityIdentification, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
+        TOKEN_DUPLICATE, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TokenElevationType,
+        TokenElevationTypeFull, TokenLinkedToken, TokenPrimary, TokenSessionId,
     };
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
     };
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+        ConnectNamedPipe, CreateNamedPipeW, CreatePipe, GetNamedPipeClientProcessId,
         GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
-    use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+    use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop,
         GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
     };
     use windows::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess,
-        GetCurrentProcessId, GetCurrentThreadId, OpenProcessToken, PROCESS_INFORMATION,
-        STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+        GetCurrentProcessId, GetCurrentThreadId, GetExitCodeProcess, OpenProcessToken,
+        PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess,
+        WaitForSingleObject,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -1790,6 +1896,163 @@ mod windows_impl {
         }
         let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..n])
+    }
+
+    /// How long the unprivileged Windows `clip-image` child has to decode a
+    /// remote PNG and write it to the signed-in user's clipboard.
+    const CLIP_IMAGE_WAIT_MS: u32 = 4_000;
+
+    /// Writes an opaque base64 PNG from a controller to the active console
+    /// user's clipboard by running this protected `kyokai-svc` binary with
+    /// `clip-image` under the user's non-elevated limited token, so neither
+    /// the SYSTEM helper nor the SYSTEM session agent ever decodes remote
+    /// media.
+    /// Inputs: `png` — base64 PNG string bounded by `MAX_PNG`.
+    /// Returns: whether the child exited 0 after placing the image on the
+    /// clipboard.
+    pub fn write_clipboard_image_as_user(png: &str) -> bool {
+        if png.is_empty() || png.len() > crate::clipboard::MAX_PNG * 4 / 3 + 4 {
+            return false;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        // SAFETY: queries the active console user's token (dropping to its
+        // linked non-elevated token when split-token elevated), creates an
+        // inheritable stdin pipe, runs `exe clip-image` on `winsta0\default`,
+        // writes `png` on a helper thread, waits up to `CLIP_IMAGE_WAIT_MS`,
+        // and closes every handle before returning.
+        unsafe {
+            let session = WTSGetActiveConsoleSessionId();
+            if session == u32::MAX {
+                return false;
+            }
+            let mut user_tok = HANDLE::default();
+            if WTSQueryUserToken(session, &mut user_tok).is_err() {
+                return false;
+            }
+            let mut elev = TOKEN_ELEVATION_TYPE::default();
+            let mut ret_len = 0u32;
+            let base_tok = if GetTokenInformation(
+                user_tok,
+                TokenElevationType,
+                Some((&mut elev as *mut TOKEN_ELEVATION_TYPE).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+                &mut ret_len,
+            )
+            .is_ok()
+                && elev == TokenElevationTypeFull
+            {
+                let mut linked = TOKEN_LINKED_TOKEN::default();
+                let mut linked_len = 0u32;
+                if GetTokenInformation(
+                    user_tok,
+                    TokenLinkedToken,
+                    Some((&mut linked as *mut TOKEN_LINKED_TOKEN).cast()),
+                    std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
+                    &mut linked_len,
+                )
+                .is_ok()
+                    && !linked.LinkedToken.is_invalid()
+                {
+                    let _ = CloseHandle(user_tok);
+                    linked.LinkedToken
+                } else {
+                    // Never fall back to an elevated token when decoding
+                    // remote media.
+                    let _ = CloseHandle(user_tok);
+                    return false;
+                }
+            } else {
+                user_tok
+            };
+
+            let mut primary = HANDLE::default();
+            let dup_ok = DuplicateTokenEx(
+                base_tok,
+                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
+                None,
+                SecurityIdentification,
+                TokenPrimary,
+                &mut primary,
+            )
+            .is_ok();
+            let _ = CloseHandle(base_tok);
+            if !dup_ok {
+                return false;
+            }
+
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: std::ptr::null_mut(),
+                bInheritHandle: true.into(),
+            };
+            let mut read_pipe = HANDLE::default();
+            let mut write_pipe = HANDLE::default();
+            if CreatePipe(&mut read_pipe, &mut write_pipe, Some(&sa), 0).is_err() {
+                let _ = CloseHandle(primary);
+                return false;
+            }
+            if SetHandleInformation(write_pipe, HANDLE_FLAG_INHERIT.0, Default::default()).is_err()
+            {
+                let _ = CloseHandle(read_pipe);
+                let _ = CloseHandle(write_pipe);
+                let _ = CloseHandle(primary);
+                return false;
+            }
+
+            let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
+            let si = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: PWSTR(desktop.as_mut_ptr()),
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: read_pipe,
+                ..Default::default()
+            };
+            let cmd = format!("\"{}\" clip-image", exe.display());
+            let mut line: Vec<u16> = cmd.encode_utf16().chain(Some(0)).collect();
+            let app = HSTRING::from(exe.as_os_str());
+            let mut pi = PROCESS_INFORMATION::default();
+            let started = CreateProcessAsUserW(
+                Some(primary),
+                PCWSTR(app.as_ptr()),
+                Some(PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                true,
+                CREATE_NO_WINDOW,
+                None,
+                None,
+                &si,
+                &mut pi,
+            );
+            let _ = CloseHandle(primary);
+            let _ = CloseHandle(read_pipe);
+            if started.is_err() {
+                let _ = CloseHandle(write_pipe);
+                return false;
+            }
+            let _ = CloseHandle(pi.hThread);
+
+            let bytes = png.as_bytes().to_vec();
+            let mut writer = File::from_raw_handle(write_pipe.0 as _);
+            let feeder = std::thread::spawn(move || {
+                let _ = writer.write_all(&bytes);
+                let _ = writer.flush();
+            });
+
+            let wait = WaitForSingleObject(pi.hProcess, CLIP_IMAGE_WAIT_MS);
+            let ok = if wait == WAIT_OBJECT_0 {
+                let mut code = 1u32;
+                GetExitCodeProcess(pi.hProcess, &mut code).is_ok() && code == 0
+            } else {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                false
+            };
+            let _ = CloseHandle(pi.hProcess);
+            let _ = feeder.join();
+            ok
+        }
     }
 }
 
@@ -2301,6 +2564,51 @@ mod tests {
         let l = d.local_input();
         assert!(l.press.is_some(), "a task never acts without the desktop");
         assert!(d.stop_requested());
+    }
+
+    /// Regression: in helper modes, `RemoteClipboard::set` rejected images and
+    /// `clip.item` did not pass `allow_files`. Verify the helper forwards
+    /// opaque PNGs without decoding and passes the `files` flag.
+    #[test]
+    fn remote_clipboard_forwards_opaque_png_and_allow_files() {
+        let (mut down_r, down_w) = std::io::pipe().unwrap();
+        let (up_r, mut up_w) = std::io::pipe().unwrap();
+        let link = Arc::new(Link::new());
+        link.attach(Box::new(up_r), Box::new(down_w));
+
+        let responder = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            // Skip initial 2 capture-choice notifications (`capture.show`, `sound.source`).
+            for _ in 0..2 {
+                let _ = read_message(&mut down_r).unwrap();
+            }
+            for _ in 0..2 {
+                let (_, body) = read_message(&mut down_r).unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                let id = v["id"].as_u64().unwrap();
+                let reply = match v["op"].as_str().unwrap() {
+                    "clip.item" => json!({"id": id, "ok": Value::Null}),
+                    "clip.set" => json!({"id": id, "ok": true}),
+                    _ => json!({"id": id, "err": "unexpected"}),
+                };
+                seen.push(v);
+                let out = serde_json::to_vec(&reply).unwrap();
+                write_message(&mut up_w, JSON, &[&out]).unwrap();
+            }
+            seen
+        });
+
+        let mut board = link.clipboard();
+        assert_eq!(board.item_for(false), None);
+        assert!(board.set(&crate::clipboard::Item::Png("AQID".into())));
+        drop(link);
+
+        let seen = responder.join().unwrap();
+        assert_eq!(seen[0]["op"], "clip.item");
+        assert_eq!(seen[0]["files"], json!(false));
+        assert_eq!(seen[1]["op"], "clip.set");
+        assert_eq!(seen[1]["item"]["kind"], "image");
+        assert_eq!(seen[1]["item"]["png"], "AQID");
     }
 
     impl Link {

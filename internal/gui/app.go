@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
@@ -185,9 +186,17 @@ type App struct {
 	// is chosen.
 	picker     pickerState
 	palette    paletteState
-	pickSearch ui.Handle
+	pickSearch ui.Element
 	// paneMenu: a pane's menu or split list is open (menuOpened).
 	paneMenu bool
+
+	// Reactive revision signals for MyGo 1.0 retained views (lazily created in
+	// ensureSigs so tests that construct &App{} directly work without New).
+	sigsOnce  sync.Once
+	uiRev     *ui.Signal[uint64]
+	statusRev *ui.Signal[uint64]
+	prefsRev  *ui.Signal[uint64]
+	toastRev  *ui.Signal[uint64]
 
 	// App updates (update.go).
 	appUpdate      *mygo.Update
@@ -296,6 +305,48 @@ func (a *App) mainWindow() *mygo.Window {
 	w.OnHide(func() { a.SetVisible(false) })
 	w.OnShow(func() { a.SetVisible(true) })
 	return w
+}
+
+// ensureSigs lazily creates App's reactive revision signals.
+func (a *App) ensureSigs() {
+	a.sigsOnce.Do(func() {
+		a.uiRev = ui.NewSignal(uint64(0))
+		a.statusRev = ui.NewSignal(uint64(0))
+		a.prefsRev = ui.NewSignal(uint64(0))
+		a.toastRev = ui.NewSignal(uint64(0))
+	})
+}
+
+// bumpUI notifies views reading uiRev on the main thread (call from handlers).
+func (a *App) bumpUI() {
+	a.ensureSigs()
+	bumpSignal(a.uiRev)
+}
+
+// bumpStatus notifies views reading statusRev on the main thread.
+func (a *App) bumpStatus() {
+	a.ensureSigs()
+	bumpSignal(a.statusRev)
+}
+
+// bumpPrefs notifies views reading prefsRev and uiRev on the main thread.
+func (a *App) bumpPrefs() {
+	a.ensureSigs()
+	bumpSignal(a.prefsRev)
+	bumpSignal(a.uiRev)
+}
+
+// bumpToast notifies toastView on the main thread.
+func (a *App) bumpToast() {
+	a.ensureSigs()
+	bumpSignal(a.toastRev)
+}
+
+// isBusy reports whether the named background operation is running.
+func (a *App) isBusy(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.busy[name]
 }
 
 // later runs fn on the main thread after the caller returns, and redraws
@@ -589,13 +640,49 @@ func (a *App) MarkQuitting() {
 	a.mu.Unlock()
 }
 
-// update changes state under the lock and redraws the window and the tray.
+// update changes state under the lock, notifies UI signals and refreshes the
+// tray.
 func (a *App) update(fn func()) {
+	a.ensureSigs()
 	a.mu.Lock()
 	fn()
 	t := a.tray
 	a.mu.Unlock()
 	a.later(func() {
+		bumpSignal(a.uiRev)
+		if t != nil {
+			t.Refresh()
+		}
+	})
+}
+
+// updateStatus updates engine status state under the lock and bumps only
+// statusRev (not uiRev) so interactive inputs and panes stay mounted across
+// periodic status pushes.
+func (a *App) updateStatus(fn func()) {
+	a.ensureSigs()
+	a.mu.Lock()
+	fn()
+	t := a.tray
+	a.mu.Unlock()
+	a.later(func() {
+		bumpSignal(a.statusRev)
+		if t != nil {
+			t.Refresh()
+		}
+	})
+}
+
+// updatePrefs updates preferences under the lock and bumps prefsRev and uiRev.
+func (a *App) updatePrefs(fn func()) {
+	a.ensureSigs()
+	a.mu.Lock()
+	fn()
+	t := a.tray
+	a.mu.Unlock()
+	a.later(func() {
+		bumpSignal(a.prefsRev)
+		bumpSignal(a.uiRev)
 		if t != nil {
 			t.Refresh()
 		}
@@ -672,61 +759,83 @@ var clipboardRead = func() string { return mygo.Clipboard.ReadText() }
 // a.mu or runs on the main thread).
 func (a *App) setToast(msg string, isErr bool) {
 	a.toast, a.toastErr, a.toastAt = msg, isErr, time.Now()
-	time.AfterFunc(4*time.Second+100*time.Millisecond, func() { a.update(func() {}) })
+	a.ensureSigs()
+	// Avoid deadlock when caller already holds a.mu by reading window/ctx via goroutine-safe helper or scheduling toast bump.
+	go a.later(func() { bumpSignal(a.toastRev) })
+	time.AfterFunc(4*time.Second+100*time.Millisecond, func() {
+		a.later(func() { bumpSignal(a.toastRev) })
+	})
 }
 
 // MainView is the main window: the sidebar and the panes (shellView).
-func (a *App) MainView(c *ui.Context) { a.main.view(c) }
+func (a *App) MainView() {
+	a.ensureSigs()
+	a.main.view()
+}
 
 // View is the page chosen with the cards that need the user above it, as
 // the main window shows them in protected mode (and the view tests render
 // each page).
-func (a *App) View(c *ui.Context) {
-	a.mu.Lock()
-	pg := a.page
-	a.mu.Unlock()
-	ui.Column(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Shrink(0).Padding(24, 24, 0, 24).Gap(gap).Children(func() {
-			a.requestsView(c)
-			a.hostBanner(c)
-			a.aiBanner(c)
+func (a *App) View() {
+	a.ensureSigs()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(24, 24, 0, 24), s.Gap(gap)).Children(func() {
+			a.requestsView()
+			a.hostBanner()
+			a.aiBanner()
 		})
-		a.pageView(c, pg)
-		a.toastView(c)
+		ui.DynamicOn(func() page {
+			a.uiRev.Get()
+			a.prefsRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.protected() {
+				return pageAI
+			}
+			return a.page
+		}, func(pg page) {
+			a.pageView(pg)
+		})
+		a.toastView()
 	})
 }
 
 // pageView is a page: Home in its pane, the others in the Settings sheet;
 // in protected mode always the AI page.
-func (a *App) pageView(c *ui.Context, pg page) {
-	t := c.Theme()
-	a.mu.Lock()
-	protected := a.protected()
-	a.mu.Unlock()
-	if protected {
-		pg = pageAI
-	}
-	if pg == pageHome {
-		ui.Scroll(c.Key("page")).Grow(1).Fill().Padding(24).Gap(gap).Background(t.Background).Children(func() { a.homeView(c) })
-		return
-	}
-	// A page of Settings: its own scroll, its column centred.
-	ui.Scroll(c.Key("page-"+strconv.Itoa(int(pg)))).Grow(1).Fill().Padding(22, 40, 24, 40).AlignItems(ui.Center).Background(t.Background).Children(func() {
-		switch pg {
-		case pageNetwork:
-			a.networkView(c)
-		case pageAI:
-			a.aiView(c)
-		case pageAccess:
-			a.accessView(c)
-		case pageSecurity:
-			a.securityView(c)
-		case pageGeneral:
-			a.generalView(c)
-		case pageRunMode:
-			a.runModeView(c)
-		case pageAbout:
-			a.aboutView(c)
+func (a *App) pageView(pg page) {
+	a.ensureSigs()
+	ui.DynamicOn(func() page {
+		a.prefsRev.Get()
+		a.mu.Lock()
+		protected := a.protected()
+		a.mu.Unlock()
+		if protected {
+			return pageAI
 		}
+		return pg
+	}, func(cur page) {
+		if cur == pageHome {
+			ui.ScrollView().Key("page").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(gap), s.Background(s.Palette.Background)).Children(func() { a.homeView() })
+			return
+		}
+		// A page of Settings: its own scroll, its column centred.
+		ui.ScrollView().Key("page-"+strconv.Itoa(int(cur))).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(22, 40, 24, 40), s.Align(s.Center), s.Background(s.Palette.Background)).Children(func() {
+			switch cur {
+			case pageNetwork:
+				a.networkView()
+			case pageAI:
+				a.aiView()
+			case pageAccess:
+				a.accessView()
+			case pageSecurity:
+				a.securityView()
+			case pageGeneral:
+				a.generalView()
+			case pageRunMode:
+				a.runModeView()
+			case pageAbout:
+				a.aboutView()
+			}
+		})
 	})
 }

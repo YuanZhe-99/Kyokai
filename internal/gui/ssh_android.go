@@ -16,7 +16,7 @@ import (
 type sshClient struct {
 	s       *serviceTab
 	conn    *sshTerm
-	pic     ui.Handle
+	pic     ui.Element
 	windows bool
 	title   atomic.Pointer[string]
 	files   atomic.Pointer[remoteFiles]
@@ -34,14 +34,20 @@ func (c *sshClient) shownTitle() string {
 func (c *sshClient) remote() *remoteFiles {
 	c.opening.Do(func() {
 		go func() {
-			c.files.Store(openRemoteFiles(c.conn.client, c.windows, c.s.redraw))
-			c.s.redraw()
+			c.files.Store(openRemoteFiles(c.conn.client, c.windows, c.bumpPanel))
+			c.bumpPanel()
 		}()
 	})
 	return c.files.Load()
 }
 
-func (c *sshClient) view(*ui.Context, *serviceTab) {}
+func (c *sshClient) bumpPanel() {
+	c.s.update(func() {
+		c.panel.bump()
+	})
+}
+
+func (c *sshClient) view(*serviceTab) {}
 
 func (c *sshClient) close() {
 	if f := c.files.Load(); f != nil {
@@ -55,16 +61,15 @@ func (c *sshClient) close() {
 func (c *sshClient) grabs() bool        { return false }
 func (c *sshClient) scan(core.KeyEvent) {}
 func (c *sshClient) setFront(bool)      {}
-func (c *sshClient) keys() *ui.Handle   { return &c.pic }
+
+func (c *sshClient) keys() ui.Element { return c.pic }
 func (c *sshClient) sendInput(p []byte) {
 	if c.conn != nil {
 		_, _ = c.conn.Write(p)
 	}
 }
 
-func (a *App) setTermLook(string, TermLook)           {}
-func termPreview(*ui.Context, string, TermLook, bool) {}
+func (a *App) setTermLook(string, TermLook) {}
+func termPreview(string, TermLook, bool)    {}
 
-func termLookForm(_ *ui.Context, _ string, l TermLook, _ *TermLook, _ func(string, string, func())) (TermLook, bool) {
-	return l, false
-}
+func termLookForm(string, TermLook, *TermLook, func(string, string, func()), func(TermLook)) {}

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
@@ -489,11 +490,11 @@ func (v *viewer) hitTestWindowPoint(wx, wy float32) (dispIdx int, fx, fy float32
 // pointer event ev during an active drag (Desktop only; Android has no
 // multi-window pane shell). Checks split panes in the same window first, then
 // separate viewer windows via ContentBounds when the OS exposes window coords.
-func (v *viewer) findCrossScreenTarget(ev ui.InputEvent, box ui.Rect) (*dragDest, bool) {
+func (v *viewer) findCrossScreenTarget(ev remoteEv, box ui.Rect) (*dragDest, bool) {
 	if runtime.GOOS == "android" || v.kvm || v.app == nil || !v.hostHas(featureMultiDisplay) {
 		return nil, false
 	}
-	wx, wy := box.X+ev.X, box.Y+ev.Y
+	wx, wy := box.X+ev.x, box.Y+ev.y
 	w := v.home.Load()
 	checkWindow := func(cand *viewerWindow, px, py float32) (*dragDest, bool) {
 		if cand == nil {
@@ -601,6 +602,7 @@ func (v *viewer) setSingleDisplay(index int) {
 	v.streams = nil
 	v.mu.Unlock()
 	v.screen = index + 1
+	v.bump()
 	v.keepSettings()
 	v.sendControl(map[string]any{"type": "display", "index": index})
 }
@@ -637,6 +639,7 @@ func (v *viewer) setWatchedDisplays(indices []int, mode string, offsets map[int]
 	}
 	v.mu.Unlock()
 	v.screen = 0
+	v.bump()
 	v.keepSettings()
 	v.sendControl(map[string]any{"type": "displays-watch", "indices": sel})
 }
@@ -752,21 +755,24 @@ func (v *viewer) askKeyStream(streamIdx int) {
 }
 
 // present uploads the newest decoded frame of ds into ds.bm on the main thread.
-func (ds *displayStream) present() {
+// Returns: true if ds.bm was created for the first time.
+func (ds *displayStream) present() bool {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	if ds.ready < 0 {
-		return
+		return false
 	}
+	mounted := false
 	if ds.nv12Mode {
 		buf := ds.nv12s[ds.ready]
 		sz := ds.nv12Sizes[ds.ready]
 		w, h := sz[0], sz[1]
 		if w <= 0 || h <= 0 || len(buf) < w*h*3/2 {
-			return
+			return false
 		}
 		if ds.bm == nil {
 			ds.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+			mounted = true
 		}
 		ds.bm.UpdateYUV(&ui.YUVImage{
 			Format:  ui.NV12,
@@ -777,18 +783,20 @@ func (ds *displayStream) present() {
 			Matrix:  ui.BT601,
 		})
 		ds.shown, ds.ready = ds.ready, -1
-		return
+		return mounted
 	}
 	if ds.imgs[ds.ready] == nil {
-		return
+		return false
 	}
 	img := ds.imgs[ds.ready]
 	if ds.bm == nil {
 		ds.bm = ui.NewBitmap(img)
+		mounted = true
 	} else {
 		ds.bm.Update(img)
 	}
 	ds.shown, ds.ready = ds.ready, -1
+	return mounted
 }
 
 // setFit updates the power-of-two shrink factor for ds, asking for a key frame
@@ -932,6 +940,7 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 	v.pictureAt = decoded
 	v.decodeFailed = false
 	v.decoding += decoded.Sub(began)
+	statsRolled := false
 	if el := decoded.Sub(v.counted); el >= time.Second {
 		v.fps = float64(v.frames) / el.Seconds()
 		v.kbps = float64(v.bytes) * 8 / 1000 / el.Seconds()
@@ -939,10 +948,13 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 		v.drawMS = v.drawing.Seconds() * 1000 / float64(max(v.drawn, 1))
 		v.frames, v.drawn, v.bytes, v.counted = 0, 0, 0, decoded
 		v.decoding, v.drawing = 0, 0
+		statsRolled = true
 	}
 	v.mu.Unlock()
 	if !behind && v.seen(decoded) {
-		v.update(v.present)
+		v.updateFrame(statsRolled)
+	} else if statsRolled {
+		v.updateStats(func() {})
 	}
 	return nil
 }
@@ -950,140 +962,173 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 // multiPicture renders multiple simultaneous host displays inside one viewer
 // pane (Desktop), supporting both Fit and Original size modes, unified pointer
 // and drag input across all tiles, and remote cursor projection.
-func (v *viewer) multiPicture(c *ui.Context, state string, ptr hostPointer, original bool) {
-	inPane, covered, shows := v.inPane(), v.app.covered(), false
-	v.mu.Lock()
-	arrangeOpen := v.arrangeOpen
-	wantFocus := v.wantFocus
-	v.wantFocus = false
-	v.mu.Unlock()
-	defer func() { v.syncGrab(inPane && shows && !covered && !arrangeOpen) }()
-
-	infos, watched, _, virt := v.watchedLayout()
+func (v *viewer) multiPicture(state string, original bool) {
+	c := ui.Current()
+	v.ensureSigs()
 	if state != "" {
-		ui.Column(c.Key("picture-area")).Grow(1).FillHeight().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Text(c, state).TextColor(ui.Hex("#ffffff"))
+		v.syncGrab(false)
+		ui.Column().Key("picture-area").Style(style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Text(state).Style(style.TextColor(style.Hex("#ffffff")))
 		})
 		return
 	}
 
-	renderCanvas := func(canvas ui.Element, tiles []DisplayRect, bounds ui.Rect, forceFit int) {
-		pointerKeys(canvas, inPane, covered || arrangeOpen)
-		if wantFocus {
-			v.pic.Focus(c)
-		}
-		shows = true
-		box := canvas.LayoutBounds()
-		v.mu.Lock()
-		v.box = box
-		v.multiTiles = tiles
-		v.multiBounds = bounds
-		streams := make(map[int]*displayStream, len(v.streams))
-		for k, s := range v.streams {
-			streams[k] = s
-		}
-		v.mu.Unlock()
+	renderCanvas := func(canvas ui.Element, canvasSize ui.Reader[ui.Size], computeTiles func(sz ui.Size) ([]DisplayInfo, []int, []DisplayRect, ui.Rect), forceFit int) {
+		imgHovered := ui.NewSignal(false)
+		canvas.OnHover(imgHovered.Set).Ref(&v.pic)
+		bindRemoteInput(canvas, v.sendInput)
+		v.watchPictureGrab(canvas, imgHovered)
+
+		ui.Watch(func() [2]ui.Size {
+			return [2]ui.Size{canvasSize.Get(), c.Size().Get()}
+		}, func([2]ui.Size, [2]ui.Size) {
+			box := canvas.LayoutBounds()
+			_, _, tiles, bounds := computeTiles(ui.Size{Width: box.W, Height: box.H})
+			v.mu.Lock()
+			v.box = box
+			v.multiTiles = tiles
+			v.multiBounds = bounds
+			v.mu.Unlock()
+		})
 
 		canvas.Children(func() {
-			for _, tile := range tiles {
-				ds := streams[tile.Index]
-				var bm *ui.Bitmap
-				var st videoStart
-				if ds != nil {
-					ds.mu.Lock()
-					bm, st = ds.bm, ds.start
-					ds.mu.Unlock()
+			ui.Dynamic(func() {
+				v.rev.Get()
+				sz := canvasSize.Get()
+				infos, _, tiles, bounds := computeTiles(sz)
+				box := canvas.LayoutBounds()
+				v.mu.Lock()
+				v.box = box
+				v.multiTiles = tiles
+				v.multiBounds = bounds
+				streams := make(map[int]*displayStream, len(v.streams))
+				for k, s := range v.streams {
+					streams[k] = s
 				}
-				key := "multi-tile-" + strconv.Itoa(tile.Index)
-				if bm != nil && st.Placeholder == "" {
-					dsRef := ds
-					sw, sh := st.Width, st.Height
-					ui.Image(c.Key(key), bm).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
-						PassThrough().
-						Draw(func(p *ui.Painter, r ui.Rect) {
-							if forceFit > 0 {
-								dsRef.setFit(v, forceFit)
-							} else {
-								dsRef.setFit(v, shrinkFor(r, p.Scale(), sw, sh))
-							}
-						})
-				} else {
-					lbl := L.ViewerDisplayN(strconv.Itoa(tile.Index + 1))
-					if tile.Index < len(infos) {
-						lbl = fmt.Sprintf("%s · %d×%d", lbl, infos[tile.Index].Width, infos[tile.Index].Height)
+				v.mu.Unlock()
+
+				for _, tile := range tiles {
+					ds := streams[tile.Index]
+					var bm *ui.Bitmap
+					var st videoStart
+					if ds != nil {
+						ds.mu.Lock()
+						bm, st = ds.bm, ds.start
+						ds.mu.Unlock()
 					}
-					ui.Column(c.Key(key + "-wait")).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
-						Background(ui.Hex("#141416")).AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
-						busyMarkIn(c, lbl, busySize, ui.Hex("#ffffff"))
-						ui.Text(c, lbl).FontSize(sizeSmall).TextColor(ui.RGBA(255, 255, 255, 0.8))
-					})
+					key := "multi-tile-" + strconv.Itoa(tile.Index)
+					if bm != nil && st.Placeholder == "" {
+						dsRef := ds
+						sw, sh := st.Width, st.Height
+						ui.Image(bm).Key(key).Style(style.Position(style.Absolute), style.Left(tile.X), style.Top(tile.Y), style.Width(tile.W), style.Height(tile.H)).
+							PassThrough(true).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								if forceFit > 0 {
+									dsRef.setFit(v, forceFit)
+								} else {
+									dsRef.setFit(v, shrinkFor(r, p.Scale(), sw, sh))
+								}
+							})
+					} else {
+						lbl := L.ViewerDisplayN(strconv.Itoa(tile.Index + 1))
+						if tile.Index < len(infos) {
+							lbl = fmt.Sprintf("%s · %d×%d", lbl, infos[tile.Index].Width, infos[tile.Index].Height)
+						}
+						ui.Column().Key(key+"-wait").Style(style.Position(style.Absolute), style.Left(tile.X), style.Top(tile.Y), style.Width(tile.W), style.Height(tile.H), style.Background(style.Hex("#141416")), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).PassThrough(true).Children(func() {
+							busyMarkIn(lbl, busySize, style.Hex("#ffffff"))
+							ui.Text(lbl).Style(style.FontSize(sizeSmall), style.TextColor(style.RGBA(255, 255, 255, 0.8)))
+						})
+					}
+					// Subtle seam outline separating monitors without altering proportions.
+					ui.Box().Key(key+"-seam").Style(style.Position(style.Absolute), style.Left(tile.X), style.Top(tile.Y), style.Width(tile.W), style.Height(tile.H), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.16))).PassThrough(true)
 				}
-				// Subtle seam outline separating monitors without altering proportions.
-				ui.Box(c.Key(key+"-seam")).Absolute().Left(tile.X).Top(tile.Y).Width(tile.W).Height(tile.H).
-					Border(1, ui.RGBA(255, 255, 255, 0.16)).PassThrough()
-			}
-			if ptr.Visible && len(tiles) > 0 {
+			})
+			pointerRingDynamic(func() (float32, float32, bool) {
+				ptr := v.ptrSig.Get()
+				if v.app != nil {
+					v.app.ensureSigs()
+					v.app.prefsRev.Get()
+					if !v.app.showPointer() {
+						return 0, 0, false
+					}
+				}
+				if !ptr.Visible {
+					return 0, 0, false
+				}
+				sz := canvasSize.Get()
+				_, watched, tiles, _ := computeTiles(sz)
+				if len(tiles) == 0 || len(watched) == 0 {
+					return 0, 0, false
+				}
 				disp := watched[0]
 				if ptr.Display != nil {
 					disp = *ptr.Display
 				}
-				if px, py, ok := pointerInDisplayLayout(tiles, disp, ptr.X, ptr.Y); ok {
-					pointerRing(c, px, py)
-				}
-			}
+				return pointerInDisplayLayout(tiles, disp, ptr.X, ptr.Y)
+			})
 		})
 	}
 
 	if original {
-		vw, vh := unionDisplayRects(virt)
-		scroll := ui.ScrollBoth(c.Key("picture-scroll")).Grow(1).MinWidth(0).FillHeight()
-		area := scroll.LayoutBounds()
+		scroll := ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Key("picture-scroll")
+		scrollSize := scroll.Size()
 		scroll.Children(func() {
-			ui.Column(c).MinWidth(area.W).MinHeight(area.H).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				canvas := ui.Box(c.Key("picture")).Width(vw).Height(vh).Shrink(0).Focusable().
-					TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic)
-				renderCanvas(canvas, virt, ui.Rect{W: vw, H: vh}, 1)
+			ui.Column().Style(
+				style.MinWidth(func() float32 { return scrollSize.Get().Width }),
+				style.MinHeight(func() float32 { return scrollSize.Get().Height }),
+				style.Align(style.Center), style.Justify(style.Center),
+			).Children(func() {
+				_, _, _, virt := v.watchedLayout()
+				vw, vh := unionDisplayRects(virt)
+				canvas := ui.Box().Key("picture").Style(style.Width(vw), style.Height(vh), style.NoShrink(true))
+				renderCanvas(canvas, canvas.Size(), func(ui.Size) ([]DisplayInfo, []int, []DisplayRect, ui.Rect) {
+					infos, watched, _, curVirt := v.watchedLayout()
+					cw, ch := unionDisplayRects(curVirt)
+					return infos, watched, curVirt, ui.Rect{W: cw, H: ch}
+				}, 1)
 			})
 		})
 		return
 	}
 
-	area := ui.Column(c.Key("picture-area")).Grow(1).FillHeight()
+	area := ui.Column().Key("picture-area").Style(style.Grow(1), style.Height(style.Fill))
 	area.Children(func() {
-		canvas := ui.Box(c.Key("picture")).Grow(1).FillWidth().FillHeight().Focusable().
-			TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic)
-		box := canvas.LayoutBounds()
-		tiles, bounds := fitDisplayLayout(virt, ui.Rect{W: box.W, H: box.H}, 0, false)
-		renderCanvas(canvas, tiles, bounds, 0)
+		canvas := ui.Box().Key("picture").Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+		renderCanvas(canvas, canvas.Size(), func(sz ui.Size) ([]DisplayInfo, []int, []DisplayRect, ui.Rect) {
+			infos, watched, _, virt := v.watchedLayout()
+			tiles, bounds := fitDisplayLayout(virt, ui.Rect{W: sz.Width, H: sz.Height}, 0, false)
+			return infos, watched, tiles, bounds
+		}, 0)
 	})
 }
 
 // arrangeOverlay draws the Desktop inline multi-display selection and
 // drag-to-arrange editor over the viewer stage when v.arrangeOpen is true.
-func (v *viewer) arrangeOverlay(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c.Key("arrange-scrim")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-		Background(ui.RGBA(0, 0, 0, 0.55)).AlignItems(ui.Center).Justify(ui.Center).Padding(24).Children(func() {
-		ui.Column(c.Key("arrange-card")).FillWidth().MaxWidth(560).Padding(20).Gap(14).
-			Radius(cardRadius).Background(t.Surface).Border(1, t.Border).
-			Shadow(0, 8, 28, 0, ui.RGBA(0, 0, 0, 0.4)).Children(func() {
-			ui.Column(c).Gap(4).Children(func() {
-				ui.Text(c, L.ViewerArrangeTitle()).FontSize(sizeHeading).Bold()
-				ui.Text(c, L.ViewerArrangeHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
+func (v *viewer) arrangeOverlay() {
+	ui.Column().Key("arrange-scrim").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0), style.Background(style.RGBA(0, 0, 0, 0.55)), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+		ui.Column().Key("arrange-card").Style(style.Width(style.Fill), style.MaxWidth(560), style.Padding(20), style.Gap(14), style.Radius(cardRadius), style.Background(style.Palette.
+			Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Border), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 28, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)})).Children(func() {
+			ui.Column().Style(style.Gap(4)).Children(func() {
+				ui.Text(L.ViewerArrangeTitle()).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
+				ui.Text(L.ViewerArrangeHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 			})
-			v.arrangeControls(c, false)
-			ui.Row(c).FillWidth().Gap(gap).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("arrange-reset"), L.ViewerLayoutReset()).Clicked() {
+			v.arrangeControls(false)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Center)).Children(func() {
+				ui.Button(L.ViewerLayoutReset()).Key("arrange-reset").OnClick(func() {
 					v.resetToHostLayout()
-				}
-				ui.Row(c).Grow(1)
-				if ui.PrimaryButton(c.Key("arrange-done"), L.RoutesDone()).Clicked() {
+				})
+				ui.Row().Style(style.Grow(1))
+				ui.PrimaryButton(L.RoutesDone()).Key("arrange-done").OnClick(func() {
 					v.mu.Lock()
 					v.arrangeOpen = false
 					v.arrangeDragIdx = -1
 					v.mu.Unlock()
-					v.pic.Focus(c)
-				}
+					v.bump()
+					if v.pic.Valid() {
+						v.pic.Focus()
+					}
+				})
 			})
 		})
 	})
@@ -1107,109 +1152,128 @@ func (v *viewer) resetToHostLayout() {
 // arrangeControls renders the shared monitor checklist, layout preset picker,
 // and interactive draggable tile preview canvas used by both Desktop's
 // arrangeOverlay and Android's display arrangement sheet.
-func (v *viewer) arrangeControls(c *ui.Context, compact bool) {
-	t := c.Theme()
-	v.mu.Lock()
-	d := v.displays
-	watched := slices.Clone(v.watched)
-	mode := v.layoutMode
-	offsets := make(map[int][2]float32, len(v.layoutOffsets))
-	for k, val := range v.layoutOffsets {
-		offsets[k] = val
-	}
-	dragIdx := v.arrangeDragIdx
-	v.mu.Unlock()
+func (v *viewer) arrangeControls(compact bool) {
+	c := ui.Current()
+	v.ensureSigs()
 
-	infos := displayInfos(d)
-	if len(infos) == 0 {
+	snapshot := func() (infos []DisplayInfo, activeSel []int, mode string, offsets map[int][2]float32, dragIdx int) {
+		v.mu.Lock()
+		d := v.displays
+		watched := slices.Clone(v.watched)
+		mode = v.layoutMode
+		offsets = make(map[int][2]float32, len(v.layoutOffsets))
+		for k, val := range v.layoutOffsets {
+			offsets[k] = val
+		}
+		dragIdx = v.arrangeDragIdx
+		v.mu.Unlock()
+		infos = displayInfos(d)
+		activeSel = watched
+		if len(activeSel) == 0 && len(infos) > 0 {
+			cur := d.Current
+			if cur < 0 || cur >= len(infos) {
+				cur = 0
+			}
+			activeSel = []int{cur}
+		}
+		if mode == "" {
+			mode = layoutHost
+		}
 		return
 	}
-	// When currently in single-display mode, show that single monitor selected.
-	activeSel := watched
-	if len(activeSel) == 0 {
-		cur := d.Current
-		if cur < 0 || cur >= len(infos) {
-			cur = 0
-		}
-		activeSel = []int{cur}
-	}
-	if mode == "" {
-		mode = layoutHost
-	}
 
-	// 1. Monitor selection toggles (at least one monitor stays selected).
-	ui.Row(c.Key("arrange-list")).FillWidth().Gap(8).Wrap().Children(func() {
-		for _, info := range infos {
-			info := info
-			selected := slices.Contains(activeSel, info.Index)
-			lbl := L.ViewerDisplayN(strconv.Itoa(info.Index + 1))
-			if info.Primary {
-				lbl += " (" + L.ViewerDisplayPrimary() + ")"
-			}
-			lbl += fmt.Sprintf(" · %d×%d", info.Width, info.Height)
-			btn := ui.Toggle(c.Key("arrange-disp-"+strconv.Itoa(info.Index)), &selected, lbl).
-				Disabled(selected && len(activeSel) <= 1)
-			if btn.Changed() {
-				next := make([]int, 0, len(activeSel)+1)
-				if selected {
-					for _, idx := range infos {
-						if slices.Contains(activeSel, idx.Index) || idx.Index == info.Index {
-							next = append(next, idx.Index)
-						}
-					}
-				} else {
-					for _, idx := range activeSel {
-						if idx != info.Index {
-							next = append(next, idx)
-						}
-					}
+	// 1. Monitor selection toggles + 2. Layout presets (update on v.rev / v.arrangeRev).
+	ui.Dynamic(func() {
+		v.rev.Get()
+		v.arrangeRev.Get()
+		infos, activeSel, mode, offsets, _ := snapshot()
+		if len(infos) == 0 {
+			return
+		}
+		ui.Row().Key("arrange-list").Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+			for _, info := range infos {
+				info := info
+				selected := slices.Contains(activeSel, info.Index)
+				selSig := ui.NewSignal(selected)
+				lbl := L.ViewerDisplayN(strconv.Itoa(info.Index + 1))
+				if info.Primary {
+					lbl += " (" + L.ViewerDisplayPrimary() + ")"
 				}
-				v.setWatchedDisplays(next, mode, offsets)
+				lbl += fmt.Sprintf(" · %d×%d", info.Width, info.Height)
+				ui.Toggle(selSig, lbl).Key("arrange-disp-" + strconv.Itoa(info.Index)).
+					Disabled(selected && len(activeSel) <= 1).OnChange(func() {
+					next := make([]int, 0, len(activeSel)+1)
+					if selSig.Peek() {
+						for _, idx := range infos {
+							if slices.Contains(activeSel, idx.Index) || idx.Index == info.Index {
+								next = append(next, idx.Index)
+							}
+						}
+					} else {
+						for _, idx := range activeSel {
+							if idx != info.Index {
+								next = append(next, idx)
+							}
+						}
+					}
+					v.setWatchedDisplays(next, mode, offsets)
+				})
 			}
+		})
+
+		if len(activeSel) >= 2 {
+			presets := []string{layoutHost, layoutHorizontal, layoutVertical, layoutGrid}
+			presetIdx := slices.Index(presets, mode)
+			segSig := ui.NewSignal(max(presetIdx, 0))
+			ui.Row().Key("arrange-presets").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Segmented(segSig,
+					L.ViewerLayoutHost(), L.ViewerLayoutHorizontal(), L.ViewerLayoutVertical(), L.ViewerLayoutGrid()).Key("arrange-mode").
+					OnChange(func() {
+						v.setWatchedDisplays(activeSel, presets[segSig.Peek()], nil)
+					})
+				if mode == layoutCustom {
+					ui.Text(L.ViewerLayoutCustom()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Accent))
+				}
+			})
 		}
 	})
 
-	// 2. Layout presets (only meaningful when 2+ monitors are selected).
-	if len(activeSel) >= 2 {
-		presets := []string{layoutHost, layoutHorizontal, layoutVertical, layoutGrid}
-		presetIdx := slices.Index(presets, mode)
-		if presetIdx < 0 {
-			presetIdx = -1 // custom mode
-		}
-		segIdx := max(presetIdx, 0)
-		ui.Row(c.Key("arrange-presets")).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			if ui.Segmented(c.Key("arrange-mode"), &segIdx,
-				L.ViewerLayoutHost(), L.ViewerLayoutHorizontal(), L.ViewerLayoutVertical(), L.ViewerLayoutGrid()).Changed() {
-				v.setWatchedDisplays(activeSel, presets[segIdx], nil)
-			}
-			if mode == layoutCustom {
-				ui.Text(c, L.ViewerLayoutCustom()).FontSize(sizeSmall).TextColor(textTone(t, t.Accent))
-			}
-		})
-	}
-
-	// 3. Interactive drag-to-arrange preview canvas.
+	// 3. Interactive drag-to-arrange preview canvas (stays mounted while dragging).
 	previewH := float32(210)
 	if compact {
 		previewH = 180
 	}
-	virt := computeVirtualLayout(infos, activeSel, mode, offsets)
-	vw, vh := unionDisplayRects(virt)
-	preview := ui.Box(c.Key("arrange-preview")).FillWidth().Height(previewH).Radius(t.Radius).
-		Background(t.Background).Border(1, t.Border).Clip()
-	pbox := preview.LayoutBounds()
-	tiles, _ := fitDisplayLayout(virt, ui.Rect{W: pbox.W, H: pbox.H}, 14, false)
-	var scale float32 = 1
-	if vw > 0 && vh > 0 && pbox.W > 28 && pbox.H > 28 {
-		scale = min((pbox.W-28)/vw, (pbox.H-28)/vh)
+	preview := ui.Box().Key("arrange-preview").Style(
+		style.Width(style.Fill), style.Height(previewH), style.Radius(func() float32 { return c.Theme().Radius }),
+		style.Background(style.Palette.Background),
+		style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip),
+	)
+	previewSize := preview.Size()
+	previewLayout := func(pbox ui.Size) (infos []DisplayInfo, activeSel []int, virt, tiles []DisplayRect, scale float32, dragIdx int) {
+		var mode string
+		var offsets map[int][2]float32
+		infos, activeSel, mode, offsets, dragIdx = snapshot()
+		if len(infos) == 0 {
+			return
+		}
+		virt = computeVirtualLayout(infos, activeSel, mode, offsets)
+		vw, vh := unionDisplayRects(virt)
+		tiles, _ = fitDisplayLayout(virt, ui.Rect{W: pbox.Width, H: pbox.Height}, 14, false)
+		scale = 1
+		if vw > 0 && vh > 0 && pbox.Width > 28 && pbox.Height > 28 {
+			scale = min((pbox.Width-28)/vw, (pbox.Height-28)/vh)
+		}
+		return
 	}
 
-	preview.HandleInput(func(ev ui.InputEvent) bool {
+	preview.OnPointer(func(ev ui.PointerEvent) {
+		pbox := previewSize.Peek()
+		infos, activeSel, virt, tiles, scale, _ := previewLayout(pbox)
 		if len(activeSel) < 2 || scale <= 0 {
-			return false
+			return
 		}
 		switch ev.Kind {
-		case ui.InputPointerDown:
+		case ui.PointerPress:
 			if idx, _, _, hit := hitTestDisplayLayout(tiles, ev.X, ev.Y); hit {
 				// Snapshot current virtual rects into custom offsets so dragging starts seamlessly.
 				curOffsets := make(map[int][2]float32, len(virt))
@@ -1226,9 +1290,9 @@ func (v *viewer) arrangeControls(c *ui.Context, compact bool) {
 				v.arrangeTileStart = tileStart
 				v.layoutOffsets = curOffsets
 				v.mu.Unlock()
-				return true
+				v.bumpArrange()
 			}
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			v.mu.Lock()
 			di := v.arrangeDragIdx
 			ds := v.arrangeDragStart
@@ -1239,7 +1303,7 @@ func (v *viewer) arrangeControls(c *ui.Context, compact bool) {
 			}
 			v.mu.Unlock()
 			if di < 0 {
-				return false
+				return
 			}
 			nx := ts[0] + (ev.X-ds.X)/scale
 			ny := ts[1] + (ev.Y-ds.Y)/scale
@@ -1256,38 +1320,47 @@ func (v *viewer) arrangeControls(c *ui.Context, compact bool) {
 			v.layoutMode = layoutCustom
 			v.layoutOffsets = normMap
 			v.mu.Unlock()
-			return true
-		case ui.InputPointerUp:
+			v.bumpArrange()
+		case ui.PointerRelease, ui.PointerCancel:
 			v.mu.Lock()
 			was := v.arrangeDragIdx >= 0
 			v.arrangeDragIdx = -1
 			v.mu.Unlock()
 			if was {
+				v.bumpArrange()
+				v.bump()
 				v.keepSettings()
-				return true
 			}
 		}
-		return false
 	})
 
 	preview.Children(func() {
-		for _, tile := range tiles {
-			tile := tile
-			bg := t.Surface
-			border := t.Border
-			if tile.Index == dragIdx {
-				bg = t.Accent.Alpha(0.22)
-				border = t.Accent
-			}
-			info := infos[tile.Index]
-			ui.Column(c.Key("arrange-tile-"+strconv.Itoa(tile.Index))).Absolute().
-				Left(tile.X).Top(tile.Y).Width(max(tile.W-2, 24)).Height(max(tile.H-2, 24)).
-				Radius(6).Background(bg).Border(1.5, border).AlignItems(ui.Center).Justify(ui.Center).Gap(2).PassThrough().Children(func() {
-				ui.Text(c, strconv.Itoa(tile.Index+1)).FontSize(sizeHeading).Bold()
-				if tile.W >= 72 && tile.H >= 46 {
-					ui.Text(c, fmt.Sprintf("%d×%d", info.Width, info.Height)).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.Dynamic(func() {
+			v.rev.Get()
+			v.arrangeRev.Get()
+			infos, _, _, tiles, _, dragIdx := previewLayout(previewSize.Get())
+			for _, tile := range tiles {
+				bg := style.Palette.Surface
+				border := style.Palette.Border
+				if tile.Index == dragIdx {
+					bg = style.Palette.Accent.Alpha(0.22)
+					border = style.Palette.Accent
 				}
-			})
-		}
+				info := infos[tile.Index]
+				ui.Column().Key("arrange-tile-"+strconv.Itoa(tile.Index)).Style(
+					style.Position(style.Absolute),
+					style.Left(tile.X), style.Top(tile.Y),
+					style.Width(max(tile.W-2, 24)), style.Height(max(tile.H-2, 24)),
+					style.Radius(6), style.Background(bg),
+					style.BorderWidth(1.5), style.BorderColor(border),
+					style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
+				).PassThrough(true).Children(func() {
+					ui.Text(strconv.Itoa(tile.Index+1)).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
+					if tile.W >= 72 && tile.H >= 46 {
+						ui.Textf("%d×%d", info.Width, info.Height).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+					}
+				})
+			}
+		})
 	})
 }

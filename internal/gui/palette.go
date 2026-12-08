@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -37,6 +38,7 @@ func (a *App) openPalette() {
 	a.mu.Lock()
 	a.palette = paletteState{open: true}
 	a.mu.Unlock()
+	a.bumpUI()
 }
 
 // paletteItems are what the palette can find, by group: this device (the
@@ -193,132 +195,165 @@ func searchPalette(all []paletteItem, query string) []paletteItem {
 // "Windows"): a field, the results by group with the word typed marked, ↑
 // and ↓ to choose, Enter or a click to open it (or copy it, for the
 // password and the Device ID), Escape or a click outside to close.
-func (a *App) paletteView(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	p := a.palette
-	a.mu.Unlock()
-	if !p.open {
-		return
-	}
-	results := searchPalette(a.paletteItems(), p.query)
-	sel := min(max(p.sel, 0), max(len(results)-1, 0))
-	moved := false
-	open := true
-	run := func(it paletteItem) {
-		open = false
+func (a *App) paletteView() {
+	a.ensureSigs()
+	open := syncedSignal(func() bool {
 		a.mu.Lock()
-		a.palette = paletteState{}
+		defer a.mu.Unlock()
+		return a.palette.open
+	}, a.uiRev)
+	ui.Watch(open.Get, func(on, prev bool) {
+		if prev && !on {
+			a.mu.Lock()
+			was := a.palette.open
+			a.palette = paletteState{}
+			a.mu.Unlock()
+			if was {
+				a.bumpUI()
+			}
+		}
+	})
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(s.Background(paletteScrim), s.Padding(paletteTop, 16, 16, 16), s.Justify(s.Start))
+		panel.Style(
+			s.Width(paletteW),
+			s.Radius(paneRadius),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.Shadow(s.BoxShadow{X: 0, Y: 24, Blur: 64, Spread: 0, Color: sheetShadow}),
+			s.Overflow(s.Clip),
+		)
+		a.mu.Lock()
+		initP := a.palette
 		a.mu.Unlock()
-		it.do()
-	}
-	ui.DialogBase(c, &open, func(back, panel ui.Element) {
-		back.Background(paletteScrim).Padding(paletteTop, 16, 16, 16).Justify(ui.Start)
-		panel.Width(paletteW).Radius(paneRadius).Background(t.Background).Border(1, t.Border).Shadow(0, 24, 64, 0, sheetShadow).Clip()
-		ui.Column(c.Key("palette")).FillWidth().Children(func() {
-			ui.Row(c.Key("palette-head")).Height(54).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, shellSearch).FontSize(navIconSize + 2).TextColor(t.TextMuted)
-				q := p.query
-				in := ui.TextInputBase(c.Key("palette-in"), &q).Grow(1).FontSize(sizeHeading).Placeholder(L.PaletteSearch()).Label(L.PaletteSearch()).AutoFocus()
-				if in.Changed() {
+		qSig := ui.NewSignal(initP.query)
+		selSig := ui.NewSignal(initP.sel)
+		movedSig := ui.NewSignal(uint64(0))
+
+		currentResults := func() []paletteItem {
+			return searchPalette(a.paletteItems(), qSig.Peek())
+		}
+		run := func(it paletteItem) {
+			open.Set(false)
+			a.mu.Lock()
+			a.palette = paletteState{}
+			a.mu.Unlock()
+			a.bumpUI()
+			it.do()
+		}
+		move := func(step int) {
+			res := currentResults()
+			if len(res) == 0 {
+				return
+			}
+			cur := min(max(selSig.Peek(), 0), len(res)-1)
+			next := (cur + step + len(res)) % len(res)
+			selSig.Set(next)
+			a.mu.Lock()
+			a.palette.sel = next
+			a.mu.Unlock()
+			bumpSignal(movedSig)
+		}
+		submit := func() {
+			res := currentResults()
+			if len(res) == 0 {
+				return
+			}
+			cur := min(max(selSig.Peek(), 0), len(res)-1)
+			run(res[cur])
+		}
+
+		ui.Column().Key("palette").Style(s.Width(s.Fill)).Children(func() {
+			ui.Row().Key("palette-head").Style(s.Height(54), s.Padding(0, 16), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Icon(shellSearch).Style(s.FontSize(navIconSize+2), s.TextColor(s.Palette.TextMuted))
+				ui.TextInputBase(qSig).Placeholder(L.PaletteSearch()).OnSubmit(submit).Key("palette-in").Style(s.Grow(1), s.FontSize(sizeHeading)).Label(L.PaletteSearch()).AutoFocus().OnChange(func() {
 					a.mu.Lock()
-					a.palette.query, a.palette.sel = q, 0
+					a.palette.query, a.palette.sel = qSig.Peek(), 0
 					a.mu.Unlock()
-				}
-				step := 0
-				if in.Shortcut(0, ui.KeyDown) {
-					step = 1
-				}
-				if in.Shortcut(0, ui.KeyUp) {
-					step = -1
-				}
-				if step != 0 && len(results) > 0 {
-					sel, moved = (sel+step+len(results))%len(results), true
-					a.mu.Lock()
-					a.palette.sel = sel
-					a.mu.Unlock()
-				}
-				if in.Submitted() && len(results) > 0 {
-					run(results[sel])
-				}
-				// The dialog keeps the window's Ctrl+K from it: closed here.
-				if in.Shortcut(ui.Cmd, ui.KeyK) {
-					open = false
-				}
-				keycap(c, "Esc")
+					selSig.Set(0)
+				}).OnShortcut(0, ui.KeyDown, func() { move(1) }).
+					OnShortcut(0, ui.KeyUp, func() { move(-1) }).
+					OnShortcut(ui.Cmd, ui.KeyK, func() { open.Set(false) })
+				keycap("Esc")
 			})
-			ui.Divider(c)
-			ui.Scroll(c.Key("palette-results")).FillWidth().MaxHeight(paletteMaxH).Padding(4, 8, 8, 8).Gap(2).Children(func() {
-				if len(results) == 0 {
-					ui.Text(c, L.PaletteNone()).FontSize(sizeSmall).TextColor(t.TextMuted).Padding(12, 8)
-				}
-				group := ""
-				for i, it := range results {
-					if it.group != group {
-						group = it.group
-						ui.Text(c, group).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Padding(10, 8, 4, 8)
+			ui.Divider()
+			ui.ScrollView().Key("palette-results").Style(s.Width(s.Fill), s.MaxHeight(paletteMaxH), s.Padding(4, 8, 8, 8), s.Gap(2)).Children(func() {
+				ui.Dynamic(func() {
+					q := qSig.Get()
+					selRaw := selSig.Get()
+					a.statusRev.Get()
+					a.prefsRev.Get()
+					results := searchPalette(a.paletteItems(), q)
+					sel := min(max(selRaw, 0), max(len(results)-1, 0))
+					if len(results) == 0 {
+						ui.Text(L.PaletteNone()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
 					}
-					row := ui.ButtonBase(c.Key("palette-row-"+strconv.Itoa(i))).FillWidth().Radius(9).Padding(6, 8).Label(it.title)
-					switch {
-					case i == sel:
-						row.Background(t.Accent.Alpha(0.12))
-						if moved {
-							row.ScrollIntoView()
+					group := ""
+					for i, it := range results {
+						it := it
+						if it.group != group {
+							group = it.group
+							ui.Text(group).Style(s.FontSize(sizeSmall), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Padding(10, 8, 4, 8))
 						}
-					case row.Hovered():
-						row.Background(t.SurfaceHover)
-					}
-					row.Children(func() {
-						ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(tileSize, tileSize).Shrink(0).Radius(8).Center().Background(tileBackground(t)).Children(func() {
-								ui.Icon(c, it.icon).FontSize(navIconSize).TextColor(t.TextMuted)
-							})
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								marked(c, it.title, p.query)
-								if it.sub != "" {
-									ui.Text(c, it.sub).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
+						bgAttr := s.Hover(s.Background(s.Palette.SurfaceHover))
+						if i == sel {
+							bgAttr = s.Background(s.Palette.Accent.Alpha(0.12))
+						}
+						row := ui.ButtonBase().Key("palette-row-"+strconv.Itoa(i)).Style(s.Width(s.Fill), s.Radius(9), s.Padding(6, 8), bgAttr).Label(it.title)
+						if i == sel {
+							ui.WatchFunc(func() uint64 { return movedSig.Get() }, func(v, _ uint64) {
+								if v > 0 {
+									row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+								}
+							}, nil)
+						}
+						row.Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+								ui.Box().Style(s.Width(tileSize), s.Height(tileSize), s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Background(tileBgColor)).Children(func() {
+									ui.Icon(it.icon).Style(s.FontSize(navIconSize), s.TextColor(s.Palette.TextMuted))
+								})
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									marked(it.title, q)
+									if it.sub != "" {
+										ui.Text(it.sub).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									}
+								})
+								if i == sel {
+									keycap(strings.TrimSpace("↵ " + it.hint))
 								}
 							})
-							if i == sel {
-								keycap(c, strings.TrimSpace("↵ "+it.hint))
-							}
 						})
-					})
-					if row.Clicked() {
-						run(it)
+						row.OnClick(func() {
+							run(it)
+						})
 					}
-				}
+				})
 			})
-			ui.Divider(c)
-			ui.Row(c.Key("palette-foot")).Padding(10, 16).Gap(14).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					keycap(c, "↑")
-					keycap(c, "↓")
-					ui.Text(c, L.PaletteMove()).FontSize(sizeSmall).TextColor(t.TextMuted)
+			ui.Divider()
+			ui.Row().Key("palette-foot").Style(s.Padding(10, 16), s.Gap(14), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					keycap("↑")
+					keycap("↓")
+					ui.Text(L.PaletteMove()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 				})
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					keycap(c, "↵")
-					ui.Text(c, L.ActionOpen()).FontSize(sizeSmall).TextColor(t.TextMuted)
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					keycap("↵")
+					ui.Text(L.ActionOpen()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 				})
-				ui.Box(c).Grow(1)
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					keycap(c, shortcutName("K"))
-					ui.Text(c, L.PaletteAnywhere()).FontSize(sizeSmall).TextColor(t.TextMuted)
+				ui.Box().Style(s.Grow(1))
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					keycap(shortcutName("K"))
+					ui.Text(L.PaletteAnywhere()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 		})
 	})
-	if !open {
-		a.mu.Lock()
-		a.palette = paletteState{}
-		a.mu.Unlock()
-	}
 }
 
 // marked is a result's title with the first word typed marked where it
 // first shows (unmarked where lower case changes the title's length).
-func marked(c *ui.Context, title, query string) {
-	t := c.Theme()
+func marked(title, query string) {
 	words := strings.Fields(strings.ToLower(query))
 	lower := strings.ToLower(title)
 	i := -1
@@ -326,17 +361,20 @@ func marked(c *ui.Context, title, query string) {
 		i = strings.Index(lower, words[0])
 	}
 	if i < 0 {
-		ui.Text(c, title).SingleLine()
+		ui.Text(title).Style(s.SingleLine(true))
 		return
 	}
 	n := len(words[0])
-	ui.RichText(c, ui.Span{Text: title[:i]}, ui.Span{Text: title[i : i+n], Weight: 700, Color: t.Accent}, ui.Span{Text: title[i+n:]}).SingleLine()
+	ui.RichText(func() {
+		ui.Text(title[:i])
+		ui.Text(title[i:i+n]).Style(s.FontWeight(700), s.TextColor(s.Palette.Accent))
+		ui.Text(title[i+n:])
+	}).Style(s.SingleLine(true))
 }
 
 // keycap is a key's name in a small frame, as the palette shows its keys.
-func keycap(c *ui.Context, key string) {
-	t := c.Theme()
-	ui.Text(c, key).FontSize(sizeSmall).TextColor(t.TextMuted).NoWrap().Padding(1, 6).Radius(5).Border(1, t.Border)
+func keycap(key string) {
+	ui.Text(key).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.Padding(1, 6), s.Radius(5), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 }
 
 // shortcutName is a shortcut with the platform's modifier, in its usual

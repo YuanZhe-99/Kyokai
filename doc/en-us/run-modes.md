@@ -167,9 +167,14 @@ the agent that the server is the helper named on its command line. Messages are 
 kind (JSON request or reply, a video frame, a screenshot) and the body. A person's input goes to
 the agent without waiting for an answer, and the pointer is asked for on a thread of the session's
 own, so neither holds up the network's threads. Only encoded video, input
-events, clipboard text, clipboard images this computer copied (as PNG, encoded by the agent), the
-paths of copied files and the AI's screenshots cross. Both processes are privileged and never decode remote media, so in the
-helper modes clipboard images from a controller are not taken. Files on the clipboard are read
+events, clipboard text, clipboard images (as PNG: encoded by the agent on the host, or forwarded
+opaquely by the helper toward the agent), the paths of copied files and the AI's screenshots cross.
+The privileged helper itself never decodes remote media: on macOS and Linux the unprivileged user
+session agent decodes and writes incoming clipboard images (refusing to do so if running as root),
+while on Windows the SYSTEM agent spawns its protected `kyokai-svc clip-image` binary under the
+active console user's non-elevated limited token (`WTSQueryUserToken` / `TokenLinkedToken` on
+`winsta0\default`, passing PNG bytes over stdin with a 4-second timeout) so remote PNGs are never
+decoded in a privileged process. Files on the clipboard are read
 and written by the Windows helper while it impersonates the console's signed-in user; the macOS and
 Linux helpers, which run as root, send and receive none
 ([computer-use.md](computer-use.md), "Files"). Without an agent, video shows the

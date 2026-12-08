@@ -2,6 +2,7 @@ package gui
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -28,21 +29,24 @@ func permissionsMissing(p *localapi.Permissions) bool {
 // permissions Kyokai needs (macOS): under its title as Home's sections
 // have one, a card of the rows Access lists them in (privacyList), each
 // Allowed or with Allow (Access lists them always: privacySection).
-func (a *App) permissionsCard(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	var p *localapi.Permissions
-	if a.status != nil {
-		p = a.status.Permissions
-	}
-	helperMode := a.status != nil && a.status.RunMode == "helper"
-	a.mu.Unlock()
-	if p == nil || !permissionsMissing(p) {
-		return
-	}
-	ui.Text(c, L.PermissionsTitle()).FontSize(sizeHeading).Bold().Padding(14, 2, 0, 2)
-	ui.Column(c.Key("home-perms")).FillWidth().Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Clip().Children(func() {
-		a.privacyList(c, &rows{a: a}, "home-perm", p, helperMode)
+func (a *App) permissionsCard() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.mu.Lock()
+		var p *localapi.Permissions
+		if a.status != nil {
+			p = a.status.Permissions
+		}
+		helperMode := a.status != nil && a.status.RunMode == "helper"
+		a.mu.Unlock()
+		if p == nil || !permissionsMissing(p) {
+			return
+		}
+		ui.Text(L.PermissionsTitle()).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold), s.Padding(14, 2, 0, 2))
+		ui.Column().Key("home-perms").Style(s.Width(s.Fill), s.Radius(cardRadius), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface), s.Overflow(s.Clip)).Children(func() {
+			a.privacyList(&rows{a: a}, "home-perm", p, helperMode)
+		})
 	})
 }
 

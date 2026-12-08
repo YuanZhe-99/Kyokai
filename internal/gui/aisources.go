@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -170,93 +171,103 @@ func aiModelChoices(s *localapi.AISettings) (labels []string, refs []localapi.AI
 // and when to ask), the providers with their models and key — Add provider
 // from a template beside the title, the editor under its row — and who
 // else may run tasks here (set in Access).
-func (a *App) aiProviders(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	s, edit, busy, pick := a.ai.settings, a.ai.edit, a.busy["ai"], a.ai.template
-	a.mu.Unlock()
-	if s == nil {
-		ui.Row(c.Key("ai-loading")).Padding(18, 0, 0, 0).Children(func() { busyMark(c, L.AISettingsTitle(), busySizeLarge) })
-		return
-	}
-	labels, refs, cur := aiModelChoices(s)
-	policies := []string{L.AIApprovalAutoOption(), L.AIApprovalEveryOption()}
-	policy := policies[0]
-	if s.Approval == "every-action" {
-		policy = policies[1]
-	}
-	a.section(c, "ai-defaults", L.SectionAIDefaults(), nil, func(r *rows) {
-		r.row(c, "ai-model", tile(navAI), setting{title: L.AIModel(), about: L.AIModelAbout()}, func() {
-			if ui.Select(c.Key("ai-model-sel"), &cur, labels).Width(280).Disabled(busy).Changed() {
-				if i := slices.Index(labels, cur); i >= 0 {
-					ref := refs[i]
-					a.saveAISettings(&localapi.AISettings{Model: &ref}, "")
-				}
-			}
-		})
-		r.row(c, "ai-policy", tile(rowCheck), setting{title: L.AIApproval(), about: L.AIApprovalAbout()}, func() {
-			if ui.Select(c.Key("ai-policy-sel"), &policy, policies).Width(280).Disabled(busy).Changed() {
-				a.saveAISettings(&localapi.AISettings{Approval: []string{"auto", "every-action"}[slices.Index(policies, policy)]}, "")
-			}
-		})
-	})
-	names := make([]string, len(aiTemplates))
-	for i, tp := range aiTemplates {
-		names[i] = templateName(tp)
-	}
-	if pick == "" {
-		pick = names[2] // OpenRouter
-	}
-	aside := func() {
-		if ui.Select(c.Key("ai-template"), &pick, names).Width(200).Disabled(edit != nil).Changed() {
-			a.update(func() { a.ai.template = pick })
+func (a *App) aiProviders() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		a.mu.Lock()
+		s, edit, busy, pick := a.ai.settings, a.ai.edit, a.busy["ai"], a.ai.template
+		protected := a.protected()
+		a.mu.Unlock()
+		if s == nil {
+			ui.Row().Key("ai-loading").Style(style.Padding(18, 0, 0, 0)).Children(func() { busyMark(L.AISettingsTitle(), busySizeLarge) })
+			return
 		}
-		if ui.Button(c.Key("ai-add"), L.AIAddSource()).Disabled(busy || edit != nil).Clicked() {
-			tp := aiTemplates[max(0, slices.Index(names, pick))]
-			a.update(func() { a.ai.edit = newAIEdit(s, tp) })
+		labels, refs, cur := aiModelChoices(s)
+		modelSig := ui.NewSignal(cur)
+		policies := []string{L.AIApprovalAutoOption(), L.AIApprovalEveryOption()}
+		policy := policies[0]
+		if s.Approval == "every-action" {
+			policy = policies[1]
 		}
-	}
-	a.section(c, "ai-sources", L.AISources(), aside, func(r *rows) {
-		if edit != nil && edit.isNew {
-			r.block(c, "ai-editor-new", func() { a.aiSourceEditor(c, edit, busy) })
-		}
-		for i := range s.Sources {
-			src := s.Sources[i]
-			state, col := L.AINoKeyShort(), t.Warning
-			switch {
-			case s.Keys[src.ID]:
-				state, col = L.AIKeyShort(), t.Success
-			case src.Protocol == "openai-chat" && isLocal(src.URL):
-				state, col = L.AINoKeyNeeded(), t.TextMuted
-			}
-			about := fmt.Sprintf("%s · %s", templateName(templateOf(src.Template)), L.AIModelCount(len(src.Models)))
-			r.row(c, "ai-src-"+src.ID, letterTile(src.Name), setting{title: src.Name, about: about}, func() {
-				ui.Text(c, state).FontSize(sizeSmall).TextColor(textTone(t, col))
-				if ui.Button(c.Key("ai-src-edit-"+src.ID), L.AIEditSource()).Disabled(busy || edit != nil).Clicked() {
-					a.update(func() { a.ai.edit = &aiEdit{src: src} })
-				}
-				if ui.Button(c.Key("ai-src-rm-"+src.ID), L.ActionRemove()).Disabled(busy || edit != nil || len(s.Sources) == 1).Clicked() {
-					a.removeAISource(src.ID)
-				}
+		policySig := ui.NewSignal(policy)
+		a.section("ai-defaults", L.SectionAIDefaults(), nil, func(r *rows) {
+			r.row("ai-model", tile(navAI), setting{title: L.AIModel(), about: L.AIModelAbout()}, func() {
+				ui.Select(modelSig, labels).Key("ai-model-sel").Style(style.Width(280)).Disabled(busy).OnChange(func() {
+					if i := slices.Index(labels, modelSig.Peek()); i >= 0 {
+						ref := refs[i]
+						a.saveAISettings(&localapi.AISettings{Model: &ref}, "")
+					}
+				})
 			})
-			if edit != nil && !edit.isNew && edit.src.ID == src.ID {
-				r.block(c, "ai-editor-"+src.ID, func() { a.aiSourceEditor(c, edit, busy) })
-			}
+			r.row("ai-policy", tile(rowCheck), setting{title: L.AIApproval(), about: L.AIApprovalAbout()}, func() {
+				ui.Select(policySig, policies).Key("ai-policy-sel").Style(style.Width(280)).Disabled(busy).OnChange(func() {
+					if i := slices.Index(policies, policySig.Peek()); i >= 0 {
+						a.saveAISettings(&localapi.AISettings{Approval: []string{"auto", "every-action"}[i]}, "")
+					}
+				})
+			})
+		})
+		names := make([]string, len(aiTemplates))
+		for i, tp := range aiTemplates {
+			names[i] = templateName(tp)
 		}
-	})
-	a.mu.Lock()
-	protected := a.protected()
-	a.mu.Unlock()
-	if protected {
-		return // Access stays hidden until protected mode is off
-	}
-	a.section(c, "ai-others", L.SectionOtherDevices(), nil, func(r *rows) {
-		r.row(c, "ai-who", tile(navPermissions), setting{title: L.AIWhoMay(), about: L.AIWhoMayAbout()}, func() {
-			if ui.Button(c.Key("ai-open-access"), L.NavAccess()).Clicked() {
+		if pick == "" {
+			pick = names[2] // OpenRouter
+		}
+		pickSig := ui.NewSignal(pick)
+		aside := func() {
+			ui.Select(pickSig, names).Key("ai-template").Style(style.Width(200)).Disabled(edit != nil).OnChange(func() {
 				a.mu.Lock()
-				a.page = pageAccess
+				a.ai.template = pickSig.Peek()
 				a.mu.Unlock()
+			})
+			ui.Button(L.AIAddSource()).Key("ai-add").Disabled(busy || edit != nil).OnClick(func() {
+				tp := aiTemplates[max(0, slices.Index(names, pickSig.Peek()))]
+				a.update(func() { a.ai.edit = newAIEdit(s, tp) })
+			})
+		}
+		a.section("ai-sources", L.AISources(), aside, func(r *rows) {
+			if edit != nil && edit.isNew {
+				r.block("ai-editor-new", func() { a.aiSourceEditor(edit, busy) })
 			}
+			for i := range s.Sources {
+				src := s.Sources[i]
+				state, col := L.AINoKeyShort(), style.Palette.Warning
+				switch {
+				case s.Keys[src.ID]:
+					state, col = L.AIKeyShort(), style.Palette.Success
+				case src.Protocol == "openai-chat" && isLocal(src.URL):
+					state, col = L.AINoKeyNeeded(), style.Palette.TextMuted
+				}
+				about := fmt.Sprintf("%s · %s", templateName(templateOf(src.Template)), L.AIModelCount(len(src.Models)))
+				r.row("ai-src-"+src.ID, letterTile(src.Name), setting{title: src.Name, about: about}, func() {
+					ui.Text(state).Style(style.FontSize(sizeSmall), toneTextColor(col))
+					ui.Button(L.AIEditSource()).Key("ai-src-edit-" + src.ID).Disabled(busy || edit != nil).OnClick(func() {
+						a.update(func() { a.ai.edit = &aiEdit{src: src} })
+					})
+					ui.Button(L.ActionRemove()).Key("ai-src-rm-" + src.ID).Disabled(busy || edit != nil || len(s.Sources) == 1).OnClick(func() {
+						a.removeAISource(src.ID)
+					})
+				})
+				if edit != nil && !edit.isNew && edit.src.ID == src.ID {
+					r.block("ai-editor-"+src.ID, func() { a.aiSourceEditor(edit, busy) })
+				}
+			}
+		})
+		if protected {
+			return // Access stays hidden until protected mode is off
+		}
+		a.section("ai-others", L.SectionOtherDevices(), nil, func(r *rows) {
+			r.row("ai-who", tile(navPermissions), setting{title: L.AIWhoMay(), about: L.AIWhoMayAbout()}, func() {
+				ui.Button(L.NavAccess()).Key("ai-open-access").OnClick(func() {
+					a.mu.Lock()
+					a.page = pageAccess
+					a.mu.Unlock()
+					a.bumpUI()
+				})
+			})
 		})
 	})
 }
@@ -277,121 +288,177 @@ func newAIEdit(s *localapi.AISettings, tp aiTemplate) *aiEdit {
 
 // aiSourceEditor edits one source: its name, address, format (custom
 // only), key and models.
-func (a *App) aiSourceEditor(c *ui.Context, e *aiEdit, busy bool) {
-	t := c.Theme()
-	f := *e
-	keep := func(el ui.Element) {
-		if el.Changed() {
-			a.update(func() { *a.ai.edit = f })
+func (a *App) aiSourceEditor(e *aiEdit, busy bool) {
+	nameSig := ui.NewSignal(e.src.Name)
+	urlSig := ui.NewSignal(e.src.URL)
+	protoIdx := ui.NewSignal(max(0, slices.Index(aiProtocols, e.src.Protocol)))
+	keySig := ui.NewSignal(e.key)
+	newModelSig := ui.NewSignal(e.newModel)
+	tp := templateOf(e.src.Template)
+	syncEdit := func() {
+		a.mu.Lock()
+		if a.ai.edit != nil {
+			a.ai.edit.src.Name = nameSig.Peek()
+			a.ai.edit.src.URL = urlSig.Peek()
+			a.ai.edit.src.Protocol = aiProtocols[protoIdx.Peek()]
+			a.ai.edit.key = keySig.Peek()
+			a.ai.edit.newModel = newModelSig.Peek()
 		}
+		a.mu.Unlock()
 	}
-	tp := templateOf(f.src.Template)
-	ui.Column(c.Key("ai-editor")).Gap(gap).FillWidth().Padding(8, 0).Children(func() {
-		ui.Text(c, templateName(tp)).Bold()
-		ui.Text(c, L.AISourceName())
-		keep(ui.TextInput(c.Key("ai-ed-name"), &f.src.Name).FillWidth().Disabled(busy))
-		ui.Text(c, L.AISourceAddress())
+	ui.Column().Key("ai-editor").Style(style.Gap(gap), style.Width(style.Fill), style.Padding(8, 0)).Children(func() {
+		ui.Text(templateName(tp)).Style(style.FontWeight(style.Bold))
+		ui.Text(L.AISourceName())
+		ui.TextInput(nameSig).OnChange(syncEdit).Key("ai-ed-name").Style(style.Width(style.Fill)).Disabled(busy)
+		ui.Text(L.AISourceAddress())
 		if len(tp.endpoints) > 1 {
 			labels := make([]string, len(tp.endpoints))
-			cur := labels[0]
 			for i, ep := range tp.endpoints {
 				labels[i] = ep.label
-				if ep.url == f.src.URL {
+			}
+			cur := labels[0]
+			for _, ep := range tp.endpoints {
+				if ep.url == e.src.URL {
 					cur = ep.label
 				}
 			}
-			if ui.Select(c.Key("ai-ed-endpoint"), &cur, labels).Width(300).Disabled(busy).Changed() {
-				f.src.URL = tp.endpoints[slices.Index(labels, cur)].url
-				a.update(func() { *a.ai.edit = f })
-			}
-		}
-		keep(ui.TextInput(c.Key("ai-ed-url"), &f.src.URL).Placeholder("https://…/v1").FillWidth().Disabled(busy))
-		if tp.id == "custom" {
-			idx := max(0, slices.Index(aiProtocols, f.src.Protocol))
-			ui.Text(c, L.AISourceFormat())
-			if ui.Segmented(c.Key("ai-ed-proto"), &idx, L.AIProtocolChat(), L.AIProtocolAnthropic(), L.AIProtocolResponses()).Changed() {
-				f.src.Protocol = aiProtocols[idx]
-				a.update(func() { *a.ai.edit = f })
-			}
-		}
-		if f.src.Protocol == "openai-chat" {
-			ui.Text(c, L.AIChatNote()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		}
-		ui.Text(c, L.AIKey())
-		keep(ui.TextInput(c.Key("ai-ed-key"), &f.key).Password().FillWidth().Disabled(busy))
-		a.mu.Lock()
-		stored := a.ai.settings != nil && a.ai.settings.Keys[f.src.ID]
-		a.mu.Unlock()
-		keyHint := L.AIKeyMissing()
-		switch {
-		case stored:
-			keyHint = L.AIKeyStored()
-		case f.src.Protocol == "openai-chat" && isLocal(f.src.URL):
-			keyHint = L.AINoKeyNeeded()
-		}
-		ui.Text(c, keyHint).FontSize(sizeSmall).TextColor(t.TextMuted)
-		ui.Text(c, L.AIModels())
-		for i, m := range f.src.Models {
-			ui.Row(c.Key("ai-ed-m-" + m.ID)).Gap(gap).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					ui.Text(c, friendlyModelName(m.ID, m.Name, f.src.Name))
-					ui.Text(c, m.ID).FontSize(sizeSmall).TextColor(t.TextMuted).Selectable()
-				})
-				if f.src.Protocol == "openai-chat" {
-					labels := coordinateLabels()
-					cur := labels[max(0, slices.Index(aiCoordinates, m.Coordinates))]
-					if ui.Select(c.Key("ai-ed-m-xy-"+m.ID), &cur, labels).Width(240).Disabled(busy).Changed() {
-						f.src.Models = slices.Clone(f.src.Models)
-						f.src.Models[i].Coordinates = aiCoordinates[slices.Index(labels, cur)]
-						a.update(func() { *a.ai.edit = f })
-					}
-				}
-				if ui.Button(c.Key("ai-ed-m-rm-"+m.ID), L.ActionRemove()).Disabled(busy).Clicked() {
-					f.src.Models = slices.Delete(slices.Clone(f.src.Models), i, i+1)
-					a.update(func() { *a.ai.edit = f })
+			epSig := ui.NewSignal(cur)
+			ui.Select(epSig, labels).Key("ai-ed-endpoint").Style(style.Width(300)).Disabled(busy).OnChange(func() {
+				if i := slices.Index(labels, epSig.Peek()); i >= 0 {
+					urlSig.Set(tp.endpoints[i].url)
+					syncEdit()
 				}
 			})
 		}
-		if f.src.Protocol == "openai-chat" && len(f.src.Models) > 0 {
-			ui.Text(c, L.AICoordinates()+": "+L.AICoordinatesNote()).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.TextInput(urlSig).Placeholder("https://…/v1").OnChange(syncEdit).Key("ai-ed-url").Style(style.Width(style.Fill)).Disabled(busy)
+		if tp.id == "custom" {
+			ui.Text(L.AISourceFormat())
+			ui.Segmented(protoIdx, L.AIProtocolChat(), L.AIProtocolAnthropic(), L.AIProtocolResponses()).Key("ai-ed-proto").OnChange(func() {
+				syncEdit()
+				a.bumpUI()
+			})
 		}
-		ui.Row(c).Gap(gap).AlignItems(ui.Center).Children(func() {
-			keep(ui.TextInput(c.Key("ai-ed-new"), &f.newModel).Placeholder(L.AIModelID()).Grow(1).Disabled(busy))
-			if ui.Button(c.Key("ai-ed-add"), L.AIAddModel()).Disabled(busy || strings.TrimSpace(f.newModel) == "").Clicked() {
-				f.src.Models = addModel(f.src.Models, localapi.AIModel{ID: strings.TrimSpace(f.newModel)})
-				f.newModel = ""
-				a.update(func() { *a.ai.edit = f })
+		ui.Show(func() bool { return aiProtocols[protoIdx.Get()] == "openai-chat" }, func() {
+			ui.Text(L.AIChatNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		})
+		ui.Text(L.AIKey())
+		ui.TextInput(keySig).Password(true).OnChange(syncEdit).Key("ai-ed-key").Style(style.Width(style.Fill)).Disabled(busy)
+		a.mu.Lock()
+		stored := a.ai.settings != nil && a.ai.settings.Keys[e.src.ID]
+		a.mu.Unlock()
+		ui.Text(func() string {
+			switch {
+			case stored:
+				return L.AIKeyStored()
+			case aiProtocols[protoIdx.Get()] == "openai-chat" && isLocal(urlSig.Get()):
+				return L.AINoKeyNeeded()
 			}
+			return L.AIKeyMissing()
+		}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		ui.Text(L.AIModels())
+		for i, m := range e.src.Models {
+			ui.Row().Key("ai-ed-m-"+m.ID).Style(style.Gap(gap), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+					ui.Text(friendlyModelName(m.ID, m.Name, e.src.Name))
+					ui.Text(m.ID).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted)).Selectable()
+				})
+				if e.src.Protocol == "openai-chat" {
+					labels := coordinateLabels()
+					coordSig := ui.NewSignal(labels[max(0, slices.Index(aiCoordinates, m.Coordinates))])
+					ui.Select(coordSig, labels).Key("ai-ed-m-xy-" + m.ID).Style(style.Width(240)).Disabled(busy).OnChange(func() {
+						if j := slices.Index(labels, coordSig.Peek()); j >= 0 {
+							syncEdit()
+							a.update(func() {
+								if a.ai.edit != nil && i < len(a.ai.edit.src.Models) {
+									a.ai.edit.src.Models = slices.Clone(a.ai.edit.src.Models)
+									a.ai.edit.src.Models[i].Coordinates = aiCoordinates[j]
+								}
+							})
+						}
+					})
+				}
+				ui.Button(L.ActionRemove()).Key("ai-ed-m-rm-" + m.ID).Disabled(busy).OnClick(func() {
+					syncEdit()
+					a.update(func() {
+						if a.ai.edit != nil && i < len(a.ai.edit.src.Models) {
+							a.ai.edit.src.Models = slices.Delete(slices.Clone(a.ai.edit.src.Models), i, i+1)
+						}
+					})
+				})
+			})
+		}
+		if e.src.Protocol == "openai-chat" && len(e.src.Models) > 0 {
+			ui.Text(L.AICoordinates()+": "+L.AICoordinatesNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		}
+		ui.Row().Style(style.Gap(gap), style.Align(style.Center)).Children(func() {
+			addNewModel := func() {
+				id := strings.TrimSpace(newModelSig.Peek())
+				if id == "" || busy {
+					return
+				}
+				syncEdit()
+				newModelSig.Set("")
+				a.update(func() {
+					if a.ai.edit != nil {
+						a.ai.edit.src.Models = addModel(a.ai.edit.src.Models, localapi.AIModel{ID: id})
+						a.ai.edit.newModel = ""
+					}
+				})
+			}
+			ui.TextInput(newModelSig).Placeholder(L.AIModelID()).OnChange(syncEdit).OnSubmit(addNewModel).Key("ai-ed-new").Style(style.Grow(1)).Disabled(busy)
+			ui.Button(L.AIAddModel()).Key("ai-ed-add").Disabled(func() bool {
+				return busy || strings.TrimSpace(newModelSig.Get()) == ""
+			}).OnClick(addNewModel)
 		})
 		// Listing asks the provider; only for a saved source, with its key.
-		if !f.isNew {
-			ui.Row(c).Gap(gap).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("ai-ed-list"), L.AIListModels()).Disabled(busy).Clicked() {
-					a.listAIModels(f.src.ID, f.src.Name)
-				}
-				if labels := f.labels; len(labels) > 0 {
-					pick := f.pick
+		if !e.isNew {
+			ui.Row().Style(style.Gap(gap), style.Align(style.Center)).Children(func() {
+				ui.Button(L.AIListModels()).Key("ai-ed-list").Disabled(busy).OnClick(func() {
+					syncEdit()
+					a.listAIModels(e.src.ID, nameSig.Peek())
+				})
+				if labels := e.labels; len(labels) > 0 {
+					pick := e.pick
 					if pick == "" {
 						pick = labels[0]
 					}
-					if ui.Select(c.Key("ai-ed-fetched"), &pick, labels).Width(320).Changed() {
-						f.pick = pick
-						a.update(func() { *a.ai.edit = f })
-					}
-					if ui.Button(c.Key("ai-ed-fetched-add"), L.AIAddModel()).Disabled(busy).Clicked() {
-						f.src.Models = addModel(f.src.Models, f.fetched[max(0, slices.Index(labels, pick))])
-						a.update(func() { *a.ai.edit = f })
-					}
+					pickSig := ui.NewSignal(pick)
+					ui.Select(pickSig, labels).Key("ai-ed-fetched").Style(style.Width(320)).OnChange(func() {
+						a.mu.Lock()
+						if a.ai.edit != nil {
+							a.ai.edit.pick = pickSig.Peek()
+						}
+						a.mu.Unlock()
+					})
+					ui.Button(L.AIAddModel()).Key("ai-ed-fetched-add").Disabled(busy).OnClick(func() {
+						syncEdit()
+						idx := max(0, slices.Index(labels, pickSig.Peek()))
+						a.update(func() {
+							if a.ai.edit != nil && idx < len(e.fetched) {
+								a.ai.edit.src.Models = addModel(a.ai.edit.src.Models, e.fetched[idx])
+							}
+						})
+					})
 				}
 			})
 		}
-		ui.Row(c).Gap(gap).Children(func() {
-			if ui.Button(c.Key("ai-ed-save"), L.ActionSave()).Disabled(busy || len(f.src.Models) == 0 || strings.TrimSpace(f.src.Name) == "").Clicked() {
-				a.saveAISource(f)
-			}
-			if ui.Button(c.Key("ai-ed-cancel"), L.ActionCancel()).Disabled(busy).Clicked() {
+		ui.Row().Style(style.Gap(gap)).Children(func() {
+			ui.Button(L.ActionSave()).Key("ai-ed-save").Disabled(func() bool {
+				return busy || len(e.src.Models) == 0 || strings.TrimSpace(nameSig.Get()) == ""
+			}).OnClick(func() {
+				syncEdit()
+				a.mu.Lock()
+				if a.ai.edit == nil {
+					a.mu.Unlock()
+					return
+				}
+				cur := *a.ai.edit
+				a.mu.Unlock()
+				a.saveAISource(cur)
+			})
+			ui.Button(L.ActionCancel()).Key("ai-ed-cancel").Disabled(busy).OnClick(func() {
 				a.update(func() { a.ai.edit = nil })
-			}
+			})
 		})
 	})
 }

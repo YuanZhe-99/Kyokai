@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
@@ -24,8 +25,7 @@ const sourceURL = "https://github.com/YuanZhe-99/Kyokai"
 // Starting…, or that the engine is not running and why; a profile parked
 // by a move to the helper shows its own (movedCard).
 // Returns: whether there is a status to show the page with.
-func (a *App) engineState(c *ui.Context) bool {
-	t := c.Theme()
+func (a *App) engineState() bool {
 	a.mu.Lock()
 	connected, errText, st := a.connected, a.engineErr, a.status
 	a.mu.Unlock()
@@ -34,11 +34,11 @@ func (a *App) engineState(c *ui.Context) bool {
 	}
 	switch {
 	case connected && st != nil:
-		a.movedCard(c)
+		a.movedCard()
 	case errText == "":
-		emptyState(c, "engine-starting", func() { busyMark(c, L.EngineStarting(), busySizeLarge) }, "", L.EngineStarting(), nil)
+		emptyState("engine-starting", func() { busyMark(L.EngineStarting(), busySizeLarge) }, "", L.EngineStarting(), nil)
 	default:
-		emptyState(c, "engine-down", func() { noticeIcon(c, rowPower, t.Danger) }, L.EngineDown(), errText, nil)
+		emptyState("engine-down", func() { noticeIcon(rowPower, s.Palette.Danger) }, L.EngineDown(), errText, nil)
 	}
 	return false
 }
@@ -46,18 +46,17 @@ func (a *App) engineState(c *ui.Context) bool {
 // emptyState is what a pane or page shows in place of its content,
 // centred: a mark, a title and the words under it ("" for none, the words
 // selectable), then its actions (nil for none).
-func emptyState(c *ui.Context, key string, mark func(), title, about string, actions func()) {
-	t := c.Theme()
-	ui.Column(c.Key(key)).FillWidth().Padding(emptyTop, 24, 24, 24).Gap(10).AlignItems(ui.Center).Children(func() {
+func emptyState(key string, mark func(), title, about string, actions func()) {
+	ui.Column().Key(key).Style(s.Width(s.Fill), s.Padding(emptyTop, 24, 24, 24), s.Gap(10), s.Align(s.Center)).Children(func() {
 		mark()
 		if title != "" {
-			ui.Text(c, title).FontSize(sizeHeading).FontWeight(600).TextAlign(ui.Center).MaxWidth(emptyW)
+			ui.Text(title).Style(s.FontSize(sizeHeading), s.FontWeight(600), s.TextAlign(s.Center), s.MaxWidth(emptyW))
 		}
 		if about != "" {
-			ui.Text(c, about).FontSize(sizeSmall).TextColor(t.TextMuted).TextAlign(ui.Center).MaxWidth(emptyW).Selectable()
+			ui.Text(about).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center), s.MaxWidth(emptyW)).Selectable()
 		}
 		if actions != nil {
-			ui.Row(c).Gap(8).Margin(6, 0, 0, 0).Children(actions)
+			ui.Row().Style(s.Gap(8), s.Margin(6, 0, 0, 0)).Children(actions)
 		}
 	})
 }
@@ -76,80 +75,142 @@ func secretsNote(p string) string {
 	return p
 }
 
-// securityView is the Security page: the device identity, protected mode,
-// and what Kyokai lets others see and keeps on this computer.
-func (a *App) securityView(c *ui.Context) {
-	settingsPage(c, L.NavSecurityPrivacy(), L.SettingsAboutSecurity(), func() {
-		if !a.engineState(c) {
+// engineStateKey returns the coarse connection state for DynamicOn so pages
+// mount once when the engine is ready instead of remounting every 500 ms.
+func (a *App) engineStateKey() string {
+	a.ensureSigs()
+	a.statusRev.Get()
+	a.mu.Lock()
+	connected, errText, st := a.connected, a.engineErr, a.status
+	a.mu.Unlock()
+	if connected && st != nil && st.Moved == "" {
+		return "ready"
+	}
+	if connected && st != nil {
+		return "moved:" + st.Moved
+	}
+	if errText == "" {
+		return "starting"
+	}
+	return "down:" + errText
+}
+
+// withEngineReady shows the engine status placeholder until the engine is
+// ready, and mounts body once ready (without remounting on status ticks).
+func (a *App) withEngineReady(body func()) {
+	ui.DynamicOn(a.engineStateKey, func(k string) {
+		if k == "ready" {
+			body()
 			return
 		}
-		a.identitySettings(c)
-		a.keysSettings(c)
-		a.privacySettings(c)
+		a.engineState()
+	})
+}
+
+// securityView is the Security page: the device identity, protected mode,
+// and what Kyokai lets others see and keeps on this computer.
+func (a *App) securityView() {
+	settingsPage(L.NavSecurityPrivacy(), L.SettingsAboutSecurity(), func() {
+		a.withEngineReady(func() {
+			a.identitySettings()
+			a.keysSettings()
+			a.privacySettings()
+		})
 	})
 }
 
 // generalView is the General page: the app's language and look, and how it
 // starts and closes.
-func (a *App) generalView(c *ui.Context) {
-	a.mu.Lock()
-	p, login := a.prefs, a.openAtLogin
-	a.mu.Unlock()
-	settingsPage(c, L.SettingsGeneral(), L.SettingsAboutGeneral(), func() {
-		a.section(c, "look", L.SectionLook(), nil, func(r *rows) {
-			r.row(c, "lang", tile(rowGlobe), setting{title: L.SettingsLanguage(), about: L.SettingsLanguageAbout()}, func() {
-				a.languageSelect(c, "lang-select", 200)
+func (a *App) generalView() {
+	a.ensureSigs()
+	settingsPage(L.SettingsGeneral(), L.SettingsAboutGeneral(), func() {
+		a.section("look", L.SectionLook(), nil, func(r *rows) {
+			r.row("lang", tile(rowGlobe), setting{title: L.SettingsLanguage(), about: L.SettingsLanguageAbout()}, func() {
+				a.languageSelect("lang-select", 200)
 			})
 			themes := []string{"system", "light", "dark"}
-			themeIdx := max(slices.Index(themes, p.Theme), 0)
-			r.row(c, "theme", tile(shellAuto), setting{title: L.SettingsTheme(), about: L.SettingsThemeAbout()}, func() {
-				if ui.Segmented(c.Key("theme-seg"), &themeIdx, L.ThemeSystem(), L.ThemeLight(), L.ThemeDark()).Changed() {
-					p.Theme = themes[themeIdx]
+			themeIdx := syncedSignal(func() int {
+				a.mu.Lock()
+				th := a.prefs.Theme
+				a.mu.Unlock()
+				return max(slices.Index(themes, th), 0)
+			}, a.prefsRev)
+			r.row("theme", tile(shellAuto), setting{title: L.SettingsTheme(), about: L.SettingsThemeAbout()}, func() {
+				ui.Segmented(themeIdx, L.ThemeSystem(), L.ThemeLight(), L.ThemeDark()).Key("theme-seg").OnChange(func() {
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					p.Theme = themes[themeIdx.Peek()]
 					ApplyTheme(p.Theme)
 					a.setPrefs(p)
-				}
+				})
 			})
 		})
-		a.section(c, "terminal", L.SectionTerminal(), nil, func(r *rows) {
-			l, changed := termLookForm(c, "term", p.Terminal, nil, func(id, title string, control func()) {
-				about := ""
-				if id == "term-light" {
-					about = L.SettingsTermAbout()
-				}
-				r.row(c, id, tile(kindSSH), setting{title: title, about: about}, control)
+		a.section("terminal", L.SectionTerminal(), nil, func(r *rows) {
+			ui.Dynamic(func() {
+				a.prefsRev.Get()
+				a.mu.Lock()
+				term := a.prefs.Terminal
+				a.mu.Unlock()
+				termLookForm("term", term, nil, func(id, title string, control func()) {
+					about := ""
+					if id == "term-light" {
+						about = L.SettingsTermAbout()
+					}
+					r.row(id, tile(kindSSH), setting{title: title, about: about}, control)
+				}, func(l TermLook) {
+					a.setTermLook("", l)
+				})
+				r.block("term-preview", func() { termPreview("term-preview-in", term.over(TermLook{}), false) })
 			})
-			r.block(c, "term-preview", func() { termPreview(c, "term-preview-in", l.over(TermLook{}), false) })
-			if changed {
-				a.setTermLook("", l)
-			}
 		})
-		a.section(c, "start", L.SectionStart(), nil, func(r *rows) {
-			r.row(c, "login", tile(rowPower), setting{title: L.SettingsOpenAtLogin(), about: L.SettingsOpenAtLoginHint()}, func() {
-				if ui.Switch(c.Key("login-sw"), &login).Label(L.SettingsOpenAtLogin()).Changed() {
-					a.setOpenAtLogin(login)
-				}
+		a.section("start", L.SectionStart(), nil, func(r *rows) {
+			login := syncedSignal(func() bool {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.openAtLogin
+			}, a.uiRev)
+			r.row("login", tile(rowPower), setting{title: L.SettingsOpenAtLogin(), about: L.SettingsOpenAtLoginHint()}, func() {
+				ui.Switch(login, "").Key("login-sw").Label(L.SettingsOpenAtLogin()).OnChange(func() {
+					a.setOpenAtLogin(login.Peek())
+				})
 			})
-			tray := !p.ShowAtLogin
-			r.row(c, "login-tray", tile(rowTray), setting{title: L.SettingsStartHidden(), about: L.SettingsStartHiddenAbout()}, func() {
-				if ui.Switch(c.Key("login-tray-sw"), &tray).Label(L.SettingsStartHidden()).Changed() {
-					p.ShowAtLogin = !tray
+			tray := syncedSignal(func() bool {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return !a.prefs.ShowAtLogin
+			}, a.prefsRev)
+			r.row("login-tray", tile(rowTray), setting{title: L.SettingsStartHidden(), about: L.SettingsStartHiddenAbout()}, func() {
+				ui.Switch(tray, "").Key("login-tray-sw").Label(L.SettingsStartHidden()).OnChange(func() {
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					p.ShowAtLogin = !tray.Peek()
 					a.setPrefs(p)
-				}
+				})
 			})
-			closeIdx := 0
-			if p.CloseQuits {
-				closeIdx = 1
-			}
-			r.row(c, "close", tile(paneClose), setting{title: L.SettingsCloseButton(), about: L.SettingsCloseButtonAbout()}, func() {
-				if ui.Segmented(c.Key("close-seg"), &closeIdx, L.CloseHide(), L.CloseQuit()).Changed() {
-					p.CloseQuits = closeIdx == 1
+			closeIdx := syncedSignal(func() int {
+				a.mu.Lock()
+				q := a.prefs.CloseQuits
+				a.mu.Unlock()
+				if q {
+					return 1
+				}
+				return 0
+			}, a.prefsRev)
+			r.row("close", tile(paneClose), setting{title: L.SettingsCloseButton(), about: L.SettingsCloseButtonAbout()}, func() {
+				ui.Segmented(closeIdx, L.CloseHide(), L.CloseQuit()).Key("close-seg").OnChange(func() {
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					p.CloseQuits = closeIdx.Peek() == 1
 					a.setPrefs(p)
-				}
+				})
 			})
-			r.row(c, "tour", tile(navAbout), setting{title: L.TourAgain(), about: L.TourAgainAbout()}, func() {
-				if ui.Button(c.Key("tour-again"), L.TourAgainShow()).Clicked() {
+			r.row("tour", tile(navAbout), setting{title: L.TourAgain(), about: L.TourAgainAbout()}, func() {
+				ui.Button(L.TourAgainShow()).Key("tour-again").OnClick(func() {
 					a.openTour()
-				}
+				})
 			})
 		})
 	})
@@ -157,82 +218,118 @@ func (a *App) generalView(c *ui.Context) {
 
 // runModeView is the Run mode page: where this device runs
 // (runModeSection).
-func (a *App) runModeView(c *ui.Context) {
-	settingsPage(c, L.SettingsRunMode(), L.SettingsAboutRunMode(), func() {
-		if a.engineState(c) {
-			a.runModeSection(c)
-		}
+func (a *App) runModeView() {
+	settingsPage(L.SettingsRunMode(), L.SettingsAboutRunMode(), func() {
+		a.withEngineReady(func() {
+			a.runModeSection()
+		})
 	})
 }
 
 // aboutView is the About & updates page: Kyokai, its license and the open
 // source licenses; updates; and diagnostics.
-func (a *App) aboutView(c *ui.Context) {
-	settingsPage(c, L.NavAboutUpdates(), L.SettingsAboutAbout(), func() {
-		a.aboutSection(c)
-		a.updateSection(c)
-		if a.engineState(c) {
-			a.diagnostics(c)
-		}
+func (a *App) aboutView() {
+	settingsPage(L.NavAboutUpdates(), L.SettingsAboutAbout(), func() {
+		a.aboutSection()
+		a.updateSection()
+		a.withEngineReady(func() {
+			a.diagnostics()
+		})
 	})
 }
 
 // identitySettings is the Security & privacy page's Device identity: the
 // Device ID, the friendly name and whether it shows in the networks, the
 // fingerprint, back up or restore, and reset.
-func (a *App) identitySettings(c *ui.Context) {
-	a.mu.Lock()
-	st := *a.status
-	a.mu.Unlock()
-	a.section(c, "identity", L.SettingsIdentity(), nil, func(r *rows) {
-		r.row(c, "id", tile(rowID), setting{title: L.HomeDeviceID(), about: L.IdentityIDAbout()}, func() {
-			ui.Text(c, groupDigits(st.DeviceID)).FontFeatures("tnum").Selectable()
-			if ui.Button(c.Key("id-copy"), L.ActionCopy()).Clicked() {
-				a.copyText(st.DeviceID)
-				a.update(func() { a.setToast(L.Copied(), false) })
-			}
-		})
-		a.nameSetting(c, r, st)
-		r.row(c, "fingerprint", tile(navSecurity), setting{title: L.IdentityFingerprint(), about: groupHex(st.Fingerprint), more: L.IdentityFingerprintHint()}, func() {
-			if ui.Button(c.Key("fp-copy"), L.ActionCopy()).Clicked() {
-				a.copyText(st.Fingerprint)
-				a.update(func() { a.setToast(L.Copied(), false) })
-			}
-		})
-		if st.PQFingerprint != "" {
-			r.row(c, "pq-fingerprint", tile(navSecurity), setting{title: L.IdentityPQFingerprint(), about: groupHex(st.PQFingerprint), more: L.IdentityPQFingerprintHint()}, func() {
-				if ui.Button(c.Key("pq-fp-copy"), L.ActionCopy()).Clicked() {
-					a.copyText(st.PQFingerprint)
-					a.update(func() { a.setToast(L.Copied(), false) })
+func (a *App) identitySettings() {
+	a.ensureSigs()
+	a.section("identity", L.SettingsIdentity(), nil, func(r *rows) {
+		r.row("id", tile(rowID), setting{title: L.HomeDeviceID(), about: L.IdentityIDAbout()}, func() {
+			ui.Text(func() string {
+				a.statusRev.Get()
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				if a.status == nil {
+					return ""
 				}
+				return groupDigits(a.status.DeviceID)
+			}).Style(s.FontFeatures("tnum")).Selectable()
+			ui.Button(L.ActionCopy()).Key("id-copy").OnClick(func() {
+				a.mu.Lock()
+				id := ""
+				if a.status != nil {
+					id = a.status.DeviceID
+				}
+				a.mu.Unlock()
+				a.copyText(id)
+				a.update(func() { a.setToast(L.Copied(), false) })
 			})
-		}
-		a.identityBackup(c, r)
+		})
+		a.nameSetting(r)
+		ui.DynamicOn(func() [2]string {
+			a.statusRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.status == nil {
+				return [2]string{}
+			}
+			return [2]string{a.status.Fingerprint, a.status.PQFingerprint}
+		}, func(fps [2]string) {
+			r.row("fingerprint", tile(navSecurity), setting{title: L.IdentityFingerprint(), about: groupHex(fps[0]), more: L.IdentityFingerprintHint()}, func() {
+				ui.Button(L.ActionCopy()).Key("fp-copy").OnClick(func() {
+					a.copyText(fps[0])
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
+			})
+			if fps[1] != "" {
+				r.row("pq-fingerprint", tile(navSecurity), setting{title: L.IdentityPQFingerprint(), about: groupHex(fps[1]), more: L.IdentityPQFingerprintHint()}, func() {
+					ui.Button(L.ActionCopy()).Key("pq-fp-copy").OnClick(func() {
+						a.copyText(fps[1])
+						a.update(func() { a.setToast(L.Copied(), false) })
+					})
+				})
+			}
+		})
+		a.identityBackup(r)
 	})
 }
 
 // privacySettings is the Security & privacy page's Privacy: Hide Kyokai
 // from screen capture, No logs, how secrets are kept, and protected mode.
-func (a *App) privacySettings(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	st, p, busy := *a.status, a.prefs, a.busy["access"]
-	a.mu.Unlock()
-	a.section(c, "privacy", L.SettingsPrivacy(), nil, func(r *rows) {
-		reqPQ := st.RequirePQ
-		r.row(c, "require-pq", tile(navSecurity), setting{title: L.RequirePQTitle(), about: L.RequirePQAbout(), more: L.RequirePQHint()}, func() {
-			if ui.Switch(c.Key("require-pq-sw"), &reqPQ).Label(L.RequirePQTitle()).Disabled(busy).Changed() {
-				on := reqPQ
+func (a *App) privacySettings() {
+	a.ensureSigs()
+	a.section("privacy", L.SettingsPrivacy(), nil, func(r *rows) {
+		reqPQ := syncedSignal(func() bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.status != nil && a.status.RequirePQ
+		}, a.statusRev)
+		r.row("require-pq", tile(navSecurity), setting{title: L.RequirePQTitle(), about: L.RequirePQAbout(), more: L.RequirePQHint()}, func() {
+			ui.Switch(reqPQ, "").Key("require-pq-sw").Label(L.RequirePQTitle()).Disabled(func() bool {
+				a.uiRev.Get()
+				return a.isBusy("access")
+			}).OnChange(func() {
+				on := reqPQ.Peek()
 				a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, RequirePQ: &on}, nil)
-			}
+			})
 		})
-		hide := !p.ShowInCapture
-		r.row(c, "capture", tile(rowEyeOff), setting{title: L.SettingsHideFromCapture(), about: L.HideFromCaptureAbout(), more: L.SettingsHideFromCaptureHint()}, func() {
-			if ui.Switch(c.Key("capture-sw"), &hide).Label(L.SettingsHideFromCapture()).Changed() {
-				if hide {
+		hide := syncedSignal(func() bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return !a.prefs.ShowInCapture
+		}, a.prefsRev)
+		r.row("capture", tile(rowEyeOff), setting{title: L.SettingsHideFromCapture(), about: L.HideFromCaptureAbout(), more: L.SettingsHideFromCaptureHint()}, func() {
+			ui.Switch(hide, "").Key("capture-sw").Label(L.SettingsHideFromCapture()).OnChange(func() {
+				wantHide := hide.Peek()
+				a.mu.Lock()
+				p := a.prefs
+				a.mu.Unlock()
+				if wantHide {
 					a.setShowInCapture(p, false)
 					return
 				}
+				// Snap back until confirmed.
+				hide.Set(true)
 				// Shown, Kyokai's windows take the input of the people
 				// controlling this device too: ask first (a dialog: off the
 				// main thread).
@@ -241,71 +338,97 @@ func (a *App) privacySettings(c *ui.Context) {
 						a.mu.Lock()
 						p := a.prefs
 						a.mu.Unlock()
-						a.setShowInCapture(p, true)
+						a.later(func() { a.setShowInCapture(p, true) })
 					}
 				}()
-			}
+			})
 		})
-		off := p.NoLogs
-		logs := setting{title: L.NoLogsTitle(), about: L.NoLogsAbout(), more: L.NoLogsHint()}
-		if off && !st.LogsOff {
-			logs.about, logs.col = L.NoLogsEngineBehind(), t.Warning
-		}
-		r.row(c, "no-logs", tile(rowLog), logs, func() {
-			if ui.Switch(c.Key("no-logs-sw"), &off).Label(L.NoLogsTitle()).Changed() {
-				if !off {
-					a.setNoLogs(p, false)
-					return
-				}
-				// A dialog: off the main thread.
-				go func() {
-					if a.confirm(L.NoLogsConfirm(), L.NoLogsTurnOn()) {
-						a.mu.Lock()
-						p := a.prefs
-						a.mu.Unlock()
-						a.setNoLogs(p, true)
+		ui.Dynamic(func() {
+			a.prefsRev.Get()
+			a.statusRev.Get()
+			a.mu.Lock()
+			p, st := a.prefs, a.status
+			a.mu.Unlock()
+			logsOffEngine := st != nil && st.LogsOff
+			logs := setting{title: L.NoLogsTitle(), about: L.NoLogsAbout(), more: L.NoLogsHint()}
+			if p.NoLogs && !logsOffEngine {
+				logs.about, logs.col = L.NoLogsEngineBehind(), s.Palette.Warning
+			}
+			off := ui.NewSignal(p.NoLogs)
+			r.row("no-logs", tile(rowLog), logs, func() {
+				ui.Switch(off, "").Key("no-logs-sw").Label(L.NoLogsTitle()).OnChange(func() {
+					wantOff := off.Peek()
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					if !wantOff {
+						a.setNoLogs(p, false)
+						return
 					}
-				}()
+					off.Set(false)
+					// A dialog: off the main thread.
+					go func() {
+						if a.confirm(L.NoLogsConfirm(), L.NoLogsTurnOn()) {
+							a.mu.Lock()
+							p := a.prefs
+							a.mu.Unlock()
+							a.setNoLogs(p, true)
+						}
+					}()
+				})
+			})
+			persistence := ""
+			if st != nil {
+				persistence = st.Persistence
 			}
+			secrets := setting{title: L.StorageSecrets(), about: secretsNote(persistence)}
+			if persistence != "os-store" {
+				secrets.col = s.Palette.Warning
+			}
+			r.row("secrets", tile(rowLock), secrets, nil)
 		})
-		secrets := setting{title: L.StorageSecrets(), about: secretsNote(st.Persistence)}
-		if st.Persistence != "os-store" {
-			secrets.col = t.Warning
-		}
-		r.row(c, "secrets", tile(rowLock), secrets, nil)
-		a.protectedSetting(c, r)
+		a.protectedSetting(r)
 	})
 }
 
 // diagnostics is About & updates' Diagnostics: the version and ABI, when
 // the engine started, the run mode, the data folder, and the logs (Open
 // folder, Save logs…) or that there are none.
-func (a *App) diagnostics(c *ui.Context) {
-	a.mu.Lock()
-	st := *a.status
-	busy := a.busy["logs"]
-	a.mu.Unlock()
-	a.section(c, "diagnostics", L.SettingsDiagnostics(), nil, func(r *rows) {
-		r.row(c, "ver", tile(navAbout), setting{title: L.DiagVersion(), about: version.Version + " · ABI " + strconv.Itoa(st.ABI)}, nil)
-		r.row(c, "eng", tile(rowServer), setting{title: L.DiagEngine(), about: L.DiagEngineRunning(st.Started.Local().Format(time.DateTime))}, nil)
-		r.row(c, "mode", tile(navSecurity), setting{title: L.DiagRunMode(), about: []string{L.RunModeUser(), L.RunModeFollow(), L.RunModeBackground()}[a.currentMode()]}, nil)
-		r.row(c, "dir", tile(rowFolder), setting{title: L.StorageLocation(), about: st.StateDir}, func() {
-			if ui.Button(c.Key("open-dir"), L.ActionOpenFolder()).Clicked() {
-				_ = mygo.Shell.OpenPath(st.StateDir)
+func (a *App) diagnostics() {
+	a.ensureSigs()
+	a.section("diagnostics", L.SettingsDiagnostics(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			if a.status == nil {
+				a.mu.Unlock()
+				return
 			}
-		})
-		if st.LogsOff {
-			r.row(c, "logs", tile(rowLog), setting{title: L.DiagLogs(), about: L.DiagLogsOff()}, nil)
-			return
-		}
-		logs := filepath.Join(st.StateDir, "logs")
-		r.row(c, "logs", tile(rowLog), setting{title: L.DiagLogs(), about: logs}, func() {
-			if ui.Button(c.Key("open-logs"), L.ActionOpenFolder()).Clicked() {
-				_ = mygo.Shell.OpenPath(logs)
+			st := *a.status
+			busy := a.busy["logs"]
+			a.mu.Unlock()
+			r.row("ver", tile(navAbout), setting{title: L.DiagVersion(), about: version.Version + " · ABI " + strconv.Itoa(st.ABI)}, nil)
+			r.row("eng", tile(rowServer), setting{title: L.DiagEngine(), about: L.DiagEngineRunning(st.Started.Local().Format(time.DateTime))}, nil)
+			r.row("mode", tile(navSecurity), setting{title: L.DiagRunMode(), about: []string{L.RunModeUser(), L.RunModeFollow(), L.RunModeBackground()}[a.currentMode()]}, nil)
+			r.row("dir", tile(rowFolder), setting{title: L.StorageLocation(), about: st.StateDir}, func() {
+				ui.Button(L.ActionOpenFolder()).Key("open-dir").OnClick(func() {
+					_ = mygo.Shell.OpenPath(st.StateDir)
+				})
+			})
+			if st.LogsOff {
+				r.row("logs", tile(rowLog), setting{title: L.DiagLogs(), about: L.DiagLogsOff()}, nil)
+				return
 			}
-			if ui.Button(c.Key("save-logs"), L.ActionSaveLogs()).Disabled(busy).Clicked() {
-				go a.saveLogs(st.StateDir)
-			}
+			logs := filepath.Join(st.StateDir, "logs")
+			r.row("logs", tile(rowLog), setting{title: L.DiagLogs(), about: logs}, func() {
+				ui.Button(L.ActionOpenFolder()).Key("open-logs").OnClick(func() {
+					_ = mygo.Shell.OpenPath(logs)
+				})
+				ui.Button(L.ActionSaveLogs()).Key("save-logs").Disabled(busy).OnClick(func() {
+					go a.saveLogs(st.StateDir)
+				})
+			})
 		})
 	})
 }
@@ -351,31 +474,38 @@ func (a *App) saveLogs(engineDir string) {
 // aboutSection is About & updates' Kyokai: the version with the source
 // code, and the license with the open source notices it ships (shown on
 // request).
-func (a *App) aboutSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	open := a.showLicenses
-	a.mu.Unlock()
-	a.section(c, "kyokai", "Kyokai", nil, func(r *rows) {
-		r.row(c, "version", tile(appMark), setting{title: "Kyokai (鏡界) " + version.Version, about: L.AboutTagline()}, func() {
-			if ui.Button(c.Key("source"), L.AboutSource()).Clicked() {
+func (a *App) aboutSection() {
+	a.ensureSigs()
+	open := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.showLicenses
+	}, a.uiRev)
+	a.section("kyokai", "Kyokai", nil, func(r *rows) {
+		r.row("version", tile(appMark), setting{title: "Kyokai (鏡界) " + version.Version, about: L.AboutTagline()}, func() {
+			ui.Button(L.AboutSource()).Key("source").OnClick(func() {
 				_ = mygo.Shell.OpenExternal(sourceURL)
-			}
+			})
 		})
-		r.row(c, "lic", tile(rowLog), setting{title: L.SettingsLicenses(), about: L.AboutLicense()}, func() {
-			label := L.ActionShow()
-			if open {
-				label = L.ActionHide()
-			}
-			if ui.Button(c.Key("lic-toggle"), label).Clicked() {
+		r.row("lic", tile(rowLog), setting{title: L.SettingsLicenses(), about: L.AboutLicense()}, func() {
+			ui.Button(func() string {
+				if open.Get() {
+					return L.ActionHide()
+				}
+				return L.ActionShow()
+			}).Key("lic-toggle").OnClick(func() {
+				next := !open.Peek()
 				a.mu.Lock()
-				a.showLicenses = !open
+				a.showLicenses = next
 				a.mu.Unlock()
-			}
+				open.Set(next)
+			})
 		})
-		if open {
-			r.block(c, "lic-text", func() { ui.Text(c, noticesText()).FontSize(sizeSmall).TextColor(t.TextMuted).Selectable() })
-		}
+		ui.Show(open, func() {
+			r.block("lic-text", func() {
+				ui.Text(noticesText()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted)).Selectable()
+			})
+		})
 	})
 }
 
@@ -396,20 +526,23 @@ var noticesText = sync.OnceValue(func() string {
 	return sourceURL
 })
 
-func (a *App) toastView(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	msg, isErr, at := a.toast, a.toastErr, a.toastAt
-	a.mu.Unlock()
-	if msg == "" || time.Since(at) > 4*time.Second {
-		return
-	}
-	bg, fg := t.Surface, t.Text
-	if isErr {
-		bg, fg = t.Danger, ui.Hex("#ffffff")
-	}
-	ui.Row(c).FillWidth().Padding(10, 16).Background(bg).Border(1, t.Border).Children(func() {
-		ui.Text(c, msg).TextColor(fg)
+func (a *App) toastView() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.toastRev.Get()
+		a.mu.Lock()
+		msg, isErr, at := a.toast, a.toastErr, a.toastAt
+		a.mu.Unlock()
+		if msg == "" || time.Since(at) > 4*time.Second {
+			return
+		}
+		bg, fg := s.Palette.Surface, s.Palette.Text
+		if isErr {
+			bg, fg = s.Palette.Danger, s.Hex("#ffffff")
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 16), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+			ui.Text(msg).Style(s.TextColor(fg))
+		})
 	})
 }
 
@@ -435,33 +568,57 @@ type nameForm struct {
 // devices see beside this Device ID once their login succeeded, and Show
 // in my networks, which shows it to the devices of the networks before
 // any login.
-func (a *App) nameSetting(c *ui.Context, r *rows, st localapi.Status) {
-	a.mu.Lock()
-	f, busy := a.name, a.busy["name"]
-	a.mu.Unlock()
-	if !f.editing {
-		f.text = st.Name
+func (a *App) nameSetting(r *rows) {
+	a.ensureSigs()
+	textSig := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.name.editing {
+			return a.name.text
+		}
+		if a.status != nil {
+			return a.status.Name
+		}
+		return ""
+	}, a.uiRev, a.statusRev)
+	editingSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.name.editing
+	}, a.uiRev)
+	busy := func() bool {
+		a.uiRev.Get()
+		return a.isBusy("name")
 	}
-	// Empty follows the computer's name, which the field then suggests.
-	placeholder := ""
-	if st.Name == "" {
-		placeholder = st.About.Name
+	placeholder := func() string {
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.status != nil && a.status.Name == "" {
+			return a.status.About.Name
+		}
+		return ""
 	}
-	r.row(c, "name", tile(rowTag), setting{title: L.SettingsName(), about: L.SettingsNameAbout(), more: L.SettingsNameHint()}, func() {
-		if ui.TextInput(c.Key("name-in"), &f.text).Placeholder(placeholder).Width(200).Disabled(busy).Changed() {
+	r.row("name", tile(rowTag), setting{title: L.SettingsName(), about: L.SettingsNameAbout(), more: L.SettingsNameHint()}, func() {
+		ui.TextInput(textSig).Placeholder(placeholder).Key("name-in").Style(s.Width(200)).Disabled(busy).OnChange(func() {
 			a.mu.Lock()
-			a.name = nameForm{text: f.text, editing: true}
+			a.name = nameForm{text: textSig.Peek(), editing: true}
 			a.mu.Unlock()
-		}
-		if ui.Button(c.Key("name-save"), L.ActionSave()).Disabled(busy || !f.editing).Clicked() {
-			a.saveName(f.text)
-		}
+			editingSig.Set(true)
+		})
+		ui.Button(L.ActionSave()).Key("name-save").Disabled(func() bool { return busy() || !editingSig.Get() }).OnClick(func() {
+			a.saveName(textSig.Peek())
+		})
 	})
-	publish := st.PublishName
-	r.row(c, "name-publish", tile(navNetwork), setting{title: L.SettingsNamePublish(), about: L.SettingsNamePublishAbout(), more: L.SettingsNamePublishHint()}, func() {
-		if ui.Switch(c.Key("name-publish-sw"), &publish).Label(L.SettingsNamePublish()).Disabled(busy).Changed() {
-			a.publishName(publish)
-		}
+	publish := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.PublishName
+	}, a.statusRev)
+	r.row("name-publish", tile(navNetwork), setting{title: L.SettingsNamePublish(), about: L.SettingsNamePublishAbout(), more: L.SettingsNamePublishHint()}, func() {
+		ui.Switch(publish, "").Key("name-publish-sw").Label(L.SettingsNamePublish()).Disabled(busy).OnChange(func() {
+			a.publishName(publish.Peek())
+		})
 	})
 }
 
@@ -472,6 +629,7 @@ func (a *App) publishName(on bool) {
 	a.mu.Lock()
 	a.busy["name"] = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		_, err := a.requestWith(localapi.Request{Type: localapi.RequestNameSet, PublishName: &on})
 		a.update(func() {
@@ -489,6 +647,7 @@ func (a *App) saveName(name string) {
 	a.mu.Lock()
 	a.busy["name"] = true
 	a.mu.Unlock()
+	a.bumpUI()
 	go func() {
 		_, err := a.requestWith(localapi.Request{Type: localapi.RequestNameSet, Name: &name})
 		a.update(func() {

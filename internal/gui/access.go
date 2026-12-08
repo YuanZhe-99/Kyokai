@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -16,39 +17,40 @@ import (
 // Mac lets Kyokai do, how another device signs in and what a correct
 // password grants, the ports of this computer's services, who watches its
 // status, the trusted devices, and the sound it shares.
-func (a *App) accessView(c *ui.Context) {
-	settingsPage(c, L.NavAccess(), L.SettingsAboutAccess(), func() {
-		if !a.engineState(c) {
-			return
-		}
-		a.privacySection(c)
-		a.signInSection(c)
-		a.grantsSection(c)
-		a.portsSection(c)
-		a.nanokvmSection(c)
-		a.watchersSection(c)
-		a.trustedSection(c)
-		a.mu.Lock()
-		p := a.prefs
-		a.mu.Unlock()
-		a.section(c, "sound", L.SectionSound(), nil, func(r *rows) { a.soundRow(c, r, p) })
+func (a *App) accessView() {
+	settingsPage(L.NavAccess(), L.SettingsAboutAccess(), func() {
+		a.withEngineReady(func() {
+			a.privacySection()
+			a.signInSection()
+			a.grantsSection()
+			a.portsSection()
+			a.nanokvmSection()
+			a.watchersSection()
+			a.trustedSection()
+			a.section("sound", L.SectionSound(), nil, func(r *rows) { a.soundRow(r) })
+		})
 	})
 }
 
 // privacySection is Access's Privacy permissions (macOS): each permission
 // Kyokai needs, Allowed or with Allow.
-func (a *App) privacySection(c *ui.Context) {
-	a.mu.Lock()
-	var p *localapi.Permissions
-	if a.status != nil {
-		p = a.status.Permissions
-	}
-	helperMode := a.status != nil && a.status.RunMode == "helper"
-	a.mu.Unlock()
-	if p == nil {
-		return
-	}
-	a.section(c, "perms", L.PermissionsTitle(), nil, func(r *rows) { a.privacyList(c, r, "perm", p, helperMode) })
+func (a *App) privacySection() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		var p *localapi.Permissions
+		if a.status != nil {
+			p = a.status.Permissions
+		}
+		helperMode := a.status != nil && a.status.RunMode == "helper"
+		a.mu.Unlock()
+		if p == nil {
+			return
+		}
+		a.section("perms", L.PermissionsTitle(), nil, func(r *rows) { a.privacyList(r, "perm", p, helperMode) })
+	})
 }
 
 // privacyList adds the privacy permissions Kyokai needs (macOS) to a list
@@ -56,10 +58,11 @@ func (a *App) privacySection(c *ui.Context) {
 // Settings sheet covers Home: each with its tile, a sentence and its
 // control (permissionControl), How it works on the first; in the helper
 // modes, first what to do there.
-func (a *App) privacyList(c *ui.Context, r *rows, key string, p *localapi.Permissions, helperMode bool) {
-	t := c.Theme()
+func (a *App) privacyList(r *rows, key string, p *localapi.Permissions, helperMode bool) {
 	if helperMode {
-		r.block(c, key+"-helper", func() { ui.Text(c, L.PermissionsHelperHint()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning)) })
+		r.block(key+"-helper", func() {
+			ui.Text(L.PermissionsHelperHint()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
+		})
 	}
 	for i, pr := range privacyRows(p) {
 		s := setting{title: pr.title, about: pr.hint}
@@ -67,7 +70,7 @@ func (a *App) privacyList(c *ui.Context, r *rows, key string, p *localapi.Permis
 			s.more = L.PermissionsHint()
 		}
 		k := key + "-" + pr.name
-		r.row(c, k, tile(pr.icon), s, func() { a.permissionControl(c, k, pr.name, pr.granted) })
+		r.row(k, tile(pr.icon), s, func() { a.permissionControl(k, pr.name, pr.granted) })
 	}
 }
 
@@ -92,204 +95,323 @@ func privacyRows(p *localapi.Permissions) []privacyRow {
 // Allowed, or Allow (with Reopen Kyokai once asked in this run, since
 // macOS counts a new grant only in an engine started after it; in the
 // helper modes, Restart Kyokai Helper).
-func (a *App) permissionControl(c *ui.Context, key, name string, granted bool) {
-	t := c.Theme()
+func (a *App) permissionControl(key, name string, granted bool) {
 	a.mu.Lock()
 	asked := maps.Clone(a.asked)
 	helperMode := a.status != nil && a.status.RunMode == "helper"
 	a.mu.Unlock()
 	if granted {
-		ui.Text(c, L.PermissionGranted()).TextColor(textTone(t, t.Success))
+		ui.Text(L.PermissionGranted()).Style(toneTextColor(style.Palette.Success))
 		return
 	}
 	if helperMode && name != "keychain" {
-		if ui.Button(c.Key(key+"-restart"), L.ActionRestartHelper()).Clicked() {
+		ui.Button(L.ActionRestartHelper()).Key(key + "-restart").OnClick(func() {
 			a.restartAgent()
-		}
+		})
 	}
 	if asked[name] && !helperMode {
-		if ui.Button(c.Key(key+"-reopen"), L.ActionReopen()).Clicked() {
+		ui.Button(L.ActionReopen()).Key(key + "-reopen").OnClick(func() {
 			a.reopen()
-		}
+		})
 	}
-	if ui.Button(c.Key(key+"-ask"), L.ActionAllowPermission()).Clicked() {
+	ui.Button(L.ActionAllowPermission()).Key(key + "-ask").OnClick(func() {
 		a.mu.Lock()
 		a.markAsked(name)
 		a.mu.Unlock()
+		a.bumpUI()
 		a.askPermission(name, true)
-	}
+	})
 }
 
 // signInSection is Access's Sign-in: each way another device signs in,
 // switched on its own — the temporary password, the permanent one (set,
 // changed or removed in a form under its row), and the keys that can
 // connect (shown under theirs, with Add a key and Generate a pair).
-func (a *App) signInSection(c *ui.Context) {
-	t := c.Theme()
+func (a *App) signInSection() {
+	a.ensureSigs()
 	a.mu.Lock()
-	f, busy, hasPermanent, mode := a.access, a.busy["access"], a.status.PermanentPassword, a.status.PasswordMode
-	k := a.keys
+	needLoad := !a.keys.loaded && !a.keys.busy
 	a.mu.Unlock()
-	if !k.loaded && !k.busy {
+	if needLoad {
 		a.loadKeys()
 	}
-	temporary, permanent := passwordsAccepted(mode)
+	busy := func() bool { return a.isBusy("access") }
+	tempSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.status == nil {
+			return true
+		}
+		t, _ := passwordsAccepted(a.status.PasswordMode)
+		return t
+	}, a.statusRev, a.uiRev)
+	permSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.status == nil {
+			return true
+		}
+		_, p := passwordsAccepted(a.status.PasswordMode)
+		return p
+	}, a.statusRev, a.uiRev)
 	setMode := func() {
-		a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, PasswordMode: passwordMode(temporary, permanent)}, nil)
+		a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, PasswordMode: passwordMode(tempSig.Peek(), permSig.Peek())}, nil)
 	}
-	keysOn := slices.ContainsFunc(k.authorized, func(key localapi.AuthorizedKey) bool { return !key.Off })
-	a.section(c, "sign-in", L.SignInTitle(), nil, func(r *rows) {
-		if k.shown != nil && k.shown.pair {
-			r.block(c, "pair-shown", func() { a.shownKey(c, *k.shown) })
-		}
-		r.row(c, "sign-temp", tile(rowRefresh), setting{title: L.SignInTemporary(), about: L.SignInTemporaryAbout()}, func() {
-			if ui.Switch(c.Key("sign-temp-sw"), &temporary).Label(L.SignInTemporary()).Disabled(busy).Changed() {
-				setMode()
+	permOpen := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.access.permanentOpen
+	}
+	keysOpen := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.access.keysOpen
+	}
+	hasPerm := func() bool {
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.PermanentPassword
+	}
+	a.section("sign-in", L.SignInTitle(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.uiRev.Get()
+			a.mu.Lock()
+			shown := a.keys.shown
+			a.mu.Unlock()
+			if shown != nil && shown.pair {
+				r.block("pair-shown", func() { a.shownKey(*shown) })
 			}
 		})
-		perm := setting{title: L.PermanentTitle(), about: L.PermanentSetAbout()}
-		switch {
-		case !hasPermanent && permanent:
-			perm.about, perm.col = L.SignInPermanentMissing(), t.Warning
-		case !hasPermanent:
-			perm.about = L.PermanentNotSet()
-		}
-		r.row(c, "sign-perm", tile(rowLock), perm, func() {
-			label := L.PermanentChange()
-			if !hasPermanent {
-				label = L.PermanentSetButton()
-			}
-			if ui.Button(c.Key("perm-open"), label).Disabled(busy || f.permanentOpen).Clicked() {
-				a.mu.Lock()
-				a.access.permanentOpen = true
-				a.mu.Unlock()
-			}
-			if ui.Switch(c.Key("sign-perm-sw"), &permanent).Label(L.PermanentTitle()).Disabled(busy).Changed() {
-				setMode()
-			}
+		r.row("sign-temp", tile(rowRefresh), setting{title: L.SignInTemporary(), about: L.SignInTemporaryAbout()}, func() {
+			ui.Switch(tempSig, "").Key("sign-temp-sw").Label(L.SignInTemporary()).Disabled(busy).OnChange(setMode)
 		})
-		if f.permanentOpen {
-			r.block(c, "perm-form", func() { a.permanentForm(c, f, hasPermanent, busy) })
-		}
-		keys := setting{title: L.SignInKeys(), about: L.SignInKeysAbout(len(k.authorized))}
-		if len(k.authorized) == 0 {
-			keys.about = L.SignInKeysNone()
-		}
-		r.row(c, "sign-keys", tile(navPermissions), keys, func() {
-			label := L.ActionManage()
-			if f.keysOpen {
-				label = L.ActionHide()
+		permState := func() int {
+			hp, on := hasPerm(), permSig.Get()
+			switch {
+			case !hp && on:
+				return 1
+			case !hp:
+				return 2
+			default:
+				return 0
 			}
-			if ui.Button(c.Key("sign-keys-open"), label).Clicked() {
-				a.mu.Lock()
-				a.access.keysOpen = !f.keysOpen
-				a.mu.Unlock()
+		}
+		ui.DynamicOn(permState, func(st int) {
+			perm := setting{title: L.PermanentTitle(), about: L.PermanentSetAbout()}
+			switch st {
+			case 1:
+				perm.about, perm.col = L.SignInPermanentMissing(), style.Palette.Warning
+			case 2:
+				perm.about = L.PermanentNotSet()
 			}
+			r.row("sign-perm", tile(rowLock), perm, func() {
+				label := L.PermanentChange()
+				if st != 0 {
+					label = L.PermanentSetButton()
+				}
+				ui.Button(label).Key("perm-open").Disabled(func() bool { return busy() || permOpen() }).OnClick(func() {
+					a.mu.Lock()
+					a.access.permanentOpen = true
+					a.mu.Unlock()
+					a.bumpUI()
+				})
+				ui.Switch(permSig, "").Key("sign-perm-sw").Label(L.PermanentTitle()).Disabled(busy).OnChange(setMode)
+			})
 		})
-		if f.keysOpen {
-			a.authorizedKeys(c, r, k)
-		}
-		if !temporary && !permanent && !keysOn {
-			r.block(c, "sign-none", func() { ui.Text(c, L.SignInNone()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning)) })
-		}
+		ui.Show(permOpen, func() {
+			r.block("perm-form", func() { a.permanentForm() })
+		})
+		ui.DynamicOn(func() int {
+			a.uiRev.Get()
+			a.mu.Lock()
+			n := len(a.keys.authorized)
+			a.mu.Unlock()
+			return n
+		}, func(count int) {
+			keys := setting{title: L.SignInKeys(), about: L.SignInKeysAbout(count)}
+			if count == 0 {
+				keys.about = L.SignInKeysNone()
+			}
+			r.row("sign-keys", tile(navPermissions), keys, func() {
+				ui.Button(func() string {
+					if keysOpen() {
+						return L.ActionHide()
+					}
+					return L.ActionManage()
+				}).Key("sign-keys-open").OnClick(func() {
+					a.mu.Lock()
+					a.access.keysOpen = !a.access.keysOpen
+					a.mu.Unlock()
+					a.bumpUI()
+				})
+			})
+		})
+		ui.Show(keysOpen, func() {
+			a.authorizedKeys(r)
+		})
+		ui.Show(func() bool {
+			a.uiRev.Get()
+			a.mu.Lock()
+			keysOn := slices.ContainsFunc(a.keys.authorized, func(key localapi.AuthorizedKey) bool { return !key.Off })
+			a.mu.Unlock()
+			return !tempSig.Get() && !permSig.Get() && !keysOn
+		}, func() {
+			r.block("sign-none", func() {
+				ui.Text(L.SignInNone()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
+			})
+		})
 	})
 }
 
 // permanentForm sets, changes or removes the permanent password (a block
 // under its row); the field is write-only and cleared once saved.
-func (a *App) permanentForm(c *ui.Context, f accessForm, hasPermanent, busy bool) {
-	ui.Row(c.Key("perm-form-row")).Gap(gap).AlignItems(ui.Center).FillWidth().Children(func() {
-		in := ui.TextInput(c.Key("perm-in"), &f.permanent).Password().Placeholder(L.PermanentTitle()).Label(L.PermanentTitle()).Grow(1).Disabled(busy)
-		if in.Changed() {
+func (a *App) permanentForm() {
+	pwSig := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.access.permanent
+	}, a.uiRev)
+	busy := func() bool { return a.isBusy("access") }
+	hasPerm := func() bool {
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.PermanentPassword
+	}
+	ui.Row().Key("perm-form-row").Style(style.Gap(gap), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+		ui.TextInput(pwSig).Password(true).Placeholder(L.PermanentTitle()).Key("perm-in").Label(L.PermanentTitle()).
+			Style(style.Grow(1)).Disabled(busy).OnChange(func() {
+			v := pwSig.Peek()
 			a.mu.Lock()
-			a.access.permanent = f.permanent
+			a.access.permanent = v
 			a.mu.Unlock()
-		}
-		if ui.PrimaryButton(c.Key("perm-set"), L.ActionSave()).Disabled(busy || f.permanent == "").Clicked() {
-			p := f.permanent
+		})
+		ui.PrimaryButton(L.ActionSave()).Key("perm-set").Disabled(func() bool {
+			return busy() || pwSig.Get() == ""
+		}).OnClick(func() {
+			p := pwSig.Peek()
 			a.setPermanent(&p)
-		}
-		if hasPermanent {
-			if ui.Button(c.Key("perm-remove"), L.ActionRemove()).Disabled(busy).Clicked() {
+		})
+		ui.Show(hasPerm, func() {
+			ui.Button(L.ActionRemove()).Key("perm-remove").Disabled(busy).OnClick(func() {
 				a.setPermanent(nil)
-			}
-		}
-		if ui.Button(c.Key("perm-cancel"), L.ActionCancel()).Disabled(busy).Clicked() {
+			})
+		})
+		ui.Button(L.ActionCancel()).Key("perm-cancel").Disabled(busy).OnClick(func() {
 			a.mu.Lock()
 			a.access.permanentOpen, a.access.permanent = false, ""
 			a.mu.Unlock()
-		}
+			a.bumpUI()
+		})
 	})
 }
 
 // authorizedKeys are the keys that can connect, under Sign-in's Keys: each
 // switched on or off as a way to sign in, with Copy public key and Remove,
 // then Add a key and Generate a pair (or their form).
-func (a *App) authorizedKeys(c *ui.Context, r *rows, k keysState) {
-	for _, key := range k.authorized {
-		id, on := key.ID, !key.Off
-		fp, kind := keyFingerprint(key.Public)
-		r.row(c, "auth-"+id, nil, setting{title: key.Name, about: kind + " · " + fp}, func() {
-			a.keyActions(c, "auth-"+id, key.Name, key.Public, k.busy, func() {
-				a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedRemove, Authorized: &localapi.AuthorizedKey{ID: id}}, "")
+func (a *App) authorizedKeys(r *rows) {
+	ui.Dynamic(func() {
+		a.uiRev.Get()
+		a.mu.Lock()
+		auth := slices.Clone(a.keys.authorized)
+		kbusy := a.keys.busy
+		a.mu.Unlock()
+		for _, key := range auth {
+			id := key.ID
+			onSig := ui.NewSignal(!key.Off)
+			fp, kind := keyFingerprint(key.Public)
+			r.row("auth-"+id, nil, setting{title: key.Name, about: kind + " · " + fp}, func() {
+				a.keyActions("auth-"+id, key.Name, key.Public, kbusy, func() {
+					a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedRemove, Authorized: &localapi.AuthorizedKey{ID: id}}, "")
+				})
+				ui.Switch(onSig, "").Key("auth-" + id + "-on").Label(key.Name).Disabled(kbusy).OnChange(func() {
+					a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedSet, Authorized: &localapi.AuthorizedKey{ID: id, Off: !onSig.Peek()}}, "")
+				})
 			})
-			if ui.Switch(c.Key("auth-"+id+"-on"), &on).Label(key.Name).Disabled(k.busy).Changed() {
-				a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedSet, Authorized: &localapi.AuthorizedKey{ID: id, Off: !on}}, "")
-			}
-		})
+		}
+	})
+	formKind := func() string {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.keys.form.kind == "authorize" || a.keys.form.kind == "pair" {
+			return a.keys.form.kind
+		}
+		return ""
 	}
-	switch k.form.kind {
-	case "authorize", "pair":
-		r.block(c, "auth-form", func() { a.keyForm(c, k) })
-	default:
-		r.block(c, "auth-add", func() {
-			ui.Row(c).Gap(gap).Children(func() {
-				if ui.Button(c.Key("auth-add-btn"), L.KeysAuthorize()).Disabled(k.busy).Clicked() {
+	ui.DynamicOn(formKind, func(kind string) {
+		if kind != "" {
+			r.block("auth-form", func() { a.keyForm() })
+			return
+		}
+		kbusy := func() bool {
+			a.uiRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.keys.busy
+		}
+		r.block("auth-add", func() {
+			ui.Row().Style(style.Gap(gap)).Children(func() {
+				ui.Button(L.KeysAuthorize()).Key("auth-add-btn").Disabled(kbusy).OnClick(func() {
 					a.openKeyForm("authorize")
-				}
-				if ui.Button(c.Key("auth-pair"), L.KeysPair()).Disabled(k.busy).Clicked() {
+				})
+				ui.Button(L.KeysPair()).Key("auth-pair").Disabled(kbusy).OnClick(func() {
 					a.openKeyForm("pair")
-				}
+				})
 			})
 		})
-	}
+	})
 }
 
 // grantsSection is Access's When the password is right: whether a correct
 // password (or key) admits without asking, and then what it grants, as
 // tiles that toggle; anything else waits for the user.
-func (a *App) grantsSection(c *ui.Context) {
-	a.mu.Lock()
-	busy, without := a.busy["access"], a.status.WithoutAsking
-	grants := slices.Clone(a.status.PasswordGrants)
-	a.mu.Unlock()
-	a.section(c, "without", L.SectionPasswordRight(), nil, func(r *rows) {
-		r.row(c, "without-asking", tile(navSecurity), setting{title: L.WithoutAskingTitle(), about: L.WithoutAskingAbout(), more: L.WithoutAskingHint()}, func() {
-			if ui.Switch(c.Key("without-asking-sw"), &without).Label(L.WithoutAskingTitle()).Disabled(busy).Changed() {
-				on := without
+func (a *App) grantsSection() {
+	a.ensureSigs()
+	busy := func() bool { return a.isBusy("access") }
+	withoutSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.status != nil && a.status.WithoutAsking
+	}, a.statusRev, a.uiRev)
+	a.section("without", L.SectionPasswordRight(), nil, func(r *rows) {
+		r.row("without-asking", tile(navSecurity), setting{title: L.WithoutAskingTitle(), about: L.WithoutAskingAbout(), more: L.WithoutAskingHint()}, func() {
+			ui.Switch(withoutSig, "").Key("without-asking-sw").Label(L.WithoutAskingTitle()).Disabled(busy).OnChange(func() {
+				on := withoutSig.Peek()
 				a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, WithoutAsking: &on}, nil)
-			}
+			})
 		})
 	})
-	if !without {
-		return
-	}
-	t := c.Theme()
-	a.sectionHead(c, "grants", L.PasswordGrantsTitle(), func() {
-		ui.Text(c, L.PasswordGrantsNote()).FontSize(sizeSmall).TextColor(t.TextMuted)
-	})
-	ui.Grid(c.Key("grants")).Columns(4).Gap(10).FillWidth().Children(func() {
-		for _, p := range allPermissions {
-			on := slices.Contains(grants, p)
-			if toggleTile(c, "pwgrant-"+p, permissionIcon(p), permissionShort(p), &on, busy) {
-				// Never nil: an empty list (no grants) must not read as missing.
-				next := slices.DeleteFunc(append([]string{}, grants...), func(x string) bool { return x == p })
-				if on {
-					next = append(next, p)
-				}
-				a.accessCommand(localapi.Request{Type: localapi.RequestPasswordGrants, Grants: &next}, func() {})
+	ui.Show(withoutSig.Get, func() {
+		a.sectionHead("grants", L.PasswordGrantsTitle(), func() {
+			ui.Text(L.PasswordGrantsNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		})
+		ui.Box().Key("grants").Style(style.Columns(style.Repeat(4, style.Fr(1))), style.Gap(10), style.Width(style.Fill)).Children(func() {
+			for _, p := range allPermissions {
+				onSig := syncedSignal(func() bool {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					return a.status != nil && slices.Contains(a.status.PasswordGrants, p)
+				}, a.statusRev, a.uiRev)
+				toggleTile("pwgrant-"+p, permissionIcon(p), permissionShort(p), onSig, busy, func(on bool) {
+					a.mu.Lock()
+					var cur []string
+					if a.status != nil {
+						cur = a.status.PasswordGrants
+					}
+					a.mu.Unlock()
+					// Never nil: an empty list (no grants) must not read as missing.
+					next := slices.DeleteFunc(append([]string{}, cur...), func(x string) bool { return x == p })
+					if on {
+						next = append(next, p)
+					}
+					a.accessCommand(localapi.Request{Type: localapi.RequestPasswordGrants, Grants: &next}, func() {})
+				})
 			}
-		}
+		})
 	})
 }
 
@@ -348,52 +470,78 @@ func permissionShort(p string) string {
 // portsSection is Access's ports of this computer's SSH, Remote Desktop and
 // VNC (edited, then saved): another device only names the service, and its
 // tunnel reaches the port set here.
-func (a *App) portsSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	set, edited, busy := a.status.ServicePorts, a.access.ports, a.busy["access"]
-	a.mu.Unlock()
-	fields := portFields(set)
-	if edited != nil {
-		fields = *edited
+func (a *App) portsSection() {
+	a.ensureSigs()
+	busy := func() bool { return a.isBusy("access") }
+	var sigs [3]*ui.Signal[string]
+	for i := range 3 {
+		idx := i
+		sigs[idx] = syncedSignal(func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.access.ports != nil {
+				return a.access.ports[idx]
+			}
+			if a.status == nil {
+				return ""
+			}
+			return portFields(a.status.ServicePorts)[idx]
+		}, a.statusRev, a.uiRev)
 	}
-	a.section(c, "ports", L.ServicePortsTitle(), nil, func(r *rows) {
+	edited := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.access.ports != nil
+	}
+	validPorts := func() bool {
+		_, ok := parsePorts([3]string{sigs[0].Get(), sigs[1].Get(), sigs[2].Get()})
+		return ok
+	}
+	a.section("ports", L.ServicePortsTitle(), nil, func(r *rows) {
 		for i, s := range servicePortNames {
 			icon := map[string]*ui.SVG{serviceSSH: kindSSH, serviceRDP: kindRDP, serviceVNC: kindVNC}[s]
 			st := setting{title: serviceName(s), about: L.ServicePortStandard(strconv.Itoa(standardPorts[i]))}
 			if i == 0 {
 				st.more = L.ServicePortsHint()
 			}
-			r.row(c, "svc-port-"+s, tile(icon), st, func() {
-				in := ui.TextInput(c.Key("svc-port-in-"+s), &fields[i]).Placeholder(strconv.Itoa(standardPorts[i])).Label(serviceName(s)).Width(110).Disabled(busy)
-				if in.Changed() {
+			r.row("svc-port-"+s, tile(icon), st, func() {
+				ui.TextInput(sigs[i]).Placeholder(strconv.Itoa(standardPorts[i])).Key("svc-port-in-" + s).Label(serviceName(s)).
+					Style(style.Width(110)).Disabled(busy).OnChange(func() {
+					cur := [3]string{sigs[0].Peek(), sigs[1].Peek(), sigs[2].Peek()}
 					a.mu.Lock()
-					a.access.ports = &fields
+					a.access.ports = &cur
 					a.mu.Unlock()
-				}
+					a.bumpUI()
+				})
 			})
 		}
-		if edited == nil {
-			return
-		}
-		ports, ok := parsePorts(fields)
-		r.block(c, "svc-ports-save", func() {
-			ui.Row(c).Gap(gap).AlignItems(ui.Center).FillWidth().Children(func() {
-				if !ok {
-					ui.Text(c, L.ServicePortsInvalid()).FontSize(sizeSmall).TextColor(textTone(t, t.Danger))
-				}
-				ui.Box(c).Grow(1)
-				if ui.Button(c.Key("svc-ports-cancel"), L.ActionCancel()).Disabled(busy).Clicked() {
-					a.mu.Lock()
-					a.access.ports = nil
-					a.mu.Unlock()
-				}
-				if ui.PrimaryButton(c.Key("svc-ports-save-btn"), L.ActionSave()).Disabled(busy || !ok).Clicked() {
-					a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, ServicePorts: &ports}, func() {
-						a.access.ports = nil
-						a.setToast(L.ServicePortsSaved(), false)
+		ui.Show(edited, func() {
+			r.block("svc-ports-save", func() {
+				ui.Row().Style(style.Gap(gap), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+					ui.Show(func() bool { return !validPorts() }, func() {
+						ui.Text(L.ServicePortsInvalid()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Danger))
 					})
-				}
+					ui.Box().Style(style.Grow(1))
+					ui.Button(L.ActionCancel()).Key("svc-ports-cancel").Disabled(busy).OnClick(func() {
+						a.mu.Lock()
+						a.access.ports = nil
+						a.mu.Unlock()
+						a.bumpUI()
+					})
+					ui.PrimaryButton(L.ActionSave()).Key("svc-ports-save-btn").Disabled(func() bool {
+						return busy() || !validPorts()
+					}).OnClick(func() {
+						ports, ok := parsePorts([3]string{sigs[0].Peek(), sigs[1].Peek(), sigs[2].Peek()})
+						if !ok {
+							return
+						}
+						a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, ServicePorts: &ports}, func() {
+							a.access.ports = nil
+							a.setToast(L.ServicePortsSaved(), false)
+						})
+					})
+				})
 			})
 		})
 	})
@@ -401,81 +549,118 @@ func (a *App) portsSection(c *ui.Context) {
 
 // watchersSection is Access's devices watching this computer's status,
 // with when they started.
-func (a *App) watchersSection(c *ui.Context) {
-	t := c.Theme()
-	a.mu.Lock()
-	var watchers []localapi.Watcher
-	if a.status != nil {
-		watchers = a.status.Watchers
-	}
-	prefs := a.prefs
-	a.mu.Unlock()
-	a.section(c, "watchers", L.WatchersTitle(), nil, func(r *rows) {
-		if len(watchers) == 0 {
-			r.block(c, "watchers-none", func() { ui.Text(c, L.WatchersNone()).FontSize(sizeSmall).TextColor(t.TextMuted) })
-		}
-		for i, w := range watchers {
-			about := prefs.named(w.DeviceID, w.About)
-			s := setting{title: deviceTitle(about, w.DeviceID), about: L.WatchersSince(time.Unix(w.Since, 0).Local().Format("15:04"))}
-			if i == 0 {
-				s.more = L.WatchersHint()
+func (a *App) watchersSection() {
+	a.ensureSigs()
+	a.section("watchers", L.WatchersTitle(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.mu.Lock()
+			var watchers []localapi.Watcher
+			if a.status != nil {
+				watchers = a.status.Watchers
 			}
-			r.row(c, "watcher-"+w.DeviceID, avatarLead(about), s, nil)
-		}
+			prefs := a.prefs
+			a.mu.Unlock()
+			if len(watchers) == 0 {
+				r.block("watchers-none", func() {
+					ui.Text(L.WatchersNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+				return
+			}
+			for i, w := range watchers {
+				about := prefs.named(w.DeviceID, w.About)
+				s := setting{title: deviceTitle(about, w.DeviceID), about: L.WatchersSince(time.Unix(w.Since, 0).Local().Format("15:04"))}
+				if i == 0 {
+					s.more = L.WatchersHint()
+				}
+				r.row("watcher-"+w.DeviceID, avatarLead(about), s, nil)
+			}
+		})
 	})
 }
 
 // soundRow is Access's choice of the sound this device shares with the
 // devices that control it: what it plays, or one input device.
-func (a *App) soundRow(c *ui.Context, r *rows, p Prefs) {
+func (a *App) soundRow(r *rows) {
+	a.ensureSigs()
 	a.loadSoundDevices()
-	a.mu.Lock()
-	devices := a.soundDevices
-	a.mu.Unlock()
-	ids, labels := []string{""}, []string{L.SettingsSoundSystem()}
-	for _, d := range devices {
-		name := d.Name
-		if name == "" {
-			name = L.SettingsSoundUnnamed()
+	list := func() (ids, labels []string, picked string) {
+		a.mu.Lock()
+		devices, cur := a.soundDevices, a.prefs.SoundSource
+		a.mu.Unlock()
+		ids, labels = []string{""}, []string{L.SettingsSoundSystem()}
+		for _, d := range devices {
+			name := d.Name
+			if name == "" {
+				name = L.SettingsSoundUnnamed()
+			}
+			ids, labels = append(ids, d.ID), append(labels, name)
 		}
-		ids, labels = append(ids, d.ID), append(labels, name)
+		// A device chosen before that is gone now still shows as chosen.
+		if !slices.Contains(ids, cur) {
+			ids, labels = append(ids, cur), append(labels, L.SettingsSoundMissing())
+		}
+		picked = labels[slices.Index(ids, cur)]
+		return ids, labels, picked
 	}
-	// A device chosen before that is gone now still shows as chosen.
-	if !slices.Contains(ids, p.SoundSource) {
-		ids, labels = append(ids, p.SoundSource), append(labels, L.SettingsSoundMissing())
-	}
-	picked := labels[slices.Index(ids, p.SoundSource)]
-	r.row(c, "sound-source", tile(barSound), setting{title: L.SettingsSoundSource(), about: L.SoundSourceAbout(), more: L.SettingsSoundSourceHint()}, func() {
-		if ui.Select(c.Key("sound-source-sel"), &picked, labels).Width(240).Changed() {
-			if i := slices.Index(labels, picked); i >= 0 {
+	pickedSig := syncedSignal(func() string {
+		_, _, p := list()
+		return p
+	}, a.prefsRev, a.uiRev)
+	r.row("sound-source", tile(barSound), setting{title: L.SettingsSoundSource(), about: L.SoundSourceAbout(), more: L.SettingsSoundSourceHint()}, func() {
+		ui.Select(pickedSig, func() []string {
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			_, labels, _ := list()
+			return labels
+		}).Key("sound-source-sel").Style(style.Width(240)).OnChange(func() {
+			ids, labels, _ := list()
+			if i := slices.Index(labels, pickedSig.Peek()); i >= 0 {
+				a.mu.Lock()
+				p := a.prefs
+				a.mu.Unlock()
 				a.setSoundSource(p, ids[i])
 			}
-		}
+		})
 	})
 }
 
 // trustedSection is Access's devices this one allowed, with their last
 // connection and Remove.
-func (a *App) trustedSection(c *ui.Context) {
-	t := c.Theme()
+func (a *App) trustedSection() {
+	a.ensureSigs()
 	a.mu.Lock()
-	f, busy, prefs := a.access, a.busy["access"], a.prefs
+	needLoad := !a.access.loaded && !a.busy["access"]
 	a.mu.Unlock()
-	if !f.loaded && !busy {
+	if needLoad {
 		a.loadTrusted()
 	}
-	a.section(c, "trusted", L.TrustedTitle(), nil, func(r *rows) {
-		if f.loaded && len(f.trusted) == 0 {
-			r.block(c, "trusted-none", func() { ui.Text(c, L.TrustedHint()).FontSize(sizeSmall).TextColor(t.TextMuted) })
-		}
-		for _, d := range f.trusted {
-			about := prefs.named(d.DeviceID, d.About)
-			last := L.TrustedLast(time.Unix(d.Last, 0).Local().Format(time.DateTime))
-			r.row(c, "trust-"+d.Key, avatarLead(about), setting{title: deviceTitle(about, d.DeviceID), about: last}, func() {
-				if ui.Button(c.Key("trust-rm-"+d.Key), L.ActionRemove()).Disabled(busy).Clicked() {
-					a.untrust(d.Key)
-				}
-			})
-		}
+	a.section("trusted", L.TrustedTitle(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.uiRev.Get()
+			a.prefsRev.Get()
+			a.mu.Lock()
+			f, busy, prefs := a.access, a.busy["access"], a.prefs
+			a.mu.Unlock()
+			if !f.loaded && !busy {
+				a.loadTrusted()
+			}
+			if f.loaded && len(f.trusted) == 0 {
+				r.block("trusted-none", func() {
+					ui.Text(L.TrustedHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+				return
+			}
+			for _, d := range f.trusted {
+				about := prefs.named(d.DeviceID, d.About)
+				last := L.TrustedLast(time.Unix(d.Last, 0).Local().Format(time.DateTime))
+				r.row("trust-"+d.Key, avatarLead(about), setting{title: deviceTitle(about, d.DeviceID), about: last}, func() {
+					ui.Button(L.ActionRemove()).Key("trust-rm-" + d.Key).Disabled(busy).OnClick(func() {
+						a.untrust(d.Key)
+					})
+				})
+			}
+		})
 	})
 }

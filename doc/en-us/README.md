@@ -37,7 +37,7 @@ embedded EasyTier P2P network, and AI tasks run on the computer being operated. 
 | Component | Version | Source of truth |
 |---|---|---|
 | Go | 1.27.4 | `go.mod` |
-| MyGo | v0.10.0 | `go.mod` |
-| Rust | 1.100.0 | `rust-toolchain.toml` |
+| MyGo | v1.0.0-beta.7 | `go.mod` |
+| Rust | 1.100.1 | `rust-toolchain.toml` |
 | EasyTier (embedded) | v2.7.1, prerelease, commit `0d9c52b` | `third_party/upstream.json` |
-| RustDesk (source of vendored code) | 1.5.3, commit `95cca3f` | `third_party/upstream.json` |
+| RustDesk (source of vendored code) | 1.5.4, commit `244a2dc` | `third_party/upstream.json` |

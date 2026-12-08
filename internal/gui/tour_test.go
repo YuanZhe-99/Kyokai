@@ -107,7 +107,7 @@ func TestSkipAsksThenStartsWithTheDefaults(t *testing.T) {
 	}
 	tt.Frame()
 	keep, _ := tt.Find(L.TourSkipKeep())
-	tt.ClickAt(keep.X+keep.W+30, keep.Y+keep.H/2) // the card's Skip, beside Keep going
+	tt.ClickAt(ui.Point{X: keep.X + keep.W + 30, Y: keep.Y + keep.H/2}) // the card's Skip, beside Keep going
 	tt.Frame()
 	if a.tour != nil {
 		t.Fatal("Skip did not end the tour")
@@ -173,7 +173,7 @@ func TestTourStillUnderReduceMotion(t *testing.T) {
 			tt.Advance(time.Second)
 			tt.Frame()
 		}
-		if got := tt.FramePending(); got == still {
+		if got := tt.FrameRequested(); got == still {
 			t.Errorf("Reduce Motion %v: a frame pending %v", still, got)
 		}
 	}

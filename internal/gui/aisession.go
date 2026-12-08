@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,6 +64,25 @@ type aiTab struct {
 	// to their count, by place.
 	seen   string
 	folded map[int]bool
+
+	sigOnce    sync.Once
+	rev        *ui.Signal[uint64]
+	textSig    *ui.Signal[string]
+	boxFocused bool
+}
+
+// ensureSigs initializes the AI pane's reactive signals on first use.
+func (t *aiTab) ensureSigs() {
+	t.sigOnce.Do(func() {
+		t.rev = ui.NewSignal[uint64](0)
+		t.textSig = ui.NewSignal("")
+	})
+}
+
+// bump marks a change in the AI pane's state.
+func (t *aiTab) bump() {
+	t.ensureSigs()
+	bumpSignal(t.rev)
 }
 
 // aiSent is a reply sent from a pane, after the step that was the newest
@@ -243,14 +263,32 @@ func (a *App) aiLinkOf(device string) *aiLink {
 // them again: a session's title, or its host's name once its link learns
 // it, may have changed.
 func (a *App) redrawAI(device string) {
+	tabs := a.aiTabsOf(device)
 	var wins []*viewerWindow
-	for _, t := range a.aiTabsOf(device) {
+	for _, t := range tabs {
 		if w := t.win.Load(); w != nil && w.win != nil && !slices.Contains(wins, w) {
 			wins = append(wins, w)
 		}
 	}
-	for _, w := range wins {
-		w.win.Update(w.retitle)
+	bump := func() {
+		for _, t := range tabs {
+			t.bump()
+		}
+		a.bumpUI()
+	}
+	if len(wins) == 0 {
+		a.later(bump)
+		return
+	}
+	for i, w := range wins {
+		if i == 0 {
+			w.win.Update(func() {
+				bump()
+				w.retitle()
+			})
+		} else {
+			w.win.Update(w.retitle)
+		}
 	}
 }
 
@@ -424,6 +462,8 @@ func (t *aiTab) moveTo(device string) {
 	if w := t.tabWindow(); w != nil {
 		w.retitle()
 	}
+	t.bump()
+	a.bumpUI()
 }
 
 // tabWindow is the window the pane is in, or nil.
@@ -583,7 +623,11 @@ func (t *aiTab) typed(mode boxMode, text string) {
 }
 
 // setDraft puts a suggestion in the box of a new session.
-func (t *aiTab) setDraft(text string) { t.typed(boxStart, text) }
+func (t *aiTab) setDraft(text string) {
+	t.ensureSigs()
+	t.textSig.Set(text)
+	t.typed(boxStart, text)
+}
 
 // submit sends what the box holds: a new task, which the session follows,
 // or a reply to the task that is done.
@@ -613,6 +657,9 @@ func (t *aiTab) submit(mode boxMode, s aiPaneState, text string) bool {
 			l.send(msg)
 			t.thinking = ""
 		}
+		t.ensureSigs()
+		t.textSig.Set("")
+		t.bump()
 		return true
 	}
 	// A key makes a start that is sent again start one task.
@@ -640,14 +687,20 @@ func (t *aiTab) submit(mode boxMode, s aiPaneState, text string) bool {
 		}
 		l.send(msg)
 		t.thinking = ""
+		t.ensureSigs()
+		t.textSig.Set("")
+		t.bump()
 		return true
 	}
 	t.starting = text
+	t.ensureSigs()
+	t.textSig.Set("")
 	a.mu.Lock()
 	a.busy["ai-task"], a.ai.draft = true, ""
 	a.mu.Unlock()
 	id, thinking, on := t.id, t.thinking, t.on
 	t.thinking = ""
+	t.bump()
 	go func() {
 		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestAITaskStart,
 			AITask: &localapi.AITaskRequest{Key: key, Instruction: text, Thinking: thinking, On: on}})
@@ -697,12 +750,16 @@ func (t *aiTab) decide(id uint64, approve bool) {
 func (t *aiTab) rename(name string) {
 	t.renaming = nil
 	if name = strings.TrimSpace(name); name == "" {
+		t.bump()
+		t.app.bumpUI()
 		return
 	}
 	t.app.setAIRecord(t.id, func(r *AIRecord) { r.Title = name })
 	if w := t.tabWindow(); w != nil {
 		w.retitle()
 	}
+	t.bump()
+	t.app.bumpUI()
 	// This computer's task takes the name too, so the command line and an
 	// export show it.
 	r, ok := t.app.aiRecord(t.id)

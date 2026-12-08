@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/loading"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -303,15 +304,15 @@ var (
 )
 
 // paneShadow is a pane's shadow over the window's base.
-var paneShadow = ui.RGBA(16, 24, 40, 0.07)
+var paneShadow = s.RGBA(16, 24, 40, 0.07)
 
 // Words against WCAG AA's 4.5:1: in the light appearance MyGo's muted text
 // (#71717a) reaches 4.4:1 on the surface Home's cards use, so a shade
 // darker (5.2:1 there); a status colour or the accent as words moves this
 // far toward black, or toward white in the dark appearance (textTone).
 var (
-	mygoMuted  = ui.Hex("#71717a")
-	mutedLight = ui.Hex("#66666e")
+	mygoMuted  = s.Hex("#71717a")
+	mutedLight = s.Hex("#66666e")
 )
 
 const statusTextMix = 0.3
@@ -332,8 +333,9 @@ func readableTheme(t *ui.Theme) *ui.Theme {
 // appearance, toward white in the dark one, which reaches 4.5:1 on the
 // page, on the surface and on the colour's own tint (a pill, a chosen
 // tile); any other colour as it is.
-func textTone(t *ui.Theme, col ui.Color) ui.Color {
-	if col != t.Warning && col != t.Success && col != t.Danger && col != t.Accent {
+func textTone(t *ui.Theme, col s.Color) s.Color {
+	resolved := t.Resolve(col)
+	if resolved != t.Warning && resolved != t.Success && resolved != t.Danger && resolved != t.Accent {
 		return col
 	}
 	var to float32 // black
@@ -341,28 +343,65 @@ func textTone(t *ui.Theme, col ui.Color) ui.Color {
 		to = 255
 	}
 	mix := func(v uint8) uint8 { return uint8(float32(v)*(1-statusTextMix) + to*statusTextMix) }
-	return ui.Color{R: mix(col.R), G: mix(col.G), B: mix(col.B), A: col.A}
+	return s.RGBA(mix(resolved.R), mix(resolved.G), mix(resolved.B), float32(resolved.A)/255)
+}
+
+// toneTextColor returns a dynamic text-color attribute that resolves col
+// through textTone against the current theme.
+func toneTextColor(col s.Color) s.Attr {
+	c := ui.Current()
+	return s.Dynamic(func() s.Attr {
+		return s.TextColor(textTone(c.Theme(), col))
+	})
+}
+
+// bumpSignal advances sig by one so reactive views reading it update.
+func bumpSignal(sig *ui.Signal[uint64]) {
+	if sig != nil {
+		sig.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+// syncedSignal creates a signal seeded from get() that tracks updates whenever
+// any of revs changes, writing sig only when the value actually differs.
+func syncedSignal[T comparable](get func() T, revs ...*ui.Signal[uint64]) *ui.Signal[T] {
+	sig := ui.NewSignal(get())
+	if len(revs) > 0 {
+		ui.WatchFunc(func() T {
+			for _, r := range revs {
+				if r != nil {
+					r.Get()
+				}
+			}
+			return get()
+		}, func(v, _ T) {
+			if sig.Peek() != v {
+				sig.Set(v)
+			}
+		}, nil)
+	}
+	return sig
 }
 
 // The Settings sheet's dimming over the window, its shadow, and the
 // window's buttons on the dimming: their glyphs and their face under the
 // pointer.
 var (
-	sheetScrim  = ui.RGBA(0, 0, 0, 0.4)
-	sheetShadow = ui.RGBA(0, 0, 0, 0.3)
-	scrimGlyph  = ui.RGB(244, 245, 247)
-	scrimHover  = ui.RGBA(255, 255, 255, 0.14)
+	sheetScrim  = s.RGBA(0, 0, 0, 0.4)
+	sheetShadow = s.RGBA(0, 0, 0, 0.3)
+	scrimGlyph  = s.RGB(244, 245, 247)
+	scrimHover  = s.RGBA(255, 255, 255, 0.14)
 )
 
 // paletteScrim is the search palette's dimming, lighter than the Settings
 // sheet's: the palette is gone with the next choice.
-var paletteScrim = ui.RGBA(0, 0, 0, 0.18)
+var paletteScrim = s.RGBA(0, 0, 0, 0.18)
 
 // closeHover is the window's close button under the pointer, white on
 // Windows' red.
 var (
-	closeHover     = ui.RGB(196, 43, 28)
-	closeHoverText = ui.RGB(255, 255, 255)
+	closeHover     = s.RGB(196, 43, 28)
+	closeHoverText = s.RGB(255, 255, 255)
 )
 
 // A host's status tiles: their icons, in the same style, and their
@@ -388,16 +427,16 @@ var (
 	statusIconNetwork = ui.MustParseSVG(globeSVG)
 	statusIconBattery = ui.MustParseSVG(batterySVG)
 
-	statusCPU        = ui.Hex("#3b82f6") // programs' share; the system's in statusCPUSystem
-	statusCPUSystem  = ui.Hex("#ef4444")
-	statusMemory     = ui.Hex("#22a35a")
-	statusGPU        = ui.Hex("#e5484d")
-	statusDisk       = ui.Hex("#f08c1a") // reads; writes in statusDiskWrite
-	statusDiskWrite  = ui.Hex("#3b82f6")
-	statusNetwork    = ui.Hex("#14a3a3") // received; sent in statusNetworkUp
-	statusNetworkUp  = ui.Hex("#3b82f6")
-	statusBattery    = ui.Hex("#22a35a")
-	statusBatteryLow = ui.Hex("#f08c1a")
+	statusCPU        = s.Hex("#3b82f6") // programs' share; the system's in statusCPUSystem
+	statusCPUSystem  = s.Hex("#ef4444")
+	statusMemory     = s.Hex("#22a35a")
+	statusGPU        = s.Hex("#e5484d")
+	statusDisk       = s.Hex("#f08c1a") // reads; writes in statusDiskWrite
+	statusDiskWrite  = s.Hex("#3b82f6")
+	statusNetwork    = s.Hex("#14a3a3") // received; sent in statusNetworkUp
+	statusNetworkUp  = s.Hex("#3b82f6")
+	statusBattery    = s.Hex("#22a35a")
+	statusBatteryLow = s.Hex("#f08c1a")
 )
 
 // Layout and type scale (doc/en-us/gui.md: body 14, titles 20–24, nothing
@@ -578,22 +617,22 @@ func railWidth() float32 {
 // for assistive technology.
 // Inputs: label says what is loading; size is busySize beside text or
 // busySizeLarge on its own.
-func busyMark(c *ui.Context, label string, size float32) ui.Element {
-	return busyMarkIn(c, label, size, c.Theme().Accent)
+func busyMark(label string, size float32) ui.Element {
+	return busyMarkIn(label, size, s.Palette.Accent)
 }
 
 // busyMarkIn is busyMark in another colour, such as white on the viewer's black
 // stage.
-func busyMarkIn(c *ui.Context, label string, size float32, col ui.Color) ui.Element {
-	return loading.Arc(c, loading.Options{Size: size, Color: col}).Label(label)
+func busyMarkIn(label string, size float32, col s.Color) ui.Element {
+	return loading.Arc(loading.Options{Size: size, Color: col}).Label(label)
 }
 
 // labelled puts a switch and its visible label side by side (a switch's
 // Label names it only for assistive technology).
-func labelled(c *ui.Context, control func(), label string) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+func labelled(control func(), label string) {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		control()
-		ui.Text(c, label).FontSize(sizeSmall)
+		ui.Text(label).Style(s.FontSize(sizeSmall))
 	})
 }
 

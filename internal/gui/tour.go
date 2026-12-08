@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	L "github.com/YuanZhe-99/Kyokai/locales"
@@ -111,6 +112,7 @@ func (a *App) tourEdit(fn func(tr *tour)) {
 		fn(a.tour)
 	}
 	a.mu.Unlock()
+	a.bumpUI()
 }
 
 // openTour shows the tour again over the window, from Settings › General,
@@ -121,6 +123,7 @@ func (a *App) openTour() {
 	a.settingsOpen, a.settingsFocus = false, settingsFocus{}
 	a.tour = &tour{replay: true, mode: cur}
 	a.mu.Unlock()
+	a.bumpUI()
 }
 
 // closeTour closes the tour shown again and goes back to Settings.
@@ -194,20 +197,24 @@ func (a *App) finishTour() {
 // step's illustration on the window's material (the traffic lights over
 // it on macOS), and beside it a pane with the step, the cards that need
 // the person above it.
-func (a *App) tourShell(c *ui.Context, vw *viewerWindow) {
-	t := c.Theme()
-	top := c.TitleBar().Height
-	ui.Row(c.Key("tour-shell")).Fill().AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c.Key("tour-art-col")).Width(tourArtW).Shrink(0).FillHeight().Padding(top, 0, 0, 0).DragWindow().Children(func() {
-			a.tourArt(c)
+func (a *App) tourShell(vw *viewerWindow) {
+	c := ui.Current()
+	tb := c.TitleBar()
+	ui.Row().Key("tour-shell").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+		ui.Column().Key("tour-art-col").Style(
+			style.Width(tourArtW), style.NoShrink(true), style.Height(style.Fill),
+			style.Padding(func() style.Edges { return style.Edges{Top: tb.Get().Height} }),
+		).DragWindow().Children(func() {
+			a.tourArt()
 		})
-		ui.Column(c.Key("tour-main")).Grow(1).MinWidth(0).MinHeight(0).Padding(paneMargin, paneMargin, paneMargin, 0).Children(func() {
+		ui.Column().Key("tour-main").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(paneMargin, paneMargin, paneMargin, 0)).Children(func() {
 			// The illustration is on the left, as the sidebar is beside the panes.
-			a.bannersView(c)
-			ui.Column(c.Key("tour-pane")).Grow(1).FillWidth().MinHeight(0).Radius(paneCorner(runtime.GOOS)).Clip().
-				Background(t.Background).Border(1, t.Border).Shadow(0, 6, 18, 0, paneShadow).Children(func() {
-				a.tourBody(c, vw.win)
-				a.toastView(c)
+			a.bannersView()
+			ui.Column().Key("tour-pane").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Radius(paneCorner(runtime.GOOS)), style.Overflow(style.Clip), style.Background(style.Palette.
+				Background), style.BorderWidth(1), style.BorderColor(style.Palette.
+				Border), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow})).Children(func() {
+				a.tourBody(vw.win)
+				a.toastView()
 			})
 		})
 	})
@@ -216,36 +223,54 @@ func (a *App) tourShell(c *ui.Context, vw *viewerWindow) {
 // tourSheet is the tour shown again from Settings: a sheet over the window
 // dimmed, as Settings is. Escape, a click outside or Close goes back to
 // Settings; nothing changes unless its last step switches the run mode.
-func (a *App) tourSheet(c *ui.Context, win *mygo.Window) {
-	a.mu.Lock()
-	show := a.tour != nil && a.tour.replay
-	a.mu.Unlock()
-	if !show {
-		return
-	}
-	t := c.Theme()
-	w, h := c.Size()
-	open := true
-	ui.DialogBase(c, &open, func(back, panel ui.Element) {
-		back.Background(sheetScrim).Padding(sheetTop, sheetX, sheetBottom, sheetX)
-		panel.Radius(paneRadius).Background(t.Background).Shadow(0, 10, 30, 0, sheetShadow).Clip()
-		ui.Row(c.Key("tour-sheet")).AlignItems(ui.Stretch).
-			Width(min(max(w-2*sheetX, tourSheetMW), tourSheetW)).
-			Height(min(max(h-sheetTop-sheetBottom, tourSheetMH), tourSheetH)).
-			Children(func() {
-				ui.Column(c.Key("tour-art-col")).Width(tourArtW).Shrink(0).FillHeight().Background(t.Surface).Children(func() { a.tourArt(c) })
-				ui.Column(c.Key("tour-main")).Grow(1).MinWidth(0).Children(func() { a.tourBody(c, nil) })
-			})
+func (a *App) tourSheet(win *mygo.Window) {
+	a.ensureSigs()
+	c := ui.Current()
+	size := c.Size()
+	open := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.tour != nil && a.tour.replay
+	}, a.uiRev)
+	ui.Watch(open.Get, func(on, prev bool) {
+		if prev && !on {
+			a.mu.Lock()
+			was := a.tour != nil && a.tour.replay
+			a.mu.Unlock()
+			if was {
+				a.closeTour()
+			}
+		}
+	})
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		back.Style(style.Background(sheetScrim), style.Padding(sheetTop, sheetX, sheetBottom, sheetX))
+		panel.Style(
+			style.Radius(paneRadius), style.Background(style.Palette.Background),
+			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: 0, Color: sheetShadow}),
+			style.Overflow(style.Clip),
+		)
+		ui.Row().Key("tour-sheet").Style(
+			style.Align(style.Stretch),
+			style.Dynamic(func() style.Attr {
+				sz := size.Get()
+				return style.Of(
+					style.Width(min(max(sz.Width-2*sheetX, tourSheetMW), tourSheetW)),
+					style.Height(min(max(sz.Height-sheetTop-sheetBottom, tourSheetMH), tourSheetH)),
+				)
+			}),
+		).Children(func() {
+			ui.Column().Key("tour-art-col").Style(style.Width(tourArtW), style.NoShrink(true), style.Height(style.Fill), style.Background(style.Palette.Surface)).Children(func() { a.tourArt() })
+			ui.Column().Key("tour-main").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Height(style.Fill)).Children(func() { a.tourBody(nil) })
+		})
 	})
 	if ownWindowButtons {
-		ui.Overlay(c, func() {
-			ui.Row(c.Key("tour-win")).Absolute().Top(paneMargin + (paneHeaderH-winButtonH)/2).Right(2 * paneMargin).Gap(4).Children(func() {
-				windowButtons(c, "tour-win", win, true)
+		ui.Show(open.Get, func() {
+			ui.Overlay(func() {
+				ui.Row().Key("tour-win").Style(style.Position(style.Absolute), style.Top(paneMargin+(paneHeaderH-winButtonH)/2), style.Right(2*paneMargin), style.Gap(4)).Children(func() {
+					windowButtons("tour-win", win, true)
+				})
 			})
 		})
-	}
-	if !open {
-		a.closeTour()
 	}
 }
 
@@ -253,435 +278,617 @@ func (a *App) tourSheet(c *ui.Context, win *mygo.Window) {
 // the language and Skip (Close when shown again; the window's buttons on
 // Windows in the first run), the step, then Back and Continue.
 // Inputs: win is the main window during the first run, nil in the sheet.
-func (a *App) tourBody(c *ui.Context, win *mygo.Window) {
-	t := c.Theme()
-	cur := a.currentMode()
-	a.mu.Lock()
-	if a.tour == nil {
-		a.mu.Unlock()
-		return
-	}
-	tr := *a.tour
-	busy := a.busy["mode"]
-	a.mu.Unlock()
+func (a *App) tourBody(win *mygo.Window) {
+	a.ensureSigs()
 	steps := tourSteps(artPlatform)
-	step := steps[tr.at]
-	last := tr.at == len(steps)-1
+	readTour := func() (tr tour, cur int, busy, ok bool) {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		cur = a.currentMode()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tour == nil {
+			return tour{}, cur, false, false
+		}
+		return *a.tour, cur, a.busy["mode"], true
+	}
 	move := func(by int) {
 		a.tourEdit(func(tr *tour) {
 			tr.at = max(0, min(tr.at+by, len(steps)-1))
 			tr.dir, tr.askSkip = by, false
 		})
 	}
-	ui.Row(c.Key("tour-top")).Height(tourTopH).Shrink(0).FillWidth().Padding(0, 12, 0, tourPadX).Gap(12).AlignItems(ui.Center).Children(func() {
-		tourDots(c, len(steps), tr.at)
-		ui.Box(c).Grow(1).FillHeight().DragWindow()
-		a.languageSelect(c, "tour-lang", tourLangW)
-		switch {
-		case tr.replay:
-			if ui.Button(c.Key("tour-close"), L.ActionClose()).Clicked() {
-				a.closeTour()
+	ui.Row().Key("tour-top").Style(style.Height(tourTopH), style.NoShrink(true), style.Width(style.Fill), style.Padding(0, 12, 0, tourPadX), style.Gap(12), style.Align(style.Center)).Children(func() {
+		tourDots(len(steps), func() int {
+			tr, _, _, _ := readTour()
+			return tr.at
+		})
+		ui.Box().Style(style.Grow(1), style.Height(style.Fill)).DragWindow()
+		a.languageSelect("tour-lang", tourLangW)
+		ui.Dynamic(func() {
+			tr, _, busy, ok := readTour()
+			if !ok {
+				return
 			}
-		case !last:
-			if ui.Button(c.Key("tour-skip"), L.TourSkip()).Disabled(busy).Clicked() {
-				a.tourEdit(func(tr *tour) { tr.askSkip = !tr.askSkip })
-			}
-		}
-		if win != nil && ownWindowButtons {
-			windowButtons(c, "tour-win", win, false)
-		}
-	})
-	ui.Scroll(c.Key("tour-scroll")).Grow(1).MinHeight(0).FillWidth().Padding(8, tourPadX).Justify(ui.Center).ClipX().Children(func() {
-		enter := &ui.Motion{X: tourSlide * float32(tr.dir)}
-		if tr.dir == 0 {
-			enter = &ui.Motion{Y: 10}
-		}
-		ui.Column(c.Key("tour-step-" + strconv.Itoa(int(step)))).FillWidth().MaxWidth(tourBodyW).
-			Transition(ui.ElementTransition{Duration: 320 * time.Millisecond, Enter: enter, Exit: &ui.Motion{Scale: 0.98}}).
-			Children(func() { a.tourStepView(c, tr, cur, busy) })
-	})
-	ui.Row(c.Key("tour-foot")).Height(tourFootH).Shrink(0).FillWidth().Padding(0, tourPadX).Gap(10).AlignItems(ui.Center).Children(func() {
-		if tr.at > 0 && ui.Button(c.Key("tour-back"), L.TourBack()).Disabled(busy).Clicked() {
-			move(-1)
-		}
-		if tr.failure != "" && !busy && last {
-			ui.Text(c, tr.failure).FontSize(sizeSmall).TextColor(textTone(t, t.Danger)).Grow(1).MinWidth(0)
-		} else {
-			ui.Box(c).Grow(1)
-		}
-		if busy {
-			busyMark(c, L.RunModeSwitching(), busySize)
-			ui.Text(c, L.RunModeSwitching()).FontSize(sizeSmall).TextColor(t.TextMuted)
-		}
-		label := L.TourNext()
-		switch {
-		case step == tourWelcome:
-			label = L.TourStart()
-		case last && tr.replay:
-			label = L.TourDone()
-		case last && tr.mode != cur:
-			label = L.TourInstallFinish()
-		case last:
-			label = L.TourFinish()
-		}
-		if ui.PrimaryButton(c.Key("tour-next"), label).Disabled(busy).Clicked() {
+			last := tr.at == len(steps)-1
 			switch {
-			case !last:
-				move(1)
 			case tr.replay:
-				a.closeTour()
-			default:
-				a.finishTour()
+				ui.Button(L.ActionClose()).Key("tour-close").OnClick(func() {
+					a.closeTour()
+				})
+			case !last:
+				ui.Button(L.TourSkip()).Key("tour-skip").Disabled(busy).OnClick(func() {
+					a.tourEdit(func(tr *tour) { tr.askSkip = !tr.askSkip })
+				})
 			}
+		})
+		if win != nil && ownWindowButtons {
+			windowButtons("tour-win", win, false)
 		}
 	})
-	if tr.askSkip && !tr.replay {
-		a.tourSkipCard(c)
-	}
+	ui.ScrollView().Key("tour-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(8, tourPadX), style.Justify(style.Center), style.Overflow(style.ClipX)).Children(func() {
+		stepIdx := func() int {
+			tr, _, _, ok := readTour()
+			if !ok {
+				return -1
+			}
+			return tr.at
+		}
+		ui.DynamicOn(stepIdx, func(at int) {
+			if at < 0 || at >= len(steps) {
+				return
+			}
+			a.mu.Lock()
+			var dir int
+			if a.tour != nil {
+				dir = a.tour.dir
+			}
+			a.mu.Unlock()
+			step := steps[at]
+			enterPos := style.X(tourSlide * float32(dir))
+			if dir == 0 {
+				enterPos = style.Y(10)
+			}
+			ui.Column().Key("tour-step-"+strconv.Itoa(int(step))).Style(
+				style.Width(style.Fill), style.MaxWidth(tourBodyW),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+				style.Enter(style.Opacity(0), enterPos),
+				style.Exit(style.Opacity(0), style.Scale(0.98)),
+			).Children(func() { a.tourStepView(step) })
+		})
+	})
+	ui.Row().Key("tour-foot").Style(style.Height(tourFootH), style.NoShrink(true), style.Width(style.Fill), style.Padding(0, tourPadX), style.Gap(10), style.Align(style.Center)).Children(func() {
+		type footKey struct {
+			ok, busy, last, replay, switchMode bool
+			at                                 int
+			failure                            string
+		}
+		ui.DynamicOn(func() footKey {
+			tr, cur, busy, ok := readTour()
+			if !ok {
+				return footKey{}
+			}
+			last := tr.at == len(steps)-1
+			return footKey{
+				ok: true, busy: busy, last: last, replay: tr.replay,
+				switchMode: last && !tr.replay && tr.mode != cur,
+				at:         tr.at, failure: tr.failure,
+			}
+		}, func(fk footKey) {
+			if !fk.ok {
+				return
+			}
+			step := steps[fk.at]
+			if fk.at > 0 {
+				ui.Button(L.TourBack()).Key("tour-back").Disabled(fk.busy).OnClick(func() {
+					move(-1)
+				})
+			}
+			if fk.failure != "" && !fk.busy && fk.last {
+				ui.Text(fk.failure).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Danger), style.Grow(1), style.MinWidth(0))
+			} else {
+				ui.Box().Style(style.Grow(1))
+			}
+			if fk.busy {
+				busyMark(L.RunModeSwitching(), busySize)
+				ui.Text(L.RunModeSwitching()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			}
+			label := L.TourNext()
+			switch {
+			case step == tourWelcome:
+				label = L.TourStart()
+			case fk.last && fk.replay:
+				label = L.TourDone()
+			case fk.switchMode:
+				label = L.TourInstallFinish()
+			case fk.last:
+				label = L.TourFinish()
+			}
+			ui.PrimaryButton(label).Key("tour-next").Disabled(fk.busy).OnClick(func() {
+				switch {
+				case !fk.last:
+					move(1)
+				case fk.replay:
+					a.closeTour()
+				default:
+					a.finishTour()
+				}
+			})
+		})
+	})
+	ui.Show(func() bool {
+		tr, _, _, ok := readTour()
+		return ok && tr.askSkip && !tr.replay
+	}, func() {
+		a.tourSkipCard()
+	})
 }
 
 // tourDots are the steps as dots, the current one long.
-func tourDots(c *ui.Context, n, at int) {
-	t := c.Theme()
-	ui.Row(c.Key("tour-dots")).Gap(5).AlignItems(ui.Center).Label(L.TourStepOf(strconv.Itoa(at+1), strconv.Itoa(n))).Children(func() {
+func tourDots(n int, at func() int) {
+	ui.Row().Key("tour-dots").Style(style.Gap(5), style.Align(style.Center)).Label(func() string {
+		return L.TourStepOf(strconv.Itoa(at()+1), strconv.Itoa(n))
+	}).Children(func() {
 		for i := range n {
-			dot := ui.Box(c.Key("tour-dot-" + strconv.Itoa(i)))
-			w, col := tourDot, t.Border
-			switch {
-			case i == at:
-				w, col = tourDotOn, t.Text
-			case i < at:
-				col = t.TextMuted
-			}
-			dot.Width(dot.AnimateTo("w", w, ui.Snappy)).Height(tourDot).Radius(tourDot / 2).Background(col)
+			ui.Box().Key("tour-dot-"+strconv.Itoa(i)).Style(
+				style.Width(func() float32 {
+					if i == at() {
+						return tourDotOn
+					}
+					return tourDot
+				}),
+				style.Height(tourDot),
+				style.Radius(tourDot/2),
+				style.Background(func() style.Color {
+					cur := at()
+					switch {
+					case i == cur:
+						return style.Palette.Text
+					case i < cur:
+						return style.Palette.TextMuted
+					}
+					return style.Palette.Border
+				}),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy, Width: true, Colors: true}),
+			)
 		}
 	})
 }
 
 // tourSkipCard asks before Skip: the first run then starts in No
 // privileges, which needs no administrator.
-func (a *App) tourSkipCard(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c.Key("tour-skip-card")).Absolute().Top(tourTopH-4).Right(tourPadX-12).Width(tourSkipW).
-		Padding(16).Gap(10).Radius(cardRadius).Background(t.Background).Border(1, t.Border).Shadow(0, 12, 32, 0, sheetShadow.Alpha(0.4)).
-		Transition(ui.ElementTransition{Enter: &ui.Motion{Y: -6}}).
-		Children(func() {
-			ui.Text(c, L.TourSkipTitle()).Bold()
-			ui.Text(c, L.TourSkipBody()).FontSize(sizeSmall + 1).TextColor(t.TextMuted)
-			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c.Key("tour-skip-keep"), L.TourSkipKeep()).Clicked() {
-					a.tourEdit(func(tr *tour) { tr.askSkip = false })
-				}
-				if ui.PrimaryButton(c.Key("tour-skip-go"), L.TourSkip()).Clicked() {
-					a.endTour(false)
-				}
+func (a *App) tourSkipCard() {
+	ui.Column().Key("tour-skip-card").Style(
+		style.Position(style.Absolute), style.Top(tourTopH-4), style.Right(tourPadX-12), style.Width(tourSkipW),
+		style.Padding(16), style.Gap(10), style.Radius(cardRadius), style.Background(style.Palette.Background),
+		style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: sheetShadow.Alpha(0.4)}),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+		style.Enter(style.Opacity(0), style.Y(-6)),
+		style.Exit(style.Opacity(0)),
+	).Children(func() {
+		ui.Text(L.TourSkipTitle()).Style(style.FontWeight(style.Bold))
+		ui.Text(L.TourSkipBody()).Style(style.FontSize(sizeSmall+1), style.TextColor(style.Palette.TextMuted))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Children(func() {
+			ui.Button(L.TourSkipKeep()).Key("tour-skip-keep").OnClick(func() {
+				a.tourEdit(func(tr *tour) { tr.askSkip = false })
+			})
+			ui.PrimaryButton(L.TourSkip()).Key("tour-skip-go").OnClick(func() {
+				a.endTour(false)
 			})
 		})
+	})
 }
 
 // tourArt is the step's illustration (tourart.go), its values animated
 // here as the step's choices change.
-func (a *App) tourArt(c *ui.Context) {
-	t := c.Theme()
-	cur := a.currentMode()
-	a.mu.Lock()
-	if a.tour == nil {
-		a.mu.Unlock()
-		return
-	}
-	tr := *a.tour
-	var granted [4]bool
-	device := ""
-	if a.status != nil {
-		device = groupDigits(a.status.DeviceID)
-		if p := a.status.Permissions; p != nil {
-			granted = [4]bool{p.Screen, p.Accessibility, p.InputMonitoring, p.Keychain}
-		}
-	}
-	a.mu.Unlock()
+func (a *App) tourArt() {
+	a.ensureSigs()
+	c := ui.Current()
 	// On the window's material the drawings' faces are the page's; on the
 	// sheet's surface too.
-	col := artColors{text: t.Text, muted: t.TextMuted, card: t.Background, edge: t.Border, surface: t.Surface,
-		flow: t.Accent, accent: t.Accent, good: t.Success, warn: t.Warning}
-	box := ui.Box(c.Key("tour-art")).Grow(1).FillWidth().Clip()
+	col := artColors{text: style.Palette.Text, muted: style.Palette.TextMuted, card: style.Palette.Background, edge: style.Palette.Border, surface: style.Palette.Surface,
+		flow: style.Palette.Accent, accent: style.Palette.Accent, good: style.Palette.Success, warn: style.Palette.Warning}
 	bool1 := func(b bool) float32 {
 		if b {
 			return 1
 		}
 		return 0
 	}
+	directAnim := ui.AnimateTo(func() float32 {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return bool1(a.tour != nil && a.tour.direct)
+	}, ui.Smooth)
+	askAnim := ui.AnimateTo(func() float32 {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return bool1(a.tour != nil && a.tour.ask)
+	}, ui.Smooth)
 	// Each run mode reaches one more of the screens than the one before.
-	reach := func(i int) float32 { return box.AnimateTo("reach-"+strconv.Itoa(i), bool1(tr.mode >= i), ui.Smooth) }
-	step := tr.step()
-	mode := tr.mode
-	if tr.replay && step == tourReady {
-		mode = cur // the ready step shows the run mode in use, as its rows do
+	var reachAnim [3]*ui.Animated
+	for i := range reachAnim {
+		reachAnim[i] = ui.AnimateTo(func() float32 {
+			a.uiRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return bool1(a.tour != nil && a.tour.mode >= i)
+		}, ui.Smooth)
 	}
-	st := artState{
-		step:    step,
-		direct:  box.AnimateTo("direct", bool1(tr.direct), ui.Smooth),
-		ask:     box.AnimateTo("ask", bool1(tr.ask), ui.Smooth),
-		kind:    tr.kind,
-		reach:   [3]float32{reach(0), reach(1), reach(2)},
-		granted: granted,
-		mode:    mode,
-		device:  device,
-		still:   c.Preferences().ReduceMotion,
-	}
-	box.Children(func() {
-		scene := ui.Box(c.Key("tour-art-" + strconv.Itoa(int(step)))).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-			Transition(ui.ElementTransition{Duration: 300 * time.Millisecond, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
-		if step == tourReady {
-			st.pop = scene.Keyframes("pop", []ui.Keyframe{{Value: 0}, {At: 450 * time.Millisecond, Value: 1, Ease: tourPopIn}},
-				ui.KeyframeOptions{Delay: 300 * time.Millisecond})
+	stepFn := func() tourStep {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tour == nil {
+			return tourWelcome
 		}
-		s := st
-		scene.Draw(func(p *ui.Painter, r ui.Rect) {
-			drawArt(p, ui.Rect{X: r.X + tourArtPad, Y: r.Y + tourArtPad, W: r.W - 2*tourArtPad, H: r.H - 2*tourArtPad}, s, col)
+		return a.tour.step()
+	}
+	box := ui.Box().Key("tour-art").Style(style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip))
+	box.Children(func() {
+		ui.DynamicOn(stepFn, func(step tourStep) {
+			var popAnim *ui.Animated
+			if step == tourReady {
+				popAnim = ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 450 * time.Millisecond, Value: 1, Ease: tourPopIn}},
+					ui.KeyframeOptions{Delay: 300 * time.Millisecond})
+			}
+			scene := ui.Box().Key("tour-art-"+strconv.Itoa(int(step))).Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+				style.Enter(style.Opacity(0)),
+				style.Exit(style.Opacity(0)),
+			)
+			ui.Effect(func() {
+				a.uiRev.Get()
+				a.statusRev.Get()
+				directAnim.Get()
+				askAnim.Get()
+				for _, r := range reachAnim {
+					r.Get()
+				}
+				if popAnim != nil {
+					popAnim.Get()
+				}
+				scene.Repaint()
+			})
+			scene.Draw(func(p *ui.Painter, r ui.Rect) {
+				cur := a.currentMode()
+				a.mu.Lock()
+				var tr tour
+				if a.tour != nil {
+					tr = *a.tour
+				}
+				var granted [4]bool
+				device := ""
+				if a.status != nil {
+					device = groupDigits(a.status.DeviceID)
+					if pm := a.status.Permissions; pm != nil {
+						granted = [4]bool{pm.Screen, pm.Accessibility, pm.InputMonitoring, pm.Keychain}
+					}
+				}
+				a.mu.Unlock()
+				mode := tr.mode
+				if tr.replay && step == tourReady {
+					mode = cur // the ready step shows the run mode in use, as its rows do
+				}
+				var pop float32
+				if popAnim != nil {
+					pop = popAnim.Peek()
+				}
+				st := artState{
+					step:    step,
+					direct:  directAnim.Peek(),
+					ask:     askAnim.Peek(),
+					kind:    tr.kind,
+					reach:   [3]float32{reachAnim[0].Peek(), reachAnim[1].Peek(), reachAnim[2].Peek()},
+					granted: granted,
+					pop:     pop,
+					mode:    mode,
+					device:  device,
+					still:   c.Preferences().ReduceMotion,
+				}
+				drawArt(p, ui.Rect{X: r.X + tourArtPad, Y: r.Y + tourArtPad, W: r.W - 2*tourArtPad, H: r.H - 2*tourArtPad}, st, col)
+			})
 		})
 	})
 }
 
 // tourHeading is a step's title and its sentence.
-func tourHeading(c *ui.Context, title, body string) {
-	t := c.Theme()
-	ui.Text(c, title).FontSize(tourTitle).Bold()
-	ui.Text(c, body).TextColor(t.TextMuted).Margin(10, 0, 0, 0)
+func tourHeading(title, body string) {
+	ui.Text(title).Style(style.FontSize(tourTitle), style.FontWeight(style.Bold))
+	ui.Text(body).Style(style.TextColor(style.Palette.TextMuted), style.Margin(10, 0, 0, 0))
 }
 
 // tourFact is a line with a mark: yes (1), no (-1) or a note (0).
-func tourFact(c *ui.Context, kind int, text string) {
-	t := c.Theme()
-	icon, ink, face := navAbout, t.TextMuted, t.Surface
+func tourFact(kind int, text string) {
+	icon, ink, face := navAbout, style.Palette.TextMuted, style.Palette.Surface
 	switch kind {
 	case 1:
-		icon, ink, face = rowCheck, textTone(t, t.Success), t.Success.Alpha(0.14)
+		icon, ink, face = rowCheck, style.Palette.Success, style.Palette.Success.Alpha(0.14)
 	case -1:
-		icon, ink, face = paneClose, textTone(t, t.Danger), t.Danger.Alpha(0.14)
+		icon, ink, face = paneClose, style.Palette.Danger, style.Palette.Danger.Alpha(0.14)
 	}
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Margin(10, 0, 0, 0).Children(func() {
-		ui.Box(c).Size(tourMark, tourMark).Shrink(0).Radius(tourMark / 2).Center().Background(face).Children(func() {
-			ui.Icon(c, icon).Size(12, 12).TextColor(ink)
+	ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start), style.Margin(10, 0, 0, 0)).Children(func() {
+		ui.Box().Style(style.Width(tourMark), style.Height(tourMark), style.NoShrink(true), style.Radius(tourMark/2), style.Align(style.Center), style.Justify(style.Center), style.Background(face)).Children(func() {
+			ui.Icon(icon).Style(style.Width(12), style.Height(12), toneTextColor(ink))
 		})
-		ui.Text(c, text).Grow(1).MinWidth(0)
+		ui.Text(text).Style(style.Grow(1), style.MinWidth(0))
 	})
 }
 
 // tourStepView is the content of a step.
-func (a *App) tourStepView(c *ui.Context, tr tour, cur int, busy bool) {
-	switch tr.step() {
+func (a *App) tourStepView(step tourStep) {
+	switch step {
 	case tourWelcome:
-		tourWelcomeStep(c)
+		tourWelcomeStep()
 	case tourNetwork:
-		a.tourNetworkStep(c, tr)
+		a.tourNetworkStep()
 	case tourConnect:
-		a.tourConnectStep(c, tr)
+		a.tourConnectStep()
 	case tourLetIn:
-		a.tourLetInStep(c, tr)
+		a.tourLetInStep()
 	case tourAI:
-		a.tourAIStep(c, tr)
+		a.tourAIStep()
 	case tourPrivacy:
-		a.tourPrivacyStep(c)
+		a.tourPrivacyStep()
 	case tourAway:
-		a.tourAwayStep(c, tr, cur, busy)
+		a.tourAwayStep()
 	case tourAwake:
-		tourAwakeStep(c)
+		tourAwakeStep()
 	case tourReady:
-		a.tourReadyStep(c, tr, cur, busy)
+		a.tourReadyStep()
 	}
 }
 
 // tourWelcomeStep: what Kyokai does, and what the tour covers.
-func tourWelcomeStep(c *ui.Context) {
-	t := c.Theme()
-	ui.Box(c).Size(tourIcon, tourIcon).Radius(14).Center().Background(t.Accent).Children(func() {
-		ui.Icon(c, appMark).Size(32, 32).TextColor(artWhite)
+func tourWelcomeStep() {
+	ui.Box().Style(style.Width(tourIcon), style.Height(tourIcon), style.Radius(14), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Palette.Accent)).Children(func() {
+		ui.Icon(appMark).Style(style.Width(32), style.Height(32), style.TextColor(artWhite))
 	})
-	ui.Text(c, L.TourWelcomeTitle()).FontSize(sizeTitle+8).Bold().Margin(16, 0, 0, 0)
-	ui.Text(c, L.TourWelcomeBody()).FontSize(tourLead).TextColor(t.TextMuted).Margin(10, 0, 0, 0)
+	ui.Text(L.TourWelcomeTitle()).Style(style.FontSize(sizeTitle+8), style.FontWeight(style.Bold), style.Margin(16, 0, 0, 0))
+	ui.Text(L.TourWelcomeBody()).Style(style.FontSize(tourLead), style.TextColor(style.Palette.TextMuted), style.Margin(10, 0, 0, 0))
 	topics := []string{L.TourTopicNetwork(), L.TourTopicConnect(), L.TourTopicLetIn(), L.TourTopicAI()}
 	if artPlatform == "darwin" {
 		topics = append(topics, L.TourTopicPrivacy())
 	}
 	topics = append(topics, L.TourTopicAway())
-	ui.Row(c.Key("tour-topics")).Wrap().Gap(8).Margin(18, 0, 0, 0).Children(func() {
+	ui.Row().Key("tour-topics").Style(style.Wrap(true), style.Gap(8), style.Margin(18, 0, 0, 0)).Children(func() {
 		for _, s := range topics {
-			ui.Row(c).Height(26).Padding(0, 11).Radius(999).AlignItems(ui.Center).Background(t.Surface).Children(func() {
-				ui.Text(c, s).FontSize(sizeSmall).NoWrap()
+			ui.Row().Style(style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center), style.Background(style.Palette.Surface)).Children(func() {
+				ui.Text(s).Style(style.FontSize(sizeSmall), style.NoWrap(true))
 			})
 		}
 	})
-	ui.Text(c, L.TourWelcomeNote()).FontSize(sizeSmall).TextColor(t.TextMuted).Margin(16, 0, 0, 0)
+	ui.Text(L.TourWelcomeNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Margin(16, 0, 0, 0))
 }
 
 // tourStarting stands in for what the engine has not told yet.
-func tourStarting(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(16, 0, 0, 0).Children(func() {
-		busyMark(c, L.EngineStarting(), busySize)
-		ui.Text(c, L.EngineStarting()).FontSize(sizeSmall).TextColor(t.TextMuted)
+func tourStarting() {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Margin(16, 0, 0, 0)).Children(func() {
+		busyMark(L.EngineStarting(), busySize)
+		ui.Text(L.EngineStarting()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 	})
 }
 
 // tourNetworkStep: devices meet in EasyTier networks, through the server
 // or directly; in the first run the Network page's form adds one, shown
 // again the networks kept and Open Network settings.
-func (a *App) tourNetworkStep(c *ui.Context, tr tour) {
-	t := c.Theme()
-	tourHeading(c, L.TourNetworkTitle(), L.TourNetworkBody())
-	idx := 0
-	if tr.direct {
-		idx = 1
-	}
-	ui.Row(c).Margin(18, 0, 6, 0).Children(func() {
-		if ui.Segmented(c.Key("tour-direct"), &idx, L.TourViaServer(), L.TourDirect()).Changed() {
-			a.tourEdit(func(tr *tour) { tr.direct = idx == 1 })
+func (a *App) tourNetworkStep() {
+	a.ensureSigs()
+	tourHeading(L.TourNetworkTitle(), L.TourNetworkBody())
+	idx := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tour != nil && a.tour.direct {
+			return 1
+		}
+		return 0
+	}, a.uiRev)
+	ui.Row().Style(style.Margin(18, 0, 6, 0)).Children(func() {
+		ui.Segmented(idx, L.TourViaServer(), L.TourDirect()).Key("tour-direct").OnChange(func() {
+			a.tourEdit(func(tr *tour) { tr.direct = idx.Peek() == 1 })
+		})
+	})
+	ui.DynamicOn(func() bool { return idx.Get() == 1 }, func(direct bool) {
+		if direct {
+			ask := L.TourDirectAskWin()
+			switch artPlatform {
+			case "darwin":
+				ask = L.TourDirectAskMac()
+			case "linux":
+				ask = L.TourDirectAskLinux()
+			}
+			tourFact(1, L.TourDirectYes())
+			tourFact(-1, L.TourDirectListens()+" "+ask)
+			tourFact(0, L.TourDirectOff())
+		} else {
+			tourFact(1, L.TourViaServerYes())
+			tourFact(0, L.TourViaServerNote())
 		}
 	})
-	if tr.direct {
-		ask := L.TourDirectAskWin()
-		switch artPlatform {
-		case "darwin":
-			ask = L.TourDirectAskMac()
-		case "linux":
-			ask = L.TourDirectAskLinux()
-		}
-		tourFact(c, 1, L.TourDirectYes())
-		tourFact(c, -1, L.TourDirectListens()+" "+ask)
-		tourFact(c, 0, L.TourDirectOff())
-	} else {
-		tourFact(c, 1, L.TourViaServerYes())
-		tourFact(c, 0, L.TourViaServerNote())
+	type netViewState struct {
+		ready, replay, hasForm, loaded, busy bool
+		profileCount                         int
 	}
-	a.mu.Lock()
-	ready := a.connected && a.status != nil
-	st, busy := a.net, a.busy["network"]
-	states := map[string]string{}
-	if ready {
-		for _, n := range a.status.Network.Networks {
-			states[n.ID] = n.State
+	netState := func() netViewState {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return netViewState{
+			ready:        a.connected && a.status != nil,
+			replay:       a.tour != nil && a.tour.replay,
+			hasForm:      a.net.form != nil && a.net.form.id == "",
+			loaded:       a.net.loaded,
+			busy:         a.busy["network"],
+			profileCount: len(a.net.profiles),
 		}
 	}
-	a.mu.Unlock()
-	if !ready {
-		tourStarting(c)
-		return
-	}
-	if !st.loaded && !busy {
-		a.loadNetworks()
-	}
-	ui.Column(c.Key("tour-nets")).FillWidth().Margin(18, 0, 0, 0).Gap(gap).Children(func() {
-		if len(st.profiles) > 0 {
-			ui.Column(c.Key("tour-net-list")).FillWidth().Radius(listRadius).Border(1, t.Border).Clip().Children(func() {
-				r := &rows{a: a}
-				for _, p := range st.profiles {
-					state := states[p.ID]
-					if !p.Joined {
-						state = "off"
-					}
-					word, col := L.NetworkNotJoined(), t.TextMuted
-					switch state {
-					case "online":
-						word, col = L.NetworkOnline(), t.Success
-					case "connecting":
-						word, col = L.NetworkConnecting(), t.Warning
-					case "error":
-						word, col = L.NetworkError(), t.Danger
-					}
-					r.row(c, "tour-net-"+p.ID, tile(rowGlobe), setting{title: networkLabel(p)}, func() { statePill(c, word, col) })
-				}
-			})
+	ui.DynamicOn(netState, func(ns netViewState) {
+		if !ns.ready {
+			tourStarting()
+			return
 		}
-		switch {
-		case tr.replay:
-			if len(st.profiles) == 0 {
-				ui.Text(c, L.NetworkNone()).FontSize(sizeSmall).TextColor(t.TextMuted)
-			}
-			ui.Row(c).Children(func() {
-				if ui.Button(c.Key("tour-open-net"), L.TourOpenNetwork()).Clicked() {
-					a.leaveTour(pageNetwork)
-				}
-			})
-		case st.form != nil && st.form.id == "":
-			ui.Column(c.Key("tour-net-form")).FillWidth().Padding(cardPad).Radius(cardRadius).Border(1, t.Border).Children(func() {
-				a.networkForm(c, *st.form, busy)
-			})
-		case len(st.profiles) < maxNetworks:
-			ui.Row(c).Gap(gap).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("tour-net-add"), L.NetworkAdd()).Disabled(busy || !st.loaded).Clicked() {
+		if !ns.loaded && !ns.busy {
+			a.loadNetworks()
+		}
+		ui.Column().Key("tour-nets").Style(style.Width(style.Fill), style.Margin(18, 0, 0, 0), style.Gap(gap)).Children(func() {
+			if ns.profileCount > 0 {
+				ui.Dynamic(func() {
+					a.uiRev.Get()
+					a.statusRev.Get()
 					a.mu.Lock()
-					a.net.form = &netForm{}
+					profiles := slices.Clone(a.net.profiles)
+					states := map[string]string{}
+					if a.connected && a.status != nil {
+						for _, n := range a.status.Network.Networks {
+							states[n.ID] = n.State
+						}
+					}
 					a.mu.Unlock()
+					if len(profiles) == 0 {
+						return
+					}
+					a.list("tour-net-list", func(r *rows) {
+						for _, p := range profiles {
+							state := states[p.ID]
+							if !p.Joined {
+								state = "off"
+							}
+							word, col := L.NetworkNotJoined(), style.Palette.TextMuted
+							switch state {
+							case "online":
+								word, col = L.NetworkOnline(), style.Palette.Success
+							case "connecting":
+								word, col = L.NetworkConnecting(), style.Palette.Warning
+							case "error":
+								word, col = L.NetworkError(), style.Palette.Danger
+							}
+							r.row("tour-net-"+p.ID, tile(rowGlobe), setting{title: networkLabel(p)}, func() { statePill(word, col) })
+						}
+					})
+				})
+			}
+			switch {
+			case ns.replay:
+				if ns.profileCount == 0 {
+					ui.Text(L.NetworkNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 				}
-				ui.Text(c, L.TourNetworkLater()).FontSize(sizeSmall).TextColor(t.TextMuted).Grow(1).MinWidth(0)
-			})
-		}
+				ui.Row().Children(func() {
+					ui.Button(L.TourOpenNetwork()).Key("tour-open-net").OnClick(func() {
+						a.leaveTour(pageNetwork)
+					})
+				})
+			case ns.hasForm:
+				a.mu.Lock()
+				var f netForm
+				if a.net.form != nil {
+					f = *a.net.form
+				}
+				a.mu.Unlock()
+				ui.Column().Key("tour-net-form").Style(style.Width(style.Fill), style.Padding(cardPad), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
+					a.networkForm(f)
+				})
+			case ns.profileCount < maxNetworks:
+				ui.Row().Style(style.Gap(gap), style.Align(style.Center)).Children(func() {
+					ui.Button(L.NetworkAdd()).Key("tour-net-add").Disabled(ns.busy || !ns.loaded).OnClick(func() {
+						a.mu.Lock()
+						a.net.form = &netForm{}
+						a.mu.Unlock()
+						a.bumpUI()
+					})
+					ui.Text(L.TourNetworkLater()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0))
+				})
+			}
+		})
 	})
 }
 
 // tourConnectStep: a Device ID or an address on Home, and what Open as
 // opens there.
-func (a *App) tourConnectStep(c *ui.Context, tr tour) {
-	tourHeading(c, L.TourConnectTitle(), L.TourConnectBody())
-	idx := tr.kind
-	ui.Row(c).Margin(18, 0, 6, 0).Children(func() {
-		kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI()}
-		if ui.Segmented(c.Key("tour-kind"), &idx, kinds...).Changed() {
-			a.tourEdit(func(tr *tour) { tr.kind = idx })
+func (a *App) tourConnectStep() {
+	a.ensureSigs()
+	tourHeading(L.TourConnectTitle(), L.TourConnectBody())
+	idx := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tour == nil {
+			return 0
 		}
+		return a.tour.kind
+	}, a.uiRev)
+	ui.Row().Style(style.Margin(18, 0, 6, 0)).Children(func() {
+		kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI()}
+		ui.Segmented(idx, kinds...).Key("tour-kind").OnChange(func() {
+			a.tourEdit(func(tr *tour) { tr.kind = idx.Peek() })
+		})
 	})
 	lines := []string{L.TourKindDesktop(), L.TourKindSSH(), L.TourKindRDP(), L.TourKindVNC(), L.TourKindAI()}
-	tourFact(c, 0, lines[min(max(idx, 0), len(lines)-1)])
-	tourFact(c, 1, L.TourConnectChecked())
+	ui.DynamicOn(idx.Get, func(cur int) {
+		tourFact(0, lines[min(max(cur, 0), len(lines)-1)])
+	})
+	tourFact(1, L.TourConnectChecked())
 }
 
 // tourLetInStep: this Device ID and its temporary password, what a correct
 // password lets in and what asks, and that the person here always wins.
-func (a *App) tourLetInStep(c *ui.Context, tr tour) {
-	t := c.Theme()
-	tourHeading(c, L.TourLetInTitle(), L.TourLetInBody())
-	a.mu.Lock()
-	ready := a.connected && a.status != nil
-	var id, mode string
-	if ready {
-		id, mode = a.status.DeviceID, a.status.PasswordMode
-	}
-	a.mu.Unlock()
-	if !ready {
-		tourStarting(c)
-	} else {
-		ui.Column(c.Key("tour-device")).FillWidth().Margin(18, 0, 0, 0).Padding(12, 16).Gap(8).Radius(cardRadius).Border(1, t.Border).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, L.HomeDeviceID()).FontSize(sizeSmall).TextColor(t.TextMuted).Grow(1)
-				ui.Text(c, groupDigits(id)).FontSize(sizeHeading + 2).Bold().FontFeatures("tnum").NoWrap().Selectable()
-				if iconButton(c, "tour-copy-id", rowCopy, L.ActionCopy()) {
+func (a *App) tourLetInStep() {
+	a.ensureSigs()
+	tourHeading(L.TourLetInTitle(), L.TourLetInBody())
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		ready := a.connected && a.status != nil
+		var id, mode string
+		if ready {
+			id, mode = a.status.DeviceID, a.status.PasswordMode
+		}
+		a.mu.Unlock()
+		if !ready {
+			tourStarting()
+			return
+		}
+		ui.Column().Key("tour-device").Style(style.Width(style.Fill), style.Margin(18, 0, 0, 0), style.Padding(12, 16), style.Gap(8), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(L.HomeDeviceID()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+				ui.Text(groupDigits(id)).Style(style.FontSize(sizeHeading+2), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.NoWrap(true)).Selectable()
+				iconButton("tour-copy-id", rowCopy, L.ActionCopy(), func() {
 					a.copyText(id)
 					a.update(func() { a.setToast(L.Copied(), false) })
-				}
+				})
 			})
 			if temporary, _ := passwordsAccepted(mode); temporary {
-				ui.Divider(c)
-				a.passwordRow(c, "tour-")
+				ui.Divider()
+				a.passwordRow("tour-")
 			}
 		})
-		ui.Text(c, L.TourPasswordNote()).FontSize(sizeSmall).TextColor(t.TextMuted).Margin(6, 0, 0, 0)
-	}
-	idx := 0
-	if tr.ask {
-		idx = 1
-	}
-	ui.Row(c).Margin(18, 0, 6, 0).Children(func() {
-		if ui.Segmented(c.Key("tour-ask"), &idx, L.TourWithPassword(), L.TourWithoutPassword()).Changed() {
-			a.tourEdit(func(tr *tour) { tr.ask = idx == 1 })
+		ui.Text(L.TourPasswordNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Margin(6, 0, 0, 0))
+	})
+	idx := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tour != nil && a.tour.ask {
+			return 1
+		}
+		return 0
+	}, a.uiRev)
+	ui.Row().Style(style.Margin(18, 0, 6, 0)).Children(func() {
+		ui.Segmented(idx, L.TourWithPassword(), L.TourWithoutPassword()).Key("tour-ask").OnChange(func() {
+			a.tourEdit(func(tr *tour) { tr.ask = idx.Peek() == 1 })
+		})
+	})
+	ui.DynamicOn(func() bool { return idx.Get() == 1 }, func(ask bool) {
+		if ask {
+			tourFact(0, L.TourWithoutAsk())
+		} else {
+			tourFact(1, L.TourWithYes())
+			tourFact(-1, L.TourWithNo())
 		}
 	})
-	if tr.ask {
-		tourFact(c, 0, L.TourWithoutAsk())
-	} else {
-		tourFact(c, 1, L.TourWithYes())
-		tourFact(c, -1, L.TourWithNo())
-	}
-	tourFact(c, 1, L.TourYouWin())
+	tourFact(1, L.TourYouWin())
 }
 
 // stopKeys is the shortcut that stops a running AI task, as this system
@@ -696,136 +903,158 @@ func stopKeys(goos string) string {
 // tourAIStep: an AI task on this computer, with its provider's key, its
 // approvals and the person's own input that pauses it; the first run may
 // open AI providers when it ends (no key is typed in the tour).
-func (a *App) tourAIStep(c *ui.Context, tr tour) {
-	t := c.Theme()
-	tourHeading(c, L.TourAITitle(), L.TourAIBody())
-	ui.Box(c).Height(8)
-	tourFact(c, 1, L.TourAIKey())
-	tourFact(c, 1, L.TourAIApprove())
-	tourFact(c, 1, L.TourAIPause())
-	tourFact(c, 0, L.TourAIStop(stopKeys(artPlatform)))
-	if tr.replay {
-		ui.Row(c).Margin(18, 0, 0, 0).Children(func() {
-			if ui.Button(c.Key("tour-open-ai"), L.TourOpenAINow()).Clicked() {
+func (a *App) tourAIStep() {
+	a.ensureSigs()
+	c := ui.Current()
+	tourHeading(L.TourAITitle(), L.TourAIBody())
+	ui.Box().Style(style.Height(8))
+	tourFact(1, L.TourAIKey())
+	tourFact(1, L.TourAIApprove())
+	tourFact(1, L.TourAIPause())
+	tourFact(0, L.TourAIStop(stopKeys(artPlatform)))
+	a.mu.Lock()
+	replay := a.tour != nil && a.tour.replay
+	a.mu.Unlock()
+	if replay {
+		ui.Row().Style(style.Margin(18, 0, 0, 0)).Children(func() {
+			ui.Button(L.TourOpenAINow()).Key("tour-open-ai").OnClick(func() {
 				a.leaveTour(pageAI)
-			}
+			})
 		})
 		return
 	}
-	ui.Row(c.Key("tour-ai-row")).FillWidth().Gap(14).Padding(12, 16).Radius(cardRadius).Border(1, t.Border).AlignItems(ui.Center).Margin(20, 0, 0, 0).Children(func() {
-		ui.Box(c).Size(tileSize, tileSize).Shrink(0).Radius(8).Center().Background(tileBackground(t)).Children(func() {
-			ui.Icon(c, navAI).Size(16, 16).TextColor(t.TextMuted)
+	on := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.tour != nil && a.tour.openAI
+	}, a.uiRev)
+	ui.Row().Key("tour-ai-row").Style(style.Width(style.Fill), style.Gap(14), style.Padding(12, 16), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Margin(20, 0, 0, 0)).Children(func() {
+		ui.Box().Style(style.Width(tileSize), style.Height(tileSize), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(func() style.Color { return tileBackground(c.Theme()) })).Children(func() {
+			ui.Icon(navAI).Style(style.Width(16), style.Height(16), style.TextColor(style.Palette.TextMuted))
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, L.TourOpenAI())
-			ui.Text(c, L.TourOpenAIAbout()).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(L.TourOpenAI())
+			ui.Text(L.TourOpenAIAbout()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 		})
-		on := tr.openAI
-		if ui.Switch(c.Key("tour-ai-sw"), &on).Label(L.TourOpenAI()).Changed() {
-			a.tourEdit(func(tr *tour) { tr.openAI = on })
-		}
+		ui.Switch(on, "").Key("tour-ai-sw").Label(L.TourOpenAI()).OnChange(func() {
+			a.tourEdit(func(tr *tour) { tr.openAI = on.Peek() })
+		})
 	})
 }
 
 // tourPrivacyStep (macOS): the permissions macOS asks for, as Access lists
 // them, each Allowed or with Allow; one skipped stays on Home.
-func (a *App) tourPrivacyStep(c *ui.Context) {
-	t := c.Theme()
-	tourHeading(c, L.TourPrivacyTitle(), L.TourPrivacyBody())
-	a.mu.Lock()
-	var p = a.status
-	helperMode := p != nil && p.RunMode == "helper"
-	a.mu.Unlock()
-	if p == nil || p.Permissions == nil {
-		tourStarting(c)
-		return
-	}
-	perms := *p.Permissions
-	ui.Column(c.Key("tour-perms")).FillWidth().Margin(18, 0, 0, 0).Radius(listRadius).Border(1, t.Border).Clip().Children(func() {
-		a.privacyList(c, &rows{a: a}, "tour-perm", &perms, helperMode)
+func (a *App) tourPrivacyStep() {
+	a.ensureSigs()
+	tourHeading(L.TourPrivacyTitle(), L.TourPrivacyBody())
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		p := a.status
+		helperMode := p != nil && p.RunMode == "helper"
+		a.mu.Unlock()
+		if p == nil || p.Permissions == nil {
+			tourStarting()
+			return
+		}
+		perms := *p.Permissions
+		ui.Column().Style(style.Width(style.Fill), style.Margin(18, 0, 0, 0)).Children(func() {
+			a.list("tour-perms", func(r *rows) {
+				a.privacyList(r, "tour-perm", &perms, helperMode)
+			})
+		})
+		ui.Text(L.TourPrivacyLater()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Margin(10, 0, 0, 0))
 	})
-	ui.Text(c, L.TourPrivacyLater()).FontSize(sizeSmall).TextColor(t.TextMuted).Margin(10, 0, 0, 0)
 }
 
 // tourAwayStep: the run modes by how far others reach while nobody is at
 // this computer, one to choose (applied on finishing), and Open at login.
-func (a *App) tourAwayStep(c *ui.Context, tr tour, cur int, busy bool) {
-	t := c.Theme()
-	tourHeading(c, L.TourAwayTitle(), L.TourAwayBody())
-	a.mu.Lock()
-	login := a.openAtLogin
-	a.mu.Unlock()
+func (a *App) tourAwayStep() {
+	a.ensureSigs()
+	c := ui.Current()
+	tourHeading(L.TourAwayTitle(), L.TourAwayBody())
 	options := []struct{ line, tag string }{
 		{L.TourAwayUser(), L.TourNoInstall()},
 		{L.TourAwayFollow(), L.TourOnePrompt()},
 		{L.TourAwayBackground(), L.TourOnePrompt()},
 	}
-	ui.Column(c.Key("tour-modes")).FillWidth().Gap(8).Margin(18, 0, 0, 0).Children(func() {
-		for m, o := range options {
-			on := m == tr.mode
-			b := ui.ToggleBase(c.Key("tour-mode-"+strconv.Itoa(m)), &on).FillWidth().Padding(12, 14).Radius(11).
-				Label(modeTitle(m)).Disabled(busy)
-			face, edge := t.Background, t.Border
-			switch {
-			case m == tr.mode:
-				face, edge = t.Accent.Alpha(0.1), t.Accent
-			case b.Hovered():
-				face = t.SurfaceHover
-			}
-			b.Background(face).Border(1, edge)
-			if b.Changed() {
-				a.tourEdit(func(tr *tour) { tr.mode = m })
-			}
-			b.Children(func() {
-				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
-					ring := t.Border
-					if m == tr.mode {
-						ring = t.Accent
-					}
-					ui.Box(c).Size(16, 16).Shrink(0).Radius(8).Border(1.6, ring).Center().Margin(2, 0, 0, 0).Children(func() {
-						if m == tr.mode {
-							ui.Box(c).Size(8, 8).Radius(4).Background(t.Accent)
-						}
-					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, modeTitle(m)).Bold()
-						ui.Text(c, o.line).FontSize(sizeSmall + 0.5).TextColor(t.TextMuted)
-					})
-					tag, tone := o.tag, t.TextMuted
-					switch {
-					case tr.replay && m == cur:
-						tag, tone = L.RunModeInUse(), t.Success
-					case m != modeUser:
-						tone = t.Warning
-					}
-					ui.Text(c, tag).FontSize(sizeSmall).TextColor(textTone(t, tone)).NoWrap().Shrink(0).
-						Padding(2, 8).Radius(chipRadius).Background(tone.Alpha(0.12))
+	ui.Dynamic(func() {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		cur := a.currentMode()
+		a.mu.Lock()
+		var tr tour
+		if a.tour != nil {
+			tr = *a.tour
+		}
+		busy := a.busy["mode"]
+		login := a.openAtLogin
+		a.mu.Unlock()
+		ui.Column().Key("tour-modes").Style(style.Width(style.Fill), style.Gap(8), style.Margin(18, 0, 0, 0)).Children(func() {
+			for m, o := range options {
+				onSig := ui.NewSignal(m == tr.mode)
+				face, edge := style.Palette.Background, style.Palette.Border
+				if m == tr.mode {
+					face, edge = style.Palette.Accent.Alpha(0.1), style.Palette.Accent
+				}
+				b := ui.ToggleBase(onSig).Key("tour-mode-"+strconv.Itoa(m)).Style(
+					style.Width(style.Fill), style.Padding(12, 14), style.Radius(11),
+					style.Background(face), style.BorderWidth(1), style.BorderColor(edge),
+					style.Hover(style.Background(style.Palette.SurfaceHover)),
+				).Label(modeTitle(m)).Disabled(busy).OnChange(func() {
+					a.tourEdit(func(tr *tour) { tr.mode = m })
 				})
+				b.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start)).Children(func() {
+						ring := style.Palette.Border
+						if m == tr.mode {
+							ring = style.Palette.Accent
+						}
+						ui.Box().Style(style.Width(16), style.Height(16), style.NoShrink(true), style.Radius(8), style.BorderWidth(1.6), style.BorderColor(ring), style.Align(style.Center), style.Justify(style.Center), style.Margin(2, 0, 0, 0)).Children(func() {
+							if m == tr.mode {
+								ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(style.Palette.Accent))
+							}
+						})
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(modeTitle(m)).Style(style.FontWeight(style.Bold))
+							ui.Text(o.line).Style(style.FontSize(sizeSmall+0.5), style.TextColor(style.Palette.TextMuted))
+						})
+						tag, tone := o.tag, style.Palette.TextMuted
+						switch {
+						case tr.replay && m == cur:
+							tag, tone = L.RunModeInUse(), style.Palette.Success
+						case m != modeUser:
+							tone = style.Palette.Warning
+						}
+						ui.Text(tag).Style(style.FontSize(sizeSmall), toneTextColor(tone), style.NoWrap(true), style.NoShrink(true), style.Padding(2, 8), style.Radius(chipRadius), style.Background(tone.Alpha(0.12)))
+					})
+				})
+			}
+		})
+		if artPlatform == "darwin" && tr.mode != modeUser {
+			ui.Text(L.TourAwayHelperMac()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Margin(8, 0, 0, 0))
+		}
+		sub := L.TourLoginOff()
+		switch {
+		case tr.mode == modeBackground:
+			sub = L.TourLoginService()
+		case login:
+			sub = L.TourLoginOn()
+		}
+		loginSig := ui.NewSignal(login)
+		ui.Row().Key("tour-login-row").Style(style.Width(style.Fill), style.Gap(14), style.Padding(10, 16), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Margin(16, 0, 0, 0)).Children(func() {
+			ui.Box().Style(style.Width(tileSize), style.Height(tileSize), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(func() style.Color { return tileBackground(c.Theme()) })).Children(func() {
+				ui.Icon(rowPower).Style(style.Width(16), style.Height(16), style.TextColor(style.Palette.TextMuted))
 			})
-		}
-	})
-	if artPlatform == "darwin" && tr.mode != modeUser {
-		ui.Text(c, L.TourAwayHelperMac()).FontSize(sizeSmall).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
-	}
-	sub := L.TourLoginOff()
-	switch {
-	case tr.mode == modeBackground:
-		sub = L.TourLoginService()
-	case login:
-		sub = L.TourLoginOn()
-	}
-	ui.Row(c.Key("tour-login-row")).FillWidth().Gap(14).Padding(10, 16).Radius(cardRadius).Border(1, t.Border).AlignItems(ui.Center).Margin(16, 0, 0, 0).Children(func() {
-		ui.Box(c).Size(tileSize, tileSize).Shrink(0).Radius(8).Center().Background(tileBackground(t)).Children(func() {
-			ui.Icon(c, rowPower).Size(16, 16).TextColor(t.TextMuted)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(L.SettingsOpenAtLogin())
+				ui.Text(sub).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			})
+			ui.Switch(loginSig, "").Key("tour-login").Label(L.SettingsOpenAtLogin()).OnChange(func() {
+				a.setOpenAtLogin(loginSig.Peek())
+			})
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, L.SettingsOpenAtLogin())
-			ui.Text(c, sub).FontSize(sizeSmall).TextColor(t.TextMuted)
-		})
-		on := login
-		if ui.Switch(c.Key("tour-login"), &on).Label(L.SettingsOpenAtLogin()).Changed() {
-			a.setOpenAtLogin(on)
-		}
 	})
 }
 
@@ -834,9 +1063,8 @@ func (a *App) tourAwayStep(c *ui.Context, tr tour, cur int, busy bool) {
 // display (a monitor or a dummy plug), else Remote Desktop or a virtual
 // display driver; on Linux, that the picture is the desktop someone is
 // signed in to. A Mac shares its screen without one.
-func tourAwakeStep(c *ui.Context) {
-	t := c.Theme()
-	tourHeading(c, L.TourAwakeTitle(), L.TourAwakeBody())
+func tourAwakeStep() {
+	tourHeading(L.TourAwakeTitle(), L.TourAwakeBody())
 	tips := []string{L.TourAwakeWin1(), L.TourAwakeWin2()}
 	switch artPlatform {
 	case "darwin":
@@ -845,34 +1073,34 @@ func tourAwakeStep(c *ui.Context) {
 		tips = []string{L.TourAwakeLinux1(), L.TourAwakeLinux2()}
 	}
 	for i, tip := range tips {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Margin(12, 0, 0, 0).Children(func() {
-			ui.Box(c).Size(tourMark, tourMark).Shrink(0).Radius(tourMark / 2).Center().Background(t.Surface).Children(func() {
-				ui.Text(c, strconv.Itoa(i+1)).FontSize(sizeSmall).Bold()
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start), style.Margin(12, 0, 0, 0)).Children(func() {
+			ui.Box().Style(style.Width(tourMark), style.Height(tourMark), style.NoShrink(true), style.Radius(tourMark/2), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Palette.Surface)).Children(func() {
+				ui.Text(strconv.Itoa(i+1)).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold))
 			})
-			ui.Text(c, tip).Grow(1).MinWidth(0)
+			ui.Text(tip).Style(style.Grow(1), style.MinWidth(0))
 		})
 	}
 	if url := powerSettingsURL(artPlatform); url != "" {
-		ui.Row(c).Margin(16, 0, 0, 0).Children(func() {
-			if ui.Button(c.Key("tour-power"), L.TourOpenPower()).Clicked() {
+		ui.Row().Style(style.Margin(16, 0, 0, 0)).Children(func() {
+			ui.Button(L.TourOpenPower()).Key("tour-power").OnClick(func() {
 				go func() { _ = mygo.Shell.OpenExternal(url) }()
-			}
+			})
 		})
 	}
 	if artPlatform == "darwin" {
 		return
 	}
-	warn := textTone(t, t.Warning)
-	ui.Row(c.Key("tour-display")).FillWidth().Gap(12).Padding(14, 16).Radius(cardRadius).AlignItems(ui.Start).
-		Background(t.Warning.Alpha(0.12)).Border(1, t.Warning.Alpha(0.3)).Margin(18, 0, 0, 0).Children(func() {
-		ui.Icon(c, kindDesktop).Size(16, 16).TextColor(warn).Margin(1, 0, 0, 0)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+	ui.Row().Key("tour-display").Style(style.Width(style.Fill), style.Gap(12), style.Padding(14, 16), style.Radius(cardRadius), style.Align(style.Start), style.Background(style.Palette.
+		Warning.Alpha(0.12)), style.BorderWidth(1), style.BorderColor(style.Palette.
+		Warning.Alpha(0.3)), style.Margin(18, 0, 0, 0)).Children(func() {
+		ui.Icon(kindDesktop).Style(style.Width(16), style.Height(16), toneTextColor(style.Palette.Warning), style.Margin(1, 0, 0, 0))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 			title, body := L.TourDisplayTitle(), L.TourDisplayBody()
 			if artPlatform == "linux" {
 				title, body = L.TourDisplayTitleLinux(), L.TourDisplayBodyLinux()
 			}
-			ui.Text(c, title).Bold()
-			ui.Text(c, body).FontSize(sizeSmall + 1)
+			ui.Text(title).Style(style.FontWeight(style.Bold))
+			ui.Text(body).Style(style.FontSize(sizeSmall + 1))
 		})
 	})
 }
@@ -893,77 +1121,88 @@ func powerSettingsURL(goos string) string {
 // tourReadyStep: what was chosen and what finishing does; shown again
 // from Settings, the run mode in use and, when another was looked at,
 // Switch.
-func (a *App) tourReadyStep(c *ui.Context, tr tour, cur int, busy bool) {
-	shown := tr.mode
-	switch {
-	case tr.replay && tr.mode != cur:
-		shown = cur
-		tourHeading(c, L.TourReplayTitle(), L.TourReplayOther(modeTitle(cur), modeTitle(tr.mode)))
-	case tr.replay:
-		shown = cur
-		tourHeading(c, L.TourReplayTitle(), L.TourReplayCurrent(modeTitle(cur)))
-	case tr.mode == modeUser:
-		tourHeading(c, L.TourReadyTitle(), L.TourReadyUser())
-	case artPlatform == "darwin":
-		tourHeading(c, L.TourReadyTitle(), L.TourReadyAuthMac())
-	case artPlatform == "linux":
-		tourHeading(c, L.TourReadyTitle(), L.TourReadyAuthLinux())
-	default:
-		tourHeading(c, L.TourReadyTitle(), L.TourReadyAuthWin())
-	}
-	a.mu.Lock()
-	login := a.openAtLogin
-	id := ""
-	if a.status != nil {
-		id = groupDigits(a.status.DeviceID)
-	}
-	var joined []string
-	for _, p := range a.net.profiles {
-		if p.Joined {
-			joined = append(joined, networkLabel(p))
+func (a *App) tourReadyStep() {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		cur := a.currentMode()
+		a.mu.Lock()
+		var tr tour
+		if a.tour != nil {
+			tr = *a.tour
 		}
-	}
-	a.mu.Unlock()
-	nets := L.TourNoNetwork()
-	if len(joined) > 0 {
-		nets = strings.Join(joined, ", ")
-	}
-	opens := L.TourOff()
-	if login {
-		opens = L.TourOn()
-	}
-	ui.Column(c).FillWidth().Margin(14, 0, 0, 0).Children(func() {
-		title := L.TourSummary()
-		if tr.replay {
-			title = L.TourSummaryNow()
+		busy := a.busy["mode"]
+		login := a.openAtLogin
+		id := ""
+		if a.status != nil {
+			id = groupDigits(a.status.DeviceID)
 		}
-		a.section(c, "tour-sum", title, nil, func(r *rows) {
-			value := func(s string) func() {
-				return func() { ui.Text(c, s).TextColor(c.Theme().TextMuted).NoWrap() }
+		var joined []string
+		for _, p := range a.net.profiles {
+			if p.Joined {
+				joined = append(joined, networkLabel(p))
 			}
-			if id != "" {
-				r.row(c, "tour-sum-id", tile(rowID), setting{title: L.HomeDeviceID()}, value(id))
+		}
+		a.mu.Unlock()
+		shown := tr.mode
+		switch {
+		case tr.replay && tr.mode != cur:
+			shown = cur
+			tourHeading(L.TourReplayTitle(), L.TourReplayOther(modeTitle(cur), modeTitle(tr.mode)))
+		case tr.replay:
+			shown = cur
+			tourHeading(L.TourReplayTitle(), L.TourReplayCurrent(modeTitle(cur)))
+		case tr.mode == modeUser:
+			tourHeading(L.TourReadyTitle(), L.TourReadyUser())
+		case artPlatform == "darwin":
+			tourHeading(L.TourReadyTitle(), L.TourReadyAuthMac())
+		case artPlatform == "linux":
+			tourHeading(L.TourReadyTitle(), L.TourReadyAuthLinux())
+		default:
+			tourHeading(L.TourReadyTitle(), L.TourReadyAuthWin())
+		}
+		nets := L.TourNoNetwork()
+		if len(joined) > 0 {
+			nets = strings.Join(joined, ", ")
+		}
+		opens := L.TourOff()
+		if login {
+			opens = L.TourOn()
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Margin(14, 0, 0, 0)).Children(func() {
+			title := L.TourSummary()
+			if tr.replay {
+				title = L.TourSummaryNow()
 			}
-			r.row(c, "tour-sum-net", tile(rowGlobe), setting{title: L.NetworkTitle()}, value(nets))
-			r.row(c, "tour-sum-mode", tile(navSecurity), setting{title: L.SettingsRunMode()}, value(modeTitle(shown)))
-			r.row(c, "tour-sum-login", tile(rowPower), setting{title: L.SettingsOpenAtLogin()}, value(opens))
-			if !tr.replay {
-				ai := L.TourAILater()
-				if tr.openAI {
-					ai = L.TourAIAfter()
+			a.section("tour-sum", title, nil, func(r *rows) {
+				value := func(s string) func() {
+					return func() { ui.Text(s).Style(style.TextColor(style.Palette.TextMuted), style.NoWrap(true)) }
 				}
-				r.row(c, "tour-sum-ai", tile(navAI), setting{title: L.TourTopicAI()}, value(ai))
-			}
+				if id != "" {
+					r.row("tour-sum-id", tile(rowID), setting{title: L.HomeDeviceID()}, value(id))
+				}
+				r.row("tour-sum-net", tile(rowGlobe), setting{title: L.NetworkTitle()}, value(nets))
+				r.row("tour-sum-mode", tile(navSecurity), setting{title: L.SettingsRunMode()}, value(modeTitle(shown)))
+				r.row("tour-sum-login", tile(rowPower), setting{title: L.SettingsOpenAtLogin()}, value(opens))
+				if !tr.replay {
+					ai := L.TourAILater()
+					if tr.openAI {
+						ai = L.TourAIAfter()
+					}
+					r.row("tour-sum-ai", tile(navAI), setting{title: L.TourTopicAI()}, value(ai))
+				}
+			})
 		})
+		if tr.replay && tr.mode != cur {
+			ui.Row().Style(style.Margin(16, 0, 0, 0)).Children(func() {
+				ui.Button(L.TourSwitchTo(modeTitle(tr.mode))).Key("tour-switch").Disabled(busy).OnClick(func() {
+					a.closeTour()
+					a.switchMode(cur, tr.mode)
+				})
+			})
+		}
 	})
-	if tr.replay && tr.mode != cur {
-		ui.Row(c).Margin(16, 0, 0, 0).Children(func() {
-			if ui.Button(c.Key("tour-switch"), L.TourSwitchTo(modeTitle(tr.mode))).Disabled(busy).Clicked() {
-				a.closeTour()
-				a.switchMode(cur, tr.mode)
-			}
-		})
-	}
 }
 
 // modeTitle is a run mode's name.
@@ -973,28 +1212,34 @@ func modeTitle(m int) string {
 
 // languageSelect chooses the interface language, the system's first.
 // Side effects: switches the language at once and saves it.
-func (a *App) languageSelect(c *ui.Context, key string, width float32) {
+func (a *App) languageSelect(key string, width float32) {
+	a.ensureSigs()
 	langs := mygo.App.Languages()
 	options := []string{L.LanguageSystem()}
 	for _, l := range langs {
 		options = append(options, i18n.Autonym(l))
 	}
-	a.mu.Lock()
-	p := a.prefs
-	a.mu.Unlock()
-	cur := options[0]
-	if i := slices.Index(langs, p.Language); i >= 0 {
-		cur = options[i+1]
-	}
-	if ui.Select(c.Key(key), &cur, options).Width(width).Label(L.SettingsLanguage()).Changed() {
+	cur := syncedSignal(func() string {
+		a.mu.Lock()
+		lang := a.prefs.Language
+		a.mu.Unlock()
+		if i := slices.Index(langs, lang); i >= 0 {
+			return options[i+1]
+		}
+		return options[0]
+	}, a.prefsRev)
+	ui.Select(cur, options).Key(key).Style(style.Width(width)).Label(L.SettingsLanguage()).OnChange(func() {
 		lang := ""
-		if i := slices.Index(options, cur); i > 0 {
+		if i := slices.Index(options, cur.Peek()); i > 0 {
 			lang = langs[i-1]
 		}
 		mygo.App.SetLocale(lang)
+		a.mu.Lock()
+		p := a.prefs
+		a.mu.Unlock()
 		p.Language = lang
 		a.setPrefs(p)
-	}
+	})
 }
 
 // setOpenAtLogin starts Kyokai at login or no longer does.
@@ -1008,4 +1253,5 @@ func (a *App) setOpenAtLogin(on bool) {
 	a.mu.Lock()
 	a.openAtLogin = on
 	a.mu.Unlock()
+	a.bumpUI()
 }

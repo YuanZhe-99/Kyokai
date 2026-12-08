@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -128,9 +129,9 @@ func routeText(v routeView) string {
 // routeMenu is the route choice of a device: Auto, the Kyokai network, each
 // address with its latency now, and Addresses….
 func (a *App) routeMenu(m *ui.Menu, r deviceRow, views []routeView) {
-	if m.Item(L.RouteAuto()).Checked(r.prefer == "").Chosen() {
+	m.Item(L.RouteAuto()).Checked(r.prefer == "").OnClick(func() {
 		go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr("")})
-	}
+	})
 	for _, v := range views {
 		label, want := routeText(v), v.address
 		if v.address == "" {
@@ -139,16 +140,17 @@ func (a *App) routeMenu(m *ui.Menu, r deviceRow, views []routeView) {
 				label += " · " + routeText(v)
 			}
 		}
-		if m.Item(label).Checked(r.prefer == want).Chosen() {
+		m.Item(label).Checked(r.prefer == want).OnClick(func() {
 			go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr(want)})
-		}
+		})
 	}
 	m.Separator()
-	if m.Item(L.RouteAddresses()).Chosen() {
+	m.Item(L.RouteAddresses()).OnClick(func() {
 		a.mu.Lock()
 		a.routesEdit = routesForm{device: r.id}
 		a.mu.Unlock()
-	}
+		a.bumpUI()
+	})
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -176,88 +178,116 @@ type routesForm struct {
 // with its latency now, when it was last used and the bitrate it settled
 // on, Remove for an address, a line between each; a field to add one
 // (Enter adds it), and Done.
-func (a *App) routesCard(c *ui.Context, f routesForm) {
-	t := c.Theme()
-	a.mu.Lock()
-	var row deviceRow
-	for _, r := range deviceRows(a.status, a.prefs) {
-		if r.id == f.device {
-			row = r
+func (a *App) routesCard(device string) {
+	a.ensureSigs()
+	read := func() (row deviceRow, views []routeView) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.status == nil {
+			return
 		}
-	}
-	var path localapi.NetworkDevice
-	online := false
-	for _, d := range a.status.Network.Devices {
-		if d.DeviceID == f.device {
-			path, online = d, true
+		for _, r := range deviceRows(a.status, a.prefs) {
+			if r.id == device {
+				row = r
+			}
 		}
-	}
-	onNetwork := len(a.status.Network.Networks) > 0
-	a.mu.Unlock()
-	if row.id == "" {
+		var path localapi.NetworkDevice
+		online := false
+		for _, d := range a.status.Network.Devices {
+			if d.DeviceID == device {
+				path, online = d, true
+			}
+		}
+		views = routeViews(row, path, online, len(a.status.Network.Networks) > 0)
 		return
 	}
-	views := routeViews(row, path, online, onNetwork)
-	close := func() {
+	initialRow, _ := read()
+	if initialRow.id == "" {
+		return
+	}
+	closeCard := func() {
 		a.mu.Lock()
 		a.routesEdit = routesForm{}
 		a.mu.Unlock()
+		a.bumpUI()
 	}
-	homeCard(c, "routes-"+f.device).FillWidth().Children(func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			deviceAvatar(c, row.about)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, L.RoutesTitle(row.name())).FontWeight(600)
-				ui.Text(c, L.RoutesHint()).FontSize(sizeSmall).TextColor(t.TextMuted)
-			})
-			chosen := L.RouteAuto()
-			if row.prefer == preferNetwork {
-				chosen = L.RouteNetwork()
-			} else if row.prefer != "" {
-				chosen = row.prefer
-			}
-			ui.Button(c.Key("routes-choice"), L.RouteChosen(chosen)).Menu(func(m *ui.Menu) { a.routeMenu(m, row, views) })
-		})
-		lines := &rows{a: a}
-		for _, v := range views {
-			lines.line(c)
-			ui.Row(c.Key("route-" + v.address)).FillWidth().MinHeight(routeRowH).Gap(gap).AlignItems(ui.Center).Children(func() {
-				dot := t.Success
-				if !v.answers {
-					dot = t.TextMuted.Alpha(0.5)
-				}
-				ui.Box(c).Width(onlineDot).Height(onlineDot).Radius(onlineDot / 2).Background(dot)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					label := routeText(v)
-					if v.address == "" && v.answers {
-						label = L.RouteNetwork() + " · " + label
-					}
-					ui.Text(c, label).SingleLine().FontFeatures("tnum")
-					ui.Text(c, routeHistory(v.stats)).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-				})
-				if v.address != "" && ui.Button(c.Key("route-rm-"+v.address), L.ActionRemove()).Clicked() {
-					go a.setRoutes(localapi.RoutesChange{DeviceID: f.device, Remove: v.address})
-				}
-			})
+	addSig := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.routesEdit.device == device {
+			return a.routesEdit.add
 		}
-		lines.line(c)
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			in := ui.TextInput(c.Key("routes-in"), &f.add).Placeholder(L.RoutesAddHint()).Label(L.RoutesAddHint()).Grow(1).MinWidth(0)
-			if in.Changed() {
+		return ""
+	}, a.uiRev)
+	submitAdd := func() {
+		add := strings.TrimSpace(addSig.Peek())
+		if add == "" {
+			return
+		}
+		a.mu.Lock()
+		a.routesEdit.add = ""
+		a.mu.Unlock()
+		addSig.Set("")
+		go a.setRoutes(localapi.RoutesChange{DeviceID: device, Add: add})
+	}
+	homeCard("routes-" + device).Style(style.Width(style.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			row, views := read()
+			if row.id == "" {
+				return
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+				deviceAvatar(row.about)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(L.RoutesTitle(row.name())).Style(style.FontWeight(600))
+					ui.Text(L.RoutesHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				})
+				chosen := L.RouteAuto()
+				if row.prefer == preferNetwork {
+					chosen = L.RouteNetwork()
+				} else if row.prefer != "" {
+					chosen = row.prefer
+				}
+				ui.Button(L.RouteChosen(chosen)).Key("routes-choice").Menu(func(m *ui.Menu) { a.routeMenu(m, row, views) })
+			})
+			for _, v := range views {
+				ui.Divider()
+				ui.Row().Key("route-"+v.address).Style(style.Width(style.Fill), style.MinHeight(routeRowH), style.Gap(gap), style.Align(style.Center)).Children(func() {
+					dot := style.Palette.Success
+					if !v.answers {
+						dot = style.Palette.TextMuted.Alpha(0.5)
+					}
+					ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(dot))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						label := routeText(v)
+						if v.address == "" && v.answers {
+							label = L.RouteNetwork() + " · " + label
+						}
+						ui.Text(label).Style(style.SingleLine(true), style.FontFeatures("tnum"))
+						ui.Text(routeHistory(v.stats)).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					})
+					if v.address != "" {
+						addr := v.address
+						ui.Button(L.ActionRemove()).Key("route-rm-" + addr).OnClick(func() {
+							go a.setRoutes(localapi.RoutesChange{DeviceID: device, Remove: addr})
+						})
+					}
+				})
+			}
+			ui.Divider()
+		})
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.TextInput(addSig).Placeholder(L.RoutesAddHint()).OnSubmit(submitAdd).Key("routes-in").Label(L.RoutesAddHint()).Style(style.Grow(1), style.MinWidth(0)).OnChange(func() {
 				a.mu.Lock()
-				a.routesEdit.add = f.add
+				a.routesEdit.add = addSig.Peek()
 				a.mu.Unlock()
-			}
-			add := strings.TrimSpace(f.add)
-			if ui.Button(c.Key("routes-add"), L.RoutesAdd()).Disabled(add == "").Clicked() || in.Submitted() && add != "" {
-				a.mu.Lock()
-				a.routesEdit.add = ""
-				a.mu.Unlock()
-				go a.setRoutes(localapi.RoutesChange{DeviceID: f.device, Add: add})
-			}
-			if ui.PrimaryButton(c.Key("routes-done"), L.RoutesDone()).Clicked() {
-				close()
-			}
+			})
+			ui.Button(L.RoutesAdd()).Key("routes-add").Disabled(func() bool {
+				return strings.TrimSpace(addSig.Get()) == ""
+			}).OnClick(submitAdd)
+			ui.PrimaryButton(L.RoutesDone()).Key("routes-done").OnClick(closeCard)
 		})
 	})
 }

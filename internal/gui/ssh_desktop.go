@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
@@ -27,7 +28,7 @@ type sshClient struct {
 	s       *serviceTab
 	term    *terminal.Terminal
 	conn    *sshTerm
-	pic     ui.Handle
+	pic     ui.Element
 	windows bool
 	// title is what the program running set as the window's title.
 	title atomic.Pointer[string]
@@ -44,6 +45,20 @@ type findBar struct {
 	open   bool
 	text   string
 	status terminal.SearchStatus
+
+	sigOnce   sync.Once
+	openSig   *ui.Signal[bool]
+	textSig   *ui.Signal[string]
+	statusSig *ui.Signal[terminal.SearchStatus]
+}
+
+// ensureSigs initializes the find bar's reactive signals on first use.
+func (f *findBar) ensureSigs() {
+	f.sigOnce.Do(func() {
+		f.openSig = ui.NewSignal(f.open)
+		f.textSig = ui.NewSignal(f.text)
+		f.statusSig = ui.NewSignal(f.status)
+	})
 }
 
 // newTerminal starts a terminal (tests replace it: the terminal loads
@@ -75,74 +90,103 @@ func findKey(mods ui.Modifiers, key ui.Key) bool {
 func (c *sshClient) remote() *remoteFiles {
 	c.opening.Do(func() {
 		go func() {
-			c.files.Store(openRemoteFiles(c.conn.client, c.windows, c.s.redraw))
-			c.s.redraw()
+			c.files.Store(openRemoteFiles(c.conn.client, c.windows, c.bumpPanel))
+			c.bumpPanel()
 		}()
 	})
 	return c.files.Load()
 }
 
-func (c *sshClient) view(ctx *ui.Context, s *serviceTab) {
+// bumpPanel updates the SSH files panel on the main thread when remote listings
+// or transfers change.
+func (c *sshClient) bumpPanel() {
+	c.s.update(func() {
+		c.panel.bump()
+	})
+}
+
+func (c *sshClient) view(s *serviceTab) {
+	c.find.ensureSigs()
+	c.panel.ensureSigs()
 	key := s.tabKey()
-	body := ui.Row(ctx.Key("ssh-" + key)).Fill()
-	w := body.LayoutBounds().W
-	over := c.panel.open && w > 0 && w < filesPanelW+filesTermMinW
+	body := ui.Row().Key("ssh-"+key).Style(style.Width(style.Fill), style.Height(style.Fill))
+	bodySize := body.Size()
+	panelMode := func() int {
+		if !c.panel.openSig.Get() {
+			return 0
+		}
+		w := bodySize.Get().Width
+		if w > 0 && w < filesPanelW+filesTermMinW {
+			return 2
+		}
+		return 1
+	}
 	body.Children(func() {
-		ui.Box(ctx.Key("ssh-term-" + key)).Grow(1).Basis(0).MinWidth(0).FillHeight().Children(func() {
-			terminal.View(ctx, c.term).Fill().AutoFocus().Bind(&c.pic)
-			c.findView(ctx, key)
+		ui.Box().Key("ssh-term-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+			terminal.View(c.term).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus().Ref(&c.pic)
+			c.findView(key)
 		})
-		if c.panel.open && !over {
-			c.panelView(ctx, key, false)
-		}
-		if over {
-			c.panelView(ctx, key, true)
-		}
+		ui.DynamicOn(panelMode, func(mode int) {
+			switch mode {
+			case 1:
+				c.panelView(key, false)
+			case 2:
+				c.panelView(key, true)
+			}
+		})
 	})
 }
 
 // findView is the find bar over the terminal's top right: what to find,
 // how many there are, the next and the one before, and close; Escape
 // closes it.
-func (c *sshClient) findView(ctx *ui.Context, key string) {
+func (c *sshClient) findView(key string) {
 	f := &c.find
-	if !f.open {
-		return
-	}
-	t := ctx.Theme()
-	ui.Row(ctx.Key("ssh-find-"+key)).Absolute().Top(8).Right(12).Width(findBarW).Padding(4, 4, 4, 8).Gap(2).AlignItems(ui.Center).
-		Radius(cardRadius).Background(t.Background).Border(1, t.Border).Shadow(0, 4, 16, 0, sheetShadow).Children(func() {
-		in := ui.TextInput(ctx.Key("ssh-find-in-"+key), &f.text).Placeholder(L.TermFind()).Label(L.TermFind()).Grow(1).Basis(0).MinWidth(0).AutoFocus()
-		if in.Changed() {
-			c.term.Search(f.text)
-		}
-		if in.Submitted() {
-			c.term.SearchNext()
-		}
-		count := ""
-		switch {
-		case f.text == "":
-		case f.status.Total == 0 && !f.status.Searching:
-			count = L.TermFindNone()
-		default:
-			count = L.TermFindCount(f.status.Selected, f.status.Total)
-		}
-		ui.Text(ctx, count).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-		if iconButton(ctx, "ssh-find-prev-"+key, filesUp, L.TermFindPrevious()) {
-			c.term.SearchPrevious()
-		}
-		if iconButton(ctx, "ssh-find-next-"+key, filesDown, L.TermFindNext()) {
-			c.term.SearchNext()
-		}
-		if iconButton(ctx, "ssh-find-close-"+key, paneClose, L.ActionClose()) || in.Shortcut(0, ui.KeyEscape) {
-			c.endFind()
-		}
+	f.ensureSigs()
+	ui.Show(f.openSig.Get, func() {
+		ui.Row().Key("ssh-find-"+key).Style(style.Position(style.Absolute), style.Top(8), style.Right(12), style.Width(findBarW), style.Padding(4, 4, 4, 8), style.Gap(2), style.Align(style.Center), style.Radius(cardRadius), style.Background(style.Palette.
+			Background), style.BorderWidth(1), style.BorderColor(style.Palette.
+			Border), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: sheetShadow})).Children(func() {
+			ui.TextInput(f.textSig).Placeholder(L.TermFind()).OnChange(func() {
+				f.text = f.textSig.Peek()
+				c.term.Search(f.text)
+			}).OnSubmit(func() {
+				c.term.SearchNext()
+			}).Key("ssh-find-in-"+key).Label(L.TermFind()).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).AutoFocus().OnShortcut(0, ui.KeyEscape, func() {
+				c.endFind()
+			})
+			ui.Text(func() string {
+				q := f.textSig.Get()
+				st := f.statusSig.Get()
+				switch {
+				case q == "":
+					return ""
+				case st.Total == 0 && !st.Searching:
+					return L.TermFindNone()
+				default:
+					return L.TermFindCount(st.Selected, st.Total)
+				}
+			}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			iconButton("ssh-find-prev-"+key, filesUp, L.TermFindPrevious(), func() {
+				c.term.SearchPrevious()
+			})
+			iconButton("ssh-find-next-"+key, filesDown, L.TermFindNext(), func() {
+				c.term.SearchNext()
+			})
+			iconButton("ssh-find-close-"+key, paneClose, L.ActionClose(), func() {
+				c.endFind()
+			})
+		})
 	})
 }
 
 // endFind closes the find bar and its search.
 func (c *sshClient) endFind() {
-	c.find = findBar{}
+	c.find.ensureSigs()
+	c.find.open, c.find.text, c.find.status = false, "", terminal.SearchStatus{}
+	c.find.openSig.Set(false)
+	c.find.textSig.Set("")
+	c.find.statusSig.Set(terminal.SearchStatus{})
 	c.term.EndSearch()
 }
 
@@ -159,7 +203,8 @@ func (c *sshClient) close() {
 func (c *sshClient) grabs() bool        { return false }
 func (c *sshClient) scan(core.KeyEvent) {}
 func (c *sshClient) setFront(bool)      {}
-func (c *sshClient) keys() *ui.Handle   { return &c.pic }
+
+func (c *sshClient) keys() ui.Element { return c.pic }
 func (c *sshClient) sendInput(p []byte) {
 	if c.term != nil {
 		c.term.Send(p)
@@ -214,10 +259,16 @@ func dialSSH(ctx context.Context, s *serviceTab, typed *credForm) (serviceClient
 			if !findKey(mods, key) {
 				return false
 			}
+			c.find.ensureSigs()
 			c.find.open = true
+			c.find.openSig.Set(true)
 			return true
 		},
-		OnSearch: func(st terminal.SearchStatus) { c.find.status = st },
+		OnSearch: func(st terminal.SearchStatus) {
+			c.find.ensureSigs()
+			c.find.status = st
+			c.find.statusSig.Set(st)
+		},
 		// A program may not write the clipboard (OSC 52): a server could
 		// swap what this user copied before a paste.
 		NoClipboardWrite: true,

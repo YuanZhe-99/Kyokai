@@ -18,13 +18,26 @@ use tokio::sync::mpsc;
 pub const MAX_TEXT: usize = 1 << 20;
 /// Most pixels of an image one side offers (a 4K screenshot).
 pub const MAX_PIXELS: u64 = 3840 * 2160;
+/// Most pixels read from a local clipboard image before downscaling to fit
+/// `MAX_PIXELS` (handles 5K/6K Retina screenshots and high-resolution copies).
+const MAX_LOCAL_PIXELS: u64 = 64_000_000;
 /// Most bytes of an image's PNG, so it fits one message in base64.
 pub const MAX_PNG: usize = 3 << 20;
+/// Most bytes of a local clipboard PNG read before downscaling/re-encoding.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+const MAX_LOCAL_PNG: usize = 32 << 20;
 /// Room kept below `MAX_PNG` so the base64 PNG and its JSON envelope fit
 /// within `session::MAX_MESSAGE` (4 MiB).
 const MAX_PNG_WIRE: usize = MAX_PNG - 64;
 /// How often the clipboard is looked at for changes (it announces none).
-const POLL: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(200);
+/// Retries when a clipboard change bumps the system serial before the source
+/// app finishes writing or releases the clipboard lock.
+const READ_RETRIES: u8 = 4;
+/// Retries when writing to the system clipboard fails transiently (for
+/// example, another Windows process briefly holding `OpenClipboard`).
+const WRITE_RETRIES: usize = 10;
+const WRITE_RETRY_WAIT: Duration = Duration::from_millis(20);
 /// Texts of Kyokai's own that are remembered (see [`mine`]).
 const MINE: usize = 8;
 
@@ -89,6 +102,13 @@ pub trait Clipboard: Send {
     /// What the clipboard holds (files, then an image, then text), unless it
     /// is empty, something else, or Kyokai put it there.
     fn item(&mut self) -> Option<Item>;
+    /// Like [`Clipboard::item`], skipping file lists when `allow_files` is
+    /// false so apps that put both a temp file path and an image/text on the
+    /// clipboard still share the image or text without `files` permission.
+    fn item_for(&mut self, allow_files: bool) -> Option<Item> {
+        let _ = allow_files;
+        self.item()
+    }
     /// Puts an item on the clipboard. Returns: whether it worked.
     fn set(&mut self, item: &Item) -> bool;
 }
@@ -113,22 +133,64 @@ pub fn system() -> Option<Box<dyn Clipboard>> {
     }
 }
 
-/// Opens the clipboard on Linux: Wayland's data-control protocol where the
-/// compositor has it (KDE, wlroots), else X11 (also GNOME Wayland through
-/// Xwayland).
+/// Opens the clipboard on Linux: prefers the active Wayland RemoteDesktop
+/// Clipboard portal (`org.freedesktop.portal.Clipboard`, required by GNOME
+/// Wayland where unfocused Xwayland writes are blocked), falling back to
+/// Wayland's data-control protocol (KDE, wlroots) or X11.
 #[cfg(target_os = "linux")]
 fn linux_system() -> Option<Box<dyn Clipboard>> {
     use arboard::{GetExtLinux as _, LinuxClipboardKind};
-    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let fallback: Option<Box<dyn Clipboard>> = if wayland
         && let Ok(mut c) = arboard::Clipboard::new()
         && matches!(
             c.get().clipboard(LinuxClipboardKind::Secondary).text(),
             Err(arboard::Error::ClipboardNotSupported)
-        )
-    {
-        return Some(Box::new(System(c)));
+        ) {
+        Some(Box::new(System(c)))
+    } else {
+        x11::Board::new().map(|b| Box::new(b) as Box<dyn Clipboard>)
+    };
+    if wayland {
+        return Some(Box::new(LinuxBoard { fallback }));
     }
-    x11::Board::new().map(|b| Box::new(b) as Box<dyn Clipboard>)
+    fallback
+}
+
+/// Linux clipboard adapter that delegates to the active Wayland
+/// `org.freedesktop.portal.Clipboard` session when present (GNOME Wayland),
+/// and otherwise uses `fallback` (`wlr-data-control` or X11).
+#[cfg(target_os = "linux")]
+struct LinuxBoard {
+    fallback: Option<Box<dyn Clipboard>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Clipboard for LinuxBoard {
+    fn serial(&mut self) -> Option<u32> {
+        if let Some(s) = crate::wayland::clipboard_serial() {
+            return Some(s);
+        }
+        self.fallback.as_mut().and_then(|b| b.serial())
+    }
+
+    fn item(&mut self) -> Option<Item> {
+        self.item_for(true)
+    }
+
+    fn item_for(&mut self, allow_files: bool) -> Option<Item> {
+        if crate::wayland::clipboard_active() {
+            return crate::wayland::clipboard_item(allow_files);
+        }
+        self.fallback.as_mut().and_then(|b| b.item_for(allow_files))
+    }
+
+    fn set(&mut self, item: &Item) -> bool {
+        if crate::wayland::clipboard_active() {
+            return crate::wayland::clipboard_set(item);
+        }
+        self.fallback.as_mut().is_some_and(|b| b.set(item))
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -136,29 +198,27 @@ struct System(arboard::Clipboard);
 
 #[cfg(not(target_os = "android"))]
 impl System {
-    /// Reads an image from the system clipboard: through `arboard`, with a
-    /// platform fallback where `arboard` misses valid formats (`CF_DIBV5`
-    /// and `CF_DIB` on Windows when `image` 0.25.10 shifts the pixel offset
-    /// by 12 bytes; `public.png` on macOS when `public.tiff` is absent).
+    /// Reads an image from the system clipboard: checks native platform
+    /// formats (`public.png` / `NSBitmapImageRep` on macOS; `PNG` / `CF_DIBV5`
+    /// / `CF_DIB` with retries on Windows) alongside `arboard`, downscaling
+    /// images larger than `MAX_PIXELS` instead of dropping them.
     fn image(&mut self) -> Option<Image> {
+        #[cfg(target_os = "macos")]
+        if let Some(img) = mac_read_image() {
+            return Some(img);
+        }
         if let Ok(img) = self.0.get_image()
             && let (Ok(width), Ok(height)) = (u32::try_from(img.width), u32::try_from(img.height))
-        {
-            let image = Image {
+            && let Some(image) = fit_pixels(Image {
                 width,
                 height,
                 rgba: img.bytes.into_owned(),
-            };
-            if fits(&Item::Image(image.clone())) {
-                return Some(image);
-            }
+            })
+        {
+            return Some(image);
         }
         #[cfg(windows)]
-        if let Some(img) = win_dib_image() {
-            return Some(img);
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(img) = mac_png_image() {
+        if let Some(img) = win_read_image() {
             return Some(img);
         }
         None
@@ -184,10 +244,15 @@ impl Clipboard for System {
     }
 
     fn item(&mut self) -> Option<Item> {
+        self.item_for(true)
+    }
+
+    fn item_for(&mut self, allow_files: bool) -> Option<Item> {
         if owned_by_kyokai() {
             return None;
         }
-        if let Ok(files) = self.0.get().file_list()
+        if allow_files
+            && let Ok(files) = self.0.get().file_list()
             && !files.is_empty()
         {
             return Some(Item::Files(files));
@@ -204,6 +269,14 @@ impl Clipboard for System {
     }
 
     fn set(&mut self, item: &Item) -> bool {
+        #[cfg(target_os = "macos")]
+        return objc2::rc::autoreleasepool(|_| match item {
+            Item::Text(t) => self.0.set_text(t).is_ok(),
+            Item::Png(_) => false,
+            Item::Files(f) => self.0.set().file_list(f).is_ok(),
+            Item::Image(i) => mac_set_image(i),
+        });
+        #[cfg(not(target_os = "macos"))]
         match item {
             Item::Text(t) => self.0.set_text(t).is_ok(),
             Item::Png(_) => false,
@@ -242,23 +315,36 @@ fn owned_by_kyokai() -> bool {
     false
 }
 
-/// Reads `CF_DIBV5` or `CF_DIB` from the Windows clipboard when `arboard`'s
-/// own reader failed (see [`dib_to_image`]).
+/// Reads `"PNG"`, `"image/png"`, `CF_DIBV5` or `CF_DIB` from the Windows
+/// clipboard with `OpenClipboard` retries when `arboard`'s own reader failed
+/// or dropped a large image (see [`dib_to_image`]).
 #[cfg(windows)]
-fn win_dib_image() -> Option<Image> {
+fn win_read_image() -> Option<Image> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        RegisterClipboardFormatW,
     };
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::core::w;
 
     const CF_DIB: u32 = 8;
     const CF_DIBV5: u32 = 17;
 
-    // SAFETY: opens the clipboard on this thread, copies the global memory
-    // block while locked, and closes the clipboard before returning.
+    // SAFETY: retries opening the clipboard on this thread, copies global
+    // memory blocks while locked, and closes the clipboard on drop.
     unsafe {
-        OpenClipboard(None).ok()?;
+        let mut opened = false;
+        for _ in 0..20 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !opened {
+            return None;
+        }
         struct Guard;
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -267,28 +353,43 @@ fn win_dib_image() -> Option<Image> {
             }
         }
         let _guard = Guard;
-        for fmt in [CF_DIBV5, CF_DIB] {
-            if IsClipboardFormatAvailable(fmt).is_err() {
-                continue;
+
+        let read_fmt = |fmt: u32, max_len: usize| -> Option<Vec<u8>> {
+            if fmt == 0 || IsClipboardFormatAvailable(fmt).is_err() {
+                return None;
             }
-            let Ok(handle) = GetClipboardData(fmt) else {
-                continue;
-            };
+            let handle = GetClipboardData(fmt).ok()?;
             if handle.is_invalid() {
-                continue;
+                return None;
             }
             let hglobal = HGLOBAL(handle.0);
             let len = GlobalSize(hglobal);
-            if len == 0 || len > (MAX_PIXELS as usize) * 4 + 4096 {
-                continue;
+            if len == 0 || len > max_len {
+                return None;
             }
             let ptr = GlobalLock(hglobal);
             if ptr.is_null() {
-                continue;
+                return None;
             }
             let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len).to_vec();
             let _ = GlobalUnlock(hglobal);
-            if let Some(img) = dib_to_image(&bytes) {
+            Some(bytes)
+        };
+
+        for name in [w!("PNG"), w!("image/png")] {
+            let fmt = RegisterClipboardFormatW(name);
+            if let Some(bytes) = read_fmt(fmt, MAX_LOCAL_PNG)
+                && let Some(img) = from_local_png_bytes(&bytes)
+            {
+                return Some(img);
+            }
+        }
+
+        let max_dib = (MAX_LOCAL_PIXELS as usize) * 4 + 4096;
+        for fmt in [CF_DIBV5, CF_DIB] {
+            if let Some(bytes) = read_fmt(fmt, max_dib)
+                && let Some(img) = dib_to_image_limit(&bytes, MAX_LOCAL_PIXELS).and_then(fit_pixels)
+            {
                 return Some(img);
             }
         }
@@ -316,26 +417,108 @@ fn mac_serial() -> Option<u32> {
     })
 }
 
-/// Reads `public.png` from `NSPasteboard` on macOS when `public.tiff` is
-/// absent.
+/// Reads an image from `NSPasteboard` on macOS (`public.png` directly, else
+/// `public.tiff`, `public.jpeg` or `public.heic` converted to PNG through
+/// `NSBitmapImageRep` so Retina, P3, 16-bit and LZW TIFFs all decode cleanly).
 #[cfg(target_os = "macos")]
-fn mac_png_image() -> Option<Image> {
+fn mac_read_image() -> Option<Image> {
     use objc2::msg_send;
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::AnyClass;
-    use objc2_foundation::{NSData, NSObject, NSString};
-    let class = AnyClass::get(c"NSPasteboard")?;
-    let bytes = autoreleasepool(|_| {
-        // SAFETY: `generalPasteboard` and `dataForType:` are standard
-        // NSPasteboard selectors; the bytes are copied before the pool drains.
+    use objc2_foundation::{NSData, NSDictionary, NSObject, NSString};
+    // `NSBitmapImageFileTypePNG` in AppKit.
+    const NS_BITMAP_IMAGE_FILE_TYPE_PNG: usize = 4;
+
+    let pb_class = AnyClass::get(c"NSPasteboard")?;
+    let png_bytes = autoreleasepool(|_| {
+        // SAFETY: standard AppKit NSPasteboard and NSBitmapImageRep selectors;
+        // the returned bytes are copied into a Rust Vec before the pool drains.
         unsafe {
-            let pb: Option<Retained<NSObject>> = msg_send![class, generalPasteboard];
-            let uti = NSString::from_str("public.png");
-            let data: Option<Retained<NSData>> = msg_send![&*pb?, dataForType: &*uti];
-            Some(data?.to_vec())
+            let pb: Option<Retained<NSObject>> = msg_send![pb_class, generalPasteboard];
+            let pb = pb?;
+            let png_uti = NSString::from_str("public.png");
+            let data: Option<Retained<NSData>> = msg_send![&*pb, dataForType: &*png_uti];
+            if let Some(data) = data {
+                return Some(data.to_vec());
+            }
+            let rep_class = AnyClass::get(c"NSBitmapImageRep")?;
+            let props: Retained<NSDictionary<NSString, NSObject>> = NSDictionary::new();
+            for uti_name in ["public.tiff", "public.jpeg", "public.heic"] {
+                let uti = NSString::from_str(uti_name);
+                let Some(raw): Option<Retained<NSData>> = msg_send![&*pb, dataForType: &*uti]
+                else {
+                    continue;
+                };
+                let Some(rep): Option<Retained<NSObject>> =
+                    msg_send![rep_class, imageRepWithData: &*raw]
+                else {
+                    continue;
+                };
+                let png: Option<Retained<NSData>> = msg_send![
+                    &*rep,
+                    representationUsingType: NS_BITMAP_IMAGE_FILE_TYPE_PNG,
+                    properties: &*props
+                ];
+                if let Some(png) = png {
+                    return Some(png.to_vec());
+                }
+            }
+            None
         }
     })?;
-    from_png_bytes(&bytes)
+    from_local_png_bytes(&png_bytes)
+}
+
+/// Writes an RGBA [`Image`] to `NSPasteboard` on macOS as both `public.png`
+/// and `public.tiff` on one `NSPasteboardItem`, so Chromium/Electron/chat apps
+/// (which prefer PNG) and native AppKit apps (which prefer TIFF) all paste it.
+#[cfg(target_os = "macos")]
+fn mac_set_image(img: &Image) -> bool {
+    use objc2::msg_send;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::AnyClass;
+    use objc2_foundation::{NSArray, NSData, NSObject, NSString};
+
+    let Some(png) = encode_png(img, png::Compression::Fast) else {
+        return false;
+    };
+    let Some(pb_class) = AnyClass::get(c"NSPasteboard") else {
+        return false;
+    };
+    let Some(item_class) = AnyClass::get(c"NSPasteboardItem") else {
+        return false;
+    };
+    autoreleasepool(|_| {
+        // SAFETY: standard AppKit NSPasteboard, NSPasteboardItem and
+        // NSBitmapImageRep selectors; every retained object stays inside this
+        // autorelease pool.
+        unsafe {
+            let pb: Option<Retained<NSObject>> = msg_send![pb_class, generalPasteboard];
+            let Some(pb) = pb else { return false };
+            let item: Option<Retained<NSObject>> = msg_send![item_class, new];
+            let Some(item) = item else { return false };
+            let png_data = NSData::with_bytes(&png);
+            let png_uti = NSString::from_str("public.png");
+            let ok: bool = msg_send![&*item, setData: &*png_data, forType: &*png_uti];
+            if !ok {
+                return false;
+            }
+            if let Some(rep_class) = AnyClass::get(c"NSBitmapImageRep") {
+                let rep: Option<Retained<NSObject>> =
+                    msg_send![rep_class, imageRepWithData: &*png_data];
+                if let Some(rep) = rep {
+                    let tiff: Option<Retained<NSData>> = msg_send![&*rep, TIFFRepresentation];
+                    if let Some(tiff) = tiff {
+                        let tiff_uti = NSString::from_str("public.tiff");
+                        let _: bool = msg_send![&*item, setData: &*tiff, forType: &*tiff_uti];
+                    }
+                }
+            }
+            let _: isize = msg_send![&*pb, clearContents];
+            let items = NSArray::from_slice(&[&*item]);
+            msg_send![&*pb, writeObjects: &*items]
+        }
+    })
 }
 
 /// Decodes a Windows `CF_DIB` (`BITMAPINFOHEADER`) or `CF_DIBV5`
@@ -345,8 +528,15 @@ fn mac_png_image() -> Option<Image> {
 /// immediately after the header (Chrome, Firefox, `arboard`) and those
 /// followed by 12 bytes of RGB bitfield masks (GDI), as well as 32-bit GDI
 /// bitmaps whose alpha channel is all zero.
-#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub(crate) fn dib_to_image(dib: &[u8]) -> Option<Image> {
+    dib_to_image_limit(dib, MAX_PIXELS)
+}
+
+/// Like [`dib_to_image`], accepting images up to `max_pixels` (for local
+/// clipboard reads that are downscaled to `MAX_PIXELS` afterwards).
+#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+fn dib_to_image_limit(dib: &[u8], max_pixels: u64) -> Option<Image> {
     let dib = if dib.len() > 54 && &dib[0..2] == b"BM" {
         &dib[14..]
     } else {
@@ -376,7 +566,7 @@ pub(crate) fn dib_to_image(dib: &[u8]) -> Option<Image> {
     let bpp = u16_at(14)?;
     let compression = u32_at(16)?;
     let pixels_count = width as u64 * height as u64;
-    if width == 0 || height == 0 || planes != 1 || pixels_count > MAX_PIXELS {
+    if width == 0 || height == 0 || planes != 1 || pixels_count > max_pixels {
         return None;
     }
     // BI_RGB = 0, BI_BITFIELDS = 3.
@@ -407,9 +597,19 @@ pub(crate) fn dib_to_image(dib: &[u8]) -> Option<Image> {
         32 => {
             let stride = w * 4;
             let needed = stride.checked_mul(h)?;
-            let offset = if dib.len() == header_size + needed {
-                header_size
-            } else if compression == 3 && dib.len() >= header_size + 12 + needed {
+            // `BITMAPINFOHEADER` (40 bytes) with `BI_BITFIELDS` always puts
+            // three 4-byte channel masks immediately after the header.
+            // `BITMAPV4HEADER`/`BITMAPV5HEADER` (>= 108 bytes) embed the masks
+            // inside the header, though GDI sometimes appends 12 mask bytes:
+            // check exact length so Windows `GlobalSize` heap rounding does
+            // not mis-shift V5 pixels by 12 bytes.
+            let offset = if header_size == 40 && compression == 3 {
+                if dib.len() >= header_size + 12 + needed {
+                    header_size + 12
+                } else {
+                    return None;
+                }
+            } else if compression == 3 && dib.len() == header_size + 12 + needed {
                 header_size + 12
             } else if dib.len() >= header_size + needed {
                 header_size
@@ -550,27 +750,117 @@ impl Hash for Item {
     }
 }
 
-/// Encodes an image as an 8-bit RGBA PNG within [`MAX_PNG_WIRE`].
-/// Notes: tries fast compression first, and falls back to default
-/// compression with Paeth filtering when fast compression exceeds the wire
-/// limit.
-pub(crate) fn to_png_bytes(image: &Image) -> Option<Vec<u8>> {
-    if !fits(&Item::Image(image.clone())) {
+/// Downscales `img` to `dst_w × dst_h` by area averaging.
+fn downscale_image(img: &Image, dst_w: u32, dst_h: u32) -> Image {
+    let (sw, sh) = (img.width as usize, img.height as usize);
+    let (dw, dh) = (dst_w.max(1) as usize, dst_h.max(1) as usize);
+    let mut rgba = vec![0u8; dw * dh * 4];
+    for y in 0..dh {
+        let y0 = y * sh / dh;
+        let y1 = ((y + 1) * sh / dh).max(y0 + 1).min(sh);
+        for x in 0..dw {
+            let x0 = x * sw / dw;
+            let x1 = ((x + 1) * sw / dw).max(x0 + 1).min(sw);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for sy in y0..y1 {
+                let row = &img.rgba[sy * sw * 4..(sy + 1) * sw * 4];
+                for sx in x0..x1 {
+                    let i = sx * 4;
+                    r += row[i] as u64;
+                    g += row[i + 1] as u64;
+                    b += row[i + 2] as u64;
+                    a += row[i + 3] as u64;
+                    n += 1;
+                }
+            }
+            let di = (y * dw + x) * 4;
+            rgba[di] = (r / n) as u8;
+            rgba[di + 1] = (g / n) as u8;
+            rgba[di + 2] = (b / n) as u8;
+            rgba[di + 3] = (a / n) as u8;
+        }
+    }
+    Image {
+        width: dw as u32,
+        height: dh as u32,
+        rgba,
+    }
+}
+
+/// Ensures `img` has valid RGBA dimensions and fits within [`MAX_PIXELS`],
+/// downscaling proportionally when larger (for example a 5K Retina screenshot).
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn fit_pixels(img: Image) -> Option<Image> {
+    let pixels = img.width as u64 * img.height as u64;
+    if pixels == 0 || img.rgba.len() as u64 != pixels * 4 {
         return None;
     }
-    for comp in [png::Compression::Fast, png::Compression::Balanced] {
-        let mut png_bytes = Vec::new();
-        let ok = (|| -> Option<()> {
-            let mut enc = png::Encoder::new(&mut png_bytes, image.width, image.height);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.set_compression(comp);
-            let mut w = enc.write_header().ok()?;
-            w.write_image_data(&image.rgba).ok()
-        })()
-        .is_some();
-        if ok && png_bytes.len() <= MAX_PNG_WIRE {
-            return Some(png_bytes);
+    if pixels <= MAX_PIXELS {
+        return Some(img);
+    }
+    let scale = (MAX_PIXELS as f64 / pixels as f64).sqrt();
+    let mut w = ((img.width as f64 * scale).floor() as u32).max(1);
+    let mut h = ((img.height as f64 * scale).floor() as u32).max(1);
+    while w as u64 * h as u64 > MAX_PIXELS {
+        if w >= h && w > 1 {
+            w -= 1;
+        } else if h > 1 {
+            h -= 1;
+        } else {
+            break;
+        }
+    }
+    Some(downscale_image(&img, w, h))
+}
+
+/// Encodes `image` as an 8-bit RGBA PNG at `comp` compression without wire
+/// size filtering.
+pub(crate) fn encode_png(image: &Image, comp: png::Compression) -> Option<Vec<u8>> {
+    let pixels = image.width as u64 * image.height as u64;
+    if pixels == 0 || image.rgba.len() as u64 != pixels * 4 {
+        return None;
+    }
+    let mut png_bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut png_bytes, image.width, image.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(comp);
+    let mut w = enc.write_header().ok()?;
+    w.write_image_data(&image.rgba).ok()?;
+    drop(w);
+    Some(png_bytes)
+}
+
+/// Encodes an image as an 8-bit RGBA PNG within [`MAX_PNG_WIRE`].
+/// Notes: tries fast, balanced and high compression first, then downscales in
+/// 75 % steps when a noisy high-DPI screenshot still exceeds the 3 MiB wire
+/// ceiling so clipboard images are not silently dropped.
+pub(crate) fn to_png_bytes(image: &Image) -> Option<Vec<u8>> {
+    let mut current = fit_pixels(image.clone())?;
+    for comp in [
+        png::Compression::Fast,
+        png::Compression::Balanced,
+        png::Compression::High,
+    ] {
+        if let Some(bytes) = encode_png(&current, comp)
+            && bytes.len() <= MAX_PNG_WIRE
+        {
+            return Some(bytes);
+        }
+    }
+    for _ in 0..4 {
+        let w = (current.width * 3 / 4).max(1);
+        let h = (current.height * 3 / 4).max(1);
+        if w == current.width && h == current.height {
+            break;
+        }
+        current = downscale_image(&current, w, h);
+        for comp in [png::Compression::Balanced, png::Compression::High] {
+            if let Some(bytes) = encode_png(&current, comp)
+                && bytes.len() <= MAX_PNG_WIRE
+            {
+                return Some(bytes);
+            }
         }
     }
     None
@@ -583,9 +873,9 @@ pub fn to_png(image: &Image) -> Option<String> {
 }
 
 /// Decodes PNG bytes (RGB, RGBA, palette or grayscale, 8-bit or 16-bit)
-/// into an 8-bit RGBA [`Image`] within [`MAX_PIXELS`].
-pub(crate) fn from_png_bytes(bytes: &[u8]) -> Option<Image> {
-    if bytes.is_empty() || bytes.len() > MAX_PNG {
+/// into an 8-bit RGBA [`Image`] within `max_bytes` and `max_pixels`.
+fn from_png_bytes_limit(bytes: &[u8], max_bytes: usize, max_pixels: u64) -> Option<Image> {
+    if bytes.is_empty() || bytes.len() > max_bytes {
         return None;
     }
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -594,7 +884,7 @@ pub(crate) fn from_png_bytes(bytes: &[u8]) -> Option<Image> {
     );
     let mut reader = dec.read_info().ok()?;
     let (width, height) = (reader.info().width, reader.info().height);
-    if width == 0 || height == 0 || width as u64 * height as u64 > MAX_PIXELS {
+    if width == 0 || height == 0 || width as u64 * height as u64 > max_pixels {
         return None;
     }
     let (color, depth) = reader.output_color_type();
@@ -615,12 +905,28 @@ pub(crate) fn from_png_bytes(bytes: &[u8]) -> Option<Image> {
         }
         _ => return None,
     };
-    let image = Image {
+    let pixels = width as u64 * height as u64;
+    if rgba.len() as u64 != pixels * 4 {
+        return None;
+    }
+    Some(Image {
         width,
         height,
         rgba,
-    };
-    fits(&Item::Image(image.clone())).then_some(image)
+    })
+}
+
+/// Decodes wire PNG bytes into an 8-bit RGBA [`Image`] strictly within
+/// [`MAX_PNG`] and [`MAX_PIXELS`].
+pub(crate) fn from_png_bytes(bytes: &[u8]) -> Option<Image> {
+    from_png_bytes_limit(bytes, MAX_PNG, MAX_PIXELS)
+}
+
+/// Decodes a local clipboard PNG (up to [`MAX_LOCAL_PNG`] and
+/// [`MAX_LOCAL_PIXELS`]), downscaling to fit [`MAX_PIXELS`].
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) fn from_local_png_bytes(bytes: &[u8]) -> Option<Image> {
+    from_png_bytes_limit(bytes, MAX_LOCAL_PNG, MAX_LOCAL_PIXELS).and_then(fit_pixels)
 }
 
 /// An image from the wire, checked: PNG decoded to 8-bit RGBA within the
@@ -649,35 +955,120 @@ impl Drop for Share {
     }
 }
 
+/// Writes `item` to `clipboard`, retrying briefly when another process holds
+/// the clipboard open (common on Windows) and yielding immediately if a newer
+/// item arrives on `write_rx` or `stopped` is set.
+fn write_with_retry(
+    clipboard: &mut dyn Clipboard,
+    mut item: Item,
+    write_rx: &std::sync::mpsc::Receiver<Item>,
+    stopped: &AtomicBool,
+) -> Option<Item> {
+    // Keep only the newest item queued before writing.
+    while let Ok(newer) = write_rx.try_recv() {
+        item = newer;
+    }
+    for attempt in 0..WRITE_RETRIES {
+        if stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        if clipboard.set(&item) {
+            return Some(item);
+        }
+        if attempt + 1 < WRITE_RETRIES {
+            match write_rx.recv_timeout(WRITE_RETRY_WAIT) {
+                Ok(mut newer) => {
+                    while let Ok(next) = write_rx.try_recv() {
+                        newer = next;
+                    }
+                    item = newer;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+    None
+}
+
 /// Starts sharing a clipboard on a thread of its own (the system
 /// clipboard's calls block and may wait for other programs).
-pub fn share(mut clipboard: Box<dyn Clipboard>) -> Share {
+/// Inputs: `allow_files` — whether copied file lists are read; false skips
+/// file lists so apps placing a temp file beside an image/text still share
+/// that image or text.
+pub fn share(mut clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
     let (offer_tx, offers) = mpsc::channel(4);
     let (writes, write_rx) = std::sync::mpsc::channel::<Item>();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     std::thread::spawn(move || {
-        let mut watch = Watch::new(clipboard.item().as_ref());
+        // Sample the serial before the initial read so a copy made during
+        // startup is not missed.
         let mut seen = clipboard.serial();
+        let mut watch = Watch::new(clipboard.item_for(allow_files).as_ref());
+        let mut empty_retries: u8 = 0;
+        let mut pending_offer: Option<Item> = None;
+        let mut next_poll = std::time::Instant::now() + POLL;
+
         while !stopped.load(Ordering::Relaxed) {
-            while let Ok(item) = write_rx.try_recv() {
-                if clipboard.set(&item) {
-                    watch.wrote(&item);
-                    seen = clipboard.serial();
+            let wait = next_poll.saturating_duration_since(std::time::Instant::now());
+            match write_rx.recv_timeout(wait) {
+                Ok(item) => {
+                    if let Some(written) =
+                        write_with_retry(&mut *clipboard, item, &write_rx, &stopped)
+                    {
+                        watch.wrote(&written);
+                        seen = clipboard.serial();
+                        empty_retries = 0;
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            next_poll = std::time::Instant::now() + POLL;
+
+            // Flush any offer that found the session's channel full earlier.
+            if let Some(item) = pending_offer.take() {
+                match offer_tx.try_send(item) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(item)) => {
+                        pending_offer = Some(item);
+                        continue;
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
                 }
             }
+
             // Read only when the clipboard changed (where the system says).
             let serial = clipboard.serial();
             if serial.is_none() || serial != seen {
-                seen = serial;
-                if let Some(item) = watch.changed(clipboard.item())
-                    && offer_tx.try_send(item).is_err()
-                    && offer_tx.is_closed()
-                {
-                    break;
+                let now = clipboard.item_for(allow_files);
+                if serial.is_some() {
+                    if now.is_some() {
+                        seen = serial;
+                        empty_retries = 0;
+                    } else {
+                        // A source app may still hold the clipboard lock or
+                        // render delayed data right after bumping the serial:
+                        // retry a few polls before committing `seen`.
+                        empty_retries = empty_retries.saturating_add(1);
+                        if empty_retries >= READ_RETRIES {
+                            seen = serial;
+                            empty_retries = 0;
+                        }
+                    }
+                }
+                if let Some(item) = watch.changed(now) {
+                    match offer_tx.try_send(item) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(item)) => {
+                            pending_offer = Some(item);
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    }
                 }
             }
-            std::thread::sleep(POLL);
         }
     });
     Share {
@@ -687,8 +1078,31 @@ pub fn share(mut clipboard: Box<dyn Clipboard>) -> Share {
     }
 }
 
+/// Writes an encoded base64 PNG to this computer's system clipboard with
+/// retries (used by the unprivileged Windows `kyokai-svc clip-image` child so
+/// no privileged process decodes remote media).
+/// Returns: whether the PNG decoded cleanly and was placed on the clipboard.
+pub fn write_png_to_system(png_b64: &str) -> bool {
+    let Some(img) = from_png(png_b64) else {
+        return false;
+    };
+    let Some(mut board) = system() else {
+        return false;
+    };
+    let item = Item::Image(img);
+    for attempt in 0..WRITE_RETRIES {
+        if board.set(&item) {
+            return true;
+        }
+        if attempt + 1 < WRITE_RETRIES {
+            std::thread::sleep(WRITE_RETRY_WAIT);
+        }
+    }
+    false
+}
+
 #[cfg(target_os = "linux")]
-mod x11 {
+pub(crate) mod x11 {
     //! The X11 clipboard (also used on GNOME Wayland through Xwayland): a
     //! persistent selection server that serves all advertised UTF-8 text,
     //! PNG image (with `INCR` chunking) and file-list targets (`text/uri-list`
@@ -696,7 +1110,8 @@ mod x11 {
     //! queries `TARGETS` first and caches images by owner and timestamp.
 
     use super::{
-        Clipboard, Image, Item, MAX_PNG, dib_to_image, fits, from_png_bytes, to_png_bytes,
+        Clipboard, Image, Item, MAX_LOCAL_PIXELS, MAX_LOCAL_PNG, dib_to_image_limit, encode_png,
+        fit_pixels, from_local_png_bytes,
     };
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
@@ -715,8 +1130,9 @@ mod x11 {
     use x11rb::wrapper::ConnectionExt as _;
     use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
-    /// Largest property written in one piece before switching to `INCR`.
-    const INCR_CHUNK: usize = 256 * 1024;
+    /// Largest property written in one piece before switching to `INCR`
+    /// (well below X11's 262 140-byte core maximum request length).
+    const INCR_CHUNK: usize = 64 * 1024;
     /// How long one selection read waits for the owner.
     const READ_TIMEOUT: Duration = Duration::from_millis(2000);
     /// How long an unfinished outbound `INCR` transfer is kept.
@@ -777,10 +1193,40 @@ mod x11 {
 
     #[derive(Default)]
     struct ServerState {
+        /// Monotonic ownership generation, incremented on every `set()`, so an
+        /// older `SelectionClear` arriving concurrently never wipes newer data.
+        generation: u64,
+        /// Server timestamp used for the latest `SetSelectionOwner` (ICCCM).
+        timestamp: u32,
         /// The item Kyokai set, while `Server::win_id` still owns `CLIPBOARD`.
         current: Option<Item>,
         /// Target atoms and their payloads for `SelectionRequest`.
         targets: Vec<(Atom, Arc<[u8]>)>,
+    }
+
+    /// Acquires a fresh X11 server timestamp by appending zero bytes to a
+    /// property on `win_id` and reading the resulting `PropertyNotify.time`.
+    fn server_timestamp(conn: &RustConnection, win_id: u32, prop: Atom) -> u32 {
+        while conn.poll_for_event().ok().flatten().is_some() {}
+        if conn
+            .change_property8(PropMode::APPEND, win_id, prop, AtomEnum::STRING, &[])
+            .is_err()
+            || conn.flush().is_err()
+        {
+            return CURRENT_TIME;
+        }
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            match conn.poll_for_event() {
+                Ok(Some(Event::PropertyNotify(ev))) if ev.window == win_id && ev.atom == prop => {
+                    return ev.time;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => std::thread::sleep(Duration::from_millis(1)),
+                Err(_) => break,
+            }
+        }
+        CURRENT_TIME
     }
 
     struct IncrSend {
@@ -845,7 +1291,7 @@ mod x11 {
             self.state.lock().ok()?.current.clone()
         }
 
-        fn set(&self, item: &Item) -> bool {
+        fn set(&self, item: &Item, ts: u32) -> bool {
             if !self.alive.load(Ordering::Acquire) {
                 return false;
             }
@@ -862,7 +1308,7 @@ mod x11 {
                     ]
                 }
                 Item::Image(img) => {
-                    let Some(png) = to_png_bytes(img) else {
+                    let Some(png) = encode_png(img, png::Compression::Fast) else {
                         return false;
                     };
                     vec![(self.atoms.IMAGE_PNG, Arc::from(png))]
@@ -884,15 +1330,18 @@ mod x11 {
                 }
                 Item::Png(_) => return false,
             };
-            {
-                let Ok(mut st) = self.state.lock() else {
-                    return false;
-                };
-                st.current = Some(item.clone());
-                st.targets = targets;
-            }
+            // Hold `self.state` across `set_selection_owner` and bump
+            // `generation` so `serve`'s `SelectionClear` handler never races
+            // and clears freshly installed targets.
+            let Ok(mut st) = self.state.lock() else {
+                return false;
+            };
+            st.generation = st.generation.wrapping_add(1);
+            st.timestamp = ts;
+            st.current = Some(item.clone());
+            st.targets = targets;
             self.conn
-                .set_selection_owner(self.win_id, self.selection, CURRENT_TIME)
+                .set_selection_owner(self.win_id, self.selection, ts)
                 .is_ok()
                 && self.conn.flush().is_ok()
         }
@@ -904,13 +1353,20 @@ mod x11 {
                 match event {
                     Event::DestroyNotify(ev) if ev.window == self.win_id => break,
                     Event::SelectionClear(ev) if ev.selection == self.selection => {
+                        let gen_before = self.state.lock().ok().map(|st| st.generation);
                         let still_ours = self
                             .conn
                             .get_selection_owner(self.selection)
                             .ok()
                             .and_then(|c| c.reply().ok())
                             .is_some_and(|r| r.owner == self.win_id);
-                        if !still_ours && let Ok(mut st) = self.state.lock() {
+                        if !still_ours
+                            && let Ok(mut st) = self.state.lock()
+                            && Some(st.generation) == gen_before
+                            && (ev.time == CURRENT_TIME
+                                || st.timestamp == CURRENT_TIME
+                                || ev.time >= st.timestamp)
+                        {
                             st.current = None;
                             st.targets.clear();
                         }
@@ -923,6 +1379,7 @@ mod x11 {
                             .iter()
                             .position(|i| i.requestor == ev.window && i.property == ev.atom)
                         {
+                            let requestor = incrs[idx].requestor;
                             let done = {
                                 let incr = &mut incrs[idx];
                                 if incr.offset < incr.bytes.len() {
@@ -946,17 +1403,20 @@ mod x11 {
                                         incr.target,
                                         &[],
                                     );
-                                    let _ = self.conn.change_window_attributes(
-                                        incr.requestor,
-                                        &ChangeWindowAttributesAux::new()
-                                            .event_mask(EventMask::NO_EVENT),
-                                    );
                                     let _ = self.conn.flush();
                                     true
                                 }
                             };
                             if done {
                                 incrs.swap_remove(idx);
+                                if !incrs.iter().any(|i| i.requestor == requestor) {
+                                    let _ = self.conn.change_window_attributes(
+                                        requestor,
+                                        &ChangeWindowAttributesAux::new()
+                                            .event_mask(EventMask::NO_EVENT),
+                                    );
+                                    let _ = self.conn.flush();
+                                }
                             }
                         }
                     }
@@ -997,13 +1457,14 @@ mod x11 {
                     )
                     .is_ok()
             } else if req.target == self.atoms.TIMESTAMP {
+                let ts = self.state.lock().ok().map_or(0u32, |st| st.timestamp);
                 self.conn
                     .change_property32(
                         PropMode::REPLACE,
                         req.requestor,
                         prop,
                         AtomEnum::INTEGER,
-                        &[0u32],
+                        &[ts],
                     )
                     .is_ok()
             } else if req.target == self.atoms.SAVE_TARGETS {
@@ -1044,6 +1505,7 @@ mod x11 {
                             )
                             .is_ok();
                         if ok {
+                            incrs.retain(|i| !(i.requestor == req.requestor && i.property == prop));
                             incrs.push(IncrSend {
                                 requestor: req.requestor,
                                 property: prop,
@@ -1134,7 +1596,10 @@ mod x11 {
                 };
                 match event {
                     Event::SelectionNotify(ev) if ev.selection == self.selection => {
-                        if ev.property == NONE || ev.target != target {
+                        if ev.target != target {
+                            continue;
+                        }
+                        if ev.property == NONE {
                             return None;
                         }
                         let reply = self
@@ -1155,7 +1620,7 @@ mod x11 {
                             if let Some(mut vals) = reply.value32()
                                 && let Some(n) = vals.next()
                             {
-                                incr_data.reserve((n as usize).min(MAX_PNG * 2));
+                                incr_data.reserve((n as usize).min(MAX_LOCAL_PNG));
                             }
                             deadline = Instant::now() + READ_TIMEOUT;
                         } else {
@@ -1184,7 +1649,7 @@ mod x11 {
                         if reply.value.is_empty() {
                             return Some(incr_data);
                         }
-                        if incr_data.len() + reply.value.len() > MAX_PNG * 2 {
+                        if incr_data.len() + reply.value.len() > MAX_LOCAL_PNG {
                             return None;
                         }
                         incr_data.extend_from_slice(&reply.value);
@@ -1233,6 +1698,10 @@ mod x11 {
         }
 
         fn item(&mut self) -> Option<Item> {
+            self.item_for(true)
+        }
+
+        fn item_for(&mut self, allow_files: bool) -> Option<Item> {
             let owner = self
                 .conn
                 .get_selection_owner(self.selection)
@@ -1247,7 +1716,10 @@ mod x11 {
                 return self.server.current();
             }
             let targets = self.read_targets();
-            if targets.contains(&self.atoms.URI_LIST) || targets.contains(&self.atoms.GNOME_FILES) {
+            if allow_files
+                && (targets.contains(&self.atoms.URI_LIST)
+                    || targets.contains(&self.atoms.GNOME_FILES))
+            {
                 let target = if targets.contains(&self.atoms.URI_LIST) {
                     self.atoms.URI_LIST
                 } else {
@@ -1283,9 +1755,9 @@ mod x11 {
                 }
                 if let Some(bytes) = self.read_bytes(target) {
                     let img = if target == self.atoms.IMAGE_PNG {
-                        from_png_bytes(&bytes)
+                        from_local_png_bytes(&bytes)
                     } else {
-                        dib_to_image(&bytes).filter(|i| fits(&Item::Image(i.clone())))
+                        dib_to_image_limit(&bytes, MAX_LOCAL_PIXELS).and_then(fit_pixels)
                     };
                     if let Some(img) = img {
                         if ts != 0 {
@@ -1325,13 +1797,14 @@ mod x11 {
         }
 
         fn set(&mut self, item: &Item) -> bool {
-            self.server.set(item)
+            let ts = server_timestamp(&self.conn, self.win_id, self.atoms.PROP);
+            self.server.set(item, ts)
         }
     }
 
     /// Decodes a `text/uri-list` or `x-special/gnome-copied-files` payload
     /// into local file paths.
-    pub(super) fn paths_from_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
+    pub(crate) fn paths_from_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
         bytes
             .split(|&b| b == b'\n')
             .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -1351,7 +1824,7 @@ mod x11 {
     }
 
     /// Encodes local file paths as `(text/uri-list, x-special/gnome-copied-files, plain)`.
-    pub(super) fn encode_file_list(paths: &[PathBuf]) -> Option<(String, String, String)> {
+    pub(crate) fn encode_file_list(paths: &[PathBuf]) -> Option<(String, String, String)> {
         let mut uris = Vec::with_capacity(paths.len());
         let mut plain = Vec::with_capacity(paths.len());
         for p in paths {
@@ -1611,7 +2084,13 @@ mod tests {
         with_extra.extend_from_slice(&bitfields[..124]);
         with_extra.extend_from_slice(&[0u8; 12]);
         with_extra.extend_from_slice(&bitfields[124..]);
-        assert_eq!(dib_to_image(&with_extra), Some(img));
+        assert_eq!(dib_to_image(&with_extra), Some(img.clone()));
+
+        // Windows GlobalSize rounds HGLOBAL allocations up (e.g. +16 bytes):
+        // a V5 BI_BITFIELDS buffer padded beyond +12 bytes must not shift pixels.
+        let mut heap_padded = bitfields.clone();
+        heap_padded.extend_from_slice(&[0u8; 16]);
+        assert_eq!(dib_to_image(&heap_padded), Some(img));
 
         // A GDI 32-bit BI_RGB BITMAPINFOHEADER (40 bytes) with 0 alpha bytes
         // becomes opaque RGBA.
@@ -1700,5 +2179,140 @@ mod tests {
         let gnome = b.read_bytes(b.atoms.GNOME_FILES).unwrap();
         assert!(gnome.starts_with(b"copy\nfile:///"));
         assert_eq!(b.item(), Some(Item::Files(vec![dir])));
+    }
+
+    /// Regression: `share()` used to sleep 500 ms before applying incoming
+    /// writes, dropped items on transient `set()` failures, committed `seen`
+    /// when a newly bumped serial temporarily read `None`, and let `Files`
+    /// shadow images/text when `files` permission was not granted.
+    #[test]
+    fn share_writes_promptly_retries_and_skips_files_when_disallowed() {
+        use std::sync::atomic::AtomicU32;
+        use std::time::Instant;
+
+        struct MockState {
+            serial: AtomicU32,
+            fail_sets: AtomicU32,
+            empty_reads: AtomicU32,
+            written: Mutex<Vec<Item>>,
+            current: Mutex<Option<Item>>,
+            fallback_no_files: Mutex<Option<Item>>,
+        }
+        struct Mock(Arc<MockState>);
+        impl Clipboard for Mock {
+            fn serial(&mut self) -> Option<u32> {
+                Some(self.0.serial.load(Ordering::SeqCst))
+            }
+            fn item(&mut self) -> Option<Item> {
+                self.item_for(true)
+            }
+            fn item_for(&mut self, allow_files: bool) -> Option<Item> {
+                let rem = self.0.empty_reads.load(Ordering::SeqCst);
+                if rem > 0 {
+                    self.0.empty_reads.fetch_sub(1, Ordering::SeqCst);
+                    return None;
+                }
+                let cur = self.0.current.lock().unwrap().clone();
+                if !allow_files && matches!(cur, Some(Item::Files(_))) {
+                    return self.0.fallback_no_files.lock().unwrap().clone();
+                }
+                cur
+            }
+            fn set(&mut self, item: &Item) -> bool {
+                let rem = self.0.fail_sets.load(Ordering::SeqCst);
+                if rem > 0 {
+                    self.0.fail_sets.fetch_sub(1, Ordering::SeqCst);
+                    return false;
+                }
+                self.0.written.lock().unwrap().push(item.clone());
+                *self.0.current.lock().unwrap() = Some(item.clone());
+                self.0.serial.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+
+        let state = Arc::new(MockState {
+            serial: AtomicU32::new(1),
+            fail_sets: AtomicU32::new(2),
+            empty_reads: AtomicU32::new(0),
+            written: Mutex::new(Vec::new()),
+            current: Mutex::new(None),
+            fallback_no_files: Mutex::new(None),
+        });
+        let mut sh = share(Box::new(Mock(state.clone())), false);
+
+        // Incoming write executes immediately without waiting POLL and survives
+        // 2 transient clipboard-lock failures.
+        let t0 = Instant::now();
+        sh.writes.send(Item::Text("incoming".into())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.written.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "write was not applied");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(250),
+            "write waited too long: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            state.written.lock().unwrap().as_slice(),
+            &[Item::Text("incoming".into())]
+        );
+
+        // Serial bumps while clipboard temporarily reads None (lock / delayed
+        // rendering): share() retries instead of committing `seen` early.
+        *state.current.lock().unwrap() = Some(Item::Text("delayed".into()));
+        state.empty_reads.store(2, Ordering::SeqCst);
+        state.serial.fetch_add(1, Ordering::SeqCst);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let got = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), sh.offers.recv()).await
+            })
+            .expect("delayed copy timed out");
+        assert_eq!(got, Some(Item::Text("delayed".into())));
+
+        // When `allow_files` is false, an app placing both a file path and an
+        // image on the clipboard still shares the image.
+        let pic = image(8, 6, 123);
+        *state.current.lock().unwrap() = Some(Item::Files(vec![PathBuf::from("/tmp/a.png")]));
+        *state.fallback_no_files.lock().unwrap() = Some(pic.clone());
+        state.serial.fetch_add(1, Ordering::SeqCst);
+        let got_pic = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), sh.offers.recv()).await
+            })
+            .expect("fallback image timed out");
+        assert_eq!(got_pic, Some(pic));
+    }
+
+    /// Regression: noisy high-resolution screenshots whose PNG exceeded 3 MiB
+    /// were silently dropped instead of downscaled to fit the wire limit.
+    #[test]
+    fn oversized_noisy_images_downscale_to_fit_wire_limit() {
+        let (w, h) = (1100u32, 900u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let mut s = 0xCAFE_BABEu32;
+        for b in &mut rgba {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (s >> 24) as u8;
+        }
+        let img = Image {
+            width: w,
+            height: h,
+            rgba,
+        };
+        assert!(
+            encode_png(&img, png::Compression::Fast).unwrap().len() > MAX_PNG_WIRE,
+            "test image must exceed wire limit before downscaling"
+        );
+        let wire = to_png_bytes(&img).expect("downscaled PNG fits wire limit");
+        assert!(wire.len() <= MAX_PNG_WIRE);
+        let decoded = from_png_bytes(&wire).expect("downscaled PNG decodes cleanly");
+        assert!(decoded.width < w && decoded.height < h);
     }
 }

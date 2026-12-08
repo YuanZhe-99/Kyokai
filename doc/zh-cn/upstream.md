@@ -3,8 +3,15 @@
 Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版本的源码或官方文档核实。Phase 0 可行性验证运行后，
 会把实测结果补充到对应小节；这里没有列出的内容一律不作假设。
 
-## MyGo v0.9.1
+## MyGo v1.0.0-beta.7
 
+- **v1.0.0-beta.7（2026-12-08 迁移）。** 保留式、基于信号（signal）的原生界面引擎：视图函数只执行一次来构建元素树，
+  各属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度订阅 `*ui.Signal[T]`，
+  不再每帧重建整个窗口。构建元素时无需显式传递 `*ui.Context`（视图构建期间通过 `ui.Current()` 获取，主题通过
+  `c.SetThemes(light, dark)` 与 `ui.Themed(...)` 响应式跟随系统外观）；样式集中在 `github.com/egoist/mygo/style`
+  （`style.Palette`、`style.Dynamic`）；`ui.Element` 提供强类型事件回调（`OnKey`、`OnKeyUp`、`OnText`、
+  `OnPointer`、`OnPointerMove`、`OnScroll`、`OnCommand`、`OnPressInside`、`OnHover`、`TextInputClient`、
+  `Draggable`、`Size()`）。`Window.Update(fn)` 在主线程执行 `fn`，仅触发受影响的绑定与重绘。
 - **Windows 窗口外观与材质（验证，2026-10-23）。** 以 `Vibrancy` 创建的窗口，在界面不画背景的地方显示材质
   （Windows 11 上 `Context.Vibrancy` 为 true；根元素须为 `ui.Transparent`）；`PrintWindow` 截图不包含背景材质。
   隐藏标题栏时，系统的标题栏按钮每个 46 点，位于窗口右上角之上，高度等于 `TitleBarHeight`，所占位置见
@@ -121,7 +128,10 @@ Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版�
   为 LGPL-3.0），其固定版本让 hickory-proto 停在 0.25、zip 停在 8，这些安全公告记录在 `core/deny.toml` 中，并写明
   每条为何不适用。
 
-## RustDesk 1.5.3
+## RustDesk 1.5.4
+
+- **1.5.4 核对（2026-12-08 核实）。** 已对照 RustDesk `1.5.4`（`244a2dc`）复核复用的 `scrap`（DXGI）、
+  `enigo` 与编解码器源码，并在 `core/kyokai-core/src/input.rs` 中同步补充 `VK_RWIN`（`0x5B..=0x5D`）。
 
 | 模块 | 许可状态 | Kyokai 的用法 |
 |---|---|---|

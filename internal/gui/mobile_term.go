@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -360,24 +361,44 @@ func (m *miniTerm) Lines() ([]string, int, int) {
 
 // mobileTermSession manages an SSH shell + SFTP/SCP session on Android.
 type mobileTermSession struct {
-	app     *App
-	device  string
-	name    string
-	address string
-	conn    *sshTerm
-	term    *miniTerm
-	ctrl    bool
-	alt     bool
-	input   string
-	files   *remoteFiles
-	filesOn bool
-	panel   filesPanel
-	state   string // "connecting", "form", "hostkey", "connected", "ended"
-	errNote string
-	changed string
-	trust   string
-	form    credForm
-	mu      sync.Mutex
+	app      *App
+	device   string
+	name     string
+	address  string
+	conn     *sshTerm
+	term     *miniTerm
+	ctrl     bool
+	alt      bool
+	input    string
+	files    *remoteFiles
+	filesOn  bool
+	panel    filesPanel
+	state    string // "connecting", "form", "hostkey", "connected", "ended"
+	errNote  string
+	changed  string
+	trust    string
+	form     credForm
+	mu       sync.Mutex
+	sigOnce  sync.Once
+	rev      *ui.Signal[uint64]
+	inputSig *ui.Signal[string]
+}
+
+// ensureSigs initializes the reactive signals for this mobile SSH session.
+func (s *mobileTermSession) ensureSigs() {
+	s.sigOnce.Do(func() {
+		s.rev = ui.NewSignal[uint64](0)
+		s.inputSig = ui.NewSignal(s.input)
+	})
+}
+
+// bump notifies reactive views observing this mobile SSH session.
+func (s *mobileTermSession) bump() {
+	if s == nil {
+		return
+	}
+	s.ensureSigs()
+	bumpSignal(s.rev)
 }
 
 func (s *mobileTermSession) writeBytes(b []byte) {
@@ -408,6 +429,7 @@ func (s *mobileTermSession) sendText(txt string) {
 		}
 		out = append(out, ch)
 		s.ctrl, s.alt = false, false
+		s.bump()
 		s.writeBytes(out)
 		return
 	}
@@ -419,41 +441,65 @@ func (s *mobileTermSession) sendSpecial(seq string) {
 	if s.alt {
 		seq = "\x1b" + seq
 	}
+	hadMod := s.ctrl || s.alt
 	s.ctrl, s.alt = false, false
+	if hadMod {
+		s.bump()
+	}
 	s.writeBytes([]byte(seq))
 }
 
-func (s *mobileTermSession) viewExtraBar(c *ui.Context, key string) {
-	t := c.Theme()
-	extra := func(id, label string, on bool, tap func()) {
-		bg := t.SurfaceHover
-		fg := t.Text
-		if on {
-			bg = t.Accent
-			fg = ui.RGB(255, 255, 255)
-		}
-		b := ui.ButtonBase(c.Key(key + "-ex-" + id)).MinWidth(44).Height(38).PaddingX(10).Radius(8).Background(bg).Center().Label(label)
-		b.Children(func() { ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(fg).NoWrap() })
-		if b.Clicked() {
+func (s *mobileTermSession) viewExtraBar(key string) {
+	s.ensureSigs()
+	extra := func(id, label string, active func() bool, tap func()) {
+		b := ui.ButtonBase().Key(key+"-ex-"+id).Style(
+			style.MinWidth(44), style.Height(38), style.Padding(0, 10, 0, 10), style.Radius(8),
+			style.Background(func() style.Color {
+				if active != nil {
+					s.rev.Get()
+					if active() {
+						return style.Palette.Accent
+					}
+				}
+				return style.Palette.SurfaceHover
+			}),
+			style.Align(style.Center), style.Justify(style.Center),
+		).Label(label)
+		b.Children(func() {
+			ui.Text(label).Style(
+				style.FontSize(13), style.FontWeight(600),
+				style.TextColor(func() style.Color {
+					if active != nil {
+						s.rev.Get()
+						if active() {
+							return style.RGB(255, 255, 255)
+						}
+					}
+					return style.Palette.Text
+				}),
+				style.NoWrap(true),
+			)
+		})
+		b.OnClick(func() {
 			tap()
-		}
+		})
 	}
-	ui.ScrollHorizontal(c.Key(key+"-extrabar")).FillWidth().Shrink(0).Background(t.Surface).Padding(4, 6).Gap(4).Children(func() {
-		extra("esc", "Esc", false, func() { s.sendSpecial("\x1b") })
-		extra("tab", "Tab", false, func() { s.sendSpecial("\t") })
-		extra("ctrl", "Ctrl", s.ctrl, func() { s.ctrl = !s.ctrl })
-		extra("alt", "Alt", s.alt, func() { s.alt = !s.alt })
-		extra("left", "←", false, func() { s.sendSpecial("\x1b[D") })
-		extra("up", "↑", false, func() { s.sendSpecial("\x1b[A") })
-		extra("down", "↓", false, func() { s.sendSpecial("\x1b[B") })
-		extra("right", "→", false, func() { s.sendSpecial("\x1b[C") })
+	ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.NoShrink(true), style.Background(style.Palette.Surface), style.Padding(4, 6), style.Gap(4)).Key(key + "-extrabar").Children(func() {
+		extra("esc", "Esc", nil, func() { s.sendSpecial("\x1b") })
+		extra("tab", "Tab", nil, func() { s.sendSpecial("\t") })
+		extra("ctrl", "Ctrl", func() bool { return s.ctrl }, func() { s.ctrl = !s.ctrl; s.bump() })
+		extra("alt", "Alt", func() bool { return s.alt }, func() { s.alt = !s.alt; s.bump() })
+		extra("left", "←", nil, func() { s.sendSpecial("\x1b[D") })
+		extra("up", "↑", nil, func() { s.sendSpecial("\x1b[A") })
+		extra("down", "↓", nil, func() { s.sendSpecial("\x1b[B") })
+		extra("right", "→", nil, func() { s.sendSpecial("\x1b[C") })
 		for _, ch := range []string{"|", "~", "/", "-", "_", "$"} {
 			ch := ch
-			extra("ch-"+ch, ch, false, func() { s.sendText(ch) })
+			extra("ch-"+ch, ch, nil, func() { s.sendText(ch) })
 		}
-		extra("home", "Home", false, func() { s.sendSpecial("\x1b[H") })
-		extra("end", "End", false, func() { s.sendSpecial("\x1b[F") })
-		extra("pgup", "PgUp", false, func() { s.sendSpecial("\x1b[5~") })
-		extra("pgdn", "PgDn", false, func() { s.sendSpecial("\x1b[6~") })
+		extra("home", "Home", nil, func() { s.sendSpecial("\x1b[H") })
+		extra("end", "End", nil, func() { s.sendSpecial("\x1b[F") })
+		extra("pgup", "PgUp", nil, func() { s.sendSpecial("\x1b[5~") })
+		extra("pgdn", "PgDn", nil, func() { s.sendSpecial("\x1b[6~") })
 	})
 }

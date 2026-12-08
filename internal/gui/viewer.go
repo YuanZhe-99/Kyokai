@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
@@ -179,20 +180,36 @@ type viewer struct {
 	want []string
 	// folded: the toolbar is folded to its handle; guarded by mu.
 	folded bool
-	// The toolbar on the main thread: its offset from the middle of the
-	// picture's top edge, its width in the last frame, and whether the
-	// pointer was dragging it then. pic is the picture, which takes the
-	// keyboard again after a choice in the toolbar.
-	barOff      ui.Point
-	barW        float32
-	barDragging bool
-	pic         ui.Handle
+	// The toolbar on the main thread: its width in the last layout, and pic
+	// is the picture element, which takes the keyboard again after a choice
+	// in the toolbar.
+	barW float32
+	pic  ui.Element
 	// The toolbar in the pane's header, on the main thread: whether it is
-	// there (barInHead), its width there in the last frame, and whether the
-	// header drew it in the frame being built, so that it does not float
-	// too.
-	inHead, barShown bool
-	headW            float32
+	// there (barInHead) and its width there in the last layout.
+	inHead bool
+	headW  float32
+
+	// sigOnce lazily creates the viewer's reactive signals so tests that
+	// construct &viewer{} directly work without a constructor.
+	sigOnce sync.Once
+	// rev bumps on structural/mode changes (never per video frame).
+	rev *ui.Signal[uint64]
+	// statsRev bumps at most ~1 Hz for fps/bitrate/latency/grab dots.
+	statsRev *ui.Signal[uint64]
+	// clipRev bumps on clipboard panel history/switch/front changes.
+	clipRev *ui.Signal[uint64]
+	// arrangeRev bumps while dragging display tiles in the arrangement overlay.
+	arrangeRev *ui.Signal[uint64]
+	// ptrSig tracks the remote pointer position so pointer moves update only
+	// the pointer ring overlay without rebuilding the viewer.
+	ptrSig *ui.Signal[hostPointer]
+	// barOffSig holds the floating toolbar's drag offset.
+	barOffSig *ui.Signal[ui.Point]
+	// inHeadSig reports whether the toolbar is mounted in the pane header;
+	// headWSig tracks its measured width in the header or stage.
+	inHeadSig *ui.Signal[bool]
+	headWSig  *ui.Signal[float32]
 	// directLater: Not now was chosen in the offer to connect directly
 	// (directOffer), which stays away for this pane; on the main thread.
 	directLater bool
@@ -630,6 +647,7 @@ func (v *viewer) redial(password string, remember bool) {
 	want, address, takeOver := v.want, v.address, v.takeOver
 	v.inUse, v.takeOver = false, false
 	v.mu.Unlock()
+	v.bump()
 	go func() {
 		if old != 0 {
 			v.app.closeSession(old)
@@ -772,6 +790,7 @@ func (a *App) syncViewers() {
 			}
 		}
 		v.mu.Unlock()
+		v.bump()
 		if start {
 			if w := v.home.Load(); w != nil {
 				w.retitle()
@@ -800,12 +819,95 @@ func (v *viewer) close() {
 	}
 }
 
-// update runs fn on the main thread for the window the tab is in now, and
-// redraws it; nothing once the viewer closed.
-func (v *viewer) update(fn func()) {
-	if w := v.home.Load(); w != nil {
+// ensureSigs initializes the viewer's reactive signals on first use.
+func (v *viewer) ensureSigs() {
+	v.sigOnce.Do(func() {
+		v.rev = ui.NewSignal[uint64](0)
+		v.statsRev = ui.NewSignal[uint64](0)
+		v.clipRev = ui.NewSignal[uint64](0)
+		v.arrangeRev = ui.NewSignal[uint64](0)
+		v.ptrSig = ui.NewSignal(hostPointer{})
+		v.barOffSig = ui.NewSignal(ui.Point{})
+		v.inHeadSig = ui.NewSignal(false)
+		v.headWSig = ui.NewSignal[float32](0)
+	})
+}
+
+// bump marks a structural or mode change on the viewer.
+func (v *viewer) bump() {
+	v.ensureSigs()
+	bumpSignal(v.rev)
+}
+
+// bumpStats marks a stats/grab-dots change without rebuilding the viewer.
+func (v *viewer) bumpStats() {
+	v.ensureSigs()
+	bumpSignal(v.statsRev)
+}
+
+// bumpClip marks a clipboard panel change without rebuilding the viewer.
+func (v *viewer) bumpClip() {
+	v.ensureSigs()
+	bumpSignal(v.clipRev)
+}
+
+// bumpArrange marks a drag-to-arrange preview change without rebuilding the
+// video stage behind the scrim.
+func (v *viewer) bumpArrange() {
+	v.ensureSigs()
+	bumpSignal(v.arrangeRev)
+}
+
+// post runs fn on the main thread for the window holding this viewer (or via
+// App.later when no native window is attached, as in headless tests).
+func (v *viewer) post(fn func()) {
+	if w := v.home.Load(); w != nil && w.win != nil {
 		w.win.Update(fn)
+		return
 	}
+	if v.app != nil {
+		v.app.later(fn)
+	}
+}
+
+// update runs fn on the main thread for the window the tab is in now and bumps
+// the viewer's structural revision; nothing once the viewer closed.
+func (v *viewer) update(fn func()) {
+	v.post(func() {
+		fn()
+		v.bump()
+	})
+}
+
+// updateStats runs fn on the main thread and bumps only statsRev.
+func (v *viewer) updateStats(fn func()) {
+	v.post(func() {
+		fn()
+		v.bumpStats()
+	})
+}
+
+// updateClip runs fn on the main thread and bumps only clipRev.
+func (v *viewer) updateClip(fn func()) {
+	v.post(func() {
+		fn()
+		v.bumpClip()
+	})
+}
+
+// updateFrame presents newly decoded video frames on the main thread: Bitmap.Update
+// directly repaints its ui.Image node without rebuilding the UI tree; rev is
+// bumped only when a first bitmap mounts, and statsRev only when 1 s stats roll.
+func (v *viewer) updateFrame(statsRolled bool) {
+	v.post(func() {
+		mounted := v.present()
+		if mounted {
+			v.bump()
+		}
+		if statsRolled {
+			v.bumpStats()
+		}
+	})
 }
 
 // Packets waiting for the video and the sound goroutines: a few frames,
@@ -1030,10 +1132,12 @@ func (v *viewer) pump() {
 		case packetCursor:
 			var ptr hostPointer
 			if json.Unmarshal(p[1:], &ptr) == nil {
-				v.update(func() {
+				v.post(func() {
+					v.ensureSigs()
 					v.mu.Lock()
 					v.pointer = ptr
 					v.mu.Unlock()
+					v.ptrSig.Set(ptr)
 				})
 			}
 		case packetClipboard:
@@ -1041,9 +1145,11 @@ func (v *viewer) pump() {
 		case packetStats:
 			var s hostStats
 			if json.Unmarshal(p[1:], &s) == nil {
-				v.mu.Lock()
-				v.host = s
-				v.mu.Unlock()
+				v.updateStats(func() {
+					v.mu.Lock()
+					v.host = s
+					v.mu.Unlock()
+				})
 			}
 		case packetInput:
 			// The engine refuses presses while the session is behind; the
@@ -1406,7 +1512,7 @@ func (v *viewer) decodeVideo(lib *core.Lib, video <-chan []byte, pool packetPool
 			// The decoder knows how it decodes once it has a key frame.
 			if first {
 				name, hw, _ := dec.Info()
-				v.update(func() {
+				v.updateStats(func() {
 					v.mu.Lock()
 					v.decoder = codecImpl{name, hw}
 					v.mu.Unlock()
@@ -1539,6 +1645,7 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	if !behind {
 		v.ready, v.readyAt = free, decoded
 	}
+	statsRolled := false
 	if el := decoded.Sub(v.counted); el >= time.Second {
 		v.fps = float64(v.frames) / el.Seconds()
 		v.kbps = float64(v.bytes) * 8 / 1000 / el.Seconds()
@@ -1546,6 +1653,7 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 		v.drawMS = v.drawing.Seconds() * 1000 / float64(max(v.drawn, 1))
 		v.frames, v.drawn, v.bytes, v.counted = 0, 0, 0, decoded
 		v.decoding, v.drawing = 0, 0
+		statsRolled = true
 	}
 	if changed {
 		v.fpsLimit = limit
@@ -1555,7 +1663,9 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 		v.sendQuality()
 	}
 	if !behind && v.seen(decoded) {
-		v.update(v.present)
+		v.updateFrame(statsRolled)
+	} else if statsRolled {
+		v.updateStats(func() {})
 	}
 	return nil
 }
@@ -1639,8 +1749,11 @@ func (v *viewer) seen(now time.Time) bool {
 }
 
 // present has the bitmap show the newest picture waiting, if any.
-// Notes: on the main thread, as each build does too.
-func (v *viewer) present() {
+// Returns: true if a single-display or multi-display bitmap was created for
+// the first time (requiring the retained view to mount its ui.Image).
+// Notes: on the main thread.
+func (v *viewer) present() bool {
+	mounted := false
 	v.mu.Lock()
 	var multi []*displayStream
 	for _, ds := range v.streams {
@@ -1654,6 +1767,7 @@ func (v *viewer) present() {
 			if w > 0 && h > 0 && len(buf) >= w*h*3/2 {
 				if v.bm == nil {
 					v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+					mounted = true
 				}
 				v.bm.UpdateYUV(&ui.YUVImage{
 					Format:  ui.NV12,
@@ -1671,6 +1785,7 @@ func (v *viewer) present() {
 			img := v.imgs[v.ready]
 			if v.bm == nil {
 				v.bm = ui.NewBitmap(img)
+				mounted = true
 			} else {
 				v.bm.Update(img)
 			}
@@ -1681,8 +1796,11 @@ func (v *viewer) present() {
 	}
 	v.mu.Unlock()
 	for _, ds := range multi {
-		ds.present()
+		if ds.present() {
+			mounted = true
+		}
 	}
+	return mounted
 }
 
 // setFit sets how many times smaller the picture shows (fit). A picture
@@ -1767,52 +1885,86 @@ func (v *viewer) setState(s string) {
 // view is the viewer window: the picture (fitted, or at its original size)
 // with the toolbar over its top edge unless the pane's header holds it
 // (headBar), and beside it the clipboard panel when the session may use it.
-func (v *viewer) view(c *ui.Context) {
+func (v *viewer) view() {
+	v.ensureSigs()
 	v.builtAt.Store(time.Now().UnixNano())
 	v.present() // a picture that came while the tab was not redrawn (show)
-	inHead := v.barShown
-	v.barShown = false // the header says so again in the next frame
-	if !v.picturing() {
-		// No picture, no keys: the grab ends with the connection.
-		v.mu.Lock()
-		phase := v.phase
-		v.mu.Unlock()
-		v.syncGrab(false)
-		v.connectPanel(c, phase)
-		return
+
+	isPicturing := func() bool {
+		v.rev.Get()
+		return v.picturing()
 	}
-	b, actions, control := v.barState()
-	v.mu.Lock()
-	bm, state, start, original := v.bm, v.state, v.start, v.original
-	withClip, ptr := v.clip.may && v.clip.shown, v.pointer
-	multiActive, arrangeOpen := len(v.watched) >= 2, v.arrangeOpen
-	v.mu.Unlock()
-	if !b.showPtr {
-		ptr.Visible = false
-	}
-	ui.Row(c).Fill().Background(ui.Hex("#000000")).AlignItems(ui.Stretch).Children(func() {
-		// The toolbar floats over the picture, the panels beside it.
-		stage := ui.Row(c.Key("stage")).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
-		stageW := stage.LayoutBounds().W
-		stage.Children(func() {
-			switch {
-			case multiActive:
-				v.multiPicture(c, state, ptr, original)
-			case original && state == "" && bm != nil:
-				v.originalPicture(c, bm, start, ptr)
-			default:
-				v.picture(c, bm, state, start, ptr)
-			}
-			if !inHead {
-				v.toolbar(c, b, actions, control, stageW)
-			}
-			if arrangeOpen {
-				v.arrangeOverlay(c)
-			}
-		})
-		if withClip {
-			v.clipPanel(c)
+	ui.DynamicOn(isPicturing, func(pic bool) {
+		if !pic {
+			// No picture, no keys: the grab ends with the connection.
+			v.syncGrab(false)
+			v.connectPanel()
+			return
 		}
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#000000")), style.Align(style.Stretch)).Children(func() {
+			// The toolbar floats over the picture, the panels beside it.
+			stage := ui.Row().Key("stage").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Stretch))
+			stageSize := stage.Size()
+			stage.Children(func() {
+				picKey := func() string {
+					v.rev.Get()
+					v.mu.Lock()
+					defer v.mu.Unlock()
+					if len(v.watched) >= 2 {
+						if v.original {
+							return "multi:orig:" + v.state
+						}
+						return "multi:fit:" + v.state
+					}
+					if v.state != "" {
+						return "state:" + v.state
+					}
+					if v.bm == nil || v.start.Placeholder != "" {
+						return "wait:" + v.start.Placeholder
+					}
+					if v.original {
+						return fmt.Sprintf("orig:%dx%d", v.start.Width, v.start.Height)
+					}
+					return fmt.Sprintf("fit:%dx%d", v.start.Width, v.start.Height)
+				}
+				ui.DynamicOn(picKey, func(string) {
+					v.mu.Lock()
+					bm, state, start, original := v.bm, v.state, v.start, v.original
+					multiActive := len(v.watched) >= 2
+					v.mu.Unlock()
+					switch {
+					case multiActive:
+						v.multiPicture(state, original)
+					case original && state == "" && bm != nil:
+						v.originalPicture(bm, start)
+					default:
+						v.picture(bm, state, start)
+					}
+				})
+				ui.Show(func() bool { return !v.inHeadSig.Get() }, func() {
+					v.toolbar(stageSize)
+				})
+				ui.Show(func() bool {
+					v.rev.Get()
+					v.mu.Lock()
+					open := v.arrangeOpen
+					v.mu.Unlock()
+					return open
+				}, func() {
+					v.arrangeOverlay()
+				})
+			})
+			ui.Show(func() bool {
+				v.rev.Get()
+				v.clipRev.Get()
+				v.mu.Lock()
+				withClip := v.clip.may && v.clip.shown
+				v.mu.Unlock()
+				return withClip
+			}, func() {
+				v.clipPanel()
+			})
+		})
 	})
 }
 
@@ -1871,142 +2023,220 @@ func (v *viewer) barInHead(empty float32) bool {
 // path, without the grip and the fold, which only the floating toolbar has
 // (it moves along the picture, and folds over it).
 // Notes: call on the main thread, as the header builds.
-func (v *viewer) headBar(c *ui.Context) {
-	b, actions, control := v.barState()
-	bar := ui.Row(c.Key("head-bar")).Shrink(0).AlignItems(ui.Center).Gap(2)
-	bar.Children(func() {
-		ui.Toolbar(c, func() { v.barControls(c, b, actions, control) }).Label(L.ViewerToolbar()).Shrink(0).Padding(0)
-		pathChip(c, b)
+func (v *viewer) headBar() {
+	v.ensureSigs()
+	barEl := ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
+	barSize := barEl.Size()
+	ui.Watch(barSize.Get, func(sz ui.Size, _ ui.Size) {
+		if sz.Width > 0 && sz.Width != v.headW {
+			v.headW = sz.Width
+			v.headWSig.Set(sz.Width)
+		}
 	})
-	v.headW = bar.LayoutBounds().W
-	v.barShown = true
+	barEl.Children(func() {
+		ui.Toolbar(func() { v.barControls() }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
+		v.pathChip()
+	})
 }
 
 // connectPanel is the tab before and after the picture: connecting,
 // waiting for the device's user (or its password), why it ended, and
 // Reconnect.
-func (v *viewer) connectPanel(c *ui.Context, phase localapi.SessionInfo) {
-	t := c.Theme()
-	v.mu.Lock()
-	pw, remember, note := v.password, v.remember, v.state
-	v.mu.Unlock()
-	var behind helperGap
-	if v.app != nil {
-		behind = v.app.outdatedHelper()
-	}
-	edit := func(e ui.Element) {
-		if e.Changed() {
-			v.mu.Lock()
-			v.password, v.remember = pw, remember
-			v.mu.Unlock()
-		}
-	}
+func (v *viewer) connectPanel() {
+	v.ensureSigs()
 	if v.own {
-		v.ownPanel(c, phase)
+		ui.Dynamic(func() {
+			v.rev.Get()
+			v.mu.Lock()
+			phase := v.phase
+			v.mu.Unlock()
+			v.ownPanel(phase)
+		})
 		return
 	}
-	ui.Column(c).Fill().Background(t.Background).AlignItems(ui.Center).Justify(ui.Center).Padding(0, paneMargin*2).Children(func() {
-		homeCard(c, "connect-panel-"+v.tabKey()).FillWidth().MaxWidth(connectPanelW).Children(func() {
-			ui.Row(c).Gap(gap).AlignItems(ui.Center).Children(func() {
-				deviceAvatar(c, phase.Peer)
-				ui.Text(c, v.title).FontSize(sizeHeading).Bold()
-			})
-			waiting, ended := false, false
-			switch phase.State {
-			case "", "connecting", "reconnecting":
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					busyMark(c, sessionState(phase, behind), busySize)
-					ui.Text(c, sessionState(phase, behind)).TextColor(t.TextMuted)
+	pwSig := syncedSignal(func() string {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.password
+	}, v.rev)
+	remSig := syncedSignal(func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.remember
+	}, v.rev)
+	phaseKind := func() string {
+		v.rev.Get()
+		v.mu.Lock()
+		st := v.phase.State
+		v.mu.Unlock()
+		switch st {
+		case "", "connecting", "reconnecting":
+			return "connecting"
+		case "confirming":
+			return "confirming"
+		default:
+			return "ended"
+		}
+	}
+	doSubmit := func() {
+		pw, rem := pwSig.Peek(), remSig.Peek()
+		if phaseKind() == "confirming" && pw == "" {
+			return
+		}
+		v.redial(pw, rem)
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, paneMargin*2)).Children(func() {
+		homeCard("connect-panel-"+v.tabKey()).Style(style.Width(style.Fill), style.MaxWidth(connectPanelW)).Children(func() {
+			ui.Dynamic(func() {
+				v.rev.Get()
+				v.mu.Lock()
+				phase, note := v.phase, v.state
+				v.mu.Unlock()
+				var behind helperGap
+				if v.app != nil {
+					behind = v.app.outdatedHelper()
+				}
+				ui.Row().Style(style.Gap(gap), style.Align(style.Center)).Children(func() {
+					deviceAvatar(phase.Peer)
+					ui.Text(v.title).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
 				})
-			case "confirming":
-				waiting = true
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					busyMark(c, L.SessionConfirmingThere(), busySize)
-					ui.Text(c, L.SessionConfirmingThere()).TextColor(t.TextMuted)
-				})
-			default:
-				ended = true
-				text := note
-				if text == "" {
-					text = sessionState(phase, behind)
-				}
-				ui.Text(c, text).TextColor(textTone(t, t.Danger))
-			}
-			if !waiting && !ended {
-				return
-			}
-			label := L.ViewerPasswordHint()
-			if ended {
-				label = L.ViewerPasswordAgain()
-			}
-			ui.Text(c, label).FontSize(sizeSmall).TextColor(t.TextMuted)
-			submit := false
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("tab-pw"), &pw).Password().Grow(1)
-				edit(in)
-				if in.Submitted() && pw != "" {
-					submit = true
-				}
-				label := L.ActionConnect()
-				if ended && pw == "" {
-					label = L.ViewerReconnect()
-				}
-				if ui.PrimaryButton(c.Key("tab-go"), label).Disabled(waiting && pw == "").Clicked() {
-					submit = true
+				switch phase.State {
+				case "", "connecting", "reconnecting":
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						busyMark(sessionState(phase, behind), busySize)
+						ui.Text(sessionState(phase, behind)).Style(style.TextColor(style.Palette.TextMuted))
+					})
+				case "confirming":
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						busyMark(L.SessionConfirmingThere(), busySize)
+						ui.Text(L.SessionConfirmingThere()).Style(style.TextColor(style.Palette.TextMuted))
+					})
+				default:
+					text := note
+					if text == "" {
+						text = sessionState(phase, behind)
+					}
+					ui.Text(text).Style(toneTextColor(style.Palette.Danger))
 				}
 			})
-			labelled(c, func() {
-				edit(ui.Switch(c.Key("tab-remember"), &remember).Label(L.ConnectRemember()))
-			}, L.ConnectRemember())
-			if submit {
-				v.redial(pw, remember)
-			}
+			ui.Show(func() bool {
+				k := phaseKind()
+				return k == "confirming" || k == "ended"
+			}, func() {
+				ui.Text(func() string {
+					if phaseKind() == "ended" {
+						return L.ViewerPasswordAgain()
+					}
+					return L.ViewerPasswordHint()
+				}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.TextInput(pwSig).Password(true).OnSubmit(func() {
+						if pwSig.Peek() != "" {
+							doSubmit()
+						}
+					}).Key("tab-pw").Style(style.Grow(1)).OnChange(func() {
+						pw := pwSig.Peek()
+						v.mu.Lock()
+						v.password = pw
+						v.mu.Unlock()
+					})
+					ui.PrimaryButton(func() string {
+						if phaseKind() == "ended" && pwSig.Get() == "" {
+							return L.ViewerReconnect()
+						}
+						return L.ActionConnect()
+					}).Key("tab-go").Disabled(func() bool {
+						return phaseKind() == "confirming" && pwSig.Get() == ""
+					}).OnClick(doSubmit)
+				})
+				labelled(func() {
+					ui.Switch(remSig, "").Key("tab-remember").Label(L.ConnectRemember()).OnChange(func() {
+						rem := remSig.Peek()
+						v.mu.Lock()
+						v.remember = rem
+						v.mu.Unlock()
+					})
+				}, L.ConnectRemember())
+			})
 		})
 	})
 }
 
+// watchPictureGrab keeps the viewer's keyboard grab and picture focus in step
+// with pointer hover, overlays (covered), arrangement editor, and window focus.
+func (v *viewer) watchPictureGrab(img ui.Element, imgHovered *ui.Signal[bool]) {
+	ui.WatchFunc(func() uint64 {
+		r := v.rev.Get() + v.statsRev.Get()
+		if v.app != nil {
+			v.app.ensureSigs()
+			r += v.app.uiRev.Get() + v.app.prefsRev.Get()
+		}
+		if w := v.home.Load(); w != nil {
+			w.ensureSigs()
+			r += w.focusRev.Get() + w.rev.Get()
+		}
+		if imgHovered.Get() {
+			r++
+		}
+		return r
+	}, func(_, _ uint64) {
+		w := v.home.Load()
+		inPane := v.inPane()
+		covered := v.app != nil && v.app.covered()
+		v.mu.Lock()
+		arrangeOpen := v.arrangeOpen
+		wantFocus := v.wantFocus
+		v.wantFocus = false
+		v.mu.Unlock()
+		v.syncGrab(inPane && !covered && !arrangeOpen)
+		pointerKeys(img, inPane || wantFocus, imgHovered.Peek() && w == nil, covered || arrangeOpen)
+	}, nil)
+	ui.OnCleanup(func() { v.syncGrab(false) })
+}
+
 // picture is the host's screen scaled to fit, with the host's pointer
 // marked on it, or why it does not show.
-func (v *viewer) picture(c *ui.Context, bm *ui.Bitmap, state string, start videoStart, ptr hostPointer) {
-	area := ui.Column(c.Key("picture-area")).Grow(1).FillHeight().AlignItems(ui.Center).Justify(ui.Center)
-	at := area.LayoutBounds()
-	// The keyboard is grabbed while the picture shows and the pointer is
-	// anywhere in the pane (doc/en-us/computer-use.md, "Keyboard modes").
-	inPane, covered, shows := v.inPane(), v.app.covered(), false
-	v.mu.Lock()
-	recovering, asleep, hostVideo, screenLost := v.recovering, v.asleep, v.host.Video, v.screenLost
-	arrangeOpen, wantFocus := v.arrangeOpen, v.wantFocus
-	v.wantFocus = false
-	v.mu.Unlock()
-	defer func() { v.syncGrab(inPane && shows && !covered && !arrangeOpen) }()
-	waiting, retrying := viewerWaitText(hostVideo, start.Placeholder)
+func (v *viewer) picture(bm *ui.Bitmap, state string, start videoStart) {
+	c := ui.Current()
+	area := ui.Column().Key("picture-area").Style(style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center))
+	areaSize := area.Size()
 	area.Children(func() {
 		switch {
 		case state != "":
-			ui.Text(c, state).TextColor(ui.Hex("#ffffff"))
+			v.syncGrab(false)
+			ui.Text(state).Style(style.TextColor(style.Hex("#ffffff")))
 		// No picture yet, or the host's placeholder: what is happening
 		// there, not the placeholder's colour bars.
 		case bm == nil || start.Placeholder != "":
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if retrying {
-					busyMarkIn(c, waiting, busySize, ui.Hex("#ffffff"))
+			v.syncGrab(false)
+			ui.Dynamic(func() {
+				v.rev.Get()
+				v.statsRev.Get()
+				v.mu.Lock()
+				asleep, hostVideo, screenLost := v.asleep, v.host.Video, v.screenLost
+				v.mu.Unlock()
+				waiting, retrying := viewerWaitText(hostVideo, start.Placeholder)
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					if retrying {
+						busyMarkIn(waiting, busySize, style.Hex("#ffffff"))
+					}
+					ui.Text(waiting).Style(style.TextColor(style.Hex("#ffffff")))
+				})
+				if asleep {
+					v.wakeOffer(hostVideo == "")
 				}
-				ui.Text(c, waiting).TextColor(ui.Hex("#ffffff"))
+				// A host that will not try again, or no picture of its screen
+				// for a while: connecting again opens a fresh session there, as
+				// Reconnect after an end does (closing and opening the pane did).
+				if !retrying || screenLost {
+					ui.Button(L.ViewerReconnect()).Key("reconnect").Style(style.Margin(gap, 0, 0, 0)).OnClick(func() {
+						v.mu.Lock()
+						remember := v.remember
+						v.mu.Unlock()
+						v.redial("", remember)
+					})
+				}
 			})
-			if asleep {
-				v.wakeOffer(c, hostVideo == "")
-			}
-			// A host that will not try again, or no picture of its screen
-			// for a while: connecting again opens a fresh session there, as
-			// Reconnect after an end does (closing and opening the pane did).
-			if !retrying || screenLost {
-				if ui.Button(c.Key("reconnect"), L.ViewerReconnect()).Margin(gap, 0, 0, 0).Clicked() {
-					v.mu.Lock()
-					remember := v.remember
-					v.mu.Unlock()
-					v.redial("", remember)
-				}
-			}
 		default:
 			// The picture takes text: macOS turns keys into text only for an
 			// element that does, and Legacy mode sends letters as that text
@@ -2015,40 +2245,78 @@ func (v *viewer) picture(c *ui.Context, bm *ui.Bitmap, state string, start video
 			// type the layout's characters and nothing composes here (the
 			// host's own input method composes, if it has one); it comes
 			// back as the picture loses the focus.
-			img := ui.Image(c.Key("picture"), bm).Fit(ui.Contain).Grow(1).FillWidth().Focusable().
-				TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic).
+			imgHovered := ui.NewSignal(false)
+			img := ui.Image(bm).Fit(ui.Contain).Key("picture").Style(style.Grow(1), style.Width(style.Fill)).
+				OnHover(imgHovered.Set).Ref(&v.pic).
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					// How much smaller it shows, for the decoder to make it
 					// that small (show); it paints nothing.
 					v.setFit(shrinkFor(r, p.Scale(), start.Width, start.Height))
 				})
-			pointerKeys(img, inPane, covered || arrangeOpen)
-			if wantFocus {
-				v.pic.Focus(c)
+			bindRemoteInput(img, v.sendInput)
+			imgSize := img.Size()
+			ui.Watch(func() [2]ui.Size {
+				return [2]ui.Size{imgSize.Get(), c.Size().Get()}
+			}, func([2]ui.Size, [2]ui.Size) {
+				box := img.LayoutBounds()
+				v.mu.Lock()
+				v.box = box
+				v.mu.Unlock()
+			})
+			v.watchPictureGrab(img, imgHovered)
+
+			// Reactive remote pointer ring: moves without rebuilding the picture.
+			ptrPos := func() (float32, float32, bool) {
+				ptr := v.ptrSig.Get()
+				if v.app != nil {
+					v.app.ensureSigs()
+					v.app.prefsRev.Get()
+					if !v.app.showPointer() {
+						return 0, 0, false
+					}
+				}
+				if !ptr.Visible {
+					return 0, 0, false
+				}
+				_ = imgSize.Get()
+				_ = areaSize.Get()
+				box := img.LayoutBounds()
+				at := area.LayoutBounds()
+				ox, oy, w, h := pictureBox(box, start.Width, start.Height)
+				if w <= 0 {
+					return 0, 0, false
+				}
+				return box.X - at.X + ox + ptr.X*w, box.Y - at.Y + oy + ptr.Y*h, true
 			}
-			shows = true
-			box := img.LayoutBounds()
-			v.mu.Lock()
-			v.box = box
-			v.mu.Unlock()
-			if ox, oy, w, h := pictureBox(box, start.Width, start.Height); ptr.Visible && w > 0 {
-				pointerRing(c, box.X-at.X+ox+ptr.X*w, box.Y-at.Y+oy+ptr.Y*h)
-			}
+			pointerRingDynamic(ptrPos)
+
 			// The picture shown is old while the host sends frames that
 			// do not reach it: said over it until a new one comes.
-			if recovering {
-				ui.Column(c.Key("recovering")).Absolute().Bottom(noticeBottom).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
-					notice(c, func() {
-						busyMarkIn(c, L.ViewerRecovering(), busySize, ui.Hex("#ffffff"))
-						ui.Text(c, L.ViewerRecovering()).TextColor(ui.Hex("#ffffff"))
-						if asleep {
-							v.wakeOffer(c, hostVideo == "")
-						}
+			ui.Dynamic(func() {
+				v.rev.Get()
+				v.statsRev.Get()
+				if v.app != nil {
+					v.app.ensureSigs()
+					v.app.uiRev.Get()
+					v.app.statusRev.Get()
+				}
+				v.mu.Lock()
+				recovering, asleep, hostVideo := v.recovering, v.asleep, v.host.Video
+				v.mu.Unlock()
+				if recovering {
+					ui.Column().Key("recovering").Style(style.Position(style.Absolute), style.Bottom(noticeBottom), style.Left(0), style.Right(0), style.Align(style.Center)).PassThrough(true).Children(func() {
+						notice(func() {
+							busyMarkIn(L.ViewerRecovering(), busySize, style.Hex("#ffffff"))
+							ui.Text(L.ViewerRecovering()).Style(style.TextColor(style.Hex("#ffffff")))
+							if asleep {
+								v.wakeOffer(hostVideo == "")
+							}
+						})
 					})
-				})
-			} else if v.offersDirect() {
-				v.directOffer(c)
-			}
+				} else if v.offersDirect() {
+					v.directOffer()
+				}
+			})
 		}
 	})
 }
@@ -2084,28 +2352,29 @@ func (v *viewer) offersDirect() bool {
 // (offersDirect): Connect directly turns on Try direct connections, as the
 // Network page's switch does, after which the path moves to Direct; on
 // Windows it says that the firewall may ask once.
-func (v *viewer) directOffer(c *ui.Context) {
-	ui.Column(c.Key("direct-offer")).Absolute().Bottom(noticeBottom).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
-		notice(c, func() {
-			ui.Column(c).Gap(2).Shrink(1).Children(func() {
-				ui.Text(c, L.ViewerDirectOffer()).TextColor(ui.Hex("#ffffff"))
+func (v *viewer) directOffer() {
+	ui.Column().Key("direct-offer").Style(style.Position(style.Absolute), style.Bottom(noticeBottom), style.Left(0), style.Right(0), style.Align(style.Center)).PassThrough(true).Children(func() {
+		notice(func() {
+			ui.Column().Style(style.Gap(2), style.Shrink(1)).Children(func() {
+				ui.Text(L.ViewerDirectOffer()).Style(style.TextColor(style.Hex("#ffffff")))
 				if runtime.GOOS == "windows" {
-					ui.Text(c, L.ViewerDirectFirewall()).FontSize(sizeSmall).TextColor(ui.RGBA(255, 255, 255, 0.7))
+					ui.Text(L.ViewerDirectFirewall()).Style(style.FontSize(sizeSmall), style.TextColor(style.RGBA(255, 255, 255, 0.7)))
 				}
 			})
-			if ui.Button(c.Key("direct-on"), L.ViewerDirectConnect()).Clicked() {
+			ui.Button(L.ViewerDirectConnect()).Key("direct-on").OnClick(func() {
 				v.app.setDirect(true)
-			}
-			if ui.Button(c.Key("direct-later"), L.ViewerDirectLater()).Clicked() {
+			})
+			ui.Button(L.ViewerDirectLater()).Key("direct-later").OnClick(func() {
 				v.directLater = true
-			}
+				v.bump()
+			})
 		})
 	})
 }
 
 // notice is a dark rounded strip of text over the viewer's picture.
-func notice(c *ui.Context, children func()) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 12).Radius(barRadius).Background(ui.RGBA(0, 0, 0, 0.7)).Children(children)
+func notice(children func()) {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(6, 12), style.Radius(barRadius), style.Background(style.RGBA(0, 0, 0, 0.7))).Children(children)
 }
 
 // wakeOffer offers to wake the host's screen, for a session that may
@@ -2113,14 +2382,14 @@ func notice(c *ui.Context, children func()) {
 // Shift press and release for a host without it. `guess`: the host does
 // not say whether its display is off (0.5.2 and older), so the offer says
 // it may be asleep.
-func (v *viewer) wakeOffer(c *ui.Context, guess bool) {
-	ui.Row(c.Key("wake")).Gap(8).AlignItems(ui.Center).Children(func() {
+func (v *viewer) wakeOffer(guess bool) {
+	ui.Row().Key("wake").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 		if guess {
-			ui.Text(c, L.ViewerAsleep()).TextColor(ui.Hex("#ffffff"))
+			ui.Text(L.ViewerAsleep()).Style(style.TextColor(style.Hex("#ffffff")))
 		}
-		if ui.Button(c.Key("wake-it"), L.ViewerWake()).Clicked() {
+		ui.Button(L.ViewerWake()).Key("wake-it").OnClick(func() {
 			v.sendControl(map[string]any{"type": "action", "action": "wake"})
-		}
+		})
 	})
 }
 
@@ -2158,46 +2427,66 @@ func viewerWaitText(hostVideo, placeholder string) (string, bool) {
 // both directions when it is larger than the area (the scroll bars' thumbs
 // move it; the wheel goes to the host while this session controls it),
 // centred on black when it is smaller. The pointer ring scrolls with it.
-func (v *viewer) originalPicture(c *ui.Context, bm *ui.Bitmap, start videoStart, ptr hostPointer) {
-	inPane, covered := v.inPane(), v.app.covered()
-	v.mu.Lock()
-	arrangeOpen, wantFocus := v.arrangeOpen, v.wantFocus
-	v.wantFocus = false
-	v.mu.Unlock()
-	defer func() { v.syncGrab(inPane && !covered && !arrangeOpen) }()
+func (v *viewer) originalPicture(bm *ui.Bitmap, start videoStart) {
+	c := ui.Current()
 	v.setFit(1) // every pixel shows
 	w, h := float32(start.Width), float32(start.Height)
-	scroll := ui.ScrollBoth(c.Key("picture-scroll")).Grow(1).MinWidth(0).FillHeight()
-	area := scroll.LayoutBounds()
+	scroll := ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Key("picture-scroll")
+	scrollSize := scroll.Size()
 	scroll.Children(func() {
-		ui.Column(c).MinWidth(area.W).MinHeight(area.H).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Column(c.Key("picture-box")).Width(w).Height(h).Shrink(0).Children(func() {
+		ui.Column().Style(
+			style.MinWidth(func() float32 { return scrollSize.Get().Width }),
+			style.MinHeight(func() float32 { return scrollSize.Get().Height }),
+			style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			ui.Column().Key("picture-box").Style(style.Width(w), style.Height(h), style.NoShrink(true)).Children(func() {
 				// It takes text and keys as the fitted picture does, its
 				// input method off too.
-				img := ui.Image(c.Key("picture"), bm).Width(w).Height(h).Focusable().
-					TextCaret(ui.Rect{W: 1, H: 16}).InputMethod(false).HandleInput(v.sendInput).Bind(&v.pic)
-				pointerKeys(img, inPane, covered || arrangeOpen)
-				if wantFocus {
-					v.pic.Focus(c)
-				}
-				box := img.LayoutBounds()
-				v.mu.Lock()
-				v.box = box
-				v.mu.Unlock()
-				if ptr.Visible {
-					pointerRing(c, ptr.X*w, ptr.Y*h)
-				}
+				imgHovered := ui.NewSignal(false)
+				img := ui.Image(bm).Key("picture").Style(style.Width(w), style.Height(h)).
+					OnHover(imgHovered.Set).Ref(&v.pic)
+				bindRemoteInput(img, v.sendInput)
+				imgSize := img.Size()
+				ui.Watch(func() [3]ui.Size {
+					return [3]ui.Size{imgSize.Get(), scrollSize.Get(), c.Size().Get()}
+				}, func([3]ui.Size, [3]ui.Size) {
+					box := img.LayoutBounds()
+					v.mu.Lock()
+					v.box = box
+					v.mu.Unlock()
+				})
+				v.watchPictureGrab(img, imgHovered)
+				pointerRingDynamic(func() (float32, float32, bool) {
+					ptr := v.ptrSig.Get()
+					if v.app != nil {
+						v.app.ensureSigs()
+						v.app.prefsRev.Get()
+						if !v.app.showPointer() {
+							return 0, 0, false
+						}
+					}
+					if !ptr.Visible {
+						return 0, 0, false
+					}
+					return ptr.X * w, ptr.Y * h, true
+				})
 			})
 		})
 	})
 }
 
-// pointerRing marks the host's pointer at x, y in its parent. It lets the
-// pointer through, so it never takes a click.
-func pointerRing(c *ui.Context, x, y float32) {
-	ui.Column(c.Key("pointer")).Absolute().Left(x-pointerR).Top(y-pointerR).
-		Width(2*pointerR).Height(2*pointerR).Radius(pointerR).
-		Background(ui.Hex("#ffffff").Alpha(0.85)).Border(2, ui.Hex("#000000")).PassThrough()
+// pointerRingDynamic marks the host's pointer reactively at the coordinates
+// pos returns (hidden when !ok). It lets the pointer through so it never
+// takes a click.
+func pointerRingDynamic(pos func() (x, y float32, ok bool)) {
+	ui.Column().Key("pointer").Style(
+		style.Position(style.Absolute),
+		style.Left(func() float32 { x, _, _ := pos(); return x - pointerR }),
+		style.Top(func() float32 { _, y, _ := pos(); return y - pointerR }),
+		style.Width(2*pointerR), style.Height(2*pointerR), style.Radius(pointerR),
+		style.Background(style.Hex("#ffffff").Alpha(0.85)),
+		style.BorderWidth(2), style.BorderColor(style.Hex("#000000")),
+	).Hidden(func() bool { _, _, ok := pos(); return !ok }).PassThrough(true)
 }
 
 // bar is what the toolbar shows: the stream and its numbers, the
@@ -2251,100 +2540,126 @@ func (a *App) pathTo(device string) localapi.NetworkDevice {
 // (Prefs.ToolbarAt); ⌃ folds it to a small handle at that place, kept for
 // the device. It never covers more than the picture's width less barMargin
 // a side: what does not fit goes into the toolbar's overflow menu.
-// Notes: call on the main thread (barOff, barW and barDragging are its own).
-func (v *viewer) toolbar(c *ui.Context, b bar, a *hostActions, control bool, stageW float32) {
-	t := c.Theme()
-	v.mu.Lock()
-	folded := v.folded
-	v.mu.Unlock()
-	at := float32(0)
-	if v.app != nil {
-		at = v.app.toolbarAt()
+func (v *viewer) toolbar(stageSize ui.Reader[ui.Size]) {
+	v.ensureSigs()
+	barWSig := ui.NewSignal(v.barW)
+	dragging := ui.NewSignal(false)
+	type barGeom struct {
+		sw, bw float32
+		folded bool
 	}
-	free := max(stageW-v.barW-2*barMargin, 0)
-	if !v.barDragging {
-		v.barOff = ui.Point{X: at * free}
+	barKey := func() barGeom {
+		v.rev.Get()
+		v.mu.Lock()
+		folded := v.folded
+		v.mu.Unlock()
+		return barGeom{sw: stageSize.Get().Width, bw: barWSig.Get(), folded: folded}
 	}
-	ui.Row(c.Key("bar-lane")).Absolute().Top(barTop).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
-		bar := ui.Row(c.Key("bar")).AlignItems(ui.Center).Gap(2).Padding(2, 6).Radius(barRadius).
-			Background(t.Surface).Border(1, t.Border).Shadow(0, 2, 10, 0, ui.RGBA(0, 0, 0, 0.3)).
-			MaxWidth(max(stageW-2*barMargin, 0)).
-			Draggable(&v.barOff, ui.DraggableOptions{Axis: ui.Horizontal, Bounds: &ui.Rect{X: -free / 2, W: free}, Rigid: true})
-		bar.Children(func() {
-			ui.Icon(c, barGrip).Size(barIconSize, barIconSize).TextColor(t.TextMuted).Cursor(ui.CursorGrab).Tooltip(L.ViewerMoveBar())
-			if !folded {
-				ui.Toolbar(c, func() { v.barControls(c, b, a, control) }).Label(L.ViewerToolbar()).Shrink(1).MinWidth(0).Padding(0)
-			}
-			// The path and the fold button never go into the overflow menu.
-			if folded {
-				if flatButton(c, "bar-fold", barUnfold, L.ViewerShowBar()).Clicked() {
-					v.fold(false)
+	ui.Watch(barKey, func(g, _ barGeom) {
+		if dragging.Peek() {
+			return
+		}
+		at := float32(0)
+		if v.app != nil {
+			at = v.app.toolbarAt()
+		}
+		free := max(g.sw-g.bw-2*barMargin, 0)
+		v.barOffSig.Set(ui.Point{X: at * free})
+	})
+	ui.Row().Key("bar-lane").Style(style.Position(style.Absolute), style.Top(barTop), style.Left(0), style.Right(0), style.Justify(style.Center)).PassThrough(true).Children(func() {
+		ui.DynamicOn(barKey, func(g barGeom) {
+			stageW, barW, folded := g.sw, g.bw, g.folded
+			free := max(stageW-barW-2*barMargin, 0)
+			barEl := ui.Row().Key("bar").Style(
+				style.Align(style.Center), style.Gap(2), style.Padding(2, 6), style.Radius(barRadius),
+				style.Background(style.Palette.Surface),
+				style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+				style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+				style.MaxWidth(max(stageW-2*barMargin, 0)),
+			).Draggable(v.barOffSig, ui.DraggableOptions{
+				Axis:     style.Horizontal,
+				Bounds:   &ui.Rect{X: -free / 2, W: free},
+				Rigid:    true,
+				Dragging: dragging,
+				OnSettle: func(pt ui.Point) {
+					if free > 0 && v.app != nil {
+						v.app.setToolbarAt(min(max(pt.X/free, -0.5), 0.5))
+					}
+				},
+			})
+			sz := barEl.Size()
+			ui.Watch(sz.Get, func(s ui.Size, _ ui.Size) {
+				if s.Width > 0 && s.Width != v.barW {
+					v.barW = s.Width
+					barWSig.Set(s.Width)
+					v.headWSig.Set(s.Width)
 				}
-				return
-			}
-			pathChip(c, b)
-			if flatButton(c, "bar-fold", barFold, L.ViewerHideBar()).Clicked() {
-				v.fold(true)
-			}
+			})
+			barEl.Children(func() {
+				ui.Icon(barGrip).Style(style.Width(barIconSize), style.Height(barIconSize), style.TextColor(style.Palette.TextMuted), style.Cursor(style.CursorGrab)).Tooltip(L.ViewerMoveBar())
+				if !folded {
+					ui.Toolbar(func() { v.barControls() }).Label(L.ViewerToolbar()).Style(style.Shrink(1), style.MinWidth(0), style.Padding(0))
+					v.pathChip()
+					flatButton("bar-fold", barFold, L.ViewerHideBar()).OnClick(func() {
+						v.fold(true)
+					})
+					return
+				}
+				flatButton("bar-fold", barUnfold, L.ViewerShowBar()).OnClick(func() {
+					v.fold(false)
+				})
+			})
 		})
-		if w := bar.LayoutBounds().W; w != v.barW {
-			// Its place depends on its width: once more with the new one.
-			v.barW = w
-			c.Invalidate()
-		}
-		dragging := bar.Dragging()
-		if v.barDragging && !dragging && free > 0 && v.app != nil {
-			v.app.setToolbarAt(min(max(v.barOff.X/free, -0.5), 0.5))
-		}
-		v.barDragging = dragging
 	})
 }
 
 // barButton is an icon button of the toolbar, named by label.
-func barButton(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
-	return ui.Button(c.Key(key), "").Label(label).Tooltip(label).Children(func() {
-		ui.Icon(c, icon).Size(barIconSize, barIconSize)
+func barButton(key string, icon *ui.SVG, label string) ui.Element {
+	return ui.Button("").Key(key).Label(label).Tooltip(label).Children(func() {
+		ui.Icon(icon).Style(style.Width(barIconSize), style.Height(barIconSize))
 	})
 }
 
 // flatButton is an icon button with the toolbar's look outside a toolbar
 // (which keeps room for its overflow button).
-func flatButton(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key(key)).Padding(6, 10).Radius(t.Radius).AlignItems(ui.Center).Label(label).Tooltip(label)
-	switch {
-	case b.Pressed():
-		b.Background(t.SurfacePressed)
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
-	}
-	return b.Children(func() { ui.Icon(c, icon).Size(barIconSize, barIconSize) })
+func flatButton(key string, icon *ui.SVG, label string) ui.Element {
+	c := ui.Current()
+	b := ui.ButtonBase().Key(key).Style(
+		style.Padding(6, 10), style.Radius(func() float32 { return c.Theme().Radius }), style.Align(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		style.Pressed(style.Background(style.Palette.SurfacePressed)),
+	).Label(label).Tooltip(label)
+	return b.Children(func() { ui.Icon(icon).Style(style.Width(barIconSize), style.Height(barIconSize)) })
 }
 
 // barMenu is a menu button of the toolbar: its icon, named by label, and
 // the menu that build fills, which takes the keyboard while it is open
 // (App.menuOpened; a choice calls menuClosed).
-func barMenu(c *ui.Context, a *App, key string, icon *ui.SVG, label string, build func(m *ui.Menu)) ui.Element {
-	return barButton(c, key, icon, label).Menu(paneMenu(a, build))
+func barMenu(a *App, key string, icon *ui.SVG, label string, build func(m *ui.Menu)) ui.Element {
+	return barButton(key, icon, label).Menu(paneMenu(a, build))
 }
 
 // keyboardDots are the two dots under the toolbar's keyboard icon
 // (grabDots): green, amber or the border's grey.
-func keyboardDots(c *ui.Context, first, second dot) {
-	t := c.Theme()
-	tone := func(d dot) ui.Color {
+func keyboardDots(dots func() (dot, dot)) {
+	tone := func(d dot) style.Color {
 		switch d {
 		case dotOn:
-			return t.Success
+			return style.Palette.Success
 		case dotWarn:
-			return t.Warning
+			return style.Palette.Warning
 		}
-		return t.Border
+		return style.Palette.Border
 	}
-	ui.Row(c.Key("bar-keyboard-dots")).Absolute().Left(0).Right(0).Bottom(grabDotBottom).Justify(ui.Center).Gap(grabDotGap).PassThrough().Children(func() {
-		for _, d := range []dot{first, second} {
-			ui.Box(c).Size(grabDot, grabDot).Radius(grabDot / 2).Background(tone(d))
-		}
+	ui.Row().Key("bar-keyboard-dots").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(grabDotBottom), style.Justify(style.Center), style.Gap(grabDotGap)).PassThrough(true).Children(func() {
+		ui.Box().Style(style.Width(grabDot), style.Height(grabDot), style.Radius(grabDot/2), style.Background(func() style.Color {
+			first, _ := dots()
+			return tone(first)
+		}))
+		ui.Box().Style(style.Width(grabDot), style.Height(grabDot), style.Radius(grabDot/2), style.Background(func() style.Color {
+			_, second := dots()
+			return tone(second)
+		}))
 	})
 }
 
@@ -2357,13 +2672,17 @@ func paneMenu(a *App, build func(m *ui.Menu)) func(m *ui.Menu) {
 	}
 }
 
-// barToggle is an icon toggle of the toolbar, pressed while *on.
-func barToggle(c *ui.Context, key string, on *bool, icon *ui.SVG, label, hint string) ui.Element {
+// barToggle is an icon toggle of the toolbar, pressed while on holds true.
+func barToggle(key string, on *ui.Signal[bool], icon *ui.SVG, label, hint string, onChange func(bool)) ui.Element {
 	if hint == "" {
 		hint = label
 	}
-	return ui.Toggle(c.Key(key), on, "").Label(label).Tooltip(hint).Children(func() {
-		ui.Icon(c, icon).Size(barIconSize, barIconSize)
+	return ui.Toggle(on, "").Key(key).Label(label).Tooltip(hint).OnChange(func() {
+		if onChange != nil {
+			onChange(on.Peek())
+		}
+	}).Children(func() {
+		ui.Icon(icon).Style(style.Width(barIconSize), style.Height(barIconSize))
 	})
 }
 
@@ -2373,27 +2692,28 @@ func (v *viewer) fold(on bool) {
 	v.mu.Lock()
 	v.folded = on
 	v.mu.Unlock()
+	v.bump()
 	v.keepSettings()
 }
 
 // barControls are the toolbar's menus and toggles. After a choice the
 // picture takes the keyboard again.
-func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool) {
-	t := c.Theme()
-	back := func() { v.app.menuClosed(); v.pic.Focus(c) }
-	preset, fpsCap, full := b.preset, b.fpsCap, b.full
-	v.mu.Lock()
-	original, soundOn, swap, peerOS, refused := v.original, !v.mute, v.swapping(), v.phase.Peer.OS, v.noGrab
-	canClip, clipShown := v.clip.may, v.clip.shown
-	custom, software, lockAfter := v.custom, v.software, v.lockAfter
-	v.mu.Unlock()
-	customOK := v.hostHas(featureCustomQuality)
+func (v *viewer) barControls() {
+	v.ensureSigs()
+	back := func() {
+		v.app.menuClosed()
+		if v.pic.Valid() {
+			v.pic.Focus()
+		}
+	}
 
-	barMenu(c, v.app, "bar-display", barDisplay, L.ViewerDisplay(), func(m *ui.Menu) {
+	barMenu(v.app, "bar-display", barDisplay, L.ViewerDisplay(), func(m *ui.Menu) {
+		b, _, _ := v.barState()
+		v.mu.Lock()
+		original := v.original
+		watched := slices.Clone(v.watched)
+		v.mu.Unlock()
 		if n := len(b.displays.List); n > 1 {
-			v.mu.Lock()
-			watched := slices.Clone(v.watched)
-			v.mu.Unlock()
 			multiOn := len(watched) >= 2
 			canMulti := !v.kvm && v.hostHas(featureMultiDisplay)
 			// A display another pane of the device shows is not offered
@@ -2403,23 +2723,24 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 				taken = v.app.takenScreens(v)
 			}
 			for i := range n {
-				if m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(!multiOn && i == b.displays.Current).Disabled(taken[i+1]).Chosen() {
+				m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(!multiOn && i == b.displays.Current).Disabled(taken[i+1]).OnClick(func() {
 					v.setSingleDisplay(i)
 					back()
-				}
+				})
 			}
 			if canMulti {
 				m.Separator()
-				if m.Item(L.ViewerAllDisplays()).Checked(multiOn && len(watched) == min(n, maxWatchDisplays)).Chosen() {
+				m.Item(L.ViewerAllDisplays()).Checked(multiOn && len(watched) == min(n, maxWatchDisplays)).OnClick(func() {
 					v.watchAllDisplays()
 					back()
-				}
-				if m.Item(L.ViewerArrangeDisplays()).Chosen() {
+				})
+				m.Item(L.ViewerArrangeDisplays()).OnClick(func() {
 					v.mu.Lock()
 					v.arrangeOpen = true
 					v.mu.Unlock()
+					v.bump()
 					v.app.menuClosed()
-				}
+				})
 			}
 			m.Separator()
 			if v.app != nil && !v.kvm {
@@ -2429,10 +2750,10 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 						continue
 					}
 					free = true
-					if m.Item(L.ViewerOpenDisplay(L.ViewerDisplayN(strconv.Itoa(i + 1)))).Chosen() {
+					m.Item(L.ViewerOpenDisplay(L.ViewerDisplayN(strconv.Itoa(i + 1)))).OnClick(func() {
 						v.app.openDisplay(v, i+1)
 						v.app.menuClosed()
-					}
+					})
 				}
 				if free {
 					m.Separator()
@@ -2440,22 +2761,29 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 			}
 		}
 		for i, label := range []string{L.ViewerFit(), L.ViewerOriginal()} {
-			if m.Item(label).Checked(original == (i == 1)).Chosen() {
+			m.Item(label).Checked(original == (i == 1)).OnClick(func() {
 				v.mu.Lock()
 				v.original = i == 1
 				v.mu.Unlock()
+				v.bump()
 				v.keepSettings()
 				back()
-			}
+			})
 		}
 	})
 
-	barMenu(c, v.app, "bar-quality", barQuality, L.ViewerQuality(), func(m *ui.Menu) {
+	barMenu(v.app, "bar-quality", barQuality, L.ViewerQuality(), func(m *ui.Menu) {
+		b, _, _ := v.barState()
+		preset, fpsCap, full := b.preset, b.fpsCap, b.full
+		v.mu.Lock()
+		custom, software := v.custom, v.software
+		v.mu.Unlock()
+		customOK := v.hostHas(featureCustomQuality)
 		for i, label := range []string{L.QualitySpeed(), L.QualityBalanced(), L.QualityBest()} {
-			if m.Item(label).Checked(i == preset).Chosen() {
+			m.Item(label).Checked(i == preset).OnClick(func() {
 				v.setQuality(i, fpsCap, full)
 				back()
-			}
+			})
 		}
 		// RustDesk's custom quality, from a host that takes it.
 		if customOK {
@@ -2465,20 +2793,20 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 			}
 			m.Submenu(label, func(m *ui.Menu) {
 				for _, pct := range customLevels {
-					if m.Item(strconv.Itoa(pct) + "%").Checked(preset == presetCustom && pct == custom).Chosen() {
+					m.Item(strconv.Itoa(pct) + "%").Checked(preset == presetCustom && pct == custom).OnClick(func() {
 						v.setCustom(pct)
 						back()
-					}
+					})
 				}
 			})
 		}
 		m.Separator()
 		m.Submenu(L.ViewerFrameRate(), func(m *ui.Menu) {
 			for _, rate := range fpsCaps {
-				if m.Item(rate).Checked(rate == fpsCap).Chosen() {
+				m.Item(rate).Checked(rate == fpsCap).OnClick(func() {
 					v.setQuality(preset, rate, full)
 					back()
-				}
+				})
 			}
 		})
 		// The resolution, from a host that takes the viewer's choice (its
@@ -2486,115 +2814,153 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 		if b.start.Size != "" {
 			m.Submenu(L.ViewerResolution(), func(m *ui.Menu) {
 				for _, size := range resolutions {
-					if m.Item(resolutionLabel(size)).Checked(size == b.size).Chosen() {
+					m.Item(resolutionLabel(size)).Checked(size == b.size).OnClick(func() {
 						v.setSize(size)
 						back()
-					}
+					})
 				}
 			})
 		}
 		if names, labels := codecChoices(b.offer); len(names) > 2 {
 			m.Submenu(L.ViewerCodec(), func(m *ui.Menu) {
 				for i, label := range labels {
-					if m.Item(label).Checked(names[i] == b.codec).Chosen() {
+					m.Item(label).Checked(names[i] == b.codec).OnClick(func() {
 						v.setCodec(names[i])
 						back()
-					}
+					})
 				}
 			})
 		}
-		if m.Item(L.QualityFullColour()).Checked(full).Chosen() {
+		m.Item(L.QualityFullColour()).Checked(full).OnClick(func() {
 			v.setQuality(preset, fpsCap, !full)
 			back()
-		}
+		})
 		// Off: the stream comes in a software codec, decoded in software.
-		if m.Item(L.ViewerHardwareCodec()).Checked(!software).Chosen() {
+		m.Item(L.ViewerHardwareCodec()).Checked(!software).OnClick(func() {
 			v.setHardware(software)
 			back()
-		}
+		})
 	})
 
 	// Ctrl and Cmd matter where a Mac is on either side; behind a NanoKVM
 	// the wired computer's system is not known, so its pane always offers
 	// the swap.
-	swappable := runtime.GOOS == "darwin" || peerOS == "macos" || v.kvm
-	if control && (grabsKeyboard || swappable) {
-		// macOS refuses the keyboard grab without Kyokai's Accessibility
-		// permission: the viewer works in Legacy mode meanwhile, and the
-		// button says why.
-		noGrab := refused && runtime.GOOS == "darwin"
-		// In Map and Translate two dots under the icon say whether Kyokai
-		// holds the grab and whether the keys reach it (grabDots).
-		dots := grabsKeyboard && !refused && v.app != nil && v.app.keyboardMode() != "legacy"
+	showKB := func() bool {
+		v.rev.Get()
 		v.mu.Lock()
-		grabbing, status := v.grabbed != "", v.kb
+		control, peerOS := v.control, v.phase.Peer.OS
 		v.mu.Unlock()
-		now := time.Now()
-		first, second := grabDots(grabbing, status, now)
-		tip := L.ViewerKeyboard()
-		if dots {
-			tip = grabHint(grabbing, status, now)
-		}
-		kb := ui.Button(c.Key("bar-keyboard"), "").Label(L.ViewerKeyboard()).Tooltip(tip).Children(func() {
-			ui.Icon(c, barKeyboard).Size(barIconSize, barIconSize)
-			if dots {
-				keyboardDots(c, first, second)
+		swappable := runtime.GOOS == "darwin" || peerOS == "macos" || v.kvm
+		return control && (grabsKeyboard || swappable)
+	}
+	ui.Show(showKB, func() {
+		readKB := func() (noGrab, dots bool, first, second dot, tip string) {
+			v.statsRev.Get()
+			v.rev.Get()
+			if v.app != nil {
+				v.app.ensureSigs()
+				v.app.prefsRev.Get()
 			}
+			v.mu.Lock()
+			refused, grabbing, status := v.noGrab, v.grabbed != "", v.kb
+			v.mu.Unlock()
+			noGrab = refused && runtime.GOOS == "darwin"
+			dots = grabsKeyboard && !refused && v.app != nil && v.app.keyboardMode() != "legacy"
+			now := time.Now()
+			first, second = grabDots(grabbing, status, now)
+			tip = L.ViewerKeyboard()
+			if noGrab {
+				tip = L.ViewerKeyboardNoGrab()
+			} else if dots {
+				tip = grabHint(grabbing, status, now)
+			}
+			return
+		}
+		kb := ui.Button("").Key("bar-keyboard").Style(style.TextColor(func() style.Color {
+			noGrab, _, _, _, _ := readKB()
+			if noGrab {
+				return style.Palette.Warning
+			}
+			return style.Palette.Text
+		})).Label(L.ViewerKeyboard()).Tooltip(func() string {
+			_, _, _, _, tip := readKB()
+			return tip
+		}).Children(func() {
+			ui.Icon(barKeyboard).Style(style.Width(barIconSize), style.Height(barIconSize))
+			ui.Show(func() bool {
+				_, dots, _, _, _ := readKB()
+				return dots
+			}, func() {
+				keyboardDots(func() (dot, dot) {
+					_, _, first, second, _ := readKB()
+					return first, second
+				})
+			})
 		})
 		kb.Menu(paneMenu(v.app, func(m *ui.Menu) {
+			v.mu.Lock()
+			swap, peerOS := v.swapping(), v.phase.Peer.OS
+			v.mu.Unlock()
+			swappable := runtime.GOOS == "darwin" || peerOS == "macos" || v.kvm
 			if grabsKeyboard {
 				mode := v.app.keyboardMode()
 				for i, label := range []string{L.ViewerKeyboardMap(), L.ViewerKeyboardTranslate(), L.ViewerKeyboardLegacy()} {
-					if m.Item(label).Checked(keyboardModes[i] == mode).Chosen() {
+					m.Item(label).Checked(keyboardModes[i] == mode).OnClick(func() {
 						v.app.setKeyboardMode(keyboardModes[i])
 						back()
-					}
+					})
 				}
 			}
 			if swappable {
 				if grabsKeyboard {
 					m.Separator()
 				}
-				if m.Item(L.ViewerSwapKeys()).Checked(swap).Chosen() {
+				m.Item(L.ViewerSwapKeys()).Checked(swap).OnClick(func() {
 					v.setSwap(!swap)
 					back()
-				}
+				})
 			}
 		}))
-		if noGrab {
-			kb.TextColor(t.Warning).Tooltip(L.ViewerKeyboardNoGrab())
-		}
-	}
+	})
 
 	// The checks show what the host reports, not what was asked. Typing
 	// the clipboard needs only control; the host's own actions come with
 	// its offer.
-	if control {
+	ui.Show(func() bool {
+		v.rev.Get()
+		v.mu.Lock()
+		c := v.control
+		v.mu.Unlock()
+		return c
+	}, func() {
 		action := func(name string) {
 			v.sendControl(map[string]any{"type": "action", "action": name})
 			back()
 		}
-		barMenu(c, v.app, "bar-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
-			if m.Item(L.ViewerTypeClipboard()).Chosen() {
+		barMenu(v.app, "bar-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
+			v.mu.Lock()
+			a, lockAfter := v.actions, v.lockAfter
+			v.mu.Unlock()
+			m.Item(L.ViewerTypeClipboard()).OnClick(func() {
 				go v.typeClipboard()
 				back()
-			}
+			})
 			// The computer wired to a NanoKVM takes keys alone: its
 			// Ctrl+Alt+Del and Wake (a Shift press), nothing of the host's.
 			if v.kvm {
-				if m.Item(L.ViewerCtrlAltDel()).Chosen() {
+				m.Item(L.ViewerCtrlAltDel()).OnClick(func() {
 					action("ctrl-alt-del")
-				}
-				if m.Item(L.ViewerWake()).Chosen() {
+				})
+				m.Item(L.ViewerWake()).OnClick(func() {
 					action("wake")
-				}
+				})
 				// This computer's own NanoKVM may be lent to its AI.
 				if v.own {
 					m.Separator()
-					if m.Item(L.AIPaneServe()).Checked(v.ai != nil).Chosen() {
+					m.Item(L.AIPaneServe()).Checked(v.ai != nil).OnClick(func() {
 						v.serveAI(v.ai == nil)
 						back()
-					}
+					})
 				}
 				return
 			}
@@ -2602,68 +2968,108 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 				return
 			}
 			m.Separator()
-			if m.Item(L.ViewerLock()).Chosen() {
+			m.Item(L.ViewerLock()).OnClick(func() {
 				action("lock")
+			})
+			if v.hostHas(featureLockAfter) {
+				m.Item(L.ViewerLockAfter()).Checked(lockAfter).OnClick(func() {
+					v.setLockAfter(!lockAfter)
+					back()
+				})
 			}
-			if v.hostHas(featureLockAfter) && m.Item(L.ViewerLockAfter()).Checked(lockAfter).Chosen() {
-				v.setLockAfter(!lockAfter)
-				back()
-			}
-			if a.CtrlAltDel && m.Item(L.ViewerCtrlAltDel()).Chosen() {
-				action("ctrl-alt-del")
+			if a.CtrlAltDel {
+				m.Item(L.ViewerCtrlAltDel()).OnClick(func() {
+					action("ctrl-alt-del")
+				})
 			}
 			m.Separator()
-			if m.Item(L.ViewerBlockInput()).Checked(a.Blocked).Disabled(a.Privacy).Chosen() {
+			m.Item(L.ViewerBlockInput()).Checked(a.Blocked).Disabled(a.Privacy).OnClick(func() {
 				if a.Blocked {
 					action("unblock")
 				} else {
 					action("block")
 				}
-			}
-			if m.Item(L.ViewerPrivacy()).Checked(a.Privacy).Chosen() {
+			})
+			m.Item(L.ViewerPrivacy()).Checked(a.Privacy).OnClick(func() {
 				if a.Privacy {
 					action("privacy-off")
 				} else {
 					action("privacy-on")
 				}
+			})
+		})
+	})
+
+	if !v.kvm {
+		soundSig := syncedSignal(func() bool {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			return !v.mute
+		}, v.rev)
+		ui.DynamicOn(soundSig.Get, func(on bool) {
+			icon := barSound
+			if !on {
+				icon = barSoundOff
 			}
+			barToggle("bar-sound", soundSig, icon, L.ViewerSound(), L.ViewerSoundHint(), func(next bool) {
+				v.setSound(next)
+				back()
+			})
 		})
 	}
-
-	icon := barSound
-	if !soundOn {
-		icon = barSoundOff
-	}
-	if !v.kvm && barToggle(c, "bar-sound", &soundOn, icon, L.ViewerSound(), L.ViewerSoundHint()).Changed() {
-		v.setSound(soundOn)
-		back()
-	}
 	if v.app != nil {
-		showPtr := b.showPtr
-		if barToggle(c, "bar-pointer", &showPtr, barPointer, L.ViewerPointer(), L.ViewerPointerHint()).Changed() {
-			v.app.setShowPointer(showPtr)
+		v.app.ensureSigs()
+		ptrToggleSig := syncedSignal(func() bool {
+			return v.app.showPointer()
+		}, v.app.prefsRev)
+		barToggle("bar-pointer", ptrToggleSig, barPointer, L.ViewerPointer(), L.ViewerPointerHint(), func(next bool) {
+			v.app.setShowPointer(next)
 			back()
-		}
+		})
 	}
-	if canClip && barToggle(c, "bar-clipboard", &clipShown, barClipboard, L.ViewerClipboard(), "").Changed() {
+	ui.Show(func() bool {
+		v.rev.Get()
 		v.mu.Lock()
-		v.clip.shown = clipShown
+		canClip := v.clip.may
 		v.mu.Unlock()
-	}
+		return canClip
+	}, func() {
+		clipSig := syncedSignal(func() bool {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			return v.clip.shown
+		}, v.rev)
+		barToggle("bar-clipboard", clipSig, barClipboard, L.ViewerClipboard(), "", func(next bool) {
+			v.mu.Lock()
+			v.clip.shown = next
+			v.mu.Unlock()
+			v.bump()
+		})
+	})
 	// The device's AI: a session's pane beside this one (not the wired
 	// computer's: AI through a NanoKVM is not there yet).
-	if v.app != nil && !v.kvm && barButton(c, "bar-ai", navAI, L.ViewerAITitle()).Clicked() {
-		v.app.openAIBeside(v)
+	if v.app != nil && !v.kvm {
+		barButton("bar-ai", navAI, L.ViewerAITitle()).OnClick(func() {
+			v.app.openAIBeside(v)
+		})
 	}
 	if w := v.home.Load(); w != nil {
-		full, icon, label := w.fullScreen(), barFullScreen, L.ViewerFullScreen()
-		if full {
-			icon, label = barExitFullScreen, L.ViewerExitFullScreen()
-		}
-		if barButton(c, "bar-full-screen", icon, label).Clicked() {
-			w.win.SetFullScreen(!full)
-			back()
-		}
+		w.ensureSigs()
+		ui.DynamicOn(func() bool {
+			w.rev.Get()
+			return w.fullScreen()
+		}, func(full bool) {
+			icon, label := barFullScreen, L.ViewerFullScreen()
+			if full {
+				icon, label = barExitFullScreen, L.ViewerExitFullScreen()
+			}
+			barButton("bar-full-screen", icon, label).OnClick(func() {
+				if w.win != nil {
+					w.win.SetFullScreen(!full)
+				}
+				back()
+			})
+		})
 	}
 }
 
@@ -2672,76 +3078,85 @@ func (v *viewer) barControls(c *ui.Context, b bar, a *hostActions, control bool)
 // Relayed (in the warning colour, with what to do about it) with the
 // latency, or a warning that the host sends its test pattern. Its tooltip
 // has the stream's numbers and where the time goes.
-func pathChip(c *ui.Context, b bar) {
-	t := c.Theme()
-	// Presses are dropped while the connection is behind; releases still go.
-	if b.paused {
-		ui.Row(c.Key("bar-paused")).Gap(6).Padding(0, 6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Column(c).Size(onlineDot, onlineDot).Radius(onlineDot / 2).Background(t.Warning)
-			ui.Text(c, L.ViewerInputPaused()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning)).SingleLine()
-		})
-	}
-	start := b.start
-	if start.Codec == "raw-rgba" {
-		// The host sends its placeholder: why, where it says (0.5.3 and
-		// later), else that it may not record its screen.
-		tip := L.ViewerPlaceholder()
-		if start.Placeholder != "" {
-			tip, _ = viewerWaitText("", start.Placeholder)
+func (v *viewer) pathChip() {
+	v.ensureSigs()
+	ui.Dynamic(func() {
+		v.statsRev.Get()
+		v.rev.Get()
+		if v.app != nil {
+			v.app.ensureSigs()
+			v.app.statusRev.Get()
 		}
-		ui.Text(c.Key("bar-path"), "⚠").TextColor(textTone(t, t.Warning)).Label(tip).Tooltip(tip)
-		return
-	}
-	if start.Width == 0 {
-		return
-	}
-	codec := codecLabel(start.Codec)
-	if start.I444 {
-		codec += " 4:4:4"
-	}
-	tip := fmt.Sprintf("%d×%d · %s · %.0f fps · %.0f kbit/s", start.Width, start.Height, codec, b.fps, b.kbps) + "\n" +
-		L.ViewerEncoding(codec, implLabel(codecImpl{start.Encoder, start.Hardware})) + "\n" +
-		L.ViewerDecoding(codec, implLabel(b.decoder)) + "\n" +
-		L.ViewerTimes(b.host.EncodeMS, b.host.DelayMS, int(b.decodeMS+0.5), int(b.drawMS+0.5), int(b.fps+0.5), b.host.FPS)
-	dot, way, delay := t.Success, "", fmt.Sprintf("%d ms", b.host.DelayMS)
-	// The session's own route: an address, else the network's path.
-	switch {
-	case b.route != "":
-		way = b.route + " · "
-		tip = L.ViewerByAddressHint() + "\n\n" + tip
-	case b.path.Path == "direct":
-		way = L.PathDirect() + " · "
-	case b.path.Path == "relay":
-		dot, way = t.Warning, L.PathRelay()+" · "
-		tip = L.ViewerRelayedHint() + "\n\n" + tip
-	}
-	// The delay keeps the room of three digits, so that its changes never
-	// move what is beside it (regression: the toolbar shook as it changed);
-	// the way ends in a no-break space, which a line keeps.
-	if b.connected && !b.local {
-		if b.pq {
-			tip += "\n\n" + L.ViewerPQActive()
-		} else {
-			tip = L.ViewerPQLegacyWarning() + "\n\n" + tip
-			ui.Row(c.Key("bar-pq-warn")).Gap(4).Padding(0, 6).AlignItems(ui.Center).Shrink(0).Label(L.ViewerPQLegacyWarning()).Tooltip(L.ViewerPQLegacyWarning()).Children(func() {
-				ui.Column(c).Size(onlineDot, onlineDot).Radius(onlineDot / 2).Background(t.Warning)
-				ui.Text(c, L.ViewerPQLegacyChip()).FontSize(sizeSmall).TextColor(textTone(t, t.Warning)).SingleLine()
+		b, _, _ := v.barState()
+		// Presses are dropped while the connection is behind; releases still go.
+		if b.paused {
+			ui.Row().Key("bar-paused").Style(style.Gap(6), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(style.Palette.Warning))
+				ui.Text(L.ViewerInputPaused()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning), style.SingleLine(true))
 			})
 		}
-	}
-	room := "000 ms"
-	if len(delay) > len(room) {
-		room = delay
-	}
-	ui.Row(c.Key("bar-path")).Gap(6).Padding(0, 6).AlignItems(ui.Center).Shrink(0).Label(way + delay).Tooltip(tip).Children(func() {
-		ui.Column(c).Size(onlineDot, onlineDot).Radius(onlineDot / 2).Background(dot)
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			if way != "" {
-				ui.Text(c, way).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
+		start := b.start
+		if start.Codec == "raw-rgba" {
+			// The host sends its placeholder: why, where it says (0.5.3 and
+			// later), else that it may not record its screen.
+			tip := L.ViewerPlaceholder()
+			if start.Placeholder != "" {
+				tip, _ = viewerWaitText("", start.Placeholder)
 			}
-			ui.Box(c).Children(func() {
-				ui.Text(c, room).FontSize(sizeSmall).FontFeatures("tnum").TextColor(ui.Transparent).SingleLine()
-				ui.Text(c, delay).FontSize(sizeSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Absolute().Left(0).Top(0)
+			ui.Text("⚠").Key("bar-path").Style(toneTextColor(style.Palette.Warning)).Label(tip).Tooltip(tip)
+			return
+		}
+		if start.Width == 0 {
+			return
+		}
+		codec := codecLabel(start.Codec)
+		if start.I444 {
+			codec += " 4:4:4"
+		}
+		tip := fmt.Sprintf("%d×%d · %s · %.0f fps · %.0f kbit/s", start.Width, start.Height, codec, b.fps, b.kbps) + "\n" +
+			L.ViewerEncoding(codec, implLabel(codecImpl{start.Encoder, start.Hardware})) + "\n" +
+			L.ViewerDecoding(codec, implLabel(b.decoder)) + "\n" +
+			L.ViewerTimes(b.host.EncodeMS, b.host.DelayMS, int(b.decodeMS+0.5), int(b.drawMS+0.5), int(b.fps+0.5), b.host.FPS)
+		dot, way, delay := style.Palette.Success, "", fmt.Sprintf("%d ms", b.host.DelayMS)
+		// The session's own route: an address, else the network's path.
+		switch {
+		case b.route != "":
+			way = b.route + " ·\u00a0"
+			tip = L.ViewerByAddressHint() + "\n\n" + tip
+		case b.path.Path == "direct":
+			way = L.PathDirect() + " ·\u00a0"
+		case b.path.Path == "relay":
+			dot, way = style.Palette.Warning, L.PathRelay()+" ·\u00a0"
+			tip = L.ViewerRelayedHint() + "\n\n" + tip
+		}
+		// The delay keeps the room of three digits, so that its changes never
+		// move what is beside it (regression: the toolbar shook as it changed);
+		// the way ends in a no-break space, which a line keeps.
+		if b.connected && !b.local {
+			if b.pq {
+				tip += "\n\n" + L.ViewerPQActive()
+			} else {
+				tip = L.ViewerPQLegacyWarning() + "\n\n" + tip
+				ui.Row().Key("bar-pq-warn").Style(style.Gap(4), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Label(L.ViewerPQLegacyWarning()).Tooltip(L.ViewerPQLegacyWarning()).Children(func() {
+					ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(style.Palette.Warning))
+					ui.Text(L.ViewerPQLegacyChip()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning), style.SingleLine(true))
+				})
+			}
+		}
+		room := "000 ms"
+		if len(delay) > len(room) {
+			room = delay
+		}
+		ui.Row().Key("bar-path").Style(style.Gap(6), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Label(way + delay).Tooltip(tip).Children(func() {
+			ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(dot))
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				if way != "" {
+					ui.Text(way).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				}
+				ui.Box().Children(func() {
+					ui.Text(room).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Transparent), style.SingleLine(true))
+					ui.Text(delay).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Position(style.Absolute), style.Left(0), style.Top(0))
+				})
 			})
 		})
 	})

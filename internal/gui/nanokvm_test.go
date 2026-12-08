@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // The device Access shows chosen: the saved one, else the one picked
@@ -62,7 +62,7 @@ func TestNanokvmViewerBesideTheDesktop(t *testing.T) {
 // devices are chosen here, and not for other kinds.
 func TestPickThisComputerNanokvm(t *testing.T) {
 	first := func(kind string, own bool) string {
-		rows := pickRows(kind, "", own, nil, nil, nil, nil, ui.Color{}, ui.Color{}, ui.Color{})
+		rows := pickRows(kind, "", own, nil, nil, nil, nil, s.Color{}, s.Color{}, s.Color{})
 		if len(rows) == 0 {
 			return ""
 		}

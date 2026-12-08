@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/androidhost"
@@ -49,22 +50,26 @@ func TestMobileViewsResponsiveAndLocales(t *testing.T) {
 			}
 			a.prefs.MobileRecentTargets = []string{"657 365 333", "192.168.1.20:47310"}
 
-			tt := ui.NewTester(a.MobileView, sz.w, sz.h)
+			tt := ui.NewTester(a.MobileView, float32(sz.w), float32(sz.h))
 
 			// 1. Devices list & Device detail.
 			tt.Frame()
 			a.mobile.selectedDev = "657365333"
+			a.mobile.bump()
 			tt.Frame()
 
 			// 2. Sessions tab + Clipboard history sheet.
 			a.mobile.navTab = 1
 			a.mobile.clipSheetOpen = true
+			a.mobile.bump()
 			tt.Frame()
 			a.mobile.clipSheetOpen = false
+			a.mobile.bump()
 
 			// 3. Settings menu & sub-pages.
 			a.mobile.navTab = 2
 			a.mobile.settingsOpen = false
+			a.mobile.bump()
 			tt.Frame()
 			a.mobile.settingsOpen = true
 			for _, pg := range []mobileSettingsPage{
@@ -72,6 +77,7 @@ func TestMobileViewsResponsiveAndLocales(t *testing.T) {
 				mobSetInput, mobSetAppearance, mobSetDiagnostics, mobSetAbout,
 			} {
 				a.mobile.settingsPage = pg
+				a.mobile.bump()
 				tt.Frame()
 			}
 
@@ -84,16 +90,21 @@ func TestMobileViewsResponsiveAndLocales(t *testing.T) {
 			v.control = true
 			v.mu.Unlock()
 			a.mobile.activeSession = v.tabKey()
+			a.mobile.bump()
 			tt.Frame()
 
 			if u := a.mobile.views[v.tabKey()]; u != nil {
 				u.kbOpen = true
+				u.bump()
 				tt.Frame()
 				a.prefs.SplitKeyboard = true
+				a.bumpPrefs()
 				tt.Frame()
 				a.mobile.menuSheetOpen = true
+				a.mobile.bump()
 				tt.Frame()
 				a.mobile.menuSheetOpen = false
+				a.mobile.bump()
 			}
 		}
 	}
@@ -153,6 +164,7 @@ func TestMobileToolbarTouchAndIMEInsets(t *testing.T) {
 	v.control = true
 	v.mu.Unlock()
 	a.mobile.activeSession = v.tabKey()
+	a.mobile.bump()
 	tt.Frame()
 	tt.Frame() // second frame after LayoutBounds settles toolbar coordinates
 
@@ -161,8 +173,8 @@ func TestMobileToolbarTouchAndIMEInsets(t *testing.T) {
 		t.Fatal("floating toolbar Keyboard button not found")
 	}
 	cx, cy := kbRect.X+kbRect.W/2, kbRect.Y+kbRect.H/2
-	tt.FingerDown(cx, cy)
-	tt.FingerUp(cx, cy)
+	tt.FingerDown(ui.Point{X: cx, Y: cy})
+	tt.FingerUp(ui.Point{X: cx, Y: cy})
 	tt.Frame()
 
 	u := a.mobile.views[v.tabKey()]
@@ -202,6 +214,7 @@ func TestMobileCompactSettingsDrilldownAndSessionOrder(t *testing.T) {
 
 	// Device detail hides unsupported services (e.g. NanoKVM, RDP, VNC) and renders Memory 50% (not 5000%).
 	a.mobile.selectedDev = "111222333"
+	a.mobile.bump()
 	tt.Frame()
 	if _, ok := tt.Find("NanoKVM"); ok {
 		t.Fatal("NanoKVM button shown for host without NanoKVM")
@@ -224,6 +237,7 @@ func TestMobileCompactSettingsDrilldownAndSessionOrder(t *testing.T) {
 
 	// Compact Settings shows category menu first, pushes sub-page on tap, and pops on Back.
 	a.mobile.navTab = 2
+	a.mobile.bump()
 	tt.Frame()
 	if _, ok := tt.Find("Device ID"); ok {
 		t.Fatal("compact Settings opened sub-page content before tapping menu item")
@@ -233,8 +247,8 @@ func TestMobileCompactSettingsDrilldownAndSessionOrder(t *testing.T) {
 		t.Fatal("Settings menu item 'This device' not found")
 	}
 	cx, cy := devRow.X+devRow.W/2, devRow.Y+devRow.H/2
-	tt.FingerDown(cx, cy)
-	tt.FingerUp(cx, cy)
+	tt.FingerDown(ui.Point{X: cx, Y: cy})
+	tt.FingerUp(ui.Point{X: cx, Y: cy})
 	tt.Frame()
 	if !a.mobile.settingsOpen {
 		t.Fatal("tapping Settings menu item did not push sub-page")
@@ -335,8 +349,8 @@ func TestMobileCollapsedToolbarHitAndDrag(t *testing.T) {
 	if !ok {
 		t.Fatal("fold toolbar button not found")
 	}
-	tt.FingerDown(foldBtn.X+foldBtn.W/2, foldBtn.Y+foldBtn.H/2)
-	tt.FingerUp(foldBtn.X+foldBtn.W/2, foldBtn.Y+foldBtn.H/2)
+	tt.FingerDown(ui.Point{X: foldBtn.X + foldBtn.W/2, Y: foldBtn.Y + foldBtn.H/2})
+	tt.FingerUp(ui.Point{X: foldBtn.X + foldBtn.W/2, Y: foldBtn.Y + foldBtn.H/2})
 	tt.Frame()
 	tt.Frame()
 
@@ -354,8 +368,8 @@ func TestMobileCollapsedToolbarHitAndDrag(t *testing.T) {
 	}
 
 	// Tapping collapsed handle must expand the toolbar cleanly.
-	tt.FingerDown(hx, hy)
-	tt.FingerUp(hx, hy)
+	tt.FingerDown(ui.Point{X: hx, Y: hy})
+	tt.FingerUp(ui.Point{X: hx, Y: hy})
 	tt.Frame()
 	if u.barFolded {
 		t.Fatal("tapping collapsed handle did not expand toolbar")
@@ -366,8 +380,8 @@ func TestMobileCollapsedToolbarHitAndDrag(t *testing.T) {
 	if !ok {
 		t.Fatal("fold toolbar button not found after expand")
 	}
-	tt.FingerDown(foldBtn.X+foldBtn.W/2, foldBtn.Y+foldBtn.H/2)
-	tt.FingerUp(foldBtn.X+foldBtn.W/2, foldBtn.Y+foldBtn.H/2)
+	tt.FingerDown(ui.Point{X: foldBtn.X + foldBtn.W/2, Y: foldBtn.Y + foldBtn.H/2})
+	tt.FingerUp(ui.Point{X: foldBtn.X + foldBtn.W/2, Y: foldBtn.Y + foldBtn.H/2})
 	tt.Frame()
 	tt.Frame()
 	hbRect, ok = tt.Find(L.MobileA11yShowToolbar())
@@ -375,10 +389,10 @@ func TestMobileCollapsedToolbarHitAndDrag(t *testing.T) {
 		t.Fatal("collapsed handle missing on second fold")
 	}
 	hx, hy = hbRect.X+hbRect.W/2, hbRect.Y+hbRect.H/2
-	tt.FingerDown(hx, hy)
-	tt.FingerMove(100, 320)
-	tt.FingerMove(18, 380)
-	tt.FingerUp(18, 380)
+	tt.FingerDown(ui.Point{X: hx, Y: hy})
+	tt.FingerMove(ui.Point{X: 100, Y: 320})
+	tt.FingerMove(ui.Point{X: 18, Y: 380})
+	tt.FingerUp(ui.Point{X: 18, Y: 380})
 	for range 12 {
 		tt.Advance(50 * time.Millisecond)
 		tt.Frame()
@@ -411,14 +425,15 @@ func TestMobileNavPlacementBottomAndWide(t *testing.T) {
 	a.mobile.navTab = 2
 	a.mobile.settingsOpen = true
 	a.mobile.settingsPage = mobSetAppearance
+	a.mobile.bump()
 	tt.Frame()
 
 	botBtn, ok := tt.Find(L.MobileSettingsNavPlacementBottom())
 	if !ok {
 		t.Fatal("Bottom option in Navigation position not found")
 	}
-	tt.FingerDown(botBtn.X+botBtn.W/2, botBtn.Y+botBtn.H/2)
-	tt.FingerUp(botBtn.X+botBtn.W/2, botBtn.Y+botBtn.H/2)
+	tt.FingerDown(ui.Point{X: botBtn.X + botBtn.W/2, Y: botBtn.Y + botBtn.H/2})
+	tt.FingerUp(ui.Point{X: botBtn.X + botBtn.W/2, Y: botBtn.Y + botBtn.H/2})
 	tt.Frame()
 	if a.prefs.NavPlacement != "bottom" {
 		t.Fatalf("NavPlacement = %q after selecting Bottom, want %q", a.prefs.NavPlacement, "bottom")
@@ -426,6 +441,7 @@ func TestMobileNavPlacementBottomAndWide(t *testing.T) {
 
 	// Switch back to Devices tab: wide screen with "bottom" must render the centered floating capsule bar.
 	a.mobile.navTab = 0
+	a.mobile.bump()
 	tt.Frame()
 	devsInfo, ok := tt.AccessByRole(ui.RoleTab, L.MobileNavDevices())
 	if !ok {
@@ -467,8 +483,8 @@ func TestMobileAutoOpenKeyboard(t *testing.T) {
 	if !ok {
 		t.Fatal("Hide keyboard button not found")
 	}
-	tt.FingerDown(hideBtn.X+hideBtn.W/2, hideBtn.Y+hideBtn.H/2)
-	tt.FingerUp(hideBtn.X+hideBtn.W/2, hideBtn.Y+hideBtn.H/2)
+	tt.FingerDown(ui.Point{X: hideBtn.X + hideBtn.W/2, Y: hideBtn.Y + hideBtn.H/2})
+	tt.FingerUp(ui.Point{X: hideBtn.X + hideBtn.W/2, Y: hideBtn.Y + hideBtn.H/2})
 	tt.Frame()
 	tt.Frame()
 	if u.kbOpen || u.kbAutoOpened {
@@ -486,7 +502,7 @@ func TestMobileAutoOpenKeyboard(t *testing.T) {
 	if u2 == nil || !u2.kbOpen || !u2.kbAutoOpened {
 		t.Fatal("expected auto-open before rotation")
 	}
-	tt2.SetSize(844, 390)
+	tt2.Resize(844, 390)
 	tt2.Frame()
 	if u2.kbOpen {
 		t.Fatal("expected auto-opened keyboard to close automatically on landscape rotation")
@@ -545,6 +561,7 @@ func TestMobileHostStatusRichDashboard(t *testing.T) {
 
 	// Device detail shows Pulse telemetry tiles.
 	a.mobile.selectedDev = "111222333"
+	a.mobile.bump()
 	tt.Frame()
 	for _, want := range []string{"CPU", "Memory", "50 %"} {
 		if _, ok := tt.Find(want); !ok {
@@ -554,6 +571,7 @@ func TestMobileHostStatusRichDashboard(t *testing.T) {
 
 	// Stale sample beyond freshness window hides live figures.
 	a.status.Watching[0].ReceivedAt = time.Now().Add(-5 * time.Minute).UnixMilli()
+	a.bumpStatus()
 	tt.Frame()
 	if _, ok := tt.Find("50 %"); ok {
 		t.Fatal("stale host telemetry should not render live percentage tiles")
@@ -670,7 +688,7 @@ func TestMobileMaterialContrast(t *testing.T) {
 		{"dynamic-light", resolveMobileColors(false, dyn)},
 		{"dynamic-dark", resolveMobileColors(true, dyn)},
 	} {
-		check := func(pair string, fg, bg ui.Color) {
+		check := func(pair string, fg, bg style.Color) {
 			t.Helper()
 			if r := contrast(fg, bg); r < 4.5 {
 				t.Errorf("%s %s contrast %.2f:1 < 4.5:1", tc.name, pair, r)
@@ -868,15 +886,15 @@ func TestMobileSettingsKeepBackgroundToggle(t *testing.T) {
 		t.Fatalf("switch %q not found on Device settings page", L.MobileKeepBackground())
 	}
 	r := swInfo.Bounds
-	tt.FingerDown(r.X+r.W/2, r.Y+r.H/2)
-	tt.FingerUp(r.X+r.W/2, r.Y+r.H/2)
+	tt.FingerDown(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+	tt.FingerUp(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !a.prefs.KeepBackgroundSessions {
 		t.Fatal("tapping KeepBackgroundSessions switch did not enable it")
 	}
 
-	tt.FingerDown(r.X+r.W/2, r.Y+r.H/2)
-	tt.FingerUp(r.X+r.W/2, r.Y+r.H/2)
+	tt.FingerDown(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+	tt.FingerUp(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.prefs.KeepBackgroundSessions {
 		t.Fatal("tapping KeepBackgroundSessions switch again did not disable it")

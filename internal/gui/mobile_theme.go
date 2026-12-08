@@ -1,6 +1,7 @@
 package gui
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 
@@ -30,51 +31,46 @@ const (
 type mobileColors struct {
 	Dark bool
 
-	Primary              ui.Color
-	OnPrimary            ui.Color
-	PrimaryContainer     ui.Color
-	OnPrimaryContainer   ui.Color
-	SecondaryContainer   ui.Color
-	OnSecondaryContainer ui.Color
+	Primary              s.Color
+	OnPrimary            s.Color
+	PrimaryContainer     s.Color
+	OnPrimaryContainer   s.Color
+	SecondaryContainer   s.Color
+	OnSecondaryContainer s.Color
 
-	Surface                 ui.Color
-	SurfaceContainerLowest  ui.Color
-	SurfaceContainerLow     ui.Color
-	SurfaceContainer        ui.Color
-	SurfaceContainerHigh    ui.Color
-	SurfaceContainerHighest ui.Color
+	Surface                 s.Color
+	SurfaceContainerLowest  s.Color
+	SurfaceContainerLow     s.Color
+	SurfaceContainer        s.Color
+	SurfaceContainerHigh    s.Color
+	SurfaceContainerHighest s.Color
 
-	OnSurface        ui.Color
-	OnSurfaceVariant ui.Color
-	Outline          ui.Color
-	OutlineVariant   ui.Color
+	OnSurface        s.Color
+	OnSurfaceVariant s.Color
+	Outline          s.Color
+	OutlineVariant   s.Color
 
-	Error            ui.Color
-	OnError          ui.Color
-	ErrorContainer   ui.Color
-	OnErrorContainer ui.Color
+	Error            s.Color
+	OnError          s.Color
+	ErrorContainer   s.Color
+	OnErrorContainer s.Color
 
-	Success ui.Color
-	Warning ui.Color
+	Success s.Color
+	Warning s.Color
 
 	// On-screen keyboard tonal hierarchy (tray darker than functional keys,
 	// character keys distinctly brighter/elevated in both light and dark modes).
-	KbTray        ui.Color
-	KbKey         ui.Color
-	KbKeyPressed  ui.Color
-	KbFuncKey     ui.Color
-	KbFuncPressed ui.Color
-	KbKeyShadow   ui.Color
+	KbTray        s.Color
+	KbKey         s.Color
+	KbKeyPressed  s.Color
+	KbFuncKey     s.Color
+	KbFuncPressed s.Color
+	KbKeyShadow   s.Color
 }
 
-// argbColor unpacks an Android 0xAARRGGBB color integer into ui.Color.
-func argbColor(c uint32) ui.Color {
-	return ui.Color{
-		A: uint8(c >> 24),
-		R: uint8(c >> 16),
-		G: uint8(c >> 8),
-		B: uint8(c),
-	}
+// argbColor unpacks an Android 0xAARRGGBB color integer into style.Color.
+func argbColor(c uint32) s.Color {
+	return s.RGBA(uint8(c>>16), uint8(c>>8), uint8(c), float32(uint8(c>>24))/255)
 }
 
 // resolveMobileColors returns the active Material Design 3 tonal palette for
@@ -108,18 +104,18 @@ func resolveMobileColors(dark bool, pal androidhost.MaterialPalette) mobileColor
 				OnSurfaceVariant:        argbColor(pal.OnSurfaceVariantDark),
 				Outline:                 argbColor(pal.OutlineDark),
 				OutlineVariant:          argbColor(pal.OutlineVariantDark),
-				Error:                   ui.Hex("#FFB4AB"),
-				OnError:                 ui.Hex("#690005"),
-				ErrorContainer:          ui.Hex("#93000A"),
-				OnErrorContainer:        ui.Hex("#FFDAD6"),
-				Success:                 ui.Hex("#6DD58C"),
-				Warning:                 ui.Hex("#FFB74D"),
+				Error:                   s.Hex("#FFB4AB"),
+				OnError:                 s.Hex("#690005"),
+				ErrorContainer:          s.Hex("#93000A"),
+				OnErrorContainer:        s.Hex("#FFDAD6"),
+				Success:                 s.Hex("#6DD58C"),
+				Warning:                 s.Hex("#FFB74D"),
 				KbTray:                  lowest,
 				KbKey:                   highest,
 				KbKeyPressed:            highest.Mix(primary, 0.24),
 				KbFuncKey:               cont,
 				KbFuncPressed:           high,
-				KbKeyShadow:             ui.RGBA(0, 0, 0, 0.45),
+				KbKeyShadow:             s.RGBA(0, 0, 0, 0.45),
 			}
 		}
 		primary := argbColor(pal.PrimaryLight)
@@ -145,85 +141,85 @@ func resolveMobileColors(dark bool, pal androidhost.MaterialPalette) mobileColor
 			OnSurfaceVariant:        argbColor(pal.OnSurfaceVariantLight),
 			Outline:                 argbColor(pal.OutlineLight),
 			OutlineVariant:          argbColor(pal.OutlineVariantLight),
-			Error:                   ui.Hex("#BA1A1A"),
-			OnError:                 ui.Hex("#FFFFFF"),
-			ErrorContainer:          ui.Hex("#FFDAD6"),
-			OnErrorContainer:        ui.Hex("#410002"),
-			Success:                 ui.Hex("#146C2E"),
-			Warning:                 ui.Hex("#B25E00"),
+			Error:                   s.Hex("#BA1A1A"),
+			OnError:                 s.Hex("#FFFFFF"),
+			ErrorContainer:          s.Hex("#FFDAD6"),
+			OnErrorContainer:        s.Hex("#410002"),
+			Success:                 s.Hex("#146C2E"),
+			Warning:                 s.Hex("#B25E00"),
 			KbTray:                  high,
 			KbKey:                   lowest,
 			KbKeyPressed:            highest.Mix(primary, 0.14),
 			KbFuncKey:               highest.Mix(argbColor(pal.OutlineVariantLight), 0.35),
 			KbFuncPressed:           highest.Mix(primary, 0.24),
-			KbKeyShadow:             ui.RGBA(0, 0, 0, 0.16),
+			KbKeyShadow:             s.RGBA(0, 0, 0, 0.16),
 		}
 	}
 
 	if dark {
 		return mobileColors{
 			Dark:                    true,
-			Primary:                 ui.Hex("#7FD8C5"),
-			OnPrimary:               ui.Hex("#00372E"),
-			PrimaryContainer:        ui.Hex("#005044"),
-			OnPrimaryContainer:      ui.Hex("#A6F2E2"),
-			SecondaryContainer:      ui.Hex("#334B46"),
-			OnSecondaryContainer:    ui.Hex("#CCE8E0"),
-			Surface:                 ui.Hex("#0F1513"),
-			SurfaceContainerLowest:  ui.Hex("#0A0F0E"),
-			SurfaceContainerLow:     ui.Hex("#171D1B"),
-			SurfaceContainer:        ui.Hex("#1B211F"),
-			SurfaceContainerHigh:    ui.Hex("#252B29"),
-			SurfaceContainerHighest: ui.Hex("#303634"),
-			OnSurface:               ui.Hex("#DEE4E1"),
-			OnSurfaceVariant:        ui.Hex("#BFC9C5"),
-			Outline:                 ui.Hex("#899390"),
-			OutlineVariant:          ui.Hex("#3F4946"),
-			Error:                   ui.Hex("#FFB4AB"),
-			OnError:                 ui.Hex("#690005"),
-			ErrorContainer:          ui.Hex("#93000A"),
-			OnErrorContainer:        ui.Hex("#FFDAD6"),
-			Success:                 ui.Hex("#6DD58C"),
-			Warning:                 ui.Hex("#FFB74D"),
-			KbTray:                  ui.Hex("#0B0F0E"),
-			KbKey:                   ui.Hex("#2B3230"),
-			KbKeyPressed:            ui.Hex("#3E4845"),
-			KbFuncKey:               ui.Hex("#1C2321"),
-			KbFuncPressed:           ui.Hex("#2C3633"),
-			KbKeyShadow:             ui.RGBA(0, 0, 0, 0.45),
+			Primary:                 s.Hex("#7FD8C5"),
+			OnPrimary:               s.Hex("#00372E"),
+			PrimaryContainer:        s.Hex("#005044"),
+			OnPrimaryContainer:      s.Hex("#A6F2E2"),
+			SecondaryContainer:      s.Hex("#334B46"),
+			OnSecondaryContainer:    s.Hex("#CCE8E0"),
+			Surface:                 s.Hex("#0F1513"),
+			SurfaceContainerLowest:  s.Hex("#0A0F0E"),
+			SurfaceContainerLow:     s.Hex("#171D1B"),
+			SurfaceContainer:        s.Hex("#1B211F"),
+			SurfaceContainerHigh:    s.Hex("#252B29"),
+			SurfaceContainerHighest: s.Hex("#303634"),
+			OnSurface:               s.Hex("#DEE4E1"),
+			OnSurfaceVariant:        s.Hex("#BFC9C5"),
+			Outline:                 s.Hex("#899390"),
+			OutlineVariant:          s.Hex("#3F4946"),
+			Error:                   s.Hex("#FFB4AB"),
+			OnError:                 s.Hex("#690005"),
+			ErrorContainer:          s.Hex("#93000A"),
+			OnErrorContainer:        s.Hex("#FFDAD6"),
+			Success:                 s.Hex("#6DD58C"),
+			Warning:                 s.Hex("#FFB74D"),
+			KbTray:                  s.Hex("#0B0F0E"),
+			KbKey:                   s.Hex("#2B3230"),
+			KbKeyPressed:            s.Hex("#3E4845"),
+			KbFuncKey:               s.Hex("#1C2321"),
+			KbFuncPressed:           s.Hex("#2C3633"),
+			KbKeyShadow:             s.RGBA(0, 0, 0, 0.45),
 		}
 	}
 
 	return mobileColors{
 		Dark:                    false,
-		Primary:                 ui.Hex("#0E6B5C"),
-		OnPrimary:               ui.Hex("#FFFFFF"),
-		PrimaryContainer:        ui.Hex("#A6F2E2"),
-		OnPrimaryContainer:      ui.Hex("#00201A"),
-		SecondaryContainer:      ui.Hex("#CCE8E0"),
-		OnSecondaryContainer:    ui.Hex("#07201B"),
-		Surface:                 ui.Hex("#F5FBF9"),
-		SurfaceContainerLowest:  ui.Hex("#FFFFFF"),
-		SurfaceContainerLow:     ui.Hex("#EFF5F3"),
-		SurfaceContainer:        ui.Hex("#E9F0EE"),
-		SurfaceContainerHigh:    ui.Hex("#E2EAE8"),
-		SurfaceContainerHighest: ui.Hex("#DCE4E2"),
-		OnSurface:               ui.Hex("#171D1B"),
-		OnSurfaceVariant:        ui.Hex("#3F4946"),
-		Outline:                 ui.Hex("#6F7976"),
-		OutlineVariant:          ui.Hex("#BFC9C5"),
-		Error:                   ui.Hex("#BA1A1A"),
-		OnError:                 ui.Hex("#FFFFFF"),
-		ErrorContainer:          ui.Hex("#FFDAD6"),
-		OnErrorContainer:        ui.Hex("#410002"),
-		Success:                 ui.Hex("#146C2E"),
-		Warning:                 ui.Hex("#B25E00"),
-		KbTray:                  ui.Hex("#DCE3E2"),
-		KbKey:                   ui.Hex("#FFFFFF"),
-		KbKeyPressed:            ui.Hex("#D9E4E2"),
-		KbFuncKey:               ui.Hex("#C8D3D1"),
-		KbFuncPressed:           ui.Hex("#B4C2C0"),
-		KbKeyShadow:             ui.RGBA(0, 0, 0, 0.16),
+		Primary:                 s.Hex("#0E6B5C"),
+		OnPrimary:               s.Hex("#FFFFFF"),
+		PrimaryContainer:        s.Hex("#A6F2E2"),
+		OnPrimaryContainer:      s.Hex("#00201A"),
+		SecondaryContainer:      s.Hex("#CCE8E0"),
+		OnSecondaryContainer:    s.Hex("#07201B"),
+		Surface:                 s.Hex("#F5FBF9"),
+		SurfaceContainerLowest:  s.Hex("#FFFFFF"),
+		SurfaceContainerLow:     s.Hex("#EFF5F3"),
+		SurfaceContainer:        s.Hex("#E9F0EE"),
+		SurfaceContainerHigh:    s.Hex("#E2EAE8"),
+		SurfaceContainerHighest: s.Hex("#DCE4E2"),
+		OnSurface:               s.Hex("#171D1B"),
+		OnSurfaceVariant:        s.Hex("#3F4946"),
+		Outline:                 s.Hex("#6F7976"),
+		OutlineVariant:          s.Hex("#BFC9C5"),
+		Error:                   s.Hex("#BA1A1A"),
+		OnError:                 s.Hex("#FFFFFF"),
+		ErrorContainer:          s.Hex("#FFDAD6"),
+		OnErrorContainer:        s.Hex("#410002"),
+		Success:                 s.Hex("#146C2E"),
+		Warning:                 s.Hex("#B25E00"),
+		KbTray:                  s.Hex("#DCE3E2"),
+		KbKey:                   s.Hex("#FFFFFF"),
+		KbKeyPressed:            s.Hex("#D9E4E2"),
+		KbFuncKey:               s.Hex("#C8D3D1"),
+		KbFuncPressed:           s.Hex("#B4C2C0"),
+		KbKeyShadow:             s.RGBA(0, 0, 0, 0.16),
 	}
 }
 
@@ -253,8 +249,23 @@ func mobileUITheme(base *ui.Theme, mc mobileColors) *ui.Theme {
 	return &r
 }
 
+// applyMobileThemes installs the Material 3 light and dark themes on c using
+// pal so c.Theme() tracks system appearance without rewriting itself in a view.
+func applyMobileThemes(c *ui.Context, pal androidhost.MaterialPalette) {
+	c.SetThemes(
+		mobileUITheme(ui.LightTheme(), resolveMobileColors(false, pal)),
+		mobileUITheme(ui.DarkTheme(), resolveMobileColors(true, pal)),
+	)
+}
+
 // mobilePaletteFor returns the Material 3 palette for the active context theme.
-func (a *App) mobilePaletteFor(c *ui.Context) mobileColors {
+func (a *App) mobilePaletteFor() mobileColors {
+	return a.mobilePaletteForCtx(ui.Current())
+}
+
+// mobilePaletteForCtx returns the Material 3 palette for c's theme; safe inside
+// reactive closures that captured c from their enclosing view.
+func (a *App) mobilePaletteForCtx(c *ui.Context) mobileColors {
 	var pal androidhost.MaterialPalette
 	if a != nil && a.mobile != nil {
 		pal = a.mobile.palette
@@ -263,10 +274,10 @@ func (a *App) mobilePaletteFor(c *ui.Context) mobileColors {
 }
 
 // m3TopBar renders a Material 3 TopAppBar with circular ripple action slots.
-func m3TopBar(c *ui.Context, mc mobileColors, o mobile.TopBarOptions) {
+func m3TopBar(mc mobileColors, o mobile.TopBarOptions) {
 	bg := mc.Surface
-	if o.Background != nil {
-		bg = *o.Background
+	if o.Background != (s.Color{}) {
+		bg = o.Background
 	}
 	leftPad := float32(16)
 	if o.Leading != nil {
@@ -276,155 +287,176 @@ func m3TopBar(c *ui.Context, mc mobileColors, o mobile.TopBarOptions) {
 	if o.Trailing != nil {
 		rightPad = 10
 	}
-	ui.Row(c).FillWidth().Height(mobileTopBarH).Padding(0, rightPad, 0, leftPad).Gap(6).
-		Background(bg).Shrink(0).AlignItems(ui.Center).Role(ui.RoleGroup).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(mobileTopBarH), s.Padding(0, rightPad, 0, leftPad), s.Gap(6), s.Background(bg), s.NoShrink(true), s.Align(s.Center)).Role(ui.RoleGroup).Children(func() {
 		if o.Leading != nil {
 			o.Leading()
 		}
-		ui.Text(c, o.Title).FontSize(22).FontWeight(600).TextColor(mc.OnSurface).SingleLine().Grow(1).MinWidth(0).
+		ui.Text(o.Title).Style(s.FontSize(22), s.FontWeight(600), s.TextColor(mc.OnSurface), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).
 			Role(ui.RoleHeading).Level(1)
 		if o.Trailing != nil {
-			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(o.Trailing)
+			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(o.Trailing)
 		}
 	})
 }
 
 // m3IconButton renders a circular 44dp Material 3 icon button with Ink ripple.
-func m3IconButton(c *ui.Context, key string, icon *ui.SVG, label string, fg, bg ui.Color) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Size(44, 44).Radius(22).Background(bg).Center().Clip().Label(label)
+func m3IconButton(key string, icon *ui.SVG, label string, fg, bg s.Color) ui.Element {
+	b := ui.ButtonBase().Key(key).Style(s.Width(44), s.Height(44), s.Radius(22), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
-		ui.Icon(c, icon).FontSize(20).TextColor(fg)
+		ui.Icon(icon).Style(s.FontSize(20), s.TextColor(fg))
 	})
 	return b
 }
 
 // m3FilledButton renders a full-pill Material 3 primary filled button.
-func m3FilledButton(c *ui.Context, mc mobileColors, key, label string, disabled bool) ui.Element {
+func m3FilledButton(mc mobileColors, key, label string, disabled bool) ui.Element {
 	bg, fg := mc.Primary, mc.OnPrimary
 	if disabled {
 		bg = mc.OnSurface.Alpha(0.12)
 		fg = mc.OnSurface.Alpha(0.38)
 	}
-	b := ui.ButtonBase(c.Key(key)).Height(48).PaddingX(20).Radius(mobileBtnRadius).Center().Clip().
-		Background(bg).Disabled(disabled).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Height(48), s.Padding(0, 20, 0, 20), s.Radius(mobileBtnRadius), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
 	})
 	return b
 }
 
 // m3TonalButton renders a full-pill Material 3 secondary tonal button.
-func m3TonalButton(c *ui.Context, mc mobileColors, key, label string, disabled bool) ui.Element {
+func m3TonalButton(mc mobileColors, key, label string, disabled bool) ui.Element {
 	bg, fg := mc.SecondaryContainer, mc.OnSecondaryContainer
 	if disabled {
 		bg = mc.OnSurface.Alpha(0.12)
 		fg = mc.OnSurface.Alpha(0.38)
 	}
-	b := ui.ButtonBase(c.Key(key)).Height(46).PaddingX(16).Radius(mobileBtnRadius).Center().Clip().
-		Background(bg).Disabled(disabled).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Radius(mobileBtnRadius), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
 	})
 	return b
 }
 
 // m3OutlinedButton renders a full-pill Material 3 outlined button.
-func m3OutlinedButton(c *ui.Context, mc mobileColors, key, label string, fg ui.Color, disabled bool) ui.Element {
-	if fg == (ui.Color{}) {
+func m3OutlinedButton(mc mobileColors, key, label string, fg s.Color, disabled bool) ui.Element {
+	if fg == (s.Color{}) {
 		fg = mc.Primary
 	}
-	b := ui.ButtonBase(c.Key(key)).Height(46).PaddingX(16).Radius(mobileBtnRadius).Center().Clip().
-		Background(mc.SurfaceContainerLow).Border(1, mc.OutlineVariant).Disabled(disabled).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Radius(mobileBtnRadius), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(mc.SurfaceContainerLow), s.BorderWidth(1), s.BorderColor(mc.OutlineVariant)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
 	})
 	return b
 }
 
 // m3Card returns a soft Material 3 rounded container card.
-func m3Card(c *ui.Context, mc mobileColors, key string) ui.Element {
-	return ui.Column(c.Key(key)).FillWidth().Padding(16).Gap(10).Radius(mobileCardRadius).
-		Background(mc.SurfaceContainerLow).Border(1, mc.OutlineVariant.Alpha(0.45))
+func m3Card(mc mobileColors, key string) ui.Element {
+	return ui.Column().Key(key).Style(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Radius(mobileCardRadius), s.Background(mc.SurfaceContainerLow), s.BorderWidth(1), s.BorderColor(mc.OutlineVariant.Alpha(0.45)))
 }
 
 // m3TonalCard returns an elevated-tone Material 3 container card without heavy borders.
-func m3TonalCard(c *ui.Context, mc mobileColors, key string) ui.Element {
-	return ui.Column(c.Key(key)).FillWidth().Padding(16).Gap(10).Radius(mobileCardRadius).
-		Background(mc.SurfaceContainer)
+func m3TonalCard(mc mobileColors, key string) ui.Element {
+	return ui.Column().Key(key).Style(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Radius(mobileCardRadius), s.Background(mc.SurfaceContainer))
 }
 
 // m3Segmented renders a Material 3 SegmentedButton pill with leading checkmark on
-// the active segment and Ink ripples. It returns true when *selected changed.
-func m3Segmented(c *ui.Context, mc mobileColors, key string, selected *int, labels ...string) bool {
-	parts := ui.SegmentedBase(c.Key(key), selected, len(labels))
-	track := parts.Track.FillWidth().Height(42).Radius(21).Background(mc.SurfaceContainerLow).
-		Border(1, mc.OutlineVariant).Clip()
+// the active segment and Ink ripples.
+func m3Segmented(mc mobileColors, key string, selected int, onChange func(int), labels ...string) {
+	sel := ui.NewSignal(selected)
+	parts := ui.SegmentedBase(sel)
+	track := parts.Group.Key(key).Style(
+		s.Width(s.Fill), s.Height(42), s.Radius(21),
+		s.Background(mc.SurfaceContainerLow),
+		s.BorderWidth(1), s.BorderColor(mc.OutlineVariant),
+		s.Overflow(s.Clip),
+	).OnChange(func() {
+		if onChange != nil {
+			onChange(sel.Peek())
+		}
+	})
 	track.Children(func() {
 		for i, label := range labels {
 			if i > 0 {
-				ui.Box(c).Width(1).FillHeight().Background(mc.OutlineVariant)
+				ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(mc.OutlineVariant))
 			}
-			on := i == *selected
-			seg := parts.Segment(i).Grow(1).Basis(0).MinWidth(0).FillHeight().PaddingX(8).Center().Clip()
-			fg := mc.OnSurfaceVariant
-			if on {
-				seg.Background(mc.SecondaryContainer)
-				fg = mc.OnSecondaryContainer
-			}
+			idx := i
+			seg := parts.Segment().Style(
+				s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill),
+				s.Padding(0, 8), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
+				s.Checked(s.Background(mc.SecondaryContainer)),
+			)
 			mobile.Ink(seg)
 			seg.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Gap(5).Children(func() {
-					if on {
-						ui.Icon(c, rowCheck).FontSize(15).TextColor(fg)
-					}
-					weight := 500
-					if on {
-						weight = 600
-					}
-					ui.Text(c, label).FontSize(13).FontWeight(weight).TextColor(fg).SingleLine()
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(5)).Children(func() {
+					ui.Show(func() bool { return sel.Get() == idx }, func() {
+						ui.Icon(rowCheck).Style(s.FontSize(15), s.TextColor(mc.OnSecondaryContainer))
+					})
+					ui.Text(label).Style(
+						s.FontSize(13),
+						s.FontWeight(func() s.Weight {
+							if sel.Get() == idx {
+								return 600
+							}
+							return 500
+						}),
+						s.TextColor(func() s.Color {
+							if sel.Get() == idx {
+								return mc.OnSecondaryContainer
+							}
+							return mc.OnSurfaceVariant
+						}),
+						s.SingleLine(true),
+					)
 				})
 			})
 		}
 	})
-	return track.Changed()
 }
 
-// m3Switch renders Material's animated Switch widget with haptics and returns
-// whether its state changed in this frame.
-func m3Switch(c *ui.Context, key string, on *bool, label string) bool {
-	sw := mobile.Switch(c.Key(key), on).Label(label)
-	return sw.Changed()
+// m3Switch renders Material's animated Switch widget with haptics and notifies
+// onChange whenever the user toggles it.
+func m3Switch(key string, on bool, label string, onChange func(bool)) {
+	sig := ui.NewSignal(on)
+	mobile.Switch(sig, label).Key(key)
+	if onChange != nil {
+		cur := on
+		ui.Watch(sig.Get, func(v, _ bool) {
+			if v != cur {
+				cur = v
+				onChange(v)
+			}
+		})
+	}
 }
 
 // m3StatusChip renders a pill-shaped status badge with a leading colored dot,
 // optionally clickable with an Ink ripple.
-func m3StatusChip(c *ui.Context, mc mobileColors, key, text string, col ui.Color, clickable bool) ui.Element {
+func m3StatusChip(mc mobileColors, key, text string, col s.Color, clickable bool) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
 	bg := col.Alpha(0.14)
 	if mc.Dark {
 		bg = col.Alpha(0.18)
 	}
 	fg := textTone(t, col)
-	if col == mc.OnSurfaceVariant || col == t.TextMuted {
+	if col == mc.OnSurfaceVariant || col == t.TextMuted || col == s.Palette.TextMuted {
 		bg = mc.SurfaceContainerHigh
 		fg = mc.OnSurfaceVariant
 	}
 	var pill ui.Element
 	if clickable {
-		pill = ui.ButtonBase(c.Key(key)).Height(30).Padding(0, 12).Radius(15).Background(bg).Center().Clip().Label(text)
+		pill = ui.ButtonBase().Key(key).Style(s.Height(30), s.Padding(0, 12), s.Radius(15), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Label(text)
 		mobile.Ink(pill)
 	} else {
-		pill = ui.Row(c).Height(28).Padding(0, 10).Radius(14).
-			Background(bg).AlignItems(ui.Center)
+		pill = ui.Row().Style(s.Height(28), s.Padding(0, 10), s.Radius(14), s.Background(bg), s.Align(s.Center))
 	}
 	pill.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(col).Shrink(0)
-			ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(fg).SingleLine().MaxWidth(homeCardMinW / 2)
+		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.Background(col), s.NoShrink(true))
+			ui.Text(text).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true), s.MaxWidth(homeCardMinW/2))
 		})
 	})
 	return pill

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -38,7 +39,7 @@ func (h *homeTab) tabWindow() *viewerWindow { return h.app.main }
 func (h *homeTab) setTabWindow(*viewerWindow) {}
 
 // view is the Home page.
-func (h *homeTab) view(c *ui.Context) { h.app.pageView(c, pageHome) }
+func (h *homeTab) view() { h.app.pageView(pageHome) }
 
 // live is false: Home is no connection.
 func (h *homeTab) live() bool { return false }
@@ -61,87 +62,107 @@ func (h *homeTab) setFront(bool) {}
 // group shown; the Settings sheet over everything while open. In protected
 // mode one pane: the card that turns it off over this computer's AI
 // session (protectedSession), Settings holding only its AI page.
-func (a *App) shellView(c *ui.Context, vw *viewerWindow, g group) {
-	t := c.Theme()
-	a.mu.Lock()
-	protected := a.protected()
-	firstRun := a.tour != nil && !a.tour.replay
-	a.mu.Unlock()
-	if firstRun {
-		a.tourShell(c, vw)
-		return
+func (a *App) shellView(vw *viewerWindow) {
+	c := ui.Current()
+	a.ensureSigs()
+	mode := func() string {
+		a.uiRev.Get()
+		a.statusRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.tour != nil && !a.tour.replay {
+			return "tour"
+		}
+		if a.protected() {
+			return "protected"
+		}
+		return "normal"
 	}
-	if protected {
-		bar := c.TitleBar()
-		ui.Row(c.Key("protected-shell")).Fill().AlignItems(ui.Stretch).Children(func() {
-			// On macOS the traffic lights keep a strip of the window's material,
-			// as wide as the rail: MyGo places them only as the window opens, so
-			// they stay where the main window has them.
-			left := paneMargin
-			if bar.Left > 0 {
-				ui.Box(c.Key("protected-lights")).Width(railWidth()).Shrink(0).FillHeight().DragWindow()
-				left = paneMargin / 2
-			}
-			ui.Column(c.Key("protected")).Grow(1).MinWidth(0).FillHeight().Padding(paneMargin, paneMargin, paneMargin, left).Children(func() {
-				ui.Column(c).Fill().Radius(paneCorner(runtime.GOOS)).Clip().Background(t.Background).Border(1, t.Border).Children(func() {
-					ui.Row(c.Key("protected-head")).Height(paneHeaderH).Shrink(0).FillWidth().Padding(0, 8, 0, 14).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, navAI).FontSize(navIconSize).TextColor(t.TextMuted)
-						ui.Text(c, L.PickThisComputer()).FontSize(sizeBody).Bold()
-						ui.Box(c).Grow(1).FillHeight().DragWindow()
-						if iconButton(c, "protected-settings", shellGear, L.NavSettings()) {
-							a.openSettings(pageAI)
-						}
-						windowButtons(c, "protected-win", vw.win, false)
+	ui.DynamicOn(mode, func(m string) {
+		switch m {
+		case "tour":
+			a.tourShell(vw)
+		case "protected":
+			ui.Row().Key("protected-shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				// On macOS the traffic lights keep a strip of the window's material,
+				// as wide as the rail: MyGo places them only as the window opens, so
+				// they stay where the main window has them.
+				ui.Show(func() bool { return c.TitleBar().Get().Left > 0 }, func() {
+					ui.Box().Key("protected-lights").Style(s.Width(railWidth()), s.NoShrink(true), s.Height(s.Fill)).DragWindow()
+				})
+				ui.Column().Key("protected").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(func() s.Edges {
+					left := paneMargin
+					if c.TitleBar().Get().Left > 0 {
+						left = paneMargin / 2
+					}
+					return s.Edges{Top: paneMargin, Right: paneMargin, Bottom: paneMargin, Left: left}
+				})).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(paneCorner(runtime.GOOS)), s.Overflow(s.Clip), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+						ui.Row().Key("protected-head").Style(s.Height(paneHeaderH), s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 8, 0, 14), s.Gap(4), s.Align(s.Center)).Children(func() {
+							ui.Icon(navAI).Style(s.FontSize(navIconSize), s.TextColor(s.Palette.TextMuted))
+							ui.Text(L.PickThisComputer()).Style(s.FontSize(sizeBody), s.FontWeight(s.Bold))
+							ui.Box().Style(s.Grow(1), s.Height(s.Fill)).DragWindow()
+							iconButton("protected-settings", shellGear, L.NavSettings(), func() {
+								a.openSettings(pageAI)
+							})
+							windowButtons("protected-win", vw.win, false)
+						})
+						ui.Column().Key("protected-cards").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 20, 0, 20)).Children(func() {
+							a.requestsView()
+							a.hostBanner()
+							a.protectedCard()
+						})
+						a.protectedSession().view()
+						a.toastView()
 					})
-					ui.Column(c.Key("protected-cards")).FillWidth().Shrink(0).Padding(8, 20, 0, 20).Children(func() {
-						a.requestsView(c)
-						a.hostBanner(c)
-						a.protectedCard(c)
-					})
-					a.protectedSession().view(c)
-					a.toastView(c)
 				})
 			})
-		})
-		a.settingsSheet(c, vw.win)
-		return
-	}
-	a.mu.Lock()
-	// With the sidebar hidden the panes keep the window's margin on the left too.
-	left := float32(0)
-	hidden := a.prefs.SidebarHidden
-	if hidden {
-		left = paneMargin / 2
-	}
-	a.mu.Unlock()
-	ui.Row(c.Key("shell")).Fill().AlignItems(ui.Stretch).Children(func() {
-		a.sidebarView(c, vw)
-		ui.Column(c.Key("main")).Grow(1).MinWidth(0).MinHeight(0).Padding(paneMargin/2, paneMargin/2, paneMargin/2, left).Children(func() {
-			a.bannersView(c)
-			vw.panesView(c, g)
-			a.toastView(c)
-		})
+			a.settingsSheet(vw.win)
+		default:
+			ui.Row().Key("shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				a.sidebarView(vw)
+				ui.Column().Key("main").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(func() s.Edges {
+					a.prefsRev.Get()
+					a.mu.Lock()
+					hidden := a.prefs.SidebarHidden
+					a.mu.Unlock()
+					left := float32(0)
+					if hidden {
+						left = paneMargin / 2
+					}
+					return s.Edges{Top: paneMargin / 2, Right: paneMargin / 2, Bottom: paneMargin / 2, Left: left}
+				})).Children(func() {
+					a.bannersView()
+					vw.panesView()
+					a.toastView()
+				})
+			})
+			a.settingsSheet(vw.win)
+			a.tourSheet(vw.win)
+			// Ctrl+K (⌘K) opens search and closes it, unless the keys go to
+			// another computer.
+			ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+				if vw.keysAway() {
+					return
+				}
+				a.mu.Lock()
+				a.palette = paletteState{open: !a.palette.open}
+				a.mu.Unlock()
+				a.bumpUI()
+			})
+			a.paletteView()
+		}
 	})
-	a.settingsSheet(c, vw.win)
-	a.tourSheet(c, vw.win)
-	// Ctrl+K (⌘K) opens search and closes it, unless the keys go to
-	// another computer.
-	if !vw.keysAway(c) && c.Shortcut(ui.Cmd, ui.KeyK) {
-		a.mu.Lock()
-		a.palette = paletteState{open: !a.palette.open}
-		a.mu.Unlock()
-	}
-	a.paletteView(c)
 }
 
 // bannersView is what needs the user whatever shows: the connection
 // requests waiting for them, a device connected here, an AI task waiting
 // or working here — each a card of its own (noticeCard).
-func (a *App) bannersView(c *ui.Context) {
-	ui.Column(c.Key("banners")).FillWidth().Shrink(0).Children(func() {
-		a.requestsView(c)
-		a.hostBanner(c)
-		a.aiBanner(c)
+func (a *App) bannersView() {
+	ui.Column().Key("banners").Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+		a.requestsView()
+		a.hostBanner()
+		a.aiBanner()
 	})
 }
 
@@ -150,17 +171,24 @@ func (a *App) bannersView(c *ui.Context) {
 // round it so that its edges and the gaps line up with theirs; tinted with
 // tone and edged in it when one is given — the accent for a decision the
 // user makes, the warning colour for someone at work on this computer.
-func (a *App) noticeCard(c *ui.Context, key string, tone ui.Color, body func()) {
-	t := c.Theme()
-	ui.Column(c.Key(key)).FillWidth().Shrink(0).Padding(paneMargin / 2).Children(func() {
-		card := ui.Column(c.Key(key+"-card")).FillWidth().Radius(paneCorner(runtime.GOOS)).Clip().
-			Background(t.Background).Border(1, t.Border).Shadow(0, 6, 18, 0, paneShadow)
+func (a *App) noticeCard(key string, tone s.Color, body func()) {
+	ui.Column().Key(key).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(paneMargin/2)).Children(func() {
+		borderCol := s.Palette.Border
+		if tone.A != 0 {
+			borderCol = tone
+		}
+		card := ui.Column().Key(key+"-card").Style(
+			s.Width(s.Fill), s.Radius(paneCorner(runtime.GOOS)), s.Overflow(s.Clip),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1), s.BorderColor(borderCol),
+			s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow}),
+		)
 		if tone.A == 0 {
-			card.Padding(noticePadY, noticePadX).Gap(10).Children(body)
+			card.Style(s.Padding(noticePadY, noticePadX), s.Gap(10)).Children(body)
 			return
 		}
-		card.Border(1, tone).Children(func() {
-			ui.Column(c).FillWidth().Padding(noticePadY, noticePadX).Gap(10).Background(tone.Alpha(0.08)).Children(body)
+		card.Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(noticePadY, noticePadX), s.Gap(10), s.Background(tone.Alpha(0.08))).Children(body)
 		})
 	})
 }
@@ -168,14 +196,13 @@ func (a *App) noticeCard(c *ui.Context, key string, tone ui.Color, body func()) 
 // noticeIcon is the icon a card above the panes starts with when no device
 // does: in the card's tone (the muted text's without one), on a round tile
 // as large as a device's avatar.
-func noticeIcon(c *ui.Context, icon *ui.SVG, tone ui.Color) {
-	t := c.Theme()
+func noticeIcon(icon *ui.SVG, tone s.Color) {
 	fg, face := tone, tone.Alpha(0.14)
 	if tone.A == 0 {
-		fg, face = t.TextMuted, tileBackground(t)
+		fg, face = s.Palette.TextMuted, tileBgColor
 	}
-	ui.Box(c).Size(avatarSize, avatarSize).Shrink(0).Radius(avatarSize / 2).Center().Background(face).Children(func() {
-		ui.Icon(c, icon).FontSize(navIconSize + 2).TextColor(fg)
+	ui.Box().Style(s.Width(avatarSize), s.Height(avatarSize), s.NoShrink(true), s.Radius(avatarSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(face)).Children(func() {
+		ui.Icon(icon).Style(s.FontSize(navIconSize+2), s.TextColor(fg))
 	})
 }
 
@@ -228,114 +255,165 @@ func groupName(tabs []tab) string {
 // and at the bottom search, light or dark, the settings and the network's
 // state. A pane dropped on the list gets an entry of its own. Folded, it is
 // the rail.
-func (a *App) sidebarView(c *ui.Context, vw *viewerWindow) {
-	t := c.Theme()
-	bar := c.TitleBar()
-	a.mu.Lock()
-	rail, hidden := a.prefs.SidebarRail, a.prefs.SidebarHidden
-	a.mu.Unlock()
-	switch {
-	case hidden:
-		return // its button is on the top-left pane's header (paneHeader)
-	case rail:
-		a.railView(c, vw)
-		return
+func (a *App) sidebarView(vw *viewerWindow) {
+	c := ui.Current()
+	a.ensureSigs()
+	vw.ensureSigs()
+	mode := func() string {
+		a.prefsRev.Get()
+		a.mu.Lock()
+		rail, hidden := a.prefs.SidebarRail, a.prefs.SidebarHidden
+		a.mu.Unlock()
+		switch {
+		case hidden:
+			return "hidden"
+		case rail:
+			return "rail"
+		default:
+			return "full"
+		}
 	}
-	entries := vw.entries()
-	ui.Column(c.Key("sidebar")).Width(shellSidebarW).Shrink(0).FillHeight().Padding(10, 10, 10, 12).Gap(2).Children(func() {
-		ui.Row(c.Key("sb-top")).Height(sbTopH).Shrink(0).Gap(2).AlignItems(ui.Center).Padding(0, 0, 0, max(bar.Left-12, 0)).Children(func() {
-			a.sidebarButton(c, "sb-hide", L.SidebarHide(), true)
-			plus := iconButtonBase(c, "sb-new", shellPlus, L.SidebarNew())
-			if plus.Clicked() {
-				a.openPicker("sidebar", false, "", zoneMiddle)
-			}
-			a.pickerView(c, "sidebar", plus)
-			ui.Box(c.Key("sb-drag")).Grow(1).FillHeight().DragWindow()
-		})
-		ui.Box(c).Height(8).Shrink(0)
-		homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
-		if sbRow(c, "sb-home", appMark, L.NavHome(), "", homeShown, false, homeShown).Clicked() {
-			vw.showHome()
+	ui.DynamicOn(mode, func(m string) {
+		switch m {
+		case "hidden":
+			return // its button is on the top-left pane's header (paneHeader)
+		case "rail":
+			a.railView(vw)
+			return
 		}
-		open := 0
-		for _, e := range entries {
-			if !e.homeAlone() {
-				open += len(e.tabs)
-			}
-		}
-		own := a.ownWindows()
-		open += len(own)
-		if open > 0 {
-			ui.Row(c).Padding(16, 10, 6, 10).Children(func() {
-				ui.Text(c, L.SidebarOpen()).FontSize(sizeSmall).Bold().TextColor(t.TextMuted).Grow(1)
-				ui.Text(c, strconv.Itoa(open)).FontSize(sizeSmall).TextColor(t.TextMuted)
+		ui.Column().Key("sidebar").Style(s.Width(shellSidebarW), s.NoShrink(true), s.Height(s.Fill), s.Padding(10, 10, 10, 12), s.Gap(2)).Children(func() {
+			ui.Row().Key("sb-top").Style(s.Height(sbTopH), s.NoShrink(true), s.Gap(2), s.Align(s.Center), s.Padding(func() s.Edges {
+				return s.Edges{Left: max(c.TitleBar().Get().Left-12, 0)}
+			})).Children(func() {
+				a.sidebarButton("sb-hide", L.SidebarHide(), true)
+				plus := iconButtonBase("sb-new", shellPlus, L.SidebarNew())
+				plus.OnClick(func() {
+					a.openPicker("sidebar", false, "", zoneMiddle)
+				})
+				a.pickerView("sidebar", plus)
+				ui.Box().Key("sb-drag").Style(s.Grow(1), s.Height(s.Fill)).DragWindow()
 			})
-		}
-		list := ui.Column(c.Key("sb-list")).Grow(1).FillWidth().MinHeight(0).Gap(2)
-		if _, over := ui.DragOver[tabDrag](list); over {
-			list.Background(t.Accent.Alpha(0.08)).Radius(10)
-		}
-		if d, ok := ui.Drop[tabDrag](list); ok {
-			vw.dropLater(func() { a.moveTab(d.key, vw) })
-		}
-		list.Children(func() {
-			for i, e := range entries {
-				if e.homeAlone() {
-					continue
+			ui.Box().Style(s.Height(8), s.NoShrink(true))
+			listOver := ui.NewSignal(false)
+			ui.Dynamic(func() {
+				vw.rev.Get()
+				vw.focusRev.Get()
+				a.uiRev.Get()
+				entries := vw.entries()
+				homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
+				sbRow("sb-home", appMark, L.NavHome(), "", homeShown, false, homeShown).OnClick(func() {
+					vw.showHome()
+				})
+				open := 0
+				for _, e := range entries {
+					if !e.homeAlone() {
+						open += len(e.tabs)
+					}
 				}
-				a.sbEntryView(c, vw, e, strconv.Itoa(i))
-			}
-			for _, w := range own {
-				h := w.tab.head()
-				row := sbRow(c, "sb-own-"+w.tab.tabKey(), h.icon, h.title, h.kind, false, false, false).Tooltip(L.SidebarOwnWindow())
-				if row.Clicked() {
-					w.win.win.Show()
-					w.win.win.Focus()
+				own := a.ownWindows()
+				open += len(own)
+				if open > 0 {
+					ui.Row().Style(s.Padding(16, 10, 6, 10)).Children(func() {
+						ui.Text(L.SidebarOpen()).Style(s.FontSize(sizeSmall), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+						ui.Text(strconv.Itoa(open)).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+					})
 				}
-			}
-		})
-		ui.Row(c.Key("sb-bottom")).Shrink(0).Gap(2).AlignItems(ui.Center).Padding(8, 0, 0, 0).Children(func() {
-			if iconButton(c, "sb-search", shellSearch, L.SidebarSearch(shortcutName("K"))) {
-				a.openPalette()
-			}
-			a.themeButton(c)
-			if iconButton(c, "sb-settings", shellGear, L.NavSettings()) {
-				a.openSettings(pageGeneral)
-			}
-			ui.Box(c).Grow(1)
-			a.networkChip(c)
+			})
+			list := ui.Column().Key("sb-list").Style(
+				s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Gap(2),
+				s.Radius(10),
+				s.Background(func() s.Color {
+					if listOver.Get() {
+						return s.Palette.Accent.Alpha(0.08)
+					}
+					return s.Transparent
+				}),
+			)
+			list.OnDragOver(func(_ tabDrag, over bool) {
+				listOver.Set(over)
+			}).OnDrop(func(d tabDrag, _ ui.Point) {
+				listOver.Set(false)
+				vw.clearDragged(d.key)
+				a.moveTab(d.key, vw)
+			})
+			list.Children(func() {
+				ui.Dynamic(func() {
+					vw.rev.Get()
+					vw.focusRev.Get()
+					a.uiRev.Get()
+					entries := vw.entries()
+					own := a.ownWindows()
+					for i, e := range entries {
+						if e.homeAlone() {
+							continue
+						}
+						a.sbEntryView(vw, e, strconv.Itoa(i))
+					}
+					for _, w := range own {
+						h := w.tab.head()
+						row := sbRow("sb-own-"+w.tab.tabKey(), h.icon, h.title, h.kind, false, false, false).Tooltip(L.SidebarOwnWindow())
+						row.OnClick(func() {
+							if w.win.win != nil {
+								w.win.win.Show()
+								w.win.win.Focus()
+							}
+						})
+					}
+				})
+			})
+			ui.Row().Key("sb-bottom").Style(s.NoShrink(true), s.Gap(2), s.Align(s.Center), s.Padding(8, 0, 0, 0)).Children(func() {
+				iconButton("sb-search", shellSearch, L.SidebarSearch(shortcutName("K")), func() {
+					a.openPalette()
+				})
+				a.themeButton()
+				iconButton("sb-settings", shellGear, L.NavSettings(), func() {
+					a.openSettings(pageGeneral)
+				})
+				ui.Box().Style(s.Grow(1))
+				a.networkChip()
+			})
 		})
 	})
 }
 
 // sbEntryView is one sidebar entry: a pane's row, or a group's card with
 // its panes' rows under its name. A row drags its pane like its header.
-func (a *App) sbEntryView(c *ui.Context, vw *viewerWindow, e sbEntry, key string) {
-	t := c.Theme()
+func (a *App) sbEntryView(vw *viewerWindow, e sbEntry, key string) {
+	onDrag := func(tabKey string) func(bool) {
+		return func(on bool) {
+			if on {
+				vw.setDragged(tabKey)
+			} else {
+				vw.clearDragged(tabKey)
+			}
+		}
+	}
 	if len(e.tabs) == 1 {
 		v := e.tabs[0]
 		h := v.head()
-		row := sbRow(c, "sb-"+v.tabKey(), h.icon, h.title, h.kind, e.shown, false, e.shown).Drag(tabDrag{v.tabKey()})
-		if row.Clicked() {
+		tk := v.tabKey()
+		row := sbRow("sb-"+tk, h.icon, h.title, h.kind, e.shown, false, e.shown).Drag(tabDrag{tk}).OnDragging(onDrag(tk))
+		row.OnClick(func() {
 			vw.showGroup(e.g, nil)
-		}
+		})
 		return
 	}
-	card := ui.Column(c.Key("sb-group-"+key)).FillWidth().Radius(10).Padding(2, 0).Gap(0)
+	card := ui.Column().Key("sb-group-"+key).Style(s.Width(s.Fill), s.Radius(10), s.Padding(2, 0), s.Gap(0))
 	if e.shown {
-		card.Background(t.Background).Shadow(0, 1, 6, 0, paneShadow).Padding(4, 4)
+		card.Style(s.Background(s.Palette.Background), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 6, Spread: 0, Color: paneShadow}), s.Padding(4, 4))
 	}
 	card.Children(func() {
-		if sbRow(c, "sb-group-head-"+key, paneSplitRight, groupName(e.tabs), "", false, false, e.shown).Clicked() {
+		sbRow("sb-group-head-"+key, paneSplitRight, groupName(e.tabs), "", false, false, e.shown).OnClick(func() {
 			vw.showGroup(e.g, nil)
-		}
+		})
 		for _, v := range e.tabs {
 			h := v.head()
+			tk := v.tabKey()
 			sel := e.shown && v == e.focus
-			row := sbRow(c, "sb-"+key+"-"+v.tabKey(), h.icon, h.title, h.kind, sel, true, sel).Drag(tabDrag{v.tabKey()})
-			if row.Clicked() {
+			row := sbRow("sb-"+key+"-"+tk, h.icon, h.title, h.kind, sel, true, sel).Drag(tabDrag{tk}).OnDragging(onDrag(tk))
+			row.OnClick(func() {
 				vw.showGroup(e.g, v)
-			}
+			})
 		}
 	})
 }
@@ -343,33 +421,33 @@ func (a *App) sbEntryView(c *ui.Context, vw *viewerWindow, e sbEntry, key string
 // sbRow is a row of the sidebar: an icon, a name (bold when strong) and a
 // kind in words; the row chosen stands out (in a group's card, in the
 // accent's tint), a row under a group's name is indented.
-func sbRow(c *ui.Context, key string, icon *ui.SVG, title, kind string, selected, child, strong bool) ui.Element {
-	t := c.Theme()
+func sbRow(key string, icon *ui.SVG, title, kind string, selected, child, strong bool) ui.Element {
 	left := float32(10)
 	if child {
 		left = 28
 	}
-	row := ui.ButtonBase(c.Key(key)).Height(sbRowH).FillWidth().Radius(8).Padding(0, 10, 0, left).Label(title)
-	fg := t.TextMuted
+	attrs := []s.Attr{s.Height(sbRowH), s.Width(s.Fill), s.Radius(8), s.Padding(0, 10, 0, left)}
+	fg := s.Palette.TextMuted
 	switch {
 	case selected && child:
-		row.Background(t.Accent.Alpha(0.12))
-		fg = t.Accent
+		attrs = append(attrs, s.Background(s.Palette.Accent.Alpha(0.12)))
+		fg = s.Palette.Accent
 	case selected:
-		row.Background(t.Background).Shadow(0, 1, 4, 0, paneShadow)
-		fg = t.Accent
-	case row.Hovered():
-		row.Background(t.SurfaceHover)
+		attrs = append(attrs, s.Background(s.Palette.Background), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: paneShadow}))
+		fg = s.Palette.Accent
+	default:
+		attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	}
+	row := ui.ButtonBase().Key(key).Style(attrs...).Label(title)
 	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon).FontSize(navIconSize).TextColor(fg)
-			name := ui.Text(c, title).SingleLine().MinWidth(0).Shrink(0).MaxWidth(sbNameMaxW)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Center)).Children(func() {
+			ui.Icon(icon).Style(s.FontSize(navIconSize), s.TextColor(fg))
+			name := ui.Text(title).Style(s.SingleLine(true), s.MinWidth(0), s.NoShrink(true), s.MaxWidth(sbNameMaxW))
 			if strong {
-				name.Bold()
+				name.Style(s.FontWeight(s.Bold))
 			}
 			if kind != "" { // it gives way to the name
-				ui.Text(c, kind).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1)
+				ui.Text(kind).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 			}
 		})
 	})
@@ -403,76 +481,82 @@ func (a *App) ownWindows() []ownWindow {
 // Home, an icon per entry (a group's with how many panes it holds, named in
 // its tooltip), then search, light or dark, the settings and the network's
 // dot.
-func (a *App) railView(c *ui.Context, vw *viewerWindow) {
-	t := c.Theme()
-	bar := c.TitleBar()
-	entries := vw.entries()
-	ui.Column(c.Key("rail")).Width(max(railWidth(), bar.Left)).Shrink(0).FillHeight().Padding(10, 0).Gap(4).AlignItems(ui.Center).Children(func() {
-		if bar.Left > 0 {
-			ui.Box(c).Height(sbTopH).Shrink(0).FillWidth().DragWindow()
-		}
-		a.sidebarButton(c, "rail-show", L.SidebarShow(), false)
-		plus := iconButtonBase(c, "rail-new", shellPlus, L.SidebarNew())
-		if plus.Clicked() {
+func (a *App) railView(vw *viewerWindow) {
+	c := ui.Current()
+	ui.Column().Key("rail").Style(
+		s.Width(func() float32 { return max(railWidth(), c.TitleBar().Get().Left) }),
+		s.NoShrink(true), s.Height(s.Fill), s.Padding(10, 0), s.Gap(4), s.Align(s.Center),
+	).Children(func() {
+		ui.Show(func() bool { return c.TitleBar().Get().Left > 0 }, func() {
+			ui.Box().Style(s.Height(sbTopH), s.NoShrink(true), s.Width(s.Fill)).DragWindow()
+		})
+		a.sidebarButton("rail-show", L.SidebarShow(), false)
+		plus := iconButtonBase("rail-new", shellPlus, L.SidebarNew())
+		plus.OnClick(func() {
 			a.openPicker("rail", false, "", zoneMiddle)
-		}
-		a.pickerView(c, "rail", plus)
-		ui.Box(c).Width(24).Height(1).Shrink(0).Margin(6, 0).Background(t.Border)
-		homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
-		if railButton(c, "rail-home", appMark, L.NavHome(), 0, homeShown) {
-			vw.showHome()
-		}
-		for i, e := range entries {
-			if e.homeAlone() {
-				continue
+		})
+		a.pickerView("rail", plus)
+		ui.Box().Style(s.Width(24), s.Height(1), s.NoShrink(true), s.Margin(6, 0), s.Background(s.Palette.Border))
+		ui.Dynamic(func() {
+			vw.rev.Get()
+			vw.focusRev.Get()
+			a.uiRev.Get()
+			entries := vw.entries()
+			homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
+			railButton("rail-home", appMark, L.NavHome(), 0, homeShown, func() {
+				vw.showHome()
+			})
+			for i, e := range entries {
+				if e.homeAlone() {
+					continue
+				}
+				icon, name := e.tabs[0].head().icon, e.tabs[0].tabTitle()
+				if len(e.tabs) > 1 {
+					icon, name = paneSplitRight, groupName(e.tabs)
+				}
+				railButton("rail-"+strconv.Itoa(i), icon, name, len(e.tabs), e.shown, func() {
+					vw.showGroup(e.g, nil)
+				})
 			}
-			icon, name := e.tabs[0].head().icon, e.tabs[0].tabTitle()
-			if len(e.tabs) > 1 {
-				icon, name = paneSplitRight, groupName(e.tabs)
+			for _, w := range a.ownWindows() {
+				railButton("rail-own-"+w.tab.tabKey(), w.tab.head().icon, w.tab.tabTitle()+" — "+L.SidebarOwnWindow(), 0, false, func() {
+					if w.win.win != nil {
+						w.win.win.Show()
+						w.win.win.Focus()
+					}
+				})
 			}
-			if railButton(c, "rail-"+strconv.Itoa(i), icon, name, len(e.tabs), e.shown) {
-				vw.showGroup(e.g, nil)
-			}
-		}
-		for _, w := range a.ownWindows() {
-			if railButton(c, "rail-own-"+w.tab.tabKey(), w.tab.head().icon, w.tab.tabTitle()+" — "+L.SidebarOwnWindow(), 0, false) {
-				w.win.win.Show()
-				w.win.win.Focus()
-			}
-		}
-		ui.Box(c).Grow(1)
-		if iconButton(c, "rail-search", shellSearch, L.SidebarSearch(shortcutName("K"))) {
+		})
+		ui.Box().Style(s.Grow(1))
+		iconButton("rail-search", shellSearch, L.SidebarSearch(shortcutName("K")), func() {
 			a.openPalette()
-		}
-		a.themeButton(c)
-		if iconButton(c, "rail-settings", shellGear, L.NavSettings()) {
+		})
+		a.themeButton()
+		iconButton("rail-settings", shellGear, L.NavSettings(), func() {
 			a.openSettings(pageGeneral)
-		}
-		a.networkDot(c)
+		})
+		a.networkDot()
 	})
 }
 
 // railButton is an entry of the rail: its icon, a count when it holds
-// several panes, its name in the tooltip. Returns: whether it was clicked.
-func railButton(c *ui.Context, key string, icon *ui.SVG, name string, count int, selected bool) bool {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key(key)).Size(36, 36).Radius(9).Center().Shrink(0).Label(name).Tooltip(name)
-	fg := t.TextMuted
-	switch {
-	case selected:
-		b.Background(t.Background).Shadow(0, 1, 4, 0, paneShadow)
-		fg = t.Accent
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
+// several panes, its name in the tooltip.
+func railButton(key string, icon *ui.SVG, name string, count int, selected bool, onClick func()) {
+	attrs := []s.Attr{s.Width(36), s.Height(36), s.Radius(9), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)}
+	fg := s.Palette.TextMuted
+	if selected {
+		attrs = append(attrs, s.Background(s.Palette.Background), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: paneShadow}))
+		fg = s.Palette.Accent
+	} else {
+		attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	}
+	b := ui.ButtonBase().Key(key).Style(attrs...).Label(name).Tooltip(name).OnClick(onClick)
 	b.Children(func() {
-		ui.Icon(c, icon).FontSize(navIconSize).TextColor(fg)
+		ui.Icon(icon).Style(s.FontSize(navIconSize), s.TextColor(fg))
 		if count > 1 {
-			ui.Text(c, strconv.Itoa(count)).FontSize(10).Bold().TextColor(t.TextMuted).
-				Absolute().Right(2).Bottom(1).Padding(0, 3).Radius(6).Background(t.Surface)
+			ui.Text(strconv.Itoa(count)).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Position(s.Absolute), s.Right(2), s.Bottom(1), s.Padding(0, 3), s.Radius(6), s.Background(s.Palette.Surface))
 		}
 	})
-	return b.Clicked()
 }
 
 // sidebarButton is the first button of the sidebar (fold: it folds it to
@@ -481,23 +565,22 @@ func railButton(c *ui.Context, key string, icon *ui.SVG, name string, count int,
 // first click, which is how it comes back (setSidebar).
 // Notes: the first click redraws the button elsewhere, as the other one,
 // so the two clicks are paired here rather than by the element.
-func (a *App) sidebarButton(c *ui.Context, key, label string, fold bool) {
-	if !iconButtonBase(c, key, shellSidebar, label).Tooltip(label + "\n" + L.SidebarHideAllHint()).Clicked() {
-		return
-	}
-	now := time.Now()
-	a.mu.Lock()
-	double, before := now.Sub(a.sbClick) < sbDoubleClick, a.sbRail
-	a.sbClick, a.sbRail = now, a.prefs.SidebarRail
-	if double {
-		a.sbClick = time.Time{}
-	}
-	a.mu.Unlock()
-	if double {
-		a.setSidebar(before, true)
-		return
-	}
-	a.setSidebar(fold, false)
+func (a *App) sidebarButton(key, label string, fold bool) {
+	iconButtonBase(key, shellSidebar, label).Tooltip(label + "\n" + L.SidebarHideAllHint()).OnClick(func() {
+		now := time.Now()
+		a.mu.Lock()
+		double, before := now.Sub(a.sbClick) < sbDoubleClick, a.sbRail
+		a.sbClick, a.sbRail = now, a.prefs.SidebarRail
+		if double {
+			a.sbClick = time.Time{}
+		}
+		a.mu.Unlock()
+		if double {
+			a.setSidebar(before, true)
+			return
+		}
+		a.setSidebar(fold, false)
+	})
 }
 
 // setSidebar shows the sidebar whole or folded to its icons (rail), or
@@ -512,28 +595,38 @@ func (a *App) setSidebar(rail, hidden bool) {
 
 // themeButton is the sidebar's appearance: follow the system, light or
 // dark in turn, its icon saying which is chosen.
-func (a *App) themeButton(c *ui.Context) {
-	a.mu.Lock()
-	p := a.prefs
-	a.mu.Unlock()
-	icon, label, next := shellAuto, L.AppearanceFollow(), "light"
-	switch p.Theme {
-	case "light":
-		icon, label, next = shellSun, L.AppearanceLight(), "dark"
-	case "dark":
-		icon, label, next = shellMoon, L.AppearanceDark(), "system"
+func (a *App) themeButton() {
+	a.ensureSigs()
+	themeKey := func() string {
+		a.prefsRev.Get()
+		a.mu.Lock()
+		th := a.prefs.Theme
+		a.mu.Unlock()
+		return th
 	}
-	if iconButton(c, "appearance", icon, label) {
-		p.Theme = next
-		ApplyTheme(next)
-		a.setPrefs(p)
-	}
+	ui.DynamicOn(themeKey, func(th string) {
+		icon, label, next := shellAuto, L.AppearanceFollow(), "light"
+		switch th {
+		case "light":
+			icon, label, next = shellSun, L.AppearanceLight(), "dark"
+		case "dark":
+			icon, label, next = shellMoon, L.AppearanceDark(), "system"
+		}
+		iconButton("appearance", icon, label, func() {
+			a.mu.Lock()
+			p := a.prefs
+			a.mu.Unlock()
+			p.Theme = next
+			ApplyTheme(next)
+			a.setPrefs(p)
+		})
+	})
 }
 
 // networkState is how the networks are doing for the sidebar: a word and
-// its colour (from the theme); before the engine says, Starting…, or that
-// it is not running.
-func (a *App) networkState(t *ui.Theme) (string, ui.Color) {
+// its palette token; before the engine says, Starting…, or that it is not
+// running.
+func (a *App) networkState() (string, s.Color) {
 	a.mu.Lock()
 	var st *localapi.Status
 	if a.connected {
@@ -543,49 +636,74 @@ func (a *App) networkState(t *ui.Theme) (string, ui.Color) {
 	a.mu.Unlock()
 	switch {
 	case st == nil && down:
-		return L.ShellEngineDown(), t.Danger
+		return L.ShellEngineDown(), s.Palette.Danger
 	case st == nil:
-		return L.EngineStarting(), t.Warning
+		return L.EngineStarting(), s.Palette.Warning
 	}
 	switch st.Network.State {
 	case "online":
-		return L.ShellOnline(), t.Success
+		return L.ShellOnline(), s.Palette.Success
 	case "connecting":
-		return L.NetworkConnecting(), t.Warning
+		return L.NetworkConnecting(), s.Palette.Warning
 	case "error":
-		return L.NetworkError(), t.Danger
+		return L.NetworkError(), s.Palette.Danger
 	}
-	return L.ShellOffline(), t.TextMuted
+	return L.ShellOffline(), s.Palette.TextMuted
 }
 
 // networkChip is the networks' state at the sidebar's bottom: a dot and a
 // word, which open Settings at Network.
-func (a *App) networkChip(c *ui.Context) {
-	t := c.Theme()
-	word, col := a.networkState(t)
-	b := ui.ButtonBase(c.Key("sb-network")).Height(paneButton).Padding(0, 10).Radius(7).Label(word).Tooltip(L.NavNetwork())
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+func (a *App) networkChip() {
+	a.ensureSigs()
+	word := func() string {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		w, _ := a.networkState()
+		return w
 	}
+	col := func() s.Color {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		_, c := a.networkState()
+		return c
+	}
+	b := ui.ButtonBase().Key("sb-network").Style(
+		s.Height(paneButton), s.Padding(0, 10), s.Radius(7),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label(word).Tooltip(L.NavNetwork()).OnClick(func() {
+		a.openSettings(pageNetwork)
+	})
 	b.Children(func() {
-		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(onlineDot, onlineDot).Radius(onlineDot / 2).Background(col)
-			ui.Text(c, word).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
+		ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(onlineDot), s.Height(onlineDot), s.Radius(onlineDot/2), s.Background(col))
+			ui.Text(word).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 	})
-	if b.Clicked() {
-		a.openSettings(pageNetwork)
-	}
 }
 
 // networkDot is the rail's networks' state: the dot alone, named in its
 // tooltip.
-func (a *App) networkDot(c *ui.Context) {
-	t := c.Theme()
-	word, col := a.networkState(t)
-	b := ui.ButtonBase(c.Key("rail-network")).Size(36, 36).Radius(9).Center().Label(word).Tooltip(word)
-	b.Children(func() { ui.Box(c).Size(onlineDot+2, onlineDot+2).Radius(onlineDot/2 + 1).Background(col) })
-	if b.Clicked() {
-		a.openSettings(pageNetwork)
+func (a *App) networkDot() {
+	a.ensureSigs()
+	word := func() string {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		w, _ := a.networkState()
+		return w
 	}
+	col := func() s.Color {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		_, c := a.networkState()
+		return c
+	}
+	b := ui.ButtonBase().Key("rail-network").Style(
+		s.Width(36), s.Height(36), s.Radius(9), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label(word).Tooltip(word).OnClick(func() {
+		a.openSettings(pageNetwork)
+	})
+	b.Children(func() {
+		ui.Box().Style(s.Width(onlineDot+2), s.Height(onlineDot+2), s.Radius(onlineDot/2+1), s.Background(col))
+	})
 }

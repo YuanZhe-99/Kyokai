@@ -95,6 +95,57 @@ type mobileState struct {
 	inFront      bool
 	lastSvcText  string
 	awakeRelease func()
+
+	sigOnce      sync.Once
+	rev          *ui.Signal[uint64]
+	clipSheetSig *ui.Signal[bool]
+	aiSheetSig   *ui.Signal[bool]
+	aiHistSig    *ui.Signal[bool]
+	typeTextSig  *ui.Signal[bool]
+	menuSheetSig *ui.Signal[bool]
+}
+
+// ensureSigs initializes the reactive signals backing the mobile shell and
+// bottom sheets.
+func (ms *mobileState) ensureSigs() {
+	ms.sigOnce.Do(func() {
+		ms.rev = ui.NewSignal[uint64](0)
+		ms.clipSheetSig = ui.NewSignal(ms.clipSheetOpen)
+		ms.aiSheetSig = ui.NewSignal(ms.aiSheetOpen)
+		ms.aiHistSig = ui.NewSignal(ms.aiHistOpen)
+		ms.typeTextSig = ui.NewSignal(ms.typeTextOpen)
+		ms.menuSheetSig = ui.NewSignal(ms.menuSheetOpen)
+	})
+}
+
+// syncSheetSigs mirrors the plain boolean sheet fields into their signals so
+// programmatic state changes open or close mobile.Sheet overlays immediately.
+func (ms *mobileState) syncSheetSigs() {
+	ms.ensureSigs()
+	if ms.clipSheetSig.Peek() != ms.clipSheetOpen {
+		ms.clipSheetSig.Set(ms.clipSheetOpen)
+	}
+	if ms.aiSheetSig.Peek() != ms.aiSheetOpen {
+		ms.aiSheetSig.Set(ms.aiSheetOpen)
+	}
+	if ms.aiHistSig.Peek() != ms.aiHistOpen {
+		ms.aiHistSig.Set(ms.aiHistOpen)
+	}
+	if ms.typeTextSig.Peek() != ms.typeTextOpen {
+		ms.typeTextSig.Set(ms.typeTextOpen)
+	}
+	if ms.menuSheetSig.Peek() != ms.menuSheetOpen {
+		ms.menuSheetSig.Set(ms.menuSheetOpen)
+	}
+}
+
+// bump notifies mobile views subscribed to ms.rev and keeps sheet signals in sync.
+func (ms *mobileState) bump() {
+	if ms == nil {
+		return
+	}
+	ms.syncSheetSigs()
+	bumpSignal(ms.rev)
 }
 
 type mobileViewerUI struct {
@@ -103,7 +154,7 @@ type mobileViewerUI struct {
 	kbOpen        bool
 	kbAutoOpened  bool
 	autoKBGeom    string
-	zoom          mobile.ZoomState
+	zoom          mobile.Zoom
 	curX, curY    float32 // normalized 0..1 local cursor position
 	curInit       bool
 	barFolded     bool
@@ -114,6 +165,59 @@ type mobileViewerUI struct {
 	barAreaH      float32
 	lastBarRect   ui.Rect
 	dipScale      float32
+
+	sigOnce     sync.Once
+	rev         *ui.Signal[uint64]
+	zoomSig     *ui.Signal[mobile.Zoom]
+	curSig      *ui.Signal[[2]float32]
+	barOffSig   *ui.Signal[ui.Point]
+	barDragging *ui.Signal[bool]
+}
+
+// ensureSigs initializes per-viewer reactive signals for zoom, cursor,
+// floating toolbar drag, and layout toggles.
+func (u *mobileViewerUI) ensureSigs() {
+	u.sigOnce.Do(func() {
+		if u.zoom.Scale == 0 {
+			u.zoom.Scale = 1
+		}
+		u.rev = ui.NewSignal[uint64](0)
+		u.zoomSig = ui.NewSignal(u.zoom)
+		u.curSig = ui.NewSignal([2]float32{u.curX, u.curY})
+		u.barOffSig = ui.NewSignal(u.barOffset)
+		u.barDragging = ui.NewSignal(false)
+	})
+}
+
+// bump notifies reactive viewer overlays and layout toggles.
+func (u *mobileViewerUI) bump() {
+	if u == nil {
+		return
+	}
+	u.ensureSigs()
+	bumpSignal(u.rev)
+}
+
+// setZoom stores z and updates the reactive zoom transform signal.
+func (u *mobileViewerUI) setZoom(z mobile.Zoom) {
+	if z.Scale == 0 {
+		z.Scale = 1
+	}
+	u.zoom = z
+	u.ensureSigs()
+	u.zoomSig.Set(z)
+}
+
+// resetZoom restores the viewer stage to 1x zoom at the origin.
+func (u *mobileViewerUI) resetZoom() {
+	u.setZoom(mobile.Zoom{Scale: 1})
+}
+
+// setCur updates the local cursor coordinates and triggers a cursor repaint.
+func (u *mobileViewerUI) setCur(x, y float32) {
+	u.curX, u.curY, u.curInit = x, y, true
+	u.ensureSigs()
+	u.curSig.Set([2]float32{x, y})
 }
 
 func (a *App) initMobile() {
@@ -121,6 +225,7 @@ func (a *App) initMobile() {
 		views: map[string]*mobileViewerUI{},
 		terms: map[string]*mobileTermSession{},
 	}
+	ms.ensureSigs()
 	if h, err := androidhost.NewHost(); err == nil {
 		ms.host = h
 		if info, err := h.Info(); err == nil {
@@ -132,6 +237,7 @@ func (a *App) initMobile() {
 			a.update(func() {
 				ms.posture = p
 			})
+			a.later(func() { ms.bump() })
 		})
 		ms.touchSub = h.WatchTouch(func(rt androidhost.RawTouch) {
 			ms.touchMu.Lock()
@@ -356,6 +462,9 @@ func (a *App) mobileDisconnectAllSessions() {
 	}
 	a.mobileSyncSessions()
 	a.homeVisibilityChanged()
+	if ms != nil {
+		a.later(func() { ms.bump() })
+	}
 }
 
 // mobileOnTaskRemoved runs when the user dismisses Kyokai from Android's
@@ -437,7 +546,7 @@ func (a *App) mobileSyncClipboardToCore() {
 			return
 		}
 	}
-	txt := mygo.Clipboard.ReadText()
+	txt := clipboardRead()
 	if txt == "" {
 		return
 	}

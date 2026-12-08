@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -31,7 +32,7 @@ type tab interface {
 	tabWindow() *viewerWindow
 	setTabWindow(w *viewerWindow)
 	// view draws the tab's content under its pane's header.
-	view(c *ui.Context)
+	view()
 	// live reports whether the connection is under way or connected, as
 	// closing a window counts them (decideClose). Safe from any goroutine.
 	live() bool
@@ -90,11 +91,6 @@ type viewerWindow struct {
 	// dragged is the tabKey of the pane dragged over the panes in the last
 	// frame ("" for none), which then show where it may be dropped.
 	dragged string
-	// dropped is what a drop in the frame being built does, run once the
-	// frame is built (view): a drop changes the panes, which drawn halfway
-	// through a frame would draw one pane twice (regression: a crash
-	// dropping a pane beside the pane next to it).
-	dropped func()
 	// full: the window is in full screen, which shows the pane in focus
 	// alone, without its header.
 	full bool
@@ -114,6 +110,62 @@ type viewerWindow struct {
 	// focusGen counts the times the window became active: a grab taken
 	// before the last one is renewed (viewer.syncGrab).
 	focusGen uint64
+
+	// sigOnce lazily creates the signals below so unit tests that construct
+	// &viewerWindow{} directly work without a separate constructor.
+	sigOnce sync.Once
+	// rev bumps on structural changes: tabs, groups, cur, full, zoom, split tree.
+	rev *ui.Signal[uint64]
+	// focusRev bumps on focus, active-pane, menu or focusGen changes without
+	// remounting the panes.
+	focusRev *ui.Signal[uint64]
+	// draggedSig is the tabKey dragged over the panes ("" for none).
+	draggedSig *ui.Signal[string]
+	// areaSig is the panes' room as last laid out.
+	areaSig *ui.Signal[size]
+}
+
+// ensureSigs initializes the window's signals on first use.
+func (vw *viewerWindow) ensureSigs() {
+	vw.sigOnce.Do(func() {
+		vw.rev = ui.NewSignal[uint64](0)
+		vw.focusRev = ui.NewSignal[uint64](0)
+		vw.draggedSig = ui.NewSignal("")
+		vw.areaSig = ui.NewSignal(size{})
+	})
+}
+
+// bump marks a structural change of the window's panes or groups.
+func (vw *viewerWindow) bump() {
+	vw.ensureSigs()
+	bumpSignal(vw.rev)
+}
+
+// bumpFocus marks a focus or overlay change without remounting panes.
+func (vw *viewerWindow) bumpFocus() {
+	vw.ensureSigs()
+	bumpSignal(vw.focusRev)
+}
+
+// setDragged records the tabKey dragged over panes (main window's drop zones).
+func (vw *viewerWindow) setDragged(key string) {
+	vw.ensureSigs()
+	vw.mu.Lock()
+	vw.dragged = key
+	vw.mu.Unlock()
+	vw.draggedSig.Set(key)
+}
+
+// clearDragged clears the dragged tabKey when it matches key (or key == "").
+func (vw *viewerWindow) clearDragged(key string) {
+	vw.ensureSigs()
+	vw.mu.Lock()
+	if key == "" || vw.dragged == key {
+		vw.dragged = ""
+	}
+	cur := vw.dragged
+	vw.mu.Unlock()
+	vw.draggedSig.Set(cur)
 }
 
 // pointerOver reports whether the pointer is in t's pane in the frame
@@ -164,51 +216,99 @@ var ownWindowButtons = runtime.GOOS == "windows" || runtime.GOOS == "linux"
 // (onScrim: no separator, light glyphs). The maximize button brings
 // Windows 11's snap layouts, as the system's does; close is the system's
 // close (OnClose decides). win is nil in the view tests.
-func windowButtons(c *ui.Context, key string, win *mygo.Window, onScrim bool) {
+func windowButtons(key string, win *mygo.Window, onScrim bool) {
 	if !ownWindowButtons {
 		return
 	}
-	t := c.Theme()
-	button := func(name string, glyph *ui.SVG, label string) ui.Element {
-		b := ui.ButtonBase(c.Key(key+"-"+name)).Size(winButtonW, winButtonH).Radius(6).Center().Shrink(0).Label(label)
-		fg, hover := t.TextMuted, t.SurfaceHover
-		if onScrim {
-			fg, hover = scrimGlyph, scrimHover
-		}
-		switch {
-		case b.Hovered() && name == "close":
-			b.Background(closeHover)
-			fg = closeHoverText
-		case b.Hovered():
-			b.Background(hover)
+	c := ui.Current()
+	maxSig := ui.NewSignal(win != nil && win.IsMaximized())
+	if win != nil {
+		ui.Watch(c.Size().Get, func(ui.Size, ui.Size) {
+			maxSig.Set(win.IsMaximized())
+		})
+	}
+	fgColor := func(hovered bool, isClose bool) style.Color {
+		if hovered {
+			if isClose {
+				return closeHoverText
+			}
 			if !onScrim {
-				fg = t.Text
+				return style.Palette.Text
 			}
 		}
-		b.Children(func() { ui.Icon(c, glyph).FontSize(winGlyph).TextColor(fg) })
+		if onScrim {
+			return scrimGlyph
+		}
+		return style.Palette.TextMuted
+	}
+	bgColor := func(hovered bool, isClose bool) style.Color {
+		if !hovered {
+			return style.Transparent
+		}
+		if isClose {
+			return closeHover
+		}
+		if onScrim {
+			return scrimHover
+		}
+		return style.Palette.SurfaceHover
+	}
+	button := func(name string, glyph *ui.SVG, label string, onClick func()) ui.Element {
+		isClose := name == "close"
+		hovered := ui.NewSignal(false)
+		b := ui.ButtonBase().Key(key+"-"+name).Style(
+			style.Width(winButtonW), style.Height(winButtonH), style.Radius(6),
+			style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+			style.Background(func() style.Color { return bgColor(hovered.Get(), isClose) }),
+		).Label(label).Tooltip(label).OnHover(hovered.Set).OnClick(onClick)
+		b.Children(func() {
+			ui.Icon(glyph).Style(style.FontSize(winGlyph), style.TextColor(func() style.Color { return fgColor(hovered.Get(), isClose) }))
+		})
 		return b
 	}
 	if !onScrim {
-		ui.Box(c).Size(1, 18).Shrink(0).Margin(0, 6).Background(t.Border)
+		ui.Box().Style(style.Width(1), style.Height(18), style.NoShrink(true), style.Margin(0, 6), style.Background(style.Palette.Border))
 	}
-	if button("min", winMinimize, L.WindowMinimize()).Tooltip(L.WindowMinimize()).Clicked() && win != nil {
-		win.Minimize()
-	}
-	maximized := win != nil && win.IsMaximized()
-	glyph, label := winMaximize, L.WindowMaximize()
-	if maximized {
-		glyph, label = winRestore, L.WindowRestore()
-	}
-	if button("max", glyph, label).MaximizeButton().Clicked() && win != nil {
-		if maximized {
+	button("min", winMinimize, L.WindowMinimize(), func() {
+		if win != nil {
+			win.Minimize()
+		}
+	})
+	maxHover := ui.NewSignal(false)
+	maxBtn := ui.ButtonBase().Key(key+"-max").Style(
+		style.Width(winButtonW), style.Height(winButtonH), style.Radius(6),
+		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		style.Background(func() style.Color { return bgColor(maxHover.Get(), false) }),
+	).Label(func() string {
+		if maxSig.Get() {
+			return L.WindowRestore()
+		}
+		return L.WindowMaximize()
+	}).MaximizeButton().OnHover(maxHover.Set).OnClick(func() {
+		if win == nil {
+			return
+		}
+		if win.IsMaximized() {
 			win.Unmaximize()
 		} else {
 			win.Maximize()
 		}
-	}
-	if button("close", winClose, L.WindowClose()).Tooltip(L.WindowClose()).Clicked() && win != nil {
-		win.Close()
-	}
+		maxSig.Set(win.IsMaximized())
+	})
+	maxBtn.Children(func() {
+		ui.DynamicOn(maxSig.Get, func(maximized bool) {
+			glyph := winMaximize
+			if maximized {
+				glyph = winRestore
+			}
+			ui.Icon(glyph).Style(style.FontSize(winGlyph), style.TextColor(func() style.Color { return fgColor(maxHover.Get(), false) }))
+		})
+	})
+	button("close", winClose, L.WindowClose(), func() {
+		if win != nil {
+			win.Close()
+		}
+	})
 }
 
 // windowMaterial is the material behind the panes: Mica on Windows 11, the
@@ -260,6 +360,9 @@ func (a *App) newViewerWindow() *viewerWindow {
 		for _, t := range tabs {
 			t.disconnect()
 		}
+		if a.main != nil {
+			a.main.bump()
+		}
 	})
 	return vw
 }
@@ -272,7 +375,7 @@ func (vw *viewerWindow) watchFullScreen() {
 			vw.mu.Lock()
 			vw.full = on
 			vw.mu.Unlock()
-			vw.win.Update(func() {})
+			vw.win.Update(vw.bump)
 		}
 	}
 	vw.win.OnEnterFullScreen(set(true))
@@ -343,9 +446,21 @@ func (vw *viewerWindow) addAt(v, target tab, z dropZone) {
 		prev.endGrab()
 	}
 	v.setTabWindow(vw)
+	vw.bump()
+	if !vw.main && vw.app.main != nil {
+		vw.app.main.bump()
+	}
 	vw.retitle()
-	vw.win.Show()
-	vw.win.Focus()
+	if vw.win != nil {
+		vw.win.Show()
+		vw.win.Focus()
+	}
+	// Record vw as the window used last immediately so clipboard sharing marks
+	// this tab in front even before the OS focus event lands (critical for
+	// detached viewer windows).
+	vw.app.mu.Lock()
+	vw.app.lastWin = vw
+	vw.app.mu.Unlock()
 	vw.app.syncFront()
 }
 
@@ -501,6 +616,7 @@ func (vw *viewerWindow) fitWindow() {
 		}
 		vw.mu.Unlock()
 		if len(shown) > 1 {
+			vw.bump()
 			vw.app.update(func() { vw.app.setToast(L.SplitCameApart(groupName(shown), len(shown)), false) })
 			need = vw.needNow()
 			f = fitFor(need, win, room)
@@ -587,9 +703,15 @@ func (vw *viewerWindow) show(v tab) {
 		vw.cur = g
 	}
 	vw.mu.Unlock()
+	vw.app.mu.Lock()
+	vw.app.lastWin = vw
+	vw.app.mu.Unlock()
+	vw.bump()
 	vw.shownChanged(prev)
-	vw.win.Show()
-	vw.win.Focus()
+	if vw.win != nil {
+		vw.win.Show()
+		vw.win.Focus()
+	}
 }
 
 // showHome shows Home, in its group or in a group of its own.
@@ -599,6 +721,7 @@ func (vw *viewerWindow) showHome() {
 	prev := vw.shown()
 	vw.homeGroupLocked()
 	vw.mu.Unlock()
+	vw.bump()
 	vw.shownChanged(prev)
 }
 
@@ -614,6 +737,7 @@ func (vw *viewerWindow) showGroup(g *group, focus tab) {
 		}
 	}
 	vw.mu.Unlock()
+	vw.bump()
 	vw.shownChanged(prev)
 }
 
@@ -660,11 +784,19 @@ func (vw *viewerWindow) remove(v tab) bool {
 	full := vw.full
 	vw.mu.Unlock()
 	v.endGrab()
+	vw.bump()
+	if !vw.main && vw.app.main != nil {
+		vw.app.main.bump()
+	}
 	switch {
 	case empty && !vw.main:
-		vw.win.Close()
+		if vw.win != nil {
+			vw.win.Close()
+		}
 	case vw.main && full && v != tab(vw.app.home):
-		vw.win.SetFullScreen(false)
+		if vw.win != nil {
+			vw.win.SetFullScreen(false)
+		}
 	}
 	vw.retitle()
 	vw.app.syncFront()
@@ -719,6 +851,7 @@ func (a *App) moveTab(key string, to *viewerWindow) {
 			to.cur = ng
 		}
 		to.mu.Unlock()
+		to.bump()
 		to.shownChanged(prev)
 		return
 	}
@@ -755,6 +888,7 @@ func (a *App) dropTab(key string, to *viewerWindow, target tab, z dropZone) {
 	prev := to.shown()
 	to.placeLocked(v, target, z)
 	to.mu.Unlock()
+	to.bump()
 	to.shownChanged(prev)
 }
 
@@ -807,109 +941,175 @@ func (a *App) allTabs() []tab {
 // keysAway reports whether the keyboard focus is on what sends the keys to
 // another computer — a desktop's picture, a service's screen or terminal —
 // which then gets the window's shortcuts too (Ctrl+K in a shell).
-func (vw *viewerWindow) keysAway(c *ui.Context) bool {
+func (vw *viewerWindow) keysAway() bool {
 	vw.mu.Lock()
 	tabs := slices.Clone(vw.tabs)
 	vw.mu.Unlock()
 	for _, v := range tabs {
-		var h *ui.Handle
+		var el ui.Element
 		switch v := v.(type) {
 		case *viewer:
-			h = &v.pic
+			el = v.pic
 		case *serviceTab:
 			v.mu.Lock()
 			if v.client != nil {
-				h = v.client.keys()
+				el = v.client.keys()
 			}
 			v.mu.Unlock()
 		}
-		if h != nil && c.Focused(*h) {
+		if el.Valid() && el.Focused() {
 			return true
 		}
 	}
 	return false
 }
 
+// paneTreeKey returns a structural fingerprint of p so DynamicOn remounts the
+// pane layout only when the split tree, tabs, or orientation change.
+func paneTreeKey(p *pane) string {
+	if p == nil {
+		return ""
+	}
+	if p.first == nil {
+		if p.tab == nil {
+			return ""
+		}
+		return "L:" + p.tab.tabKey()
+	}
+	dir := "V"
+	if p.across {
+		dir = "H"
+	}
+	return dir + "(" + paneTreeKey(p.first) + "," + paneTreeKey(p.second) + ")"
+}
+
 // view is the window: the main window's sidebar and the group shown
 // (shellView), a window of its own's one pane, or in full screen the pane
 // in focus alone, without its header — in the theme with readable muted
 // text (readableTheme).
-func (vw *viewerWindow) view(c *ui.Context) {
-	c.SetTheme(readableTheme(c.Theme()))
-	t := c.Theme()
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-	} else {
-		c.Root().Background(t.Surface)
-	}
-	vw.mu.Lock()
-	tabs := slices.Clone(vw.tabs)
-	var g group
-	if vw.cur != nil {
-		g = *vw.cur
-	}
-	full := vw.full
-	vw.pointerIn = nil // the panes drawn below say which is under the pointer
-	vw.mu.Unlock()
-	shown := g.shownTabs()
-	switch {
-	case full && g.split.focus != nil:
-		alone := ui.Column(c.Key("full")).Fill()
-		if alone.Hovered() {
-			vw.mu.Lock()
-			vw.pointerIn = g.split.focus
-			vw.mu.Unlock()
+func (vw *viewerWindow) view() {
+	c := ui.Current()
+	vw.ensureSigs()
+	vw.app.ensureSigs()
+	c.SetThemes(readableTheme(ui.LightTheme()), readableTheme(ui.DarkTheme()))
+	c.Root().Style(style.Background(func() style.Color {
+		if c.Vibrancy().Get() {
+			return style.Transparent
 		}
-		alone.Children(func() { g.split.focus.view(c) })
-		shown = []tab{g.split.focus}
-	case vw.main:
-		vw.app.shellView(c, vw, g)
-		vw.fitLater()
-	case g.split.focus != nil:
-		vw.tabPane(c, paneDraw{g: g, topLeft: g.split.focus, topRight: g.split.focus}, g.split.focus)
-	}
+		return style.Palette.Surface
+	}))
+
 	// A tab not shown takes no keys (regression: a grab stayed on behind
 	// Home, and keys typed there went to the other computer).
-	for _, v := range tabs {
-		if !slices.Contains(shown, v) {
-			v.syncGrab(false)
+	ui.Watch(vw.rev.Get, func(uint64, uint64) {
+		vw.mu.Lock()
+		tabs := slices.Clone(vw.tabs)
+		var g group
+		if vw.cur != nil {
+			g = *vw.cur
 		}
+		full := vw.full
+		vw.mu.Unlock()
+		shown := g.shownTabs()
+		if full && g.split.focus != nil {
+			shown = []tab{g.split.focus}
+		}
+		for _, v := range tabs {
+			if !slices.Contains(shown, v) {
+				v.syncGrab(false)
+			}
+		}
+	})
+	if vw.main {
+		ui.Watch(func() [2]uint64 {
+			vw.app.ensureSigs()
+			return [2]uint64{vw.rev.Get(), vw.app.prefsRev.Get()}
+		}, func([2]uint64, [2]uint64) {
+			vw.fitLater()
+		})
 	}
-	vw.mu.Lock()
-	drop := vw.dropped
-	vw.dropped = nil
-	vw.mu.Unlock()
-	if drop != nil {
-		drop()
-		c.Invalidate()
-	}
-}
 
-// dropLater has the frame being built end with drop (dropped).
-func (vw *viewerWindow) dropLater(drop func()) {
-	vw.mu.Lock()
-	vw.dropped = drop
-	vw.mu.Unlock()
+	mode := func() string {
+		vw.rev.Get()
+		vw.mu.Lock()
+		defer vw.mu.Unlock()
+		if vw.full && vw.cur != nil && vw.cur.split.focus != nil {
+			return "full:" + vw.cur.split.focus.tabKey()
+		}
+		if vw.main {
+			return "main"
+		}
+		if vw.cur != nil && vw.cur.split.focus != nil {
+			return "own:" + vw.cur.split.focus.tabKey()
+		}
+		return "empty"
+	}
+
+	ui.DynamicOn(mode, func(m string) {
+		switch {
+		case strings.HasPrefix(m, "full:"):
+			vw.mu.Lock()
+			var focus tab
+			if vw.cur != nil {
+				focus = vw.cur.split.focus
+			}
+			vw.mu.Unlock()
+			if focus == nil {
+				return
+			}
+			alone := ui.Column().Key("full").Style(style.Width(style.Fill), style.Height(style.Fill)).OnHover(func(in bool) {
+				vw.mu.Lock()
+				prev := vw.pointerIn
+				if in {
+					vw.pointerIn = focus
+				} else if vw.pointerIn == focus {
+					vw.pointerIn = nil
+				}
+				changed := vw.pointerIn != prev
+				vw.mu.Unlock()
+				if changed {
+					vw.bumpFocus()
+				}
+			})
+			alone.Children(func() { focus.view() })
+		case m == "main":
+			vw.app.shellView(vw)
+		case strings.HasPrefix(m, "own:"):
+			vw.mu.Lock()
+			var g group
+			if vw.cur != nil {
+				g = *vw.cur
+			}
+			vw.mu.Unlock()
+			if g.split.focus != nil {
+				vw.tabPane(paneDraw{g: g, topLeft: g.split.focus, topRight: g.split.focus}, g.split.focus)
+			}
+		}
+	})
 }
 
 // paneDraw is how the panes of the group shown draw: the group, the pane
 // whose header starts with the sidebar's button while the sidebar is hidden,
-// the one whose header ends with the window's buttons, the pane dragged
-// over them (nil for none), and their room as the last frame laid it out.
+// and the one whose header ends with the window's buttons.
 type paneDraw struct {
 	g        group
 	topLeft  tab
 	topRight tab
-	from     tab
-	area     size
 }
 
-// splits reports whether v's pane has room to split side by side and above
-// and below (fits), as its group lays it out with none maximized; both
-// while the panes' room is not known yet.
-func (d paneDraw) splits(v tab) (across, down bool) {
-	room, ok := d.g.split.roomOf(v, d.area)
-	if d.area.w <= 0 || !ok {
+// splitsFor reports whether v's pane has room to split side by side and above
+// and below (fits), as its group lays it out with none maximized; both while
+// the panes' room is not known yet.
+func (vw *viewerWindow) splitsFor(v tab) (across, down bool) {
+	vw.mu.Lock()
+	var g group
+	if vw.cur != nil {
+		g = *vw.cur
+	}
+	area := vw.area
+	vw.mu.Unlock()
+	room, ok := g.split.roomOf(v, area)
+	if area.w <= 0 || !ok {
 		return true, true
 	}
 	return fits(room, zoneRight), fits(room, zoneBottom)
@@ -917,47 +1117,73 @@ func (d paneDraw) splits(v tab) (across, down bool) {
 
 // panesView is the group shown: its panes with their dividers, or the one
 // maximized alone; while a pane is dragged over them, where it may go.
-func (vw *viewerWindow) panesView(c *ui.Context, g group) {
-	area := ui.Column(c.Key("panes")).Grow(1).FillWidth().MinHeight(0)
-	dr, over := ui.DragOver[tabDrag](area)
-	r := area.LayoutBounds()
-	vw.mu.Lock()
-	dragged := vw.dragged
-	vw.dragged = ""
-	if over {
-		dragged, vw.dragged = dr.key, dr.key
-	}
-	vw.area = size{r.W, r.H}
-	vw.mu.Unlock()
-	d := paneDraw{g: g, topLeft: g.split.topLeft(), topRight: g.split.topRight(), area: size{r.W, r.H}}
-	if dragged != "" {
-		d.from = vw.app.tabFor(dragged)
-	}
-	if g.zoom != nil {
-		d.topLeft, d.topRight = g.zoom, g.zoom
-	}
-	area.Children(func() {
-		if g.zoom != nil {
-			vw.tabPane(c, d, g.zoom)
-			return
+func (vw *viewerWindow) panesView() {
+	vw.ensureSigs()
+	area := ui.Column().Key("panes").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+	areaSize := area.Size()
+	ui.Watch(areaSize.Get, func(sz ui.Size, _ ui.Size) {
+		ar := size{sz.Width, sz.Height}
+		vw.mu.Lock()
+		vw.area = ar
+		vw.mu.Unlock()
+		vw.areaSig.Set(ar)
+	})
+	area.OnDragOver(func(dr tabDrag, over bool) {
+		if over {
+			vw.setDragged(dr.key)
+		} else {
+			vw.clearDragged(dr.key)
 		}
-		vw.paneView(c, d, g.split.root, "p", d.area)
+	}).OnDrop(func(dr tabDrag, _ ui.Point) {
+		vw.clearDragged(dr.key)
+	})
+
+	layoutKey := func() string {
+		vw.rev.Get()
+		vw.mu.Lock()
+		defer vw.mu.Unlock()
+		if vw.cur == nil {
+			return ""
+		}
+		if vw.cur.zoom != nil {
+			return "zoom:" + vw.cur.zoom.tabKey()
+		}
+		return paneTreeKey(vw.cur.split.root)
+	}
+
+	area.Children(func() {
+		ui.DynamicOn(layoutKey, func(string) {
+			vw.mu.Lock()
+			var g group
+			if vw.cur != nil {
+				g = *vw.cur
+			}
+			ar := vw.area
+			vw.mu.Unlock()
+			d := paneDraw{g: g, topLeft: g.split.topLeft(), topRight: g.split.topRight()}
+			if g.zoom != nil {
+				d.topLeft, d.topRight = g.zoom, g.zoom
+				vw.tabPane(d, g.zoom)
+				return
+			}
+			vw.paneView(d, g.split.root, "p", ar)
+		})
 	})
 }
 
 // paneView draws one pane of the split in its room: a tab, or its two
 // halves with the divider between them (keyed by their path in the tree),
-// which stops where either half would go below its least room (keepRoom).
-// The divider runs
-// in the gap between floating panes, so it shows only in the accent while
-// hovered or dragged: the split takes a theme whose border is transparent,
-// and its halves the window's again.
-func (vw *viewerWindow) paneView(c *ui.Context, d paneDraw, p *pane, path string, room size) {
+// which stops where either half would go below its least room (Limits).
+// The divider runs in the gap between floating panes, so it shows only in the
+// accent while hovered or dragged: the split takes a theme whose border is
+// transparent, and its halves the window's again.
+func (vw *viewerWindow) paneView(d paneDraw, p *pane, path string, room size) {
+	c := ui.Current()
 	if p == nil {
 		return
 	}
 	if p.first == nil {
-		vw.tabPane(c, d, p.tab)
+		vw.tabPane(d, p.tab)
 		return
 	}
 	am, bm := p.first.minRoom(), p.second.minRoom()
@@ -966,127 +1192,248 @@ func (vw *viewerWindow) paneView(c *ui.Context, d paneDraw, p *pane, path string
 	} else {
 		p.ratio = keepRoom(p.ratio, room.h, am.h, bm.h)
 	}
+	ratio := ui.NewSignal(p.ratio)
+	ui.Watch(ratio.Get, func(r, _ float32) {
+		vw.mu.Lock()
+		p.ratio = r
+		vw.mu.Unlock()
+	})
 	ra, rb := p.halves(room)
-	t := c.Theme()
-	quiet := *t
-	quiet.Border = ui.Transparent
-	c.SetTheme(&quiet)
-	first := func() { c.SetTheme(t); vw.paneView(c, d, p.first, path+"a", ra) }
-	second := func() { c.SetTheme(t); vw.paneView(c, d, p.second, path+"b", rb) }
-	if p.across {
-		ui.SplitPercent(c.Key(path), &p.ratio, first, second).Fill()
-	} else {
-		ui.SplitVerticalPercent(c.Key(path), &p.ratio, first, second).Fill()
+	quietTheme := func() *ui.Theme {
+		q := *c.Theme()
+		q.Border = style.Transparent
+		return &q
 	}
-	c.SetTheme(t)
+	paneTheme := func() *ui.Theme {
+		if c.Theme().Dark {
+			return readableTheme(ui.DarkTheme())
+		}
+		return readableTheme(ui.LightTheme())
+	}
+	first := func() {
+		ui.Themed(paneTheme).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+			vw.paneView(d, p.first, path+"a", ra)
+		})
+	}
+	second := func() {
+		ui.Themed(paneTheme).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+			vw.paneView(d, p.second, path+"b", rb)
+		})
+	}
+	ui.Themed(quietTheme).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		if p.across {
+			sp := ui.SplitPercent(ratio, first, second).Limits(ui.SplitLimits{FirstMin: am.w, SecondMin: bm.w})
+			sp.Key(path).Style(style.Width(style.Fill), style.Height(style.Fill))
+		} else {
+			sp := ui.SplitVerticalPercent(ratio, first, second).Limits(ui.SplitLimits{FirstMin: am.h, SecondMin: bm.h})
+			sp.Key(path).Style(style.Width(style.Fill), style.Height(style.Fill))
+		}
+	})
 }
 
 // tabPane is a floating pane: rounded, on the window's material, its header
 // and its tab's content; in a group of several, an accent edge on the pane
 // in focus; while a pane is dragged over the main window's panes, where a
-// drop would put it. The focus follows the keyboard into a pane.
+// drop would put it. The focus follows the keyboard and pointer into a pane.
 // Notes: half the margin between panes goes round each pane, the other
 // half round the panes (shellView): a split's divider is a line where its
 // two sides meet, which then runs in the middle of the gap (paneView). A
 // window of its own is its pane alone: no margin, corners or border round
 // it, which would only show the window's material.
-func (vw *viewerWindow) tabPane(c *ui.Context, d paneDraw, v tab) {
-	t := c.Theme()
+func (vw *viewerWindow) tabPane(d paneDraw, v tab) {
 	key := v.tabKey()
 	if !vw.main {
-		vw.paneBox(c, d, v, ui.Column(c.Key("pane-"+key)).Fill().MinWidth(0).MinHeight(0).Clip().Background(t.Background), false)
+		vw.paneBox(d, v, ui.Column().Key("pane-"+key).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip), style.Background(style.Palette.Background)), false)
 		return
 	}
 	several := d.g.split.root != nil && d.g.split.root.first != nil && d.g.zoom == nil
-	holder := ui.Column(c.Key("pane-at-" + key)).Fill().MinWidth(0).MinHeight(0).Padding(paneMargin / 2)
-	var box ui.Element
+	isFocused := func() bool {
+		vw.focusRev.Get()
+		vw.rev.Get()
+		vw.mu.Lock()
+		defer vw.mu.Unlock()
+		return several && vw.cur != nil && vw.cur.split.focus == v
+	}
+	holder := ui.Column().Key("pane-at-"+key).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Padding(paneMargin/2))
 	holder.Children(func() {
-		box = ui.Column(c.Key("pane-"+key)).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Radius(paneCorner(runtime.GOOS)).Clip().
-			Background(t.Background).Border(1, t.Border).Shadow(0, 6, 18, 0, paneShadow)
-		vw.paneBox(c, d, v, box, several)
+		box := ui.Column().Key("pane-"+key).Style(
+			style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0),
+			style.Radius(paneCorner(runtime.GOOS)), style.Overflow(style.Clip),
+			style.Background(style.Palette.Background),
+			style.BorderWidth(func() float32 {
+				if isFocused() {
+					return 2
+				}
+				return 1
+			}),
+			style.BorderColor(func() style.Color {
+				if isFocused() {
+					return style.Palette.Accent
+				}
+				return style.Palette.Border
+			}),
+			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow}),
+		)
+		vw.paneBox(d, v, box, several)
 	})
 }
 
-// paneBox fills a pane's box: the accent edge in focus, its header and its
-// content, and while another pane is dragged over it where it may go
-// (zones), each named, the middle also saying which way it has no room; a
-// drop takes effect once the frame is built (dropLater).
-func (vw *viewerWindow) paneBox(c *ui.Context, d paneDraw, v tab, box ui.Element, several bool) {
-	t := c.Theme()
+// paneBox fills a pane's box: its header and content, pointer/focus activation
+// for split groups, and while another pane is dragged over the main window
+// where a drop would put it (zones).
+func (vw *viewerWindow) paneBox(d paneDraw, v tab, box ui.Element, several bool) {
 	key := v.tabKey()
-	if box.Hovered() {
+	box.OnHover(func(in bool) {
+		if vw.draggedSig.Peek() != "" {
+			return
+		}
 		vw.mu.Lock()
-		vw.pointerIn = v
+		prev := vw.pointerIn
+		if in {
+			vw.pointerIn = v
+		} else if vw.pointerIn == v {
+			vw.pointerIn = nil
+		}
+		changed := vw.pointerIn != prev
 		vw.mu.Unlock()
-	}
-	if several && v == d.g.split.focus {
-		box.Border(2, t.Accent)
-	}
-	if box.FocusWithin() && v != d.g.split.focus {
+		if changed {
+			vw.bumpFocus()
+		}
+	})
+	activate := func() {
+		if vw.draggedSig.Peek() != "" {
+			return
+		}
 		vw.mu.Lock()
-		if vw.cur != nil {
+		changed := vw.cur != nil && vw.cur.split.focus != v
+		if changed {
 			vw.cur.split.focus = v
 		}
 		vw.mu.Unlock()
-		vw.retitle()
-		vw.app.syncFront()
+		if changed {
+			vw.bumpFocus()
+			vw.retitle()
+			vw.app.syncFront()
+		}
 	}
+	// Clicking anywhere in an inactive split pane immediately focuses it so
+	// clipboard sharing follows pointer interaction without needing keyboard focus.
+	box.OnPressInside(activate)
+	ui.Watch(func() bool { return box.FocusWithin() }, func(in, _ bool) {
+		if in {
+			activate()
+		}
+	})
 	box.Children(func() {
-		vw.paneHeader(c, d, v)
-		ui.Column(c.Key("tab-" + key)).Grow(1).FillWidth().MinHeight(0).Children(func() { v.view(c) })
-		if d.from == nil || d.from == v || !vw.main {
+		vw.paneHeader(d, v)
+		ui.Column().Key("tab-"+key).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() { v.view() })
+		if !vw.main {
 			return
 		}
-		zones, here, note := d.zones(v)
-		for _, z := range zones {
-			zone := ui.Box(c.Key("drop-" + key + "-" + strconv.Itoa(int(z.zone)))).Absolute().
-				LeftPercent(z.x).TopPercent(z.y).WidthPercent(z.w).HeightPercent(z.h).Radius(8).Center()
-			fg := t.TextMuted
-			if dr, on := ui.DragOver[tabDrag](zone); on {
-				vw.mu.Lock()
-				vw.dragged = dr.key
-				vw.mu.Unlock()
-				zone.Background(t.Accent.Alpha(0.28)).Border(2, t.Accent)
-				fg = t.Accent
+		dropKey := func() string {
+			dragged := vw.draggedSig.Get()
+			if dragged == "" || dragged == key {
+				return ""
 			}
-			// Each name in a pill of its own, readable over any picture; the
-			// middle's says which way there is no room.
-			name := here
-			if z.zone != zoneMiddle {
-				name = zoneName(z.zone)
-			}
-			zone.Children(func() {
-				ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, name).FontSize(sizeSmall).Bold().TextColor(fg).SingleLine().
-						Padding(4, 10).Radius(12).Background(t.Background).Border(1, t.Border)
-					if z.zone == zoneMiddle && note != "" {
-						ui.Text(c, note).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine().
-							Padding(4, 10).Radius(12).Background(t.Background).Border(1, t.Border)
-					}
-				})
-			})
-			if dr, ok := ui.Drop[tabDrag](zone); ok {
-				vw.dropLater(func() { vw.app.dropTab(dr.key, vw, v, z.zone) })
-			}
+			ar := vw.areaSig.Get()
+			return dragged + "@" + strconv.Itoa(int(ar.w)) + "x" + strconv.Itoa(int(ar.h))
 		}
+		ui.DynamicOn(dropKey, func(k string) {
+			if k == "" {
+				return
+			}
+			fromKey := vw.draggedSig.Peek()
+			from := vw.app.tabFor(fromKey)
+			if from == nil || from == v {
+				return
+			}
+			zones, here, note := vw.zonesFor(v, from)
+			for _, z := range zones {
+				over := ui.NewSignal(false)
+				zone := ui.Box().Key("drop-"+key+"-"+strconv.Itoa(int(z.zone))).Style(
+					style.Position(style.Absolute),
+					style.Left(style.Percent(z.x)), style.Top(style.Percent(z.y)),
+					style.Width(style.Percent(z.w)), style.Height(style.Percent(z.h)),
+					style.Radius(8), style.Align(style.Center), style.Justify(style.Center),
+					style.Background(func() style.Color {
+						if over.Get() {
+							return style.Palette.Accent.Alpha(0.28)
+						}
+						return style.Transparent
+					}),
+					style.BorderWidth(func() float32 {
+						if over.Get() {
+							return 2
+						}
+						return 0
+					}),
+					style.BorderColor(style.Palette.Accent),
+				)
+				zone.OnDragOver(func(dr tabDrag, on bool) {
+					over.Set(on)
+					if on {
+						vw.setDragged(dr.key)
+					}
+				}).OnDrop(func(dr tabDrag, _ ui.Point) {
+					over.Set(false)
+					vw.clearDragged(dr.key)
+					vw.app.dropTab(dr.key, vw, v, z.zone)
+				})
+				// Each name in a pill of its own, readable over any picture; the
+				// middle's says which way there is no room.
+				name := here
+				if z.zone != zoneMiddle {
+					name = zoneName(z.zone)
+				}
+				zone.Children(func() {
+					ui.Column().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(name).Style(
+							style.FontSize(sizeSmall), style.FontWeight(style.Bold),
+							style.TextColor(func() style.Color {
+								if over.Get() {
+									return style.Palette.Accent
+								}
+								return style.Palette.TextMuted
+							}),
+							style.SingleLine(true), style.Padding(4, 10), style.Radius(12),
+							style.Background(style.Palette.Background),
+							style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+						)
+						if z.zone == zoneMiddle && note != "" {
+							ui.Text(note).Style(
+								style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted),
+								style.SingleLine(true), style.Padding(4, 10), style.Radius(12),
+								style.Background(style.Palette.Background),
+								style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+							)
+						}
+					})
+				})
+			}
+		})
 	})
 }
 
-// zones are where on v's pane the pane dragged over it may go, the
+// zonesFor are where on v's pane the pane dragged over it (from) may go, the
 // middle's name, and the note saying which way v has no room (or ""): a
 // pane of v's own group only swaps places with v, a pane from elsewhere
 // (another entry of the sidebar, a window of its own) goes beside v on
 // each side that fits (dropZonesFor), or in v's place alone while the group
 // already shows maxPanes.
-func (d paneDraw) zones(v tab) ([]zoneRect, string, string) {
-	shown := d.g.split.shownTabs() // a maximized one's too
+func (vw *viewerWindow) zonesFor(v, from tab) ([]zoneRect, string, string) {
+	vw.mu.Lock()
+	var shown []tab
+	if vw.cur != nil {
+		shown = vw.cur.split.shownTabs() // a maximized one's too
+	}
+	vw.mu.Unlock()
 	switch {
-	case slices.Contains(shown, d.from):
+	case slices.Contains(shown, from):
 		return dropZonesFor(false, false), L.DropSwap(), ""
 	case len(shown) >= maxPanes:
 		return dropZonesFor(false, false), L.DropHere(), ""
 	}
-	across, down := d.splits(v)
+	across, down := vw.splitsFor(v)
 	return dropZonesFor(across, down), L.DropHere(), noRoomNote(across, down)
 }
 
@@ -1142,131 +1489,205 @@ func noRoomHint(z dropZone) string {
 // Windows and Linux (unseen while Settings covers it, which shows them in
 // their place); a header under the traffic lights on macOS keeps their
 // room.
-func (vw *viewerWindow) paneHeader(c *ui.Context, d paneDraw, v tab) {
-	t := c.Theme()
+func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
+	c := ui.Current()
 	a := vw.app
+	a.ensureSigs()
 	key := v.tabKey()
 	h := v.head()
-	a.mu.Lock()
-	hidden, rail := a.prefs.SidebarHidden, a.prefs.SidebarRail
-	mainOpen := a.window != nil
-	a.mu.Unlock()
-	sidebar := vw.main && hidden && v == d.topLeft
-	left := float32(14)
-	switch bar := c.TitleBar(); {
-	case !vw.main && bar.Left > 0:
-		left = bar.Left + 8
-	case sidebar:
-		left = max(bar.Left-paneMargin+8, 8)
+	sidebarOn := func() bool {
+		a.prefsRev.Get()
+		a.mu.Lock()
+		hidden := a.prefs.SidebarHidden
+		a.mu.Unlock()
+		return vw.main && hidden && v == d.topLeft
 	}
 	several := d.g.split.root != nil && d.g.split.root.first != nil
-	head := ui.Row(c.Key("head-"+key)).Height(paneHeaderH).Shrink(0).Padding(0, 8, 0, left).Gap(4).AlignItems(ui.Center)
-	// A narrow pane folds split right, split down and maximize into ⋯.
-	w := head.LayoutBounds().W
-	narrow := w > 0 && w < paneNarrowW
-	desk, _ := v.(*viewer)
-	head.Children(func() {
-		if sidebar {
-			b := iconButtonBase(c, "head-sidebar", shellSidebar, L.SidebarShow())
-			if b.Clicked() {
-				a.setSidebar(rail, false)
+	head := ui.Row().Key("head-"+key).Style(
+		style.Height(paneHeaderH), style.NoShrink(true),
+		style.Padding(func() style.Edges {
+			bar := c.TitleBar().Get()
+			left := float32(14)
+			switch {
+			case !vw.main && bar.Left > 0:
+				left = bar.Left + 8
+			case sidebarOn():
+				left = max(bar.Left-paneMargin+8, 8)
 			}
-			a.pickerView(c, "head-sidebar", b)
-		}
+			return style.Edges{Right: 8, Left: left}
+		}),
+		style.Gap(4), style.Align(style.Center),
+	)
+	// A narrow pane folds split right, split down and maximize into ⋯.
+	headSize := head.Size()
+	narrow := ui.NewMemo(func() bool {
+		w := headSize.Get().Width
+		return w > 0 && w < paneNarrowW
+	})
+	desk, _ := v.(*viewer)
+	ai, _ := v.(*aiTab)
+	head.Children(func() {
+		ui.Show(sidebarOn, func() {
+			b := iconButtonBase("head-sidebar", shellSidebar, L.SidebarShow())
+			b.OnClick(func() {
+				a.mu.Lock()
+				rail := a.prefs.SidebarRail
+				a.mu.Unlock()
+				a.setSidebar(rail, false)
+			})
+			a.pickerView("head-sidebar", b)
+		})
 		// Too narrow even for the name and the pill, it is cut at its end
 		// rather than drawn under the buttons.
-		title := ui.Row(c.Key("head-title-" + key)).FillHeight().Gap(8).AlignItems(ui.Center).MinWidth(0).Shrink(1).Clip().Label(h.title)
+		title := ui.Row().Key("head-title-"+key).Style(style.Height(style.Fill), style.Gap(8), style.Align(style.Center), style.MinWidth(0), style.Shrink(1), style.Overflow(style.Clip)).Label(func() string {
+			a.uiRev.Get()
+			return v.head().title
+		})
+		onDrag := func(on bool) {
+			if a.main == nil {
+				return
+			}
+			if on {
+				a.main.setDragged(key)
+			} else {
+				a.main.clearDragged(key)
+			}
+		}
 		if v == tab(a.home) {
-			title.Drag(tabDrag{key})
+			title.Drag(tabDrag{key}).OnDragging(onDrag)
 		} else {
-			title.Drag(tabDrag{key}).DragData(transfer.TextData(v.tabTitle()), transfer.DragOptions{
+			title.Drag(tabDrag{key}).OnDragging(onDrag).DragData(transfer.TextData(v.tabTitle()), transfer.DragOptions{
 				// Dropped where no Kyokai window took it: a window of its own;
 				// a drag given up with Escape leaves the pane where it is.
 				Done: func(r transfer.Result) {
+					onDrag(false)
 					if r.Operation == transfer.None && !r.Escaped {
 						a.moveTab(key, nil)
 					}
 				},
 			})
 		}
-		ai, _ := v.(*aiTab)
 		title.Children(func() {
-			icon := ui.Icon(c, h.icon).FontSize(navIconSize).TextColor(t.TextMuted)
+			iconCol := style.Palette.TextMuted
 			if ai != nil {
-				icon.TextColor(t.Accent)
+				iconCol = style.Palette.Accent
 			}
+			ui.Icon(h.icon).Style(style.FontSize(navIconSize), style.TextColor(iconCol))
 			// Room running short, the second line gives way first — it only
 			// grows into what is left, so the name loses nothing to it —
 			// then the name; the pill never does. Each is cut in a box of its
 			// own: a text left no room would still draw its ellipsis.
-			ui.Box(c).MinWidth(0).MaxWidth(paneNameMaxW).Clip().Children(func() {
-				ui.Text(c, h.title).FontSize(sizeBody).Bold().SingleLine()
+			ui.Box().Style(style.MinWidth(0), style.MaxWidth(paneNameMaxW), style.Overflow(style.Clip)).Children(func() {
+				ui.Text(func() string {
+					a.uiRev.Get()
+					return v.head().title
+				}).Style(style.FontSize(sizeBody), style.FontWeight(style.Bold), style.SingleLine(true))
 			})
-			switch {
-			case ai != nil && ai.renaming != nil:
-				ai.renameField(c)
-			case h.sub != "":
-				ui.Box(c).MinWidth(0).Basis(0).Grow(1).Clip().Children(func() {
-					ui.Text(c, h.sub).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
+			ui.DynamicOn(func() bool {
+				a.uiRev.Get()
+				return ai != nil && ai.renaming != nil
+			}, func(renaming bool) {
+				if renaming {
+					ai.renameField()
+					return
+				}
+				ui.Show(func() bool {
+					a.uiRev.Get()
+					return v.head().sub != ""
+				}, func() {
+					ui.Box().Style(style.MinWidth(0), style.Basis(0), style.Grow(1), style.Overflow(style.Clip)).Children(func() {
+						ui.Text(func() string {
+							a.uiRev.Get()
+							return v.head().sub
+						}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					})
 				})
-			}
+			})
 			if ai != nil {
-				ai.titleExtras(c)
+				ai.titleExtras()
 			}
 		})
 		// The empty part moves the window; a desktop's toolbar sits in its
 		// middle while both sides keep barDragRoom (barInHead).
-		drag := ui.Box(c.Key("head-drag-" + key)).Grow(1).Basis(0).MinWidth(0).FillHeight().DragWindow()
-		if desk != nil && desk.barInHead(drag.LayoutBounds().W) {
-			desk.headBar(c)
-			ui.Box(c.Key("head-drag-end-" + key)).Grow(1).Basis(0).MinWidth(0).FillHeight().DragWindow()
+		drag := ui.Box().Key("head-drag-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
+		if desk != nil {
+			desk.ensureSigs()
+			dragSize := drag.Size()
+			ui.Watch(func() [3]float32 {
+				return [3]float32{dragSize.Get().Width, desk.headWSig.Get(), float32(desk.rev.Get())}
+			}, func(vals, _ [3]float32) {
+				desk.inHeadSig.Set(desk.barInHead(vals[0]))
+			})
+			ui.Show(desk.inHeadSig.Get, func() {
+				desk.headBar()
+				ui.Box().Key("head-drag-end-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
+			})
 		}
 		if ai != nil {
-			ai.headButtons(c, narrow)
+			ui.DynamicOn(narrow.Get, func(isNarrow bool) {
+				ai.headButtons(isNarrow)
+			})
 		}
 		if svc, ok := v.(*serviceTab); ok {
-			svc.headButtons(c)
+			svc.headButtons()
 		}
-		switch {
-		case !vw.main:
-			if mainOpen && iconButton(c, "head-back-"+key, panePopIn, L.PaneBackToMain()) {
-				a.backToMain(key)
-			}
-		case narrow:
-			vw.foldedButtons(c, d, v, several)
-		default:
-			if v != tab(a.home) && iconButton(c, "head-out-"+key, panePopOut, L.PanePopOut()) {
-				a.moveTab(key, nil)
-			}
-			across, down := d.splits(v)
-			vw.splitButton(c, v, zoneRight, across)
-			vw.splitButton(c, v, zoneBottom, down)
-			if several {
-				icon, label := paneMaximize, L.PaneMaximize()
-				if d.g.zoom == v {
-					icon, label = paneRestore, L.PaneRestore()
+		if !vw.main {
+			ui.Show(func() bool {
+				a.uiRev.Get()
+				a.mu.Lock()
+				open := a.window != nil
+				a.mu.Unlock()
+				return open
+			}, func() {
+				iconButton("head-back-"+key, panePopIn, L.PaneBackToMain(), func() {
+					a.backToMain(key)
+				})
+			})
+		} else {
+			ui.DynamicOn(narrow.Get, func(isNarrow bool) {
+				if isNarrow {
+					vw.foldedButtons(d, v, several)
+					return
 				}
-				if iconButton(c, "head-zoom-"+key, icon, label) {
-					vw.toggleZoom(v)
+				if v != tab(a.home) {
+					iconButton("head-out-"+key, panePopOut, L.PanePopOut(), func() {
+						a.moveTab(key, nil)
+					})
 				}
-			}
+				vw.splitButton(v, zoneRight)
+				vw.splitButton(v, zoneBottom)
+				if several {
+					icon, label := paneMaximize, L.PaneMaximize()
+					if d.g.zoom == v {
+						icon, label = paneRestore, L.PaneRestore()
+					}
+					iconButton("head-zoom-"+key, icon, label, func() {
+						vw.toggleZoom(v)
+					})
+				}
+			})
 		}
 		// Home alone has nothing to close to: its sidebar row stays. A
 		// window of its own closes with its window's ×.
-		if vw.main && (v != tab(a.home) || several) && iconButton(c, "head-close-"+key, paneClose, L.PaneClose()) {
-			vw.closeTab(v)
+		if vw.main && (v != tab(a.home) || several) {
+			iconButton("head-close-"+key, paneClose, L.PaneClose(), func() {
+				vw.closeTab(v)
+			})
 		}
 		if v == d.topRight {
 			// Under the Settings sheet they keep their room, unseen: the
 			// sheet shows them in this very place, above the dimming.
-			a.mu.Lock()
-			shown := float32(1)
-			if vw.main && a.settingsOpen {
-				shown = 0
-			}
-			a.mu.Unlock()
-			ui.Row(c.Key("head-win")).Gap(4).AlignItems(ui.Center).Opacity(shown).Children(func() {
-				windowButtons(c, "head-win", vw.win, false)
+			ui.Row().Key("head-win").Style(style.Gap(4), style.Align(style.Center), style.Opacity(func() float32 {
+				a.uiRev.Get()
+				a.mu.Lock()
+				open := vw.main && a.settingsOpen
+				a.mu.Unlock()
+				if open {
+					return 0
+				}
+				return 1
+			})).Children(func() {
+				windowButtons("head-win", vw.win, false)
 			})
 		}
 	})
@@ -1290,16 +1711,18 @@ func (a *App) backToMain(key string) {
 // Notes: call on the main thread.
 func (vw *viewerWindow) toggleZoom(v tab) {
 	vw.mu.Lock()
-	defer vw.mu.Unlock()
 	if vw.cur == nil {
+		vw.mu.Unlock()
 		return
 	}
 	if vw.cur.zoom == v {
 		vw.cur.zoom = nil
-		return
+	} else {
+		vw.cur.zoom = v
+		vw.cur.split.focus = v
 	}
-	vw.cur.zoom = v
-	vw.cur.split.focus = v
+	vw.mu.Unlock()
+	vw.bump()
 }
 
 // othersFor are the open panes that may go beside a pane: Home and every
@@ -1326,17 +1749,19 @@ func (vw *viewerWindow) othersFor(v tab) []tab {
 // each split lists the other open panes, then
 // Open a device… (the + picker beside this pane on that side); a split the
 // pane has no room for is a greyed-out item saying why.
-func (vw *viewerWindow) foldedButtons(c *ui.Context, d paneDraw, v tab, several bool) {
+func (vw *viewerWindow) foldedButtons(d paneDraw, v tab, several bool) {
 	key := v.tabKey()
-	b := iconButtonBase(c, "head-more-"+key, rowMore, L.ActionMore())
-	others := vw.othersFor(v)
-	across, down := d.splits(v)
+	b := iconButtonBase("head-more-"+key, rowMore, L.ActionMore())
 	// The menu takes the keyboard while it is open (App.menuOpened).
 	chosen := vw.app.menuClosed
 	b.Menu(paneMenu(vw.app, func(m *ui.Menu) {
-		if v != tab(vw.app.home) && m.Item(L.PanePopOut()).Chosen() {
-			chosen()
-			vw.app.moveTab(key, nil)
+		others := vw.othersFor(v)
+		across, down := vw.splitsFor(v)
+		if v != tab(vw.app.home) {
+			m.Item(L.PanePopOut()).OnClick(func() {
+				chosen()
+				vw.app.moveTab(key, nil)
+			})
 		}
 		for _, z := range []dropZone{zoneRight, zoneBottom} {
 			label, room := L.PaneSplitRight(), across
@@ -1354,18 +1779,18 @@ func (vw *viewerWindow) foldedButtons(c *ui.Context, d paneDraw, v tab, several 
 					if oh.kind != "" {
 						name += " · " + oh.kind
 					}
-					if m.Item(name).Chosen() {
+					m.Item(name).OnClick(func() {
 						chosen()
 						vw.app.dropTab(o.tabKey(), vw, v, z)
-					}
+					})
 				}
 				if len(others) > 0 {
 					m.Separator()
 				}
-				if m.Item(L.PaneSplitNew()).Chosen() {
+				m.Item(L.PaneSplitNew()).OnClick(func() {
 					chosen()
 					vw.app.openPicker("fold-"+key, true, key, z)
-				}
+				})
 			})
 		}
 		if several {
@@ -1373,13 +1798,13 @@ func (vw *viewerWindow) foldedButtons(c *ui.Context, d paneDraw, v tab, several 
 			if d.g.zoom == v {
 				label = L.PaneRestore()
 			}
-			if m.Item(label).Chosen() {
+			m.Item(label).OnClick(func() {
 				chosen()
 				vw.toggleZoom(v)
-			}
+			})
 		}
 	}))
-	vw.app.pickerView(c, "fold-"+key, b)
+	vw.app.pickerView("fold-"+key, b)
 }
 
 // splitButton is a header's split right or split down: the + picker,
@@ -1387,97 +1812,113 @@ func (vw *viewerWindow) foldedButtons(c *ui.Context, d paneDraw, v tab, several 
 // them, any of which then goes beside this one (dropTab), ending with Open
 // a device… for the picker. Without room (fits) it is greyed out, its
 // tooltip saying why.
-func (vw *viewerWindow) splitButton(c *ui.Context, v tab, z dropZone, room bool) {
-	t := c.Theme()
+func (vw *viewerWindow) splitButton(v tab, z dropZone) {
 	icon, label := paneSplitRight, L.PaneSplitRight()
 	if z == zoneBottom {
 		icon, label = paneSplitDown, L.PaneSplitDown()
 	}
 	id := strconv.Itoa(int(z)) + "-" + v.tabKey()
-	b := iconButtonBase(c, "head-split-"+id, icon, label)
-	if !room {
-		b.Disabled(true).Opacity(0.4).Tooltip(noRoomHint(z))
-	}
-	vw.mu.Lock()
-	open := vw.menu == id && room
-	vw.mu.Unlock()
-	others := vw.othersFor(v)
+	hasRoom := ui.NewMemo(func() bool {
+		vw.areaSig.Get()
+		vw.rev.Get()
+		across, down := vw.splitsFor(v)
+		if z == zoneBottom {
+			return down
+		}
+		return across
+	})
+	open := ui.NewSignal(false)
+	b := iconButtonBase("head-split-"+id, icon, label).Disabled(func() bool {
+		return !hasRoom.Get()
+	}).Tooltip(func() string {
+		if !hasRoom.Get() {
+			return noRoomHint(z)
+		}
+		return label
+	})
 	pick := func() { vw.app.openPicker("split-"+id, true, v.tabKey(), z) }
-	if b.Clicked() {
-		if len(others) == 0 {
+	b.OnClick(func() {
+		if !hasRoom.Peek() {
+			return
+		}
+		if len(vw.othersFor(v)) == 0 {
 			pick()
 		} else {
-			open = !open
+			open.Set(!open.Peek())
 		}
-	}
-	row := func(key string, icon *ui.SVG, title, kind string) bool {
-		r := ui.ButtonBase(c.Key(key)).Padding(6, 8).Radius(8).FillWidth().Label(title)
-		if r.Hovered() {
-			r.Background(t.SurfaceHover)
+	})
+	// Close if the pane shrinks too small to split; tell App when the menu
+	// takes or frees the keyboard.
+	ui.Watch(hasRoom.Get, func(room, _ bool) {
+		if !room && open.Peek() {
+			open.Set(false)
 		}
+	})
+	ui.Watch(open.Get, func(isOpen, was bool) {
+		if isOpen == was {
+			return
+		}
+		vw.mu.Lock()
+		if isOpen {
+			vw.menu = id
+		} else if vw.menu == id {
+			vw.menu = ""
+		}
+		vw.mu.Unlock()
+		if isOpen {
+			vw.app.menuOpened()
+		} else {
+			vw.app.menuClosed()
+		}
+	})
+	row := func(key string, icon *ui.SVG, title, kind string, onClick func()) {
+		r := ui.ButtonBase().Key(key).Style(
+			style.Padding(6, 8), style.Radius(8), style.Width(style.Fill),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+		).Label(title).OnClick(onClick)
 		r.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).FontSize(navIconSize).TextColor(t.TextMuted)
-				ui.Text(c, title).SingleLine()
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Icon(icon).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
+				ui.Text(title).Style(style.SingleLine(true))
 				if kind != "" {
-					ui.Text(c, kind).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-				}
-			})
-		})
-		return r.Clicked()
-	}
-	if open {
-		ui.Popover(c, b, &open, func() {
-			ui.Column(c).Width(splitMenuW).Padding(6).Gap(2).Children(func() {
-				for _, o := range others {
-					oh := o.head()
-					if row("split-to-"+id+"-"+o.tabKey(), oh.icon, oh.title, oh.kind) {
-						open = false
-						vw.app.dropTab(o.tabKey(), vw, v, z)
-					}
-				}
-				ui.Divider(c)
-				if row("split-new-"+id, shellPlus, L.PaneSplitNew(), "") {
-					open = false
-					pick()
+					ui.Text(kind).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				}
 			})
 		})
 	}
-	// The list takes the keyboard while it is open (App.menuOpened).
-	vw.mu.Lock()
-	was := vw.menu == id
-	switch {
-	case open:
-		vw.menu = id
-	case was:
-		vw.menu = ""
-	}
-	vw.mu.Unlock()
-	switch {
-	case open && !was:
-		vw.app.menuOpened()
-	case was && !open:
-		vw.app.menuClosed()
-	}
-	vw.app.pickerView(c, "split-"+id, b)
+	ui.Popover(b, open, func(_ ui.Element) {
+		ui.Column().Style(style.Width(splitMenuW), style.Padding(6), style.Gap(2)).Children(func() {
+			for _, o := range vw.othersFor(v) {
+				oh := o.head()
+				row("split-to-"+id+"-"+o.tabKey(), oh.icon, oh.title, oh.kind, func() {
+					open.Set(false)
+					vw.app.dropTab(o.tabKey(), vw, v, z)
+				})
+			}
+			ui.Divider()
+			row("split-new-"+id, shellPlus, L.PaneSplitNew(), "", func() {
+				open.Set(false)
+				pick()
+			})
+		})
+	})
+	vw.app.pickerView("split-"+id, b)
 }
 
 // iconButton is a borderless icon button of a pane's header or the
 // sidebar, named for assistive technology by its tooltip.
-// Returns: whether it was clicked.
-func iconButton(c *ui.Context, key string, icon *ui.SVG, label string) bool {
-	return iconButtonBase(c, key, icon, label).Clicked()
+func iconButton(key string, icon *ui.SVG, label string, onClick func()) ui.Element {
+	return iconButtonBase(key, icon, label).OnClick(onClick)
 }
 
 // iconButtonBase is iconButton's element, for a menu anchored to it.
-func iconButtonBase(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key(key)).Size(paneButton, paneButton).Radius(7).Center().Shrink(0).Label(label).Tooltip(label)
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	b.Children(func() { ui.Icon(c, icon).FontSize(navIconSize).TextColor(t.TextMuted) })
+func iconButtonBase(key string, icon *ui.SVG, label string) ui.Element {
+	b := ui.ButtonBase().Key(key).Style(
+		style.Width(paneButton), style.Height(paneButton), style.Radius(7),
+		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+	).Label(label).Tooltip(label)
+	b.Children(func() { ui.Icon(icon).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted)) })
 	return b
 }
 

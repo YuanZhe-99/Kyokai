@@ -4,10 +4,12 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 
@@ -204,7 +206,7 @@ var hidToScan = map[uint16]uint32{
 
 // ScanFromKeyEvent maps a MyGo hardware key event (USB HID usage when present,
 // else ui.Key fallback) to a PC Set-1 scan code.
-func ScanFromKeyEvent(ev ui.InputEvent) (uint32, bool) {
+func ScanFromKeyEvent(ev ui.KeyEvent) (uint32, bool) {
 	if ev.Code != 0 {
 		if sc, ok := hidToScan[uint16(ev.Code)]; ok {
 			return sc, true
@@ -281,36 +283,69 @@ const (
 	kbPageFn
 )
 
+type kbPopupState struct {
+	key  string
+	char string
+	rect ui.Rect
+}
+
 // MobileKeyboard holds the state of the on-screen computer keyboard for
 // Kyokai, NanoKVM, RDP and VNC viewers.
 type MobileKeyboard struct {
-	page         kbPage
-	latch        [4]kbLatch
-	held         [4]bool
-	hostHeld     [4]bool
-	caps         bool
-	lastTap      [4]time.Time
-	pressed      string
-	downKeys     map[string]bool
-	seenDown     map[string]bool
-	repeatKey    string
-	repeatCount  int
-	repeatCancel context.CancelFunc
-	popupKey     string
-	popupChar    string
-	popupRect    ui.Rect
-	pad          *Touchpad
-	padRect      ui.Rect
-	hwDown       map[uint32]bool
+	page            kbPage
+	latch           [4]kbLatch
+	held            [4]bool
+	hostHeld        [4]bool
+	caps            bool
+	lastTap         [4]time.Time
+	repeatKey       string
+	repeatCount     int
+	repeatCancel    context.CancelFunc
+	suppressedClick string
+	popupKey        string
+	popupChar       string
+	popupRect       ui.Rect
+	pad             *Touchpad
+	padRect         ui.Rect
+	hwDown          map[uint32]bool
+
+	sigOnce  sync.Once
+	rev      *ui.Signal[uint64]
+	popupSig *ui.Signal[kbPopupState]
+}
+
+// ensureSigs initializes the reactive signals backing keycap labels, modifier
+// highlights, and the tactile key preview bubble.
+func (kb *MobileKeyboard) ensureSigs() {
+	kb.sigOnce.Do(func() {
+		kb.rev = ui.NewSignal[uint64](0)
+		kb.popupSig = ui.NewSignal(kbPopupState{})
+	})
+}
+
+// bump notifies the on-screen keyboard view to refresh keycap state.
+func (kb *MobileKeyboard) bump() {
+	if kb == nil {
+		return
+	}
+	kb.ensureSigs()
+	bumpSignal(kb.rev)
+}
+
+// setPopup updates the compact-phone tactile key preview bubble without
+// rebuilding the keyboard rows.
+func (kb *MobileKeyboard) setPopup(key, ch string, rect ui.Rect) {
+	kb.popupKey, kb.popupChar, kb.popupRect = key, ch, rect
+	kb.ensureSigs()
+	kb.popupSig.Set(kbPopupState{key: key, char: ch, rect: rect})
 }
 
 // NewMobileKeyboard creates a fresh mobile keyboard state.
 func NewMobileKeyboard(padSink TouchpadSink, pointerSpeed float32) *MobileKeyboard {
 	kb := &MobileKeyboard{
-		downKeys: map[string]bool{},
-		seenDown: map[string]bool{},
-		hwDown:   map[uint32]bool{},
+		hwDown: map[uint32]bool{},
 	}
+	kb.ensureSigs()
 	if padSink != nil {
 		kb.pad = NewTouchpad(padSink, false, pointerSpeed)
 	}
@@ -386,10 +421,8 @@ func (kb *MobileKeyboard) startRepeat(kID string, sp kbKeySpec, o MobileKeyboard
 // ReleaseAll releases any modifier or hardware keys held down on the host.
 func (kb *MobileKeyboard) ReleaseAll(send func(code uint32, down, caps bool)) {
 	kb.stopRepeat()
-	clear(kb.downKeys)
-	kb.popupKey = ""
-	kb.popupChar = ""
-	kb.popupRect = ui.Rect{}
+	kb.suppressedClick = ""
+	kb.setPopup("", "", ui.Rect{})
 	for m := range 4 {
 		if kb.hostHeld[m] {
 			send(kbMod(m).scan(), false, kb.caps)
@@ -405,11 +438,12 @@ func (kb *MobileKeyboard) ReleaseAll(send func(code uint32, down, caps bool)) {
 	if kb.pad != nil {
 		kb.pad.Reset()
 	}
+	kb.bump()
 }
 
 // HandleHardwareKey translates a physical Bluetooth/USB keyboard event into
 // Set-1 scan codes; returns false for Android system keys (Back, volume).
-func (kb *MobileKeyboard) HandleHardwareKey(ev ui.InputEvent, send func(code uint32, down, caps bool)) bool {
+func (kb *MobileKeyboard) HandleHardwareKey(ev ui.KeyEvent, down bool, send func(code uint32, down, caps bool)) bool {
 	if ev.Key == ui.KeyBack {
 		return false
 	}
@@ -417,7 +451,6 @@ func (kb *MobileKeyboard) HandleHardwareKey(ev ui.InputEvent, send func(code uin
 	if !ok {
 		return false
 	}
-	down := ev.Kind == ui.InputKeyDown
 	if down {
 		kb.hwDown[code] = true
 	} else {
@@ -434,6 +467,7 @@ func (kb *MobileKeyboard) tapModifier(m kbMod, _ string, _ func(code uint32, dow
 	if m == kbShift && (twice || kb.caps) {
 		kb.latch[m] = kbOff
 		kb.caps = !kb.caps
+		kb.bump()
 		return
 	}
 	switch kb.latch[m] {
@@ -448,6 +482,7 @@ func (kb *MobileKeyboard) tapModifier(m kbMod, _ string, _ func(code uint32, dow
 	case kbLocked:
 		kb.latch[m] = kbOff
 	}
+	kb.bump()
 }
 
 func (kb *MobileKeyboard) tapCode(code uint32, needShift bool, send func(code uint32, down, caps bool)) {
@@ -479,10 +514,15 @@ func (kb *MobileKeyboard) tapCode(code uint32, needShift bool, send func(code ui
 	for i := len(latched) - 1; i >= 0; i-- {
 		send(latched[i].scan(), false, kb.caps)
 	}
+	cleared := false
 	for m := range 4 {
 		if kb.latch[m] == kbOnce {
 			kb.latch[m] = kbOff
+			cleared = true
 		}
+	}
+	if cleared {
+		kb.bump()
 	}
 }
 
@@ -646,141 +686,135 @@ func mobileKeyboardEstimatedHeight(width float32, split bool) float32 {
 // View renders the responsive Material 3 mobile computer keyboard or, when
 // o.Laptop is true, the foldable Laptop Mode keyboard-and-touchpad deck.
 // Side effects: updates internal press/repeat state and padRect bounds.
-func (kb *MobileKeyboard) View(c *ui.Context, keyPrefix string, width float32, o MobileKeyboardOptions) {
-	var mc mobileColors
-	if o.Colors != nil {
-		mc = *o.Colors
-	} else {
-		mc = resolveMobileColors(c.Theme().Dark, androidhost.MaterialPalette{})
-	}
-	clear(kb.seenDown)
-	defer kb.pruneDownState()
-
-	if o.Laptop {
-		kb.renderLaptopDeck(c, mc, keyPrefix, width, o)
-		return
-	}
-
+func (kb *MobileKeyboard) View(keyPrefix string, width float32, o MobileKeyboardOptions) {
+	kb.ensureSigs()
+	c := ui.Current()
 	wide := width >= 600
-	split := wide && o.Split
-	mac := o.HostOS == "macos"
-	_, _, safeBottom, _ := c.SafeArea()
-	kbBot := safeBottom
-	if kbBot > mobileKeyboardThreshold {
-		kbBot = 0
-	}
-	// Guarantee generous Android edge-to-edge gesture clearance beneath
-	// Space/Enter even when the system gesture hint pill is hidden.
-	chinPad := max(kbBot, 16)
 
-	ui.Column(c.Key(keyPrefix)).FillWidth().Shrink(0).Background(mc.KbTray).
-		BorderWidth(1, 0, 0, 0).BorderColor(mc.OutlineVariant.Alpha(0.35)).
-		Padding(6, 6, chinPad, 6).Margin(0, 0, -kbBot, 0).Gap(4).Children(func() {
-		// Top utility strip tailored to layout (no duplicate Ctrl/Alt/Tab in Full mode).
-		strip := kb.stripSpecs(o.HostOS, wide && !split)
-		kb.renderRow(c, mc, keyPrefix+"-strip", strip, 36, true, wide, o)
-
-		rowH := float32(46)
-		if wide && !split {
-			rowH = 48
-		}
-		if split {
-			leftRows, rightRows := kb.splitRows(o.HostOS)
-			halfW := min(max(width*0.35, 176), 368)
-			bodyH := rowH*float32(len(leftRows)) + 3*float32(max(len(leftRows)-1, 0))
-			ui.Row(c.Key(keyPrefix + "-split-body")).FillWidth().AlignItems(ui.End).Gap(6).Children(func() {
-				ui.Column(c.Key(keyPrefix + "-left")).Width(halfW).Gap(3).Children(func() {
-					for i, r := range leftRows {
-						kb.renderRow(c, mc, keyPrefix+"-l"+strconv.Itoa(i), r, rowH, false, false, o)
-					}
-				})
-				kb.renderCenterPad(c, mc, keyPrefix+"-pad", bodyH, o)
-				ui.Column(c.Key(keyPrefix + "-right")).Width(halfW).Gap(3).Children(func() {
-					for i, r := range rightRows {
-						kb.renderRow(c, mc, keyPrefix+"-r"+strconv.Itoa(i), r, rowH, false, false, o)
-					}
-				})
-			})
+	ui.Dynamic(func() {
+		kb.rev.Get()
+		insets := c.SafeArea().Get()
+		var mc mobileColors
+		if o.Colors != nil {
+			mc = *o.Colors
 		} else {
-			kb.padRect = ui.Rect{}
-			var rows [][]kbKeySpec
-			if wide {
-				rows = kb.fullRows(o.HostOS, mac)
-			} else {
-				rows = kb.phoneRows(o.HostOS)
-			}
-			ui.Column(c.Key(keyPrefix + "-rows")).FillWidth().MaxWidth(1080).AlignSelf(ui.Center).Gap(4).Children(func() {
-				for i, r := range rows {
-					kb.renderRow(c, mc, keyPrefix+"-row"+strconv.Itoa(i), r, rowH, false, wide, o)
-				}
-			})
+			mc = resolveMobileColors(c.Theme().Dark, androidhost.MaterialPalette{})
 		}
 
-		// Bottom Material gesture chin holding dismiss chevron, host OS badge, Aa & Full/Split.
-		kb.renderBottomChin(c, mc, keyPrefix, wide, o)
+		if o.Laptop {
+			kb.renderLaptopDeck(mc, keyPrefix, width, insets.Bottom, o)
+			return
+		}
+
+		split := wide && o.Split
+		mac := o.HostOS == "macos"
+		kbBot := insets.Bottom
+		if kbBot > mobileKeyboardThreshold {
+			kbBot = 0
+		}
+		// Guarantee generous Android edge-to-edge gesture clearance beneath
+		// Space/Enter even when the system gesture hint pill is hidden.
+		chinPad := max(kbBot, 16)
+
+		ui.Column().Key(keyPrefix).Style(style.Width(style.Fill), style.NoShrink(true), style.Background(mc.KbTray), style.BorderColor(mc.OutlineVariant.Alpha(0.35)), style.Padding(6, 6, chinPad, 6), style.Margin(0, 0, -kbBot, 0), style.Gap(4), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			// Top utility strip tailored to layout (no duplicate Ctrl/Alt/Tab in Full mode).
+			strip := kb.stripSpecs(o.HostOS, wide && !split)
+			kb.renderRow(mc, keyPrefix+"-strip", strip, 36, true, wide, o)
+
+			rowH := float32(46)
+			if wide && !split {
+				rowH = 48
+			}
+			if split {
+				leftRows, rightRows := kb.splitRows(o.HostOS)
+				halfW := min(max(width*0.35, 176), 368)
+				bodyH := rowH*float32(len(leftRows)) + 3*float32(max(len(leftRows)-1, 0))
+				ui.Row().Key(keyPrefix+"-split-body").Style(style.Width(style.Fill), style.Align(style.End), style.Gap(6)).Children(func() {
+					ui.Column().Key(keyPrefix+"-left").Style(style.Width(halfW), style.Gap(3)).Children(func() {
+						for i, r := range leftRows {
+							kb.renderRow(mc, keyPrefix+"-l"+strconv.Itoa(i), r, rowH, false, false, o)
+						}
+					})
+					kb.renderCenterPad(mc, keyPrefix+"-pad", bodyH, o)
+					ui.Column().Key(keyPrefix+"-right").Style(style.Width(halfW), style.Gap(3)).Children(func() {
+						for i, r := range rightRows {
+							kb.renderRow(mc, keyPrefix+"-r"+strconv.Itoa(i), r, rowH, false, false, o)
+						}
+					})
+				})
+			} else {
+				kb.padRect = ui.Rect{}
+				var rows [][]kbKeySpec
+				if wide {
+					rows = kb.fullRows(o.HostOS, mac)
+				} else {
+					rows = kb.phoneRows(o.HostOS)
+				}
+				ui.Column().Key(keyPrefix+"-rows").Style(style.Width(style.Fill), style.MaxWidth(1080), style.AlignSelf(style.Center), style.Gap(4)).Children(func() {
+					for i, r := range rows {
+						kb.renderRow(mc, keyPrefix+"-row"+strconv.Itoa(i), r, rowH, false, wide, o)
+					}
+				})
+			}
+
+			// Bottom Material gesture chin holding dismiss chevron, host OS badge, Aa & Full/Split.
+			kb.renderBottomChin(mc, keyPrefix, wide, o)
+		})
 	})
 
 	// Compact-phone tactile key preview bubble above the active keycap.
-	if !wide && kb.popupKey != "" && kb.popupChar != "" && kb.popupRect.W > 0 {
-		px := max(kb.popupRect.X+(kb.popupRect.W-46)/2, 4)
-		if width > 50 && px+46 > width-4 {
-			px = width - 50
-		}
-		py := max(kb.popupRect.Y-56, 4)
-		ui.Overlay(c, func() {
-			ui.Box(c.Key(keyPrefix+"-key-popup")).Absolute().Left(px).Top(py).Size(46, 50).
-				Radius(14).Background(mc.SurfaceContainerHighest).
-				Border(1, mc.OutlineVariant.Alpha(0.5)).
-				Shadow(0, 6, 16, 0, mc.KbKeyShadow).Center().Children(func() {
-				ui.Text(c, kb.popupChar).FontSize(22).FontWeight(700).TextColor(mc.OnSurface).NoWrap()
+	if !wide && !o.Laptop {
+		ui.Dynamic(func() {
+			pop := kb.popupSig.Get()
+			if pop.key == "" || pop.char == "" || pop.rect.W <= 0 {
+				return
+			}
+			var mc mobileColors
+			if o.Colors != nil {
+				mc = *o.Colors
+			} else {
+				mc = resolveMobileColors(c.Theme().Dark, androidhost.MaterialPalette{})
+			}
+			px := max(pop.rect.X+(pop.rect.W-46)/2, 4)
+			if width > 50 && px+46 > width-4 {
+				px = width - 50
+			}
+			py := max(pop.rect.Y-56, 4)
+			ui.Overlay(func() {
+				ui.Box().Key(keyPrefix+"-key-popup").Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(46), style.Height(50), style.Radius(14), style.Background(mc.SurfaceContainerHighest), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: 0, Color: mc.KbKeyShadow}), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Text(pop.char).Style(style.FontSize(22), style.FontWeight(700), style.TextColor(mc.OnSurface), style.NoWrap(true))
+				})
 			})
 		})
 	}
 }
 
-func (kb *MobileKeyboard) pruneDownState() {
-	for k := range kb.downKeys {
-		if !kb.seenDown[k] {
-			delete(kb.downKeys, k)
-		}
-	}
-	if kb.repeatKey != "" && !kb.seenDown[kb.repeatKey] {
-		kb.stopRepeat()
-	}
-	if kb.popupKey != "" && !kb.seenDown[kb.popupKey] {
-		kb.popupKey = ""
-		kb.popupChar = ""
-	}
-}
-
-func (kb *MobileKeyboard) renderBottomChin(c *ui.Context, mc mobileColors, keyPrefix string, wide bool, o MobileKeyboardOptions) {
-	ui.Row(c.Key(keyPrefix + "-chin")).Height(38).FillWidth().AlignItems(ui.Center).Gap(8).PaddingX(4).Children(func() {
-		hide := ui.ButtonBase(c.Key(keyPrefix+"-hide")).Size(38, 34).Radius(17).
-			Background(mc.KbFuncKey).Center().Clip().Label("Hide keyboard")
+func (kb *MobileKeyboard) renderBottomChin(mc mobileColors, keyPrefix string, wide bool, o MobileKeyboardOptions) {
+	ui.Row().Key(keyPrefix+"-chin").Style(style.Height(38), style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 4, 0, 4)).Children(func() {
+		hide := ui.ButtonBase().Key(keyPrefix+"-hide").Style(style.Width(38), style.Height(34), style.Radius(17), style.Background(mc.KbFuncKey), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label("Hide keyboard")
 		mobile.Ink(hide)
 		hide.Children(func() {
-			ui.Icon(c, kbDismissIcon).FontSize(19).TextColor(mc.OnSurfaceVariant)
+			ui.Icon(kbDismissIcon).Style(style.FontSize(19), style.TextColor(mc.OnSurfaceVariant))
 		})
-		if hide.Clicked() {
+		hide.OnClick(func() {
 			mygo.Haptics.Light()
 			kb.ReleaseAll(o.Send)
 			if o.OnHide != nil {
 				o.OnHide()
 			}
-		}
+		})
 
-		kb.renderOSBadge(c, mc, keyPrefix+"-os", o)
-		ui.Box(c).Grow(1)
-		kb.renderTypeTextBtn(c, mc, keyPrefix+"-typetext", o)
+		kb.renderOSBadge(mc, keyPrefix+"-os", o)
+		ui.Box().Style(style.Grow(1))
+		kb.renderTypeTextBtn(mc, keyPrefix+"-typetext", o)
 
 		if wide && o.OnSplit != nil {
-			kb.renderSplitSwitch(c, mc, keyPrefix+"-sp", o)
+			kb.renderSplitSwitch(mc, keyPrefix+"-sp", o)
 		}
 	})
 }
 
-func (kb *MobileKeyboard) renderLaptopDeck(c *ui.Context, mc mobileColors, keyPrefix string, width float32, o MobileKeyboardOptions) {
-	_, _, safeBot, _ := c.SafeArea()
+func (kb *MobileKeyboard) renderLaptopDeck(mc mobileColors, keyPrefix string, width, safeBot float32, o MobileKeyboardOptions) {
 	if safeBot > mobileKeyboardThreshold {
 		safeBot = 0
 	}
@@ -799,46 +833,39 @@ func (kb *MobileKeyboard) renderLaptopDeck(c *ui.Context, mc mobileColors, keyPr
 	rowH := min(max((kbZoneH-12)/5, 30), 50)
 	padH := max(rowsAvail-kbZoneH-4, 96)
 
-	ui.Column(c.Key(keyPrefix+"-laptop")).FillWidth().Height(deckH).Shrink(0).Background(mc.KbTray).
-		BorderWidth(1, 0, 0, 0).BorderColor(mc.OutlineVariant.Alpha(0.35)).
-		Padding(4, 10, padBot, 10).Gap(4).Children(func() {
+	ui.Column().Key(keyPrefix+"-laptop").Style(style.Width(style.Fill), style.Height(deckH), style.NoShrink(true), style.Background(mc.KbTray), style.BorderColor(mc.OutlineVariant.Alpha(0.35)), style.Padding(4, 10, padBot, 10), style.Gap(4), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 		// Compact laptop deck top utility strip.
-		ui.Row(c.Key(keyPrefix + "-lap-bar")).Height(stripH).FillWidth().MaxWidth(1040).AlignSelf(ui.Center).
-			AlignItems(ui.Center).Gap(6).Children(func() {
-			kb.renderOSBadge(c, mc, keyPrefix+"-os", o)
+		ui.Row().Key(keyPrefix+"-lap-bar").Style(style.Height(stripH), style.Width(style.Fill), style.MaxWidth(1040), style.AlignSelf(style.Center), style.Align(style.Center), style.Gap(6)).Children(func() {
+			kb.renderOSBadge(mc, keyPrefix+"-os", o)
 			strip := kb.laptopStripSpecs()
-			ui.Row(c.Key(keyPrefix + "-lap-strip")).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				kb.renderRow(c, mc, keyPrefix+"-lstrip", strip, stripH, true, true, o)
+			ui.Row().Key(keyPrefix+"-lap-strip").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+				kb.renderRow(mc, keyPrefix+"-lstrip", strip, stripH, true, true, o)
 			})
-			kb.renderTypeTextBtn(c, mc, keyPrefix+"-typetext", o)
+			kb.renderTypeTextBtn(mc, keyPrefix+"-typetext", o)
 		})
 
 		// Top 62%: full horizontal 5-row laptop ANSI keyboard.
 		rows := kb.laptopRows(o.HostOS)
-		ui.Column(c.Key(keyPrefix + "-lap-rows")).FillWidth().MaxWidth(1040).AlignSelf(ui.Center).Gap(3).Children(func() {
+		ui.Column().Key(keyPrefix+"-lap-rows").Style(style.Width(style.Fill), style.MaxWidth(1040), style.AlignSelf(style.Center), style.Gap(3)).Children(func() {
 			for i, r := range rows {
-				kb.renderRow(c, mc, keyPrefix+"-lrow"+strconv.Itoa(i), r, rowH, false, true, o)
+				kb.renderRow(mc, keyPrefix+"-lrow"+strconv.Itoa(i), r, rowH, false, true, o)
 			}
 		})
 
 		// Bottom 38%: wide centered palmrest touchpad + integrated Left/Right click bar.
 		padW := min(max(width*0.66, 280), 540)
-		ui.Column(c.Key(keyPrefix+"-lap-pad")).Width(padW).Height(padH).AlignSelf(ui.Center).
-			Gap(6).Padding(2, 0, 0, 0).Children(func() {
-			pad := ui.Box(c.Key(keyPrefix+"-lap-pad-area")).Grow(1).Basis(0).MinHeight(52).FillWidth().
-				Radius(18).Background(mc.SurfaceContainerLow).
-				Border(1, mc.OutlineVariant.Alpha(0.55)).Center()
+		ui.Column().Key(keyPrefix+"-lap-pad").Style(style.Width(padW), style.Height(padH), style.AlignSelf(style.Center), style.Gap(6), style.Padding(2, 0, 0, 0)).Children(func() {
+			pad := ui.Box().Key(keyPrefix+"-lap-pad-area").Style(style.Grow(1), style.Basis(0), style.MinHeight(52), style.Width(style.Fill), style.Radius(18), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.55)), style.Align(style.Center), style.Justify(style.Center))
 			kb.bindTouchpadBox(pad, o)
 			pad.Children(func() {
-				ui.Text(c, L.MobileTouchpad()).FontSize(12).FontWeight(500).
-					TextColor(mc.OnSurfaceVariant.Alpha(0.75))
+				ui.Text(L.MobileTouchpad()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mc.OnSurfaceVariant.Alpha(0.75)))
 			})
-			kb.renderPadClickButtons(c, mc, keyPrefix+"-lap-pbtns", 36)
+			kb.renderPadClickButtons(mc, keyPrefix+"-lap-pbtns", 36)
 		})
 	})
 }
 
-func (kb *MobileKeyboard) renderOSBadge(c *ui.Context, mc mobileColors, key string, o MobileKeyboardOptions) {
+func (kb *MobileKeyboard) renderOSBadge(mc mobileColors, key string, o MobileKeyboardOptions) {
 	osName := map[string]string{"windows": "Windows", "macos": "macOS", "linux": "Linux"}[o.HostOS]
 	if osName == "" {
 		osName = "Windows"
@@ -847,13 +874,15 @@ func (kb *MobileKeyboard) renderOSBadge(c *ui.Context, mc mobileColors, key stri
 	if !o.OSPicked && o.AutoLabel != "" {
 		badgeText += " (" + o.AutoLabel + ")"
 	}
-	badge := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(12).Radius(15).
-		Background(mc.SecondaryContainer).Center().Clip().Label(badgeText)
+	badge := ui.ButtonBase().Key(key).Style(style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(15), style.Background(mc.SecondaryContainer), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(badgeText)
 	mobile.Ink(badge)
 	badge.Children(func() {
-		ui.Text(c, badgeText).FontSize(12).FontWeight(600).TextColor(mc.OnSecondaryContainer).NoWrap()
+		ui.Text(badgeText).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSecondaryContainer), style.NoWrap(true))
 	})
-	if badge.Clicked() && o.OnOSPick != nil {
+	badge.OnClick(func() {
+		if o.OnOSPick == nil {
+			return
+		}
 		mygo.Haptics.Light()
 		kb.ReleaseAll(o.Send)
 		order := []string{"", "windows", "macos", "linux"}
@@ -869,61 +898,77 @@ func (kb *MobileKeyboard) renderOSBadge(c *ui.Context, mc mobileColors, key stri
 			}
 		}
 		o.OnOSPick(next)
-	}
+	})
 }
 
-func (kb *MobileKeyboard) renderTypeTextBtn(c *ui.Context, mc mobileColors, key string, o MobileKeyboardOptions) {
+func (kb *MobileKeyboard) renderTypeTextBtn(mc mobileColors, key string, o MobileKeyboardOptions) {
 	if o.OnTypeText == nil {
 		return
 	}
-	tb := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(12).Radius(15).
-		Background(mc.KbFuncKey).Border(1, mc.OutlineVariant.Alpha(0.3)).Center().Clip().Label("Aa")
+	tb := ui.ButtonBase().Key(key).Style(style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(15), style.Background(mc.KbFuncKey), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.3)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label("Aa")
 	mobile.Ink(tb)
 	tb.Children(func() {
-		ui.Text(c, "Aa").FontSize(12).FontWeight(600).TextColor(mc.OnSurface)
+		ui.Text("Aa").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSurface))
 	})
-	if tb.Clicked() {
+	tb.OnClick(func() {
 		mygo.Haptics.Light()
 		o.OnTypeText()
-	}
+	})
 }
 
-func (kb *MobileKeyboard) renderSplitSwitch(c *ui.Context, mc mobileColors, keyPrefix string, o MobileKeyboardOptions) {
+func (kb *MobileKeyboard) renderSplitSwitch(mc mobileColors, keyPrefix string, o MobileKeyboardOptions) {
 	idx := 0
 	if o.Split {
 		idx = 1
 	}
-	parts := ui.SegmentedBase(c.Key(keyPrefix), &idx, 2)
-	track := parts.Track.Height(30).Radius(15).Background(mc.KbFuncKey).
-		Border(1, mc.OutlineVariant.Alpha(0.35)).Clip()
+	sel := ui.NewSignal(idx)
+	parts := ui.SegmentedBase(sel)
+	track := parts.Group.Key(keyPrefix).Style(
+		style.Height(30), style.Radius(15), style.Background(mc.KbFuncKey),
+		style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.35)), style.Overflow(style.Clip),
+	).OnChange(func() {
+		mygo.Haptics.Light()
+		o.OnSplit(sel.Peek() == 1)
+	})
 	labels := [2]string{L.MobileKeyboardFull(), L.MobileKeyboardSplit()}
 	track.Children(func() {
 		for i, lbl := range labels {
-			on := i == idx
-			seg := parts.Segment(i).Height(30).PaddingX(12).Center().Clip()
-			fg := mc.OnSurfaceVariant
-			if on {
-				seg.Background(mc.PrimaryContainer)
-				fg = mc.OnPrimaryContainer
-			}
+			cur := i
+			seg := parts.Segment().Style(
+				style.Height(30), style.Padding(0, 12), style.Align(style.Center), style.Justify(style.Center),
+				style.Overflow(style.Clip),
+				style.Checked(style.Background(mc.PrimaryContainer)),
+			)
 			mobile.Ink(seg)
 			seg.Children(func() {
-				ui.Text(c, lbl).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+				ui.Text(lbl).Style(
+					style.FontSize(12), style.FontWeight(600),
+					style.TextColor(func() style.Color {
+						if sel.Get() == cur {
+							return mc.OnPrimaryContainer
+						}
+						return mc.OnSurfaceVariant
+					}),
+					style.SingleLine(true),
+				)
 			})
 		}
 	})
-	if track.Changed() {
-		mygo.Haptics.Light()
-		o.OnSplit(idx == 1)
-	}
 }
 
 func (kb *MobileKeyboard) bindTouchpadBox(pad ui.Element, o MobileKeyboardOptions) {
-	kb.padRect = pad.LayoutBounds()
+	c := ui.Current()
+	padSize := pad.Size()
+	ui.Effect(func() {
+		_ = padSize.Get()
+		_ = c.Size().Get()
+		_ = c.SafeArea().Get()
+		kb.padRect = pad.LayoutBounds()
+	})
 	if kb.pad == nil {
 		return
 	}
-	for _, te := range pad.Touches() {
+	pad.OnTouch(func(te ui.Touch) {
 		now := time.Now()
 		switch te.Phase {
 		case ui.TouchBegan:
@@ -935,70 +980,69 @@ func (kb *MobileKeyboard) bindTouchpadBox(pad ui.Element, o MobileKeyboardOption
 		case ui.TouchCanceled:
 			kb.pad.Cancel(int(te.ID))
 		}
-	}
+	})
 	// When Android's native TouchBridge is absent (e.g. unit tests or
-	// desktop view previews), fall back to HandleInput; on Android,
+	// desktop view previews), fall back to OnPointer; on Android,
 	// TouchBridge owns raw multi-touch over padRect so local-vs-window
 	// coordinate mismatches never double-feed kb.pad.
 	if !o.NativeTouch {
-		pad.HandleInput(func(ev ui.InputEvent) bool {
+		pad.OnPointer(func(ev ui.PointerEvent) {
 			now := time.Now()
 			switch ev.Kind {
-			case ui.InputPointerDown:
+			case ui.PointerPress:
 				kb.pad.Down(0, ev.X, ev.Y, now)
-				return true
-			case ui.InputPointerMove:
+			case ui.PointerMove:
 				kb.pad.Move(0, ev.X, ev.Y, now)
-				return true
-			case ui.InputPointerUp:
+			case ui.PointerRelease:
 				kb.pad.Up(0, now)
-				return true
+			case ui.PointerCancel:
+				kb.pad.Cancel(0)
 			}
-			return false
 		})
 	}
 }
 
-func (kb *MobileKeyboard) renderPadClickButtons(c *ui.Context, mc mobileColors, key string, height float32) {
-	ui.Row(c.Key(key)).Height(height).FillWidth().Gap(6).Children(func() {
+func (kb *MobileKeyboard) renderPadClickButtons(mc mobileColors, key string, height float32) {
+	ui.Row().Key(key).Style(style.Height(height), style.Width(style.Fill), style.Gap(6)).Children(func() {
 		for _, b := range []struct {
 			label string
 			btn   int
 		}{{"Left", 0}, {"Right", 1}} {
-			el := ui.ButtonBase(c.Key(key+"-b"+strconv.Itoa(b.btn))).Grow(1).Basis(0).FillHeight().
-				Radius(12).Background(mc.KbFuncKey).Border(1, mc.OutlineVariant.Alpha(0.35)).
-				Center().Clip().Label(b.label)
+			btnIdx := b.btn
+			el := ui.ButtonBase().Key(key+"-b"+strconv.Itoa(btnIdx)).Style(style.Grow(1), style.Basis(0), style.Height(style.Fill), style.Radius(12), style.Background(mc.KbFuncKey), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.35)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(b.label)
 			mobile.Ink(el)
 			el.Children(func() {
-				ui.Text(c, b.label).FontSize(12).FontWeight(600).TextColor(mc.OnSurfaceVariant)
+				ui.Text(b.label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
 			})
-			if el.Clicked() && kb.pad != nil {
+			el.OnClick(func() {
+				if kb.pad == nil {
+					return
+				}
 				mygo.Haptics.Light()
-				kb.pad.sink.Button(b.btn, true)
-				kb.pad.sink.Button(b.btn, false)
-			}
+				kb.pad.sink.Button(btnIdx, true)
+				kb.pad.sink.Button(btnIdx, false)
+			})
 		}
 	})
 }
 
-func (kb *MobileKeyboard) renderCenterPad(c *ui.Context, mc mobileColors, key string, height float32, o MobileKeyboardOptions) {
-	ui.Column(c.Key(key)).Grow(1).Basis(0).Height(height).Padding(2, 4).Gap(6).Children(func() {
-		pad := ui.Box(c.Key(key+"-area")).Grow(1).FillWidth().Radius(16).
-			Border(1, mc.OutlineVariant.Alpha(0.45)).Background(mc.SurfaceContainerLow).Center()
+func (kb *MobileKeyboard) renderCenterPad(mc mobileColors, key string, height float32, o MobileKeyboardOptions) {
+	ui.Column().Key(key).Style(style.Grow(1), style.Basis(0), style.Height(height), style.Padding(2, 4), style.Gap(6)).Children(func() {
+		pad := ui.Box().Key(key+"-area").Style(style.Grow(1), style.Width(style.Fill), style.Radius(16), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Background(mc.SurfaceContainerLow), style.Align(style.Center), style.Justify(style.Center))
 		kb.bindTouchpadBox(pad, o)
 		pad.Children(func() {
-			ui.Text(c, L.MobileTouchpad()).FontSize(12).FontWeight(500).TextColor(mc.OnSurfaceVariant.Alpha(0.75))
+			ui.Text(L.MobileTouchpad()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mc.OnSurfaceVariant.Alpha(0.75)))
 		})
-		kb.renderPadClickButtons(c, mc, key+"-btns", 38)
+		kb.renderPadClickButtons(mc, key+"-btns", 38)
 	})
 }
 
-func (kb *MobileKeyboard) renderRow(c *ui.Context, mc mobileColors, rowKey string, specs []kbKeySpec, height float32, strip, wideHint bool, o MobileKeyboardOptions) {
-	ui.Row(c.Key(rowKey)).FillWidth().Height(height).Gap(4).Children(func() {
+func (kb *MobileKeyboard) renderRow(mc mobileColors, rowKey string, specs []kbKeySpec, height float32, strip, wideHint bool, o MobileKeyboardOptions) {
+	ui.Row().Key(rowKey).Style(style.Width(style.Fill), style.Height(height), style.Gap(4)).Children(func() {
 		for i, sp := range specs {
 			kID := rowKey + "-" + strconv.Itoa(i)
 			if sp.kind == kbKeyGap {
-				ui.Box(c.Key(kID)).Grow(sp.flex).Basis(0).FillHeight()
+				ui.Box().Key(kID).Style(style.Grow(sp.flex), style.Basis(0), style.Height(style.Fill))
 				continue
 			}
 			lit := false
@@ -1040,39 +1084,6 @@ func (kb *MobileKeyboard) renderRow(c *ui.Context, mc mobileColors, rowKey strin
 				icon = kbCapsIcon
 			}
 
-			btn := ui.ButtonBase(c.Key(kID))
-			wasPressed := kb.downKeys[kID]
-			nowPressed := btn.Pressed()
-			repeated := kb.repeatKey == kID && kb.repeatCount > 0
-			if nowPressed {
-				kb.seenDown[kID] = true
-				kb.downKeys[kID] = true
-				if !wasPressed {
-					if sp.tonal || strip {
-						mygo.Haptics.Light()
-					} else {
-						mygo.Haptics.Selection()
-					}
-					if isRepeatableKey(sp) {
-						kb.startRepeat(kID, sp, o)
-					}
-				}
-				if !wideHint && sp.kind == kbKeyChar && sp.char != " " {
-					kb.popupKey = kID
-					kb.popupChar = label
-					kb.popupRect = btn.LayoutBounds()
-				}
-			} else {
-				delete(kb.downKeys, kID)
-				if kb.repeatKey == kID {
-					kb.stopRepeat()
-				}
-				if kb.popupKey == kID {
-					kb.popupKey = ""
-					kb.popupChar = ""
-				}
-			}
-
 			bg := mc.KbKey
 			fg := mc.OnSurface
 			if sp.tonal || strip {
@@ -1093,62 +1104,100 @@ func (kb *MobileKeyboard) renderRow(c *ui.Context, mc mobileColors, rowKey strin
 				bg = mc.PrimaryContainer
 				fg = mc.OnPrimaryContainer
 			}
-			if nowPressed {
-				if isEnter || locked {
-					bg = bg.Mix(mc.OnPrimary, 0.16)
-				} else if sp.tonal || strip {
-					bg = mc.KbFuncPressed
-				} else {
-					bg = mc.KbKeyPressed
-				}
+			pressedBg := mc.KbKeyPressed
+			if isEnter || locked {
+				pressedBg = bg.Mix(mc.OnPrimary, 0.16)
+			} else if sp.tonal || strip {
+				pressedBg = mc.KbFuncPressed
 			}
 
-			btn.Grow(sp.flex).Basis(0).MinWidth(0).FillHeight().Radius(radius).
-				Background(bg).Border(1, mc.OutlineVariant.Alpha(0.26)).Center().Clip().Label(a11y)
-			if nowPressed {
-				btn.Shadow(0, 0.5, 1, 0, mc.KbKeyShadow)
-			} else if !strip {
-				btn.Shadow(0, 1.5, 2.5, 0, mc.KbKeyShadow)
+			spec := sp
+			keyID := kID
+			keyLabel := label
+			attrs := []style.Attr{
+				style.Grow(sp.flex), style.Basis(0), style.MinWidth(0), style.Height(style.Fill),
+				style.Radius(radius), style.Background(bg),
+				style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.26)),
+				style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip),
+				style.Pressed(
+					style.Background(pressedBg),
+					style.Shadow(style.BoxShadow{X: 0, Y: 0.5, Blur: 1, Spread: 0, Color: mc.KbKeyShadow}),
+				),
 			}
+			if !strip {
+				attrs = append(attrs, style.Shadow(style.BoxShadow{X: 0, Y: 1.5, Blur: 2.5, Spread: 0, Color: mc.KbKeyShadow}))
+			}
+			btn := ui.ButtonBase().Key(keyID).Style(attrs...).Label(a11y)
 			mobile.Ink(btn)
 
-			// Multi-touch modifier hold when Element.Touches() fires.
-			for _, te := range btn.Touches() {
-				if sp.kind == kbKeyMod {
-					switch te.Phase {
-					case ui.TouchBegan:
-						kb.held[sp.mod] = true
-					case ui.TouchEnded, ui.TouchCanceled:
-						kb.held[sp.mod] = false
-						if kb.hostHeld[sp.mod] {
-							kb.hostHeld[sp.mod] = false
-							o.Send(sp.mod.scan(), false, kb.caps)
+			btn.OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					if spec.tonal || strip {
+						mygo.Haptics.Light()
+					} else {
+						mygo.Haptics.Selection()
+					}
+					if isRepeatableKey(spec) {
+						kb.startRepeat(keyID, spec, o)
+					}
+					if !wideHint && spec.kind == kbKeyChar && spec.char != " " {
+						kb.setPopup(keyID, keyLabel, btn.LayoutBounds())
+					}
+				case ui.PointerRelease, ui.PointerCancel:
+					if kb.repeatKey == keyID {
+						if kb.repeatCount > 0 {
+							kb.suppressedClick = keyID
 						}
+						kb.stopRepeat()
+					}
+					if kb.popupKey == keyID {
+						kb.setPopup("", "", ui.Rect{})
 					}
 				}
+			})
+
+			// Multi-touch modifier hold when Element.OnTouch fires.
+			if spec.kind == kbKeyMod {
+				mod := spec.mod
+				btn.OnTouch(func(te ui.Touch) {
+					switch te.Phase {
+					case ui.TouchBegan:
+						kb.held[mod] = true
+						kb.bump()
+					case ui.TouchEnded, ui.TouchCanceled:
+						kb.held[mod] = false
+						if kb.hostHeld[mod] {
+							kb.hostHeld[mod] = false
+							if o.Send != nil {
+								o.Send(mod.scan(), false, kb.caps)
+							}
+						}
+						kb.bump()
+					}
+				})
 			}
 
 			btn.Children(func() {
 				if icon != nil {
-					sz := sp.iconSize
+					sz := spec.iconSize
 					if sz <= 0 {
 						sz = 18
 					}
-					col := ui.Column(c).AlignItems(ui.Center).Justify(ui.Center).Gap(2)
+					col := ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(2))
 					col.Children(func() {
-						ui.Icon(c, icon).FontSize(sz).TextColor(fg)
+						ui.Icon(icon).Style(style.FontSize(sz), style.TextColor(fg))
 						if locked {
-							ui.Box(c).Width(14).Height(2.5).Radius(1.25).Background(fg)
+							ui.Box().Style(style.Width(14), style.Height(2.5), style.Radius(1.25), style.Background(fg))
 						}
 					})
 					return
 				}
-				if wideHint && !strip && sp.secLabel != "" && !kb.active(kbShift) {
-					ui.Text(c, sp.secLabel).Absolute().Top(3).Right(5).FontSize(10).
-						FontWeight(500).TextColor(fg.Alpha(0.58)).NoWrap()
+				if wideHint && !strip && spec.secLabel != "" && !kb.active(kbShift) {
+					ui.Text(spec.secLabel).Style(style.Position(style.Absolute), style.Top(3), style.Right(5), style.FontSize(10), style.FontWeight(500), style.TextColor(fg.Alpha(0.58)), style.NoWrap(true))
 				}
 				fontSize := float32(13)
-				if sp.kind == kbKeyChar && len([]rune(label)) == 1 {
+				if spec.kind == kbKeyChar && len([]rune(keyLabel)) == 1 {
 					fontSize = 17
 					if wideHint {
 						fontSize = 15
@@ -1156,26 +1205,21 @@ func (kb *MobileKeyboard) renderRow(c *ui.Context, mc mobileColors, rowKey strin
 				} else if strip {
 					fontSize = 11.5
 				}
-				col := ui.Column(c).AlignItems(ui.Center).Justify(ui.Center).Gap(1)
+				col := ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(1))
 				col.Children(func() {
-					ui.Text(c, label).FontSize(fontSize).FontWeight(500).TextColor(fg).NoWrap()
+					ui.Text(keyLabel).Style(style.FontSize(fontSize), style.FontWeight(500), style.TextColor(fg), style.NoWrap(true))
 					if locked {
-						ui.Box(c).Width(14).Height(2.5).Radius(1.25).Background(fg)
+						ui.Box().Style(style.Width(14), style.Height(2.5), style.Radius(1.25), style.Background(fg))
 					}
 				})
 			})
-			if btn.Clicked() {
-				if !wasPressed && !nowPressed {
-					if sp.tonal || strip {
-						mygo.Haptics.Light()
-					} else {
-						mygo.Haptics.Selection()
-					}
+			btn.OnClick(func() {
+				if kb.suppressedClick == keyID {
+					kb.suppressedClick = ""
+					return
 				}
-				if !repeated {
-					kb.activate(sp, o)
-				}
-			}
+				kb.activate(spec, o)
+			})
 		}
 	})
 }
@@ -1189,6 +1233,7 @@ func (kb *MobileKeyboard) activate(sp kbKeySpec, o MobileKeyboardOptions) {
 			if kb.latch[kbWin] == kbOnce && !twice {
 				kb.lastTap[kbWin] = now
 				kb.latch[kbWin] = kbOff
+				kb.bump()
 				if o.Send != nil {
 					o.Send(scanLWin, true, kb.caps)
 					o.Send(scanLWin, false, kb.caps)
@@ -1199,6 +1244,7 @@ func (kb *MobileKeyboard) activate(sp kbKeySpec, o MobileKeyboardOptions) {
 		kb.tapModifier(sp.mod, o.HostOS, o.Send)
 	case kbKeyPage:
 		kb.page = sp.page
+		kb.bump()
 	case kbKeyHide:
 		kb.ReleaseAll(o.Send)
 		if o.OnHide != nil {
@@ -1234,6 +1280,7 @@ func (kb *MobileKeyboard) activate(sp kbKeySpec, o MobileKeyboardOptions) {
 		kb.tapCode(e.code, e.shift, o.Send)
 		if (kb.page == kbPageSymbols || kb.page == kbPageMore) && sp.char == " " {
 			kb.page = kbPageLetters
+			kb.bump()
 		}
 	}
 }

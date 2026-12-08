@@ -328,7 +328,7 @@ func TestHomeCardsRender(t *testing.T) {
 				if s.status {
 					view = (&statusTab{app: a, device: "657365333", name: "Studio Mac · 657 365 333"}).view
 				}
-				tt := ui.NewTester(view, s.w, s.h)
+				tt := ui.NewTester(view, float32(s.w), float32(s.h))
 				tt.SetDark(dark)
 				tt.Frame()
 				tt.Frame() // the grid takes its columns from its width

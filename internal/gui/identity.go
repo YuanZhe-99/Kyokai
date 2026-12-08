@@ -7,6 +7,7 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -15,28 +16,40 @@ import (
 
 // identityBackup is Device identity's rows of back up or restore, and
 // reset. The passphrase field is write-only and cleared after each use.
-func (a *App) identityBackup(c *ui.Context, r *rows) {
-	a.mu.Lock()
-	pass, busy, id := a.passphrase, a.busy["identity"], a.status.DeviceID
-	a.mu.Unlock()
-	r.row(c, "backup", tile(rowArchive), setting{title: L.BackupTitle(), about: L.BackupAbout(), more: L.BackupHint()}, func() {
-		in := ui.TextInput(c.Key("backup-pass"), &pass).Password().Placeholder(L.BackupPassphrase()).Label(L.BackupPassphrase()).Width(170).Disabled(busy)
-		if in.Changed() {
+func (a *App) identityBackup(r *rows) {
+	a.ensureSigs()
+	pass := syncedSignal(func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.passphrase
+	}, a.uiRev)
+	busy := func() bool {
+		a.uiRev.Get()
+		return a.isBusy("identity")
+	}
+	r.row("backup", tile(rowArchive), setting{title: L.BackupTitle(), about: L.BackupAbout(), more: L.BackupHint()}, func() {
+		ui.TextInput(pass).Password(true).Placeholder(L.BackupPassphrase()).Key("backup-pass").Label(L.BackupPassphrase()).Style(s.Width(170)).Disabled(busy).OnChange(func() {
 			a.mu.Lock()
-			a.passphrase = pass
+			a.passphrase = pass.Peek()
 			a.mu.Unlock()
-		}
-		if ui.Button(c.Key("backup-save"), L.ActionBackUp()).Disabled(busy || pass == "").Clicked() {
-			go a.backUp(pass, id)
-		}
-		if ui.Button(c.Key("backup-restore"), L.ActionRestore()).Disabled(busy || pass == "").Clicked() {
-			go a.restore(pass)
-		}
+		})
+		ui.Button(L.ActionBackUp()).Key("backup-save").Disabled(func() bool { return busy() || pass.Get() == "" }).OnClick(func() {
+			a.mu.Lock()
+			id := ""
+			if a.status != nil {
+				id = a.status.DeviceID
+			}
+			a.mu.Unlock()
+			go a.backUp(pass.Peek(), id)
+		})
+		ui.Button(L.ActionRestore()).Key("backup-restore").Disabled(func() bool { return busy() || pass.Get() == "" }).OnClick(func() {
+			go a.restore(pass.Peek())
+		})
 	})
-	r.row(c, "reset-id", tile(rowRefresh), setting{title: L.ResetTitle(), about: L.ResetAbout(), more: L.ResetHint()}, func() {
-		if ui.Button(c.Key("reset-go"), L.ActionReset()).Disabled(busy).Clicked() {
+	r.row("reset-id", tile(rowRefresh), setting{title: L.ResetTitle(), about: L.ResetAbout(), more: L.ResetHint()}, func() {
+		ui.Button(L.ActionReset()).Key("reset-go").Disabled(busy).OnClick(func() {
 			go a.resetIdentity()
-		}
+		})
 	})
 }
 

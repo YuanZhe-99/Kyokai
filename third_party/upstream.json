@@ -8,8 +8,8 @@
   },
   "rustdesk": {
     "repository": "rustdesk/rustdesk",
-    "tag": "1.5.3",
-    "commit": "95cca3f661f635b3cc85c04935fe8d96d8f432ef",
+    "tag": "1.5.4",
+    "commit": "244a2dc3e66453747902824b618f5a73dfd17d80",
     "license": "AGPL-3.0"
   },
   "vcpkg": {

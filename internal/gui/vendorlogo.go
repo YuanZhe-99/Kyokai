@@ -10,6 +10,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -157,9 +158,9 @@ func deviceTitle(a localapi.About, deviceID string) string {
 
 // deviceAvatar draws a device's round avatar: its vendor's logo, else the
 // first letter of its name, else a dot.
-func deviceAvatar(c *ui.Context, a localapi.About) {
-	col := c.Theme().Accent
-	ui.Box(c).Width(avatarSize).Height(avatarSize).Radius(avatarSize / 2).Background(col.Alpha(0.14)).Center().Children(func() {
+func deviceAvatar(a localapi.About) {
+	col := style.Palette.Accent
+	ui.Box().Style(style.Width(avatarSize), style.Height(avatarSize), style.Radius(avatarSize/2), style.Background(col.Alpha(0.14)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		switch logo := deviceLogo(a); {
 		case logo != nil:
 			w, h := logo.Size()
@@ -167,11 +168,11 @@ func deviceAvatar(c *ui.Context, a localapi.About) {
 			if h > w {
 				lw = logoSize * w / h
 			}
-			ui.Icon(c, logo).Width(lw).TextColor(col)
+			ui.Icon(logo).Style(style.Width(lw), style.TextColor(col))
 		case a.Name != "":
-			ui.Text(c, strings.ToUpper(string([]rune(a.Name)[:1]))).TextColor(col).Bold()
+			ui.Text(strings.ToUpper(string([]rune(a.Name)[:1]))).Style(style.TextColor(col), style.FontWeight(style.Bold))
 		default:
-			ui.Text(c, "●").TextColor(col)
+			ui.Text("●").Style(style.TextColor(col))
 		}
 	})
 }

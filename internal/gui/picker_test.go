@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/i18n"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -60,7 +61,7 @@ func TestPickRows(t *testing.T) {
 		{"", "living room", nil},
 	} {
 		var got []string
-		for _, r := range pickRows(c.kind, c.query, false, rows, watched, nil, others, ui.Color{}, ui.Color{}, ui.Color{}) {
+		for _, r := range pickRows(c.kind, c.query, false, rows, watched, nil, others, s.Color{}, s.Color{}, s.Color{}) {
 			k := r.key
 			if !r.ok {
 				k = no + k
@@ -75,10 +76,10 @@ func TestPickRows(t *testing.T) {
 		}
 	}
 	// A name shown in the networks goes beside the Device ID, never instead.
-	if den := pickRows("", "den", false, nil, nil, nil, others, ui.Color{}, ui.Color{}, ui.Color{}); den[0].name != "Den · 100 000 003" {
+	if den := pickRows("", "den", false, nil, nil, nil, others, s.Color{}, s.Color{}, s.Color{}); den[0].name != "Den · 100 000 003" {
 		t.Errorf("a name shown in the networks: %q", den[0].name)
 	}
-	typed := pickRows("", "nuc.local", false, nil, nil, nil, nil, ui.Color{}, ui.Color{}, ui.Color{})
+	typed := pickRows("", "nuc.local", false, nil, nil, nil, nil, s.Color{}, s.Color{}, s.Color{})
 	if typed[0].address != "nuc.local" || typed[0].device != "" || typed[0].note != L.PickByAddress() {
 		t.Errorf("an address typed: %+v", typed[0])
 	}
@@ -146,6 +147,7 @@ func TestPickerByKeyboard(t *testing.T) {
 	}
 	a.openPicker("sidebar", false, "", zoneMiddle)
 	a.picker.kind = actionAI
+	a.bumpUI()
 	tt.Frame()
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
@@ -171,7 +173,7 @@ func TestPickerKindKeepsTheKeys(t *testing.T) {
 		t.Fatalf("no search: %q", tt.Texts())
 	}
 	// The kinds stand in a row of five above the search's row, as wide as it.
-	tt.ClickAt(search.X+search.W/5, search.Y-40)
+	tt.ClickAt(ui.Point{X: search.X + search.W/5, Y: search.Y - 40})
 	tt.Frame()
 	tt.Frame()
 	if a.picker.at != "sidebar" || a.picker.kind == "" {

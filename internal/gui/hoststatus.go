@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -21,7 +22,7 @@ type metric struct {
 	key     string
 	name    string
 	icon    *ui.SVG
-	col     ui.Color
+	col     style.Color
 	caption string
 	value   string
 	unit    string
@@ -33,7 +34,7 @@ type metric struct {
 // dotSeries is one coloured part of a dot history.
 type dotSeries struct {
 	vals []float32
-	col  ui.Color
+	col  style.Color
 }
 
 // hostMetrics are the tiles a host's sample shows, in Pulse's order:
@@ -114,68 +115,62 @@ func hostMetrics(s *localapi.SystemSample, r *hostRings) []metric {
 }
 
 // metricTile draws one metric: compact on a device card (name, figure,
-// a short history; clicking opens the details), full on the details
+// a short history; clicking invokes onClick), full on the details
 // (with its caption and smaller figures).
-// Returns: whether it was clicked.
-func metricTile(c *ui.Context, key string, m metric, full bool) bool {
-	t := c.Theme()
+func metricTile(key string, m metric, full bool, onClick func()) {
 	rows, valueSize, pad := dotRowsCard, sizeTitle, float32(10)
 	if full {
 		rows, valueSize, pad = dotRowsFull, sizeMetric, cardPad
 	}
 	body := func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, m.icon).Size(statusIconSize, statusIconSize).TextColor(m.col)
-				ui.Text(c, m.name).FontSize(sizeSmall).Bold().TextColor(m.col).SingleLine().Grow(1).MinWidth(0)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(m.icon).Style(style.Width(statusIconSize), style.Height(statusIconSize), style.TextColor(m.col))
+				ui.Text(m.name).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(m.col), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				if !full {
-					ui.Text(c, "›").FontSize(sizeSmall).TextColor(t.TextMuted)
+					ui.Text("›").Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 				}
 			})
 			if full {
-				ui.Text(c, m.caption).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
+				ui.Text(m.caption).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}
-			ui.Row(c).Gap(3).AlignItems(ui.End).Children(func() {
-				ui.Text(c, m.value).FontSize(valueSize).Bold().FontFeatures("tnum").SingleLine()
-				ui.Text(c, m.unit).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine().Padding(0, 0, 3, 0)
+			ui.Row().Style(style.Gap(3), style.Align(style.End)).Children(func() {
+				ui.Text(m.value).Style(style.FontSize(valueSize), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.SingleLine(true))
+				ui.Text(m.unit).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Padding(0, 0, 3, 0))
 			})
 			if full && len(m.subs) > 0 {
-				ui.Row(c).FillWidth().Gap(gap).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(gap)).Children(func() {
 					for _, s := range m.subs {
-						ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, s[0]).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-							ui.Text(c, s[1]).Bold().FontFeatures("tnum").SingleLine()
+						ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(s[0]).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+							ui.Text(s[1]).Style(style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.SingleLine(true))
 						})
 					}
 				})
 			}
-			dotHistory(c, m.series, m.top, rows, m.col)
+			dotHistory(m.series, m.top, rows, m.col)
 		})
 	}
 	if full {
-		ui.Row(c.Key(key)).MinWidth(0).AlignItems(ui.Start).Padding(pad).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(body)
-		return false
+		ui.Row().Key(key).Style(style.MinWidth(0), style.Align(style.Start), style.Padding(pad), style.Radius(cardRadius), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(body)
+		return
 	}
-	b := ui.ButtonBase(c.Key(key)).MinWidth(0).Padding(pad).Radius(tileRadius).Background(m.col.Alpha(tileTint(t))).
-		Label(m.name + " " + m.value + " " + m.unit).Tooltip(L.StatusDetails())
+	b := ui.ButtonBase().Key(key).Style(
+		style.MinWidth(0), style.Padding(pad), style.Radius(tileRadius),
+		style.Background(style.LightDark(m.col.Alpha(0.08), m.col.Alpha(0.14))),
+	).Label(m.name + " " + m.value + " " + m.unit).Tooltip(L.StatusDetails())
+	if onClick != nil {
+		b.OnClick(onClick)
+	}
 	b.Children(body)
-	return b.Clicked()
-}
-
-// tileTint is how strongly a compact tile takes its metric's colour.
-func tileTint(t *ui.Theme) float32 {
-	if t.Dark {
-		return 0.14
-	}
-	return 0.08
 }
 
 // dotHistory draws a history as columns of dots, newest on the right:
 // each column lights as many dots, from the bottom, as its values reach
 // of top (0: the highest value shown), each series in its colour.
-func dotHistory(c *ui.Context, series []dotSeries, top float32, rows int, col ui.Color) {
+func dotHistory(series []dotSeries, top float32, rows int, col style.Color) {
 	h := float32(rows)*dotPitch - (dotPitch - dotSize) + 2*dotInset
-	ui.Box(c).FillWidth().Height(h).Radius(tileRadius - 2).Background(col.Alpha(0.08)).Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().Style(style.Width(style.Fill), style.Height(h), style.Radius(tileRadius-2), style.Background(col.Alpha(0.08))).Draw(func(p *ui.Painter, r ui.Rect) {
 		cols := min(int((r.W-2*dotInset+dotPitch-dotSize)/dotPitch), ringLen)
 		if cols <= 0 {
 			return
@@ -282,8 +277,8 @@ func (s *statusTab) tabWindow() *viewerWindow { return s.win.Load() }
 func (s *statusTab) setTabWindow(w *viewerWindow) { s.win.Store(w) }
 
 // view is the host's status in full, scrolled.
-func (s *statusTab) view(c *ui.Context) {
-	ui.Scroll(c.Key("status-" + s.device)).Grow(1).Fill().Padding(24).Children(func() { s.app.hostStatusView(c, s.device) })
+func (s *statusTab) view() {
+	ui.ScrollView().Key("status-"+s.device).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Padding(24)).Children(func() { s.app.hostStatusView(s.device) })
 }
 
 // live reports false: closing the pane ends no connection.
@@ -327,71 +322,78 @@ func (a *App) statusHosts() []string {
 // hostStatusView is a watched host's status in full (its pane): its tiles
 // with every figure, dimmed with their age while stale, else why there are
 // none.
-func (a *App) hostStatusView(c *ui.Context, device string) {
-	t := c.Theme()
-	a.mu.Lock()
-	rows := deviceRows(a.status, a.prefs)
-	var w *localapi.Watched
-	for _, x := range a.status.Watching {
-		if x.DeviceID == device {
-			x := x
-			w = &x
-		}
+func (a *App) hostStatusView(device string) {
+	a.ensureSigs()
+	box := ui.Column().Key("status-box").Style(style.Width(style.Fill), style.MaxWidth(homeMaxW), style.Gap(gap))
+	boxSize := box.Size()
+	tracksFn := func() style.TrackList {
+		width := boxSize.Get().Width
+		cols := min(max(int((width+gap)/(statusTileMinW+gap)), 1), 3)
+		tileW := max((width-gap*float32(cols-1))/float32(cols), 1)
+		return style.Repeat(cols, style.Fixed(tileW))
 	}
-	var rings hostRings
-	if r := a.watch.rings[device]; r != nil {
-		rings = *r
-	}
-	a.mu.Unlock()
-	i := slices.IndexFunc(rows, func(r deviceRow) bool { return r.id == device })
-	if i < 0 {
-		return // removed from Home: its pane stays empty until closed
-	}
-	r := rows[i]
-	now := time.Now()
-	ui.Column(c).FillWidth().MaxWidth(homeMaxW).Gap(gap).Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			deviceAvatar(c, r.about)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, r.name()).FontSize(sizeTitle).Bold().SingleLine()
-				line := groupDigits(r.id)
-				if w != nil && w.Sample != nil && statusFreshness(w.ReceivedAt, now) != statusNone {
-					line += " · " + L.StatusUpFor(uptime(w.Sample.UptimeS)) + " · " + L.StatusEvery()
-				}
-				ui.Text(c, line).FontSize(sizeSmall).TextColor(t.TextMuted).SingleLine()
-			})
-		})
-		fresh := statusNone
-		if w != nil {
-			fresh = statusFreshness(w.ReceivedAt, now)
-		}
-		if w == nil || w.Sample == nil || fresh == statusNone {
-			a.statusWords(c, w)
-			return
-		}
-		box := ui.Column(c.Key("status-box")).FillWidth()
-		width := box.LayoutBounds().W
-		box.Children(func() {
-			cols := min(max(int((width+gap)/(statusTileMinW+gap)), 1), 3)
-			tileW := max((width-gap*float32(cols-1))/float32(cols), 1)
-			tracks := make([]ui.Track, cols)
-			for i := range tracks {
-				tracks[i] = ui.Fixed(tileW)
+	box.Children(func() {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			if a.status == nil {
+				a.mu.Unlock()
+				return
 			}
-			g := ui.Grid(c.Key("status-tiles")).ColumnTracks(tracks...).Gap(gap)
+			rows := deviceRows(a.status, a.prefs)
+			var w *localapi.Watched
+			for _, x := range a.status.Watching {
+				if x.DeviceID == device {
+					x := x
+					w = &x
+				}
+			}
+			var rings hostRings
+			if r := a.watch.rings[device]; r != nil {
+				rings = *r
+			}
+			a.mu.Unlock()
+			i := slices.IndexFunc(rows, func(r deviceRow) bool { return r.id == device })
+			if i < 0 {
+				return // removed from Home: its pane stays empty until closed
+			}
+			r := rows[i]
+			now := time.Now()
+			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+				deviceAvatar(r.about)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(r.name()).Style(style.FontSize(sizeTitle), style.FontWeight(style.Bold), style.SingleLine(true))
+					line := groupDigits(r.id)
+					if w != nil && w.Sample != nil && statusFreshness(w.ReceivedAt, now) != statusNone {
+						line += " · " + L.StatusUpFor(uptime(w.Sample.UptimeS)) + " · " + L.StatusEvery()
+					}
+					ui.Text(line).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				})
+			})
+			fresh := statusNone
+			if w != nil {
+				fresh = statusFreshness(w.ReceivedAt, now)
+			}
+			if w == nil || w.Sample == nil || fresh == statusNone {
+				a.statusWords(w)
+				return
+			}
+			g := ui.Box().Key("status-tiles").Style(style.Columns(tracksFn), style.Gap(gap), style.Width(style.Fill))
 			if fresh == statusDim {
-				g.Opacity(0.5)
+				g.Style(style.Opacity(0.5))
 			}
 			g.Children(func() {
 				for _, m := range hostMetrics(w.Sample, &rings) {
-					metricTile(c, "full-"+m.key, m, true)
+					metricTile("full-"+m.key, m, true, nil)
 				}
 			})
+			if fresh == statusDim {
+				age := int(now.Sub(time.UnixMilli(w.ReceivedAt)).Seconds())
+				ui.Text(L.StatusUpdatedAgo(strconv.Itoa(age))).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			}
 		})
-		if fresh == statusDim {
-			age := int(now.Sub(time.UnixMilli(w.ReceivedAt)).Seconds())
-			ui.Text(c, L.StatusUpdatedAgo(strconv.Itoa(age))).FontSize(sizeSmall).TextColor(t.TextMuted)
-		}
 	})
 }
 
