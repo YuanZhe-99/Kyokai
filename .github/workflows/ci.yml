@@ -441,11 +441,13 @@ jobs:
                 go tool mygo build -platform android/arm64 .; then
                 rc=0
                 break
+              else
+                rc=$?
               fi
-              rc=$?
               [ "$attempt" -eq 3 ] && break
-              echo "mygo build failed (attempt $attempt/3); retrying in 15s..."
-              sleep 15
+              wait=$((attempt * 30))
+              echo "mygo build failed (attempt $attempt/3); retrying in ${wait}s..."
+              sleep "$wait"
             done
             rm -f "$ks"
             git checkout -- mygo.json
@@ -456,8 +458,9 @@ jobs:
                 break
               fi
               [ "$attempt" -eq 3 ] && exit 1
-              echo "mygo build failed (attempt $attempt/3); retrying in 15s..."
-              sleep 15
+              wait=$((attempt * 30))
+              echo "mygo build failed (attempt $attempt/3); retrying in ${wait}s..."
+              sleep "$wait"
             done
           fi
           bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)

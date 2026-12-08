@@ -197,8 +197,9 @@ func (sc *screenClient) setFront(on bool) {
 	if !on {
 		return
 	}
+	read := clipboardRead
 	go func() {
-		text := clipboardRead()
+		text := read()
 		if text == "" {
 			return
 		}

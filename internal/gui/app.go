@@ -723,12 +723,13 @@ const clipboardMineWait = 300 * time.Millisecond
 // nothing.
 func (a *App) copyText(text string) {
 	n := copies.Add(1)
+	write := clipboardWrite
 	go func() {
 		a.markMine(text)
 		copyMu.Lock()
 		defer copyMu.Unlock()
 		if copies.Load() == n {
-			clipboardWrite(text)
+			write(text)
 		}
 	}()
 }

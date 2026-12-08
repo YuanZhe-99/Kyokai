@@ -180,7 +180,11 @@ func TestScreenClientSetFrontResyncsChangedClipboard(t *testing.T) {
 
 	var local atomic.Value
 	local.Store("first clip")
-	clipboardRead = func() string { return local.Load().(string) }
+	reads := make(chan struct{}, 4)
+	clipboardRead = func() string {
+		reads <- struct{}{}
+		return local.Load().(string)
+	}
 
 	desk := &fakeRemoteDesk{ch: make(chan string, 4)}
 	sc := &screenClient{desk: desk}
@@ -194,6 +198,7 @@ func TestScreenClientSetFrontResyncsChangedClipboard(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for initial clipboard sync")
 	}
+	<-reads
 
 	// Refocus while sc.front is already true with new local text.
 	local.Store("second clip")
@@ -206,9 +211,15 @@ func TestScreenClientSetFrontResyncsChangedClipboard(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for refocus clipboard sync while already front")
 	}
+	<-reads
 
-	// Refocus again with unchanged text: must not resend duplicate.
+	// Refocus again with unchanged text: must read and skip duplicate push.
 	sc.setFront(true)
+	select {
+	case <-reads:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for unchanged refocus clipboard read")
+	}
 	select {
 	case dup := <-desk.ch:
 		t.Fatalf("unexpected duplicate clipboard push: %q", dup)

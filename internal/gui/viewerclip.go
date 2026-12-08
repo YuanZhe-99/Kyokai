@@ -354,11 +354,12 @@ func (v *viewer) clipPanel() {
 							// shareable content, not Kyokai secrets, so copying one
 							// can paste into another host.
 							n := copies.Add(1)
+							write := clipboardWrite
 							go func() {
 								copyMu.Lock()
 								defer copyMu.Unlock()
 								if copies.Load() == n {
-									clipboardWrite(text)
+									write(text)
 								}
 							}()
 						})

@@ -2558,11 +2558,12 @@ func (a *App) mobileSheets() {
 									// Re-copying from clipboard history intentionally skips markMine
 									// so the text remains shareable back to the remote host.
 									n := copies.Add(1)
+									write := clipboardWrite
 									go func() {
 										copyMu.Lock()
 										defer copyMu.Unlock()
 										if copies.Load() == n {
-											clipboardWrite(text)
+											write(text)
 										}
 									}()
 									a.setToast(L.MobileCopied(), false)
