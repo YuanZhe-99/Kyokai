@@ -2248,9 +2248,10 @@ func (v *viewer) picture(bm *ui.Bitmap, state string, start videoStart) {
 			imgHovered := ui.NewSignal(false)
 			img := ui.Image(bm).Fit(ui.Contain).Key("picture").Style(style.Grow(1), style.Width(style.Fill)).
 				OnHover(imgHovered.Set).Ref(&v.pic).
-				Draw(func(p *ui.Painter, r ui.Rect) {
+				DrawOver(func(p *ui.Painter, r ui.Rect) {
 					// How much smaller it shows, for the decoder to make it
-					// that small (show); it paints nothing.
+					// that small (show); DrawOver runs after ui.Image paints
+					// its bitmap instead of replacing its draw callback.
 					v.setFit(shrinkFor(r, p.Scale(), start.Width, start.Height))
 				})
 			bindRemoteInput(img, v.sendInput)

@@ -11,7 +11,9 @@ Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版�
   `c.SetThemes(light, dark)` 与 `ui.Themed(...)` 响应式跟随系统外观）；样式集中在 `github.com/egoist/mygo/style`
   （`style.Palette`、`style.Dynamic`）；`ui.Element` 提供强类型事件回调（`OnKey`、`OnKeyUp`、`OnText`、
   `OnPointer`、`OnPointerMove`、`OnScroll`、`OnCommand`、`OnPressInside`、`OnHover`、`TextInputClient`、
-  `Draggable`、`Size()`）。`Window.Update(fn)` 在主线程执行 `fn`，仅触发受影响的绑定与重绘。
+  `Draggable`、`Size()`）。`Window.Update(fn)` 在主线程执行 `fn`，仅触发受影响的绑定与重绘。`ui.Image` 通过内部注册
+  `Element.Draw` 回调来绘制位图，因此在 `Image` 元素上挂载尺寸/缩放测量或叠层回调时必须使用 `Element.DrawOver`
+  （调用 `Draw` 会覆盖位图绘制回调，导致画面空白）。
 - **Windows 窗口外观与材质（验证，2026-10-23）。** 以 `Vibrancy` 创建的窗口，在界面不画背景的地方显示材质
   （Windows 11 上 `Context.Vibrancy` 为 true；根元素须为 `ui.Transparent`）；`PrintWindow` 截图不包含背景材质。
   隐藏标题栏时，系统的标题栏按钮每个 46 点，位于窗口右上角之上，高度等于 `TitleBarHeight`，所占位置见

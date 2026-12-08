@@ -1022,7 +1022,7 @@ func (v *viewer) multiPicture(state string, original bool) {
 						sw, sh := st.Width, st.Height
 						ui.Image(bm).Key(key).Style(style.Position(style.Absolute), style.Left(tile.X), style.Top(tile.Y), style.Width(tile.W), style.Height(tile.H)).
 							PassThrough(true).
-							Draw(func(p *ui.Painter, r ui.Rect) {
+							DrawOver(func(p *ui.Painter, r ui.Rect) {
 								if forceFit > 0 {
 									dsRef.setFit(v, forceFit)
 								} else {

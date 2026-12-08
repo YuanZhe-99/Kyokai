@@ -15,7 +15,10 @@ when they run; anything not listed here is not assumed.
   (`style.Palette`, `style.Dynamic`); `ui.Element` exposes typed event hooks (`OnKey`, `OnKeyUp`,
   `OnText`, `OnPointer`, `OnPointerMove`, `OnScroll`, `OnCommand`, `OnPressInside`, `OnHover`,
   `TextInputClient`, `Draggable`, `Size()`). `Window.Update(fn)` runs `fn` on the main thread so
-  signal bumps schedule only affected bindings and repaints.
+  signal bumps schedule only affected bindings and repaints. `ui.Image` paints its bitmap by
+  installing an internal `Element.Draw` callback, so any measurement or overlay hook attached to
+  an `Image` element must use `Element.DrawOver` (calling `Draw` overwrites the bitmap paint and
+  leaves the element blank).
 - **Windows chrome and materials (spike, 2026-10-23).** A window created with `Vibrancy` shows the
   material where the view draws no background (`Context.Vibrancy` true on Windows 11; the root
   must be `ui.Transparent`); `PrintWindow` captures leave the backdrop out. With a hidden title bar,
