@@ -136,6 +136,10 @@ enum Cmd {
     Close,
 }
 
+/// MIME types and byte payloads currently owned by Kyokai on the portal
+/// clipboard.
+type PortalTargets = Vec<(String, Arc<[u8]>)>;
+
 /// Shared state of the active `org.freedesktop.portal.Clipboard` session.
 struct PortalClip {
     cmds: tokio::sync::mpsc::UnboundedSender<Cmd>,
@@ -145,7 +149,7 @@ struct PortalClip {
     /// MIME types advertised by the current non-Kyokai clipboard owner.
     mimes: Mutex<Vec<String>>,
     /// Payloads currently owned by Kyokai on the portal clipboard.
-    owned: Mutex<Option<Vec<(String, Arc<[u8]>)>>>,
+    owned: Mutex<Option<PortalTargets>>,
 }
 
 static PORTAL_CLIP: Mutex<Option<Arc<PortalClip>>> = Mutex::new(None);
@@ -298,10 +302,12 @@ pub(crate) fn clipboard_set(item: &Item) -> bool {
         return false;
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    if pc.cmds.send(Cmd::ClipSet { mimes, reply: tx }).is_err() {
-        return false;
+    let ok = pc.cmds.send(Cmd::ClipSet { mimes, reply: tx }).is_ok()
+        && rx.recv_timeout(PORTAL_CLIP_TIMEOUT).unwrap_or(false);
+    if !ok && let Ok(mut owned) = pc.owned.lock() {
+        *owned = None;
     }
-    rx.recv_timeout(PORTAL_CLIP_TIMEOUT).unwrap_or(false)
+    ok
 }
 
 /// An open portal session.
@@ -530,10 +536,7 @@ async fn serve(ready: std::sync::mpsc::Sender<Result<Portal, String>>) {
                             .receive_selection_owner_changed::<RemoteDesktop>()
                             .await
                             .ok()
-                            .map(|s| {
-                                Box::pin(s)
-                                    as std::pin::Pin<Box<dyn futures_util::Stream<Item = _> + '_>>
-                            }),
+                            .map(Box::pin),
                         None => None,
                     };
                     let mut transfer_stream = match &cb {
@@ -541,10 +544,7 @@ async fn serve(ready: std::sync::mpsc::Sender<Result<Portal, String>>) {
                             .receive_selection_transfer::<RemoteDesktop>()
                             .await
                             .ok()
-                            .map(|s| {
-                                Box::pin(s)
-                                    as std::pin::Pin<Box<dyn futures_util::Stream<Item = _> + '_>>
-                            }),
+                            .map(Box::pin),
                         None => None,
                     };
                     loop {
@@ -624,10 +624,9 @@ async fn serve(ready: std::sync::mpsc::Sender<Result<Portal, String>>) {
                                             && let Ok(fd) = c.selection_read(&session, &mime).await
                                         {
                                             std::thread::spawn(move || {
-                                                let mut f = std::fs::File::from(OwnedFd::from(fd));
+                                                let f = std::fs::File::from(OwnedFd::from(fd));
                                                 let mut buf = Vec::new();
                                                 let ok = f
-                                                    .by_ref()
                                                     .take((MAX_PORTAL_READ + 1) as u64)
                                                     .read_to_end(&mut buf)
                                                     .is_ok()
@@ -650,63 +649,71 @@ async fn serve(ready: std::sync::mpsc::Sender<Result<Portal, String>>) {
                                     log::info!("wayland: input through the portal failed: {e}");
                                 }
                             }
-                            Some((s, changed)) = async {
+                            ev = async {
                                 match owner_stream.as_mut() {
                                     Some(st) => st.next().await,
                                     None => std::future::pending().await,
                                 }
                             } => {
-                                if format!("{s:?}") == session_id
-                                    && let Some(guard) = &portal_clip
-                                    && changed.session_is_owner() != Some(true)
-                                {
-                                    if let Ok(mut owned) = guard.0.owned.lock() {
-                                        *owned = None;
+                                match ev {
+                                    Some((s, changed)) => {
+                                        if format!("{s:?}") == session_id
+                                            && let Some(guard) = &portal_clip
+                                            && changed.session_is_owner() != Some(true)
+                                        {
+                                            if let Ok(mut owned) = guard.0.owned.lock() {
+                                                *owned = None;
+                                            }
+                                            if let Ok(mut mimes) = guard.0.mimes.lock() {
+                                                *mimes = changed.mime_types().to_vec();
+                                            }
+                                            guard.0.serial.fetch_add(1, Ordering::Relaxed);
+                                        }
                                     }
-                                    if let Ok(mut mimes) = guard.0.mimes.lock() {
-                                        *mimes = changed.mime_types().to_vec();
-                                    }
-                                    guard.0.serial.fetch_add(1, Ordering::Relaxed);
+                                    None => owner_stream = None,
                                 }
                             }
-                            Some((s, mime, serial)) = async {
+                            ev = async {
                                 match transfer_stream.as_mut() {
                                     Some(st) => st.next().await,
                                     None => std::future::pending().await,
                                 }
                             } => {
-                                if format!("{s:?}") == session_id
-                                    && let Some(c) = &cb
-                                {
-                                    let bytes = portal_clip.as_ref().and_then(|g| {
-                                        g.0.owned.lock().ok().and_then(|o| {
-                                            o.as_ref().and_then(|list| {
-                                                list.iter()
-                                                    .find(|(m, _)| *m == mime)
-                                                    .map(|(_, b)| b.clone())
-                                            })
-                                        })
-                                    });
-                                    match bytes {
-                                        Some(bytes) => match c.selection_write(&session, serial).await {
-                                            Ok(fd) => {
+                                match ev {
+                                    Some((s, mime, serial)) => {
+                                        if format!("{s:?}") == session_id
+                                            && let Some(c) = &cb
+                                        {
+                                            let bytes = portal_clip.as_ref().and_then(|g| {
+                                                g.0.owned.lock().ok().and_then(|o| {
+                                                    o.as_ref().and_then(|list| {
+                                                        list.iter()
+                                                            .find(|(m, _)| *m == mime)
+                                                            .map(|(_, b)| b.clone())
+                                                    })
+                                                })
+                                            });
+                                            if let Some(bytes) = bytes
+                                                && let Ok(fd) =
+                                                    c.selection_write(&session, serial).await
+                                            {
                                                 let cmds_tx = cmds.clone();
                                                 std::thread::spawn(move || {
                                                     let mut f =
                                                         std::fs::File::from(OwnedFd::from(fd));
                                                     let ok = f.write_all(&bytes).is_ok();
                                                     drop(f);
-                                                    let _ = cmds_tx.send(Cmd::ClipWriteDone { serial, ok });
+                                                    let _ =
+                                                        cmds_tx.send(Cmd::ClipWriteDone { serial, ok });
                                                 });
+                                            } else {
+                                                let _ = c
+                                                    .selection_write_done(&session, serial, false)
+                                                    .await;
                                             }
-                                            Err(_) => {
-                                                let _ = c.selection_write_done(&session, serial, false).await;
-                                            }
-                                        },
-                                        None => {
-                                            let _ = c.selection_write_done(&session, serial, false).await;
                                         }
                                     }
+                                    None => transfer_stream = None,
                                 }
                             }
                         }

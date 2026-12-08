@@ -1505,7 +1505,7 @@ pub(crate) mod x11 {
                             )
                             .is_ok();
                         if ok {
-                            incrs.retain(|i| !(i.requestor == req.requestor && i.property == prop));
+                            incrs.retain(|i| i.requestor != req.requestor || i.property != prop);
                             incrs.push(IncrSend {
                                 requestor: req.requestor,
                                 property: prop,
