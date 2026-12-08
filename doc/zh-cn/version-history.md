@@ -1,6 +1,15 @@
 # 版本历史
 
-## 0.8.5（2026-12-08）
+## 0.8.6（2026-12-08）
+
+紧急修复版本，替代已撤回的 `0.8.5`：恢复 MyGo 1.0 下桌面端控制端视频画面渲染，并加固测试与 CI。
+
+- **控制端黑屏修复（`internal/gui/viewer.go`、`internal/gui/multidisplay.go`）**：将单屏自适应模式与多屏模式中挂在 `ui.Image(bm)` 上的缩放系数测量回调由 `.Draw(...)` 改为 `.DrawOver(...)`。MyGo `v1.0.0-beta.7` 的 `ui.Image` 通过内部 `Element.Draw` 回调绘制位图，调用 `.Draw(...)` 会将其覆盖导致桌面查看器全黑。新增像素级渲染回归测试（`TestViewerVideoPixelsRender`），覆盖桌面单屏自适应 + `Bitmap.Update` 帧更新、原始尺寸、多屏、分屏 `viewerWindow`、NV12 `UpdateYUV`、RDP/VNC `screenClient` 与移动端查看器。
+- **测试与 CI 稳定性修复（`internal/gui`、`core/kyokai-core`、`.github/workflows`）**：在启动 goroutine 前捕获 `clipboardRead` / `clipboardWrite` 消除 `TestScreenClientSetFrontResyncsChangedClipboard` 在 `-race` 下的清理竞态；移除 `clipboard::tests::share_writes_promptly_retries_and_skips_files_when_disallowed` 中易受负载抖动影响的 `250 ms` 墙钟断言；修复 Android APK 重试循环的退出码捕获并将退避调整为 `30s` / `60s`。
+- **Android**：`versionCode = 806`。
+- **上游与依赖**：已检查、未变化：MyGo v1.0.0-beta.7、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.4（`244a2dc`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-08 检查）。
+
+## 0.8.5（2026-12-08，已撤回）
 
 MyGo 1.0 保留式界面引擎迁移、全平台剪贴板共享修复与依赖更新。
 

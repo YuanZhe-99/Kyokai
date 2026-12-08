@@ -1,6 +1,29 @@
 # Version history
 
-## 0.8.5 (2026-12-08)
+## 0.8.6 (2026-12-08)
+
+Hotfix superseding the retracted `0.8.5` release: restores desktop controller video rendering under
+MyGo 1.0 and hardens tests and CI.
+
+- **Controller video blank screen fix (`internal/gui/viewer.go`, `internal/gui/multidisplay.go`)**:
+  switched the fit-factor measurement hook on `ui.Image(bm)` in single-display fit mode and
+  multi-display mode from `.Draw(...)` to `.DrawOver(...)`. In MyGo `v1.0.0-beta.7`, `ui.Image`
+  paints its bitmap via an internal `Element.Draw` callback, so calling `.Draw(...)` replaced it
+  and left desktop viewers completely black. Added pixel-level regression tests
+  (`TestViewerVideoPixelsRender`) covering desktop single-display fit + `Bitmap.Update`, original
+  size, multi-display, split-pane `viewerWindow`, NV12 `UpdateYUV`, RDP/VNC `screenClient`, and
+  mobile viewing.
+- **Test & CI reliability (`internal/gui`, `core/kyokai-core`, `.github/workflows`)**: captured
+  `clipboardRead` / `clipboardWrite` before spawning goroutines to eliminate the `-race` test
+  cleanup race in `TestScreenClientSetFrontResyncsChangedClipboard`, removed the flaky `250 ms`
+  wall-clock bound in `clipboard::tests::share_writes_promptly_retries_and_skips_files_when_disallowed`,
+  and fixed exit-code capture and backoff (`30s` / `60s`) for Android APK Gradle retries.
+- **Android**: `versionCode = 806`.
+- **Upstreams & dependencies**: checked, unchanged: MyGo v1.0.0-beta.7, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.4 (`244a2dc`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.8.0 (checked 2026-12-08).
+
+## 0.8.5 (2026-12-08, retracted)
 
 MyGo 1.0 retained UI migration, cross-platform clipboard sharing fixes, and dependency updates.
 
