@@ -7,7 +7,7 @@ tool github.com/egoist/mygo/cmd/mygo
 require (
 	github.com/cloudflare/circl v1.6.5
 	github.com/ebitengine/purego v0.11.3
-	github.com/egoist/mygo v1.0.0-beta.8
+	github.com/egoist/mygo v1.0.0-beta.10
 	github.com/pkg/sftp v1.13.13
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.50.0

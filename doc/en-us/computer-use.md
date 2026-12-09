@@ -232,6 +232,23 @@ stream was before the choice existed. An encoder that refuses a size takes the n
 announces `resolution` and says in `video-start` which choice is in force (`size`); the viewer's
 Resolution menu shows only for such hosts.
 
+**Dynamic host resolution & macOS Virtual Retina display (`dynamic-display`).** Windows and macOS
+hosts announce `dynamic-display` and accept `{"type": "display-config", width, height, scale,
+restore, virtual_display}` from sessions granted `control-input` (`DisplayModeState`). On macOS,
+when `virtual_display` is omitted or true (or when the Mac is headless with no physical monitor
+attached), the host creates and updates an in-process `CGVirtualDisplay` ("Kyokai Retina Display",
+HiDPI 2× Retina when `scale >= 125`), mirrors the main physical display onto it for the session so
+open windows, Dock and Menu Bar appear on the virtual Retina screen, and automatically bootstraps a
+`2880×1800` @ 2× Retina virtual display if capture finds no display on a headless Mac; with
+`virtual_display: false`, it switches the physical main display's CoreGraphics mode instead. On
+Windows it switches the primary display mode with `CDS_FULLSCREEN`. Consecutive resizes update the
+state in place without prematurely restoring the prior mode; while active, `auto` stream size is
+promoted to `native` and the host automatically reopens capture so full Retina pixels stream 1:1.
+In helper modes (`Follow Kyokai` / `Background service`), display mode calls are forwarded over the
+session agent link (`agent.rs`) so they execute inside the interactive console session. Restoring
+(`restore: true`) or ending the session unmirrors and destroys any virtual display and restores the
+host's original display mode.
+
 RustDesk's QoS knows nothing of input: it raises the frame rate only from its probes, by 1 a second
 below the preset's normal rate and by 5 after three good probes in a row, from 15. Dragging a window
 or typing needs every frame at once, so for 2 seconds after a person's input (a key, a click, a

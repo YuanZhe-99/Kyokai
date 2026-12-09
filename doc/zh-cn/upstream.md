@@ -3,9 +3,9 @@
 Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版本的源码或官方文档核实。Phase 0 可行性验证运行后，
 会把实测结果补充到对应小节；这里没有列出的内容一律不作假设。
 
-## MyGo v1.0.0-beta.7
+## MyGo v1.0.0-beta.10
 
-- **v1.0.0-beta.7（2026-12-08 迁移）。** 保留式、基于信号（signal）的原生界面引擎：视图函数只执行一次来构建元素树，
+- **v1.0.0-beta.10（2026-12-09 升级）。** 保留式、基于信号（signal）的原生界面引擎（2026-12-08 自 v1.0.0-beta.7 迁移，新增 Windows DirectManipulation 平滑滚动与图像模糊修复；`TitleBarHiddenInset` 提供 macOS 26/27 原生统一工具栏红绿灯内边距与 26 点窗口圆角）：视图函数只执行一次来构建元素树，
   各属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度订阅 `*ui.Signal[T]`，
   不再每帧重建整个窗口。构建元素时无需显式传递 `*ui.Context`（视图构建期间通过 `ui.Current()` 获取，主题通过
   `c.SetThemes(light, dark)` 与 `ui.Themed(...)` 响应式跟随系统外观）；样式集中在 `github.com/egoist/mygo/style`

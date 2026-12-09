@@ -188,7 +188,15 @@ func check(args []string) error {
 // Side effects: runs `go get` and `go mod tidy`.
 // Notes: review `go tool mygo migrate-ui .` afterwards (doc/en-us/ci-cd.md).
 func update() error {
-	for _, cmd := range [][]string{{"go", "get", mygoModule + "@latest"}, {"go", "mod", "tidy"}} {
+	_, latest, err := mygoVersions()
+	if err != nil {
+		return err
+	}
+	target := mygoModule + "@latest"
+	if latest != "" {
+		target = mygoModule + "@" + latest
+	}
+	for _, cmd := range [][]string{{"go", "get", target}, {"go", "mod", "tidy"}} {
 		c := exec.Command(cmd[0], cmd[1:]...)
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		if err := c.Run(); err != nil {

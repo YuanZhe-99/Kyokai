@@ -133,6 +133,8 @@ RustDesk 的自定义画质：10、25、50、75、100、200、500、1000 或 200
 1920×1080。接受这项选择的被控端会声明 `resolution`，并在 `video-start` 中说明正在生效的选择（`size`）；查看窗口的“分辨率”菜单只对
 这样的被控端显示。
 
+**受控端动态分辨率与 macOS 虚拟 Retina 显示器（`dynamic-display`）。** Windows 与 macOS 受控端声明 `dynamic-display`，接受拥有 `control-input` 权限的会话发来的 `{"type": "display-config", width, height, scale, restore, virtual_display}`（`DisplayModeState`）。在 macOS 上，`virtual_display` 为省略或 `true` 时（或无头 Mac 未接任何物理显示器时），受控端创建并原地更新 `CGVirtualDisplay`（“Kyokai Retina Display”，`scale >= 125` 时启用 2× HiDPI Retina），并将主物理显示器会话级镜像到该虚拟屏，使已打开的窗口、程序坞与菜单栏直接呈现在虚拟 Retina 屏幕上；若无头 Mac 首次采集不到任何显示器，还会自动引导创建 `2880×1800` @ 2× 虚拟 Retina 显示器；`virtual_display: false` 时则改用物理主显示器的 CoreGraphics 模式切换。Windows 上通过 `CDS_FULLSCREEN` 切换主显示器分辨率。连续调整窗口大小时状态原地更新，不会提前回滚；生效期间 `auto` 画面尺寸自动提升为 `native`，并重新打开视频采集流以 1:1 传输完整 Retina 像素。在助手运行模式（`跟随 Kyokai` / `后台服务`）下，显示配置经会话代理链路（`agent.rs`）转发至交互式桌面会话执行。收到 `restore: true` 或会话结束时自动取消镜像、销毁虚拟显示器并恢复原有显示模式。
+
 RustDesk 的 QoS 不考虑输入：它只根据探测提升帧率，低于预设的常规帧率时每秒加 1，连续三次良好的探测后加 5，从 15 开始。拖动窗口或打字
 需要立即得到每一帧，所以在有人输入（按键、点击、指针移动）后的 2 秒内，只要测得的延迟低于 100 毫秒，被控端就按查看者的上限发送，
 安静一段时间后的第一次输入会立即生效，而不是等到下一次探测；延迟更高时由 QoS 决定。指针移动与 RustDesk 一样随到随发，只是查看窗口

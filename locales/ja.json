@@ -963,6 +963,8 @@
   "ViewerInputPaused": "入力を一時停止中 — 接続が遅れています",
   "ViewerHardwareCodec": "ハードウェアコーデック",
   "ViewerHiDPI": "高精細表示 (Retina / HiDPI)",
+  "ViewerHostResolution": "ホスト解像度",
+  "ViewerVirtualRetina": "仮想 Retina ディスプレイ",
   "ViewerScrollDirection": "スクロール方向",
   "ViewerScrollStandard": "標準",
   "ViewerScrollReverse": "反転（ナチュラル）",

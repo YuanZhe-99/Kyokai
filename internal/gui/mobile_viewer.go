@@ -2307,6 +2307,74 @@ func (a *App) mobileSheets() {
 						}
 					}
 
+					if !v.kvm && v.hostHas("dynamic-display") {
+						v.mu.Lock()
+						dyn, noHiDPI, noVirt, canCtrl, peerOS := v.dynamicResize, v.disableHiDPI, v.noVirtualDisplay, v.control, v.phase.Peer.OS
+						v.mu.Unlock()
+						if canCtrl {
+							ui.Text(L.ViewerDisplay()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+								var dynBtn ui.Element
+								if dyn {
+									dynBtn = m3TonalButton(mc, "mob-dyn-res", L.ViewerDynamicResize()+" ✓", false)
+								} else {
+									dynBtn = m3OutlinedButton(mc, "mob-dyn-res", L.ViewerDynamicResize(), mc.OnSurfaceVariant, false)
+								}
+								dynBtn.OnClick(func() {
+									v.mu.Lock()
+									v.dynamicResize = !v.dynamicResize
+									v.hostResolution = ""
+									on := v.dynamicResize
+									if !on {
+										v.lastDispReq = [4]int{}
+									}
+									v.mu.Unlock()
+									v.keepSettings()
+									if on {
+										v.scheduleDisplayConfig(true)
+									} else {
+										v.sendControl(map[string]any{"type": "display-config", "restore": true})
+									}
+									v.bump()
+								})
+								if peerOS == "macos" {
+									var virtBtn ui.Element
+									if !noVirt {
+										virtBtn = m3TonalButton(mc, "mob-virt-retina", L.ViewerVirtualRetina()+" ✓", false)
+									} else {
+										virtBtn = m3OutlinedButton(mc, "mob-virt-retina", L.ViewerVirtualRetina(), mc.OnSurfaceVariant, false)
+									}
+									virtBtn.OnClick(func() {
+										v.mu.Lock()
+										if !v.dynamicResize && v.hostResolution == "" {
+											v.dynamicResize, v.noVirtualDisplay = true, false
+										} else {
+											v.noVirtualDisplay = !v.noVirtualDisplay
+										}
+										v.mu.Unlock()
+										v.keepSettings()
+										v.scheduleDisplayConfig(true)
+										v.bump()
+									})
+								}
+								var hidpiBtn ui.Element
+								if !noHiDPI {
+									hidpiBtn = m3TonalButton(mc, "mob-hidpi", L.ViewerHiDPI()+" ✓", false)
+								} else {
+									hidpiBtn = m3OutlinedButton(mc, "mob-hidpi", L.ViewerHiDPI(), mc.OnSurfaceVariant, false)
+								}
+								hidpiBtn.OnClick(func() {
+									v.mu.Lock()
+									v.disableHiDPI = !v.disableHiDPI
+									v.mu.Unlock()
+									v.keepSettings()
+									v.scheduleDisplayConfig(true)
+									v.bump()
+								})
+							})
+						}
+					}
+
 					ui.Text(L.MobileQuality()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
 					pIdx := min(max(preset, 0), 2)
 					m3Segmented(mc, "mob-q-preset", pIdx, func(idx int) {

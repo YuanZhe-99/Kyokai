@@ -857,6 +857,8 @@ type SessionInfo struct {
 	PeerSource  string          `json:"peer_source"`
 	// Peer is what the other device said about itself after the login.
 	Peer About `json:"peer"`
+	// Features is what the peer announced in its session hello.
+	Features []string `json:"features,omitempty"`
 	// PQ reports whether this session negotiated hybrid post-quantum key
 	// exchange (ML-KEM-1024); PQIdentity whether the peer also authenticated
 	// an ML-DSA-65 device identity key.

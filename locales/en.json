@@ -1731,6 +1731,8 @@
   "ViewerInputPaused": "Input paused — the connection is behind",
   "ViewerHardwareCodec": "Hardware codec",
   "ViewerHiDPI": "High-DPI (Retina)",
+  "ViewerHostResolution": "Host resolution",
+  "ViewerVirtualRetina": "Virtual Retina display",
   "ViewerScrollDirection": "Scroll direction",
   "ViewerScrollStandard": "Standard",
   "ViewerScrollReverse": "Reversed (Natural)",

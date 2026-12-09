@@ -11509,6 +11509,30 @@ func (msgs Messages) ViewerHiDPI() string {
 	return Catalog.Format(msgs.locale, "ViewerHiDPI", nil)
 }
 
+// ViewerHostResolution says "Host resolution"
+// in the language the app shows.
+func ViewerHostResolution() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerHostResolution() })
+}
+
+// ViewerHostResolution says "Host resolution"
+// in the language of msgs.
+func (msgs Messages) ViewerHostResolution() string {
+	return Catalog.Format(msgs.locale, "ViewerHostResolution", nil)
+}
+
+// ViewerVirtualRetina says "Virtual Retina display"
+// in the language the app shows.
+func ViewerVirtualRetina() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerVirtualRetina() })
+}
+
+// ViewerVirtualRetina says "Virtual Retina display"
+// in the language of msgs.
+func (msgs Messages) ViewerVirtualRetina() string {
+	return Catalog.Format(msgs.locale, "ViewerVirtualRetina", nil)
+}
+
 // ViewerScrollDirection says "Scroll direction"
 // in the language the app shows.
 func ViewerScrollDirection() string {

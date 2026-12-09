@@ -179,7 +179,10 @@ and `size`, to a host that announced `resolution`, chooses the resolution (`auto
 `{"type": "lock-after", on}`: with `control-input`, the host locks its screen when the session
 ends. With more than one display the host also sends `{"type": "displays", list, current}` (each
 display's place and size, the primary first) and the controller may ask for another with
-`{"type": "display", index}`. While it sends video the host also sends `{"type": "cursor", x, y, visible}`, its pointer as
+`{"type": "display", index}`. To a host that announced `dynamic-display`, a controller granted
+`control-input` may send `{"type": "display-config", width, height, scale, restore,
+virtual_display}` to resize or create a macOS Virtual Retina Display (`CGVirtualDisplay`) and
+restore it when `restore` is true. While it sends video the host also sends `{"type": "cursor", x, y, visible}`, its pointer as
 fractions of the picture, when it moves; `visible` says whether it is on the display shown. With `control-input` the host sends
 `{"type": "actions", ctrl_alt_del, blocked, privacy}` as the session starts and whenever the block
 or privacy mode changes, and the controller may send `{"type": "action", action}` with `lock`,

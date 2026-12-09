@@ -301,8 +301,14 @@ const (
 )
 
 // hostHas reports whether this viewer's host announced a feature in its
-// last session.
+// current or last session.
 func (v *viewer) hostHas(feature string) bool {
+	v.mu.Lock()
+	live := slices.Contains(v.phase.Features, feature)
+	v.mu.Unlock()
+	if live {
+		return true
+	}
 	return v.app != nil && v.app.hostHas(v.device, feature)
 }
 
@@ -440,31 +446,36 @@ func (v *viewer) keepSettings() {
 	v.mu.Lock()
 	vp := ViewerPrefs{Preset: v.preset, FPS: v.fpsCap, Full: v.full, Codec: v.codec, Size: v.size, Swap: v.swap, Mute: v.mute, Volume: v.volume, Folded: v.folded,
 		Original: v.original, NoClipboard: v.clip.off, Custom: v.custom, Software: v.software, LockAfter: v.lockAfter,
-		DynamicResize: v.dynamicResize, DisableHiDPI: v.disableHiDPI, Scale: v.scalePref, MultiDisplay: v.multiPrefsLocked()}
+		DynamicResize: v.dynamicResize, DisableHiDPI: v.disableHiDPI, NoVirtualDisplay: v.noVirtualDisplay, HostResolution: v.hostResolution, Scale: v.scalePref, MultiDisplay: v.multiPrefsLocked()}
 	v.mu.Unlock()
 	v.app.setViewerPrefs(v.prefsKey(), vp)
 }
 
 // scheduleDisplayConfig debounces and sends a `display-config` message to a
-// `dynamic-display`-capable host when Dynamic resolution / Retina is enabled.
+// `dynamic-display`-capable host when Dynamic resolution, Virtual Retina
+// display, or a fixed Host resolution preset is enabled.
 func (v *viewer) scheduleDisplayConfig(immediate bool) {
 	v.mu.Lock()
-	if !v.dynamicResize || v.original || !v.control || v.kvm {
+	if (!v.dynamicResize && v.hostResolution == "") || v.original || !v.control || v.kvm {
 		v.mu.Unlock()
 		return
 	}
 	box := v.box
 	dip := max(v.dipScale, 1)
-	scalePref, disableHiDPI := v.scalePref, v.disableHiDPI
+	dyn, hostRes, scalePref, disableHiDPI, useVirt := v.dynamicResize, v.hostResolution, v.scalePref, v.disableHiDPI, !v.noVirtualDisplay
 	v.mu.Unlock()
-	if box.W <= 0 || box.H <= 0 {
+	if hostRes == "" && (box.W <= 0 || box.H <= 0) {
 		return
 	}
-	cfg, ok := computeDisplayConfig(box.W, box.H, dip, true, "", scalePref, disableHiDPI)
+	cfg, ok := computeDisplayConfig(box.W, box.H, dip, dyn, hostRes, scalePref, disableHiDPI)
 	if !ok {
 		return
 	}
-	req := [3]int{cfg.Width, cfg.Height, cfg.Scale}
+	virtInt := 0
+	if useVirt {
+		virtInt = 1
+	}
+	req := [4]int{cfg.Width, cfg.Height, cfg.Scale, virtInt}
 	v.mu.Lock()
 	if req == v.lastDispReq {
 		v.mu.Unlock()
@@ -477,10 +488,11 @@ func (v *viewer) scheduleDisplayConfig(immediate bool) {
 	}
 	send := func() {
 		v.sendControl(map[string]any{
-			"type":   "display-config",
-			"width":  cfg.Width,
-			"height": cfg.Height,
-			"scale":  cfg.Scale,
+			"type":            "display-config",
+			"width":           cfg.Width,
+			"height":          cfg.Height,
+			"scale":           cfg.Scale,
+			"virtual_display": useVirt,
 		})
 	}
 	if immediate {

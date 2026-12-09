@@ -963,6 +963,8 @@
   "ViewerInputPaused": "輸入已暫停——連線跟不上",
   "ViewerHardwareCodec": "硬體編解碼",
   "ViewerHiDPI": "高解析度渲染 (Retina / HiDPI)",
+  "ViewerHostResolution": "受控端解析度",
+  "ViewerVirtualRetina": "虛擬 Retina 顯示器",
   "ViewerScrollDirection": "捲動方向",
   "ViewerScrollStandard": "標準",
   "ViewerScrollReverse": "反向（自然捲動）",

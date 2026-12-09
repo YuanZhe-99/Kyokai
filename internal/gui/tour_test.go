@@ -220,7 +220,7 @@ func TestTourRenders(t *testing.T) {
 					tt.SetDark(dark)
 					tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 					if goos == "darwin" {
-						tt.SetTitleBar(ui.TitleBar{Height: 28, Left: trafficMainX + 54})
+						tt.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
 					}
 					tt.Frame()
 					tt.Advance(time.Second)

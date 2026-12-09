@@ -309,14 +309,17 @@ type viewer struct {
 	// ptrLocked: OS relative pointer lock is active for 3D gaming mouse input.
 	ptrLocked bool
 	ptrStop   chan struct{}
-	// dynamicResize, disableHiDPI, scalePref: adaptive dynamic resolution &
-	// Retina settings when the host announces `dynamic-display`.
-	dynamicResize bool
-	disableHiDPI  bool
-	scalePref     int
-	dipScale      float32
-	lastDispReq   [3]int
-	resizeTimer   *time.Timer
+	// dynamicResize, disableHiDPI, noVirtualDisplay, hostResolution, scalePref:
+	// adaptive dynamic resolution & macOS Virtual Retina Display settings when
+	// the host announces `dynamic-display`.
+	dynamicResize    bool
+	disableHiDPI     bool
+	noVirtualDisplay bool
+	hostResolution   string
+	scalePref        int
+	dipScale         float32
+	lastDispReq      [4]int
+	resizeTimer      *time.Timer
 	// original shows the picture at one point per pixel, scrolled, instead
 	// of fitted to the window.
 	original bool
@@ -614,7 +617,7 @@ func (a *App) newViewer(device string, about localapi.About, want []string, kvm 
 	// the host does not take is Balanced.
 	if vp, ok := a.viewerPrefs(v.prefsKey()); ok {
 		v.preset, v.full, v.swap, v.mute, v.folded = min(max(vp.Preset, 0), presetCustom), vp.Full, vp.Swap, vp.Mute, vp.Folded
-		v.dynamicResize, v.disableHiDPI, v.scalePref = vp.DynamicResize, vp.DisableHiDPI, vp.Scale
+		v.dynamicResize, v.disableHiDPI, v.noVirtualDisplay, v.hostResolution, v.scalePref = vp.DynamicResize, vp.DisableHiDPI, vp.NoVirtualDisplay, vp.HostResolution, vp.Scale
 		if vp.Volume > 0 && vp.Volume <= 100 {
 			v.volume = vp.Volume
 		}
@@ -823,6 +826,9 @@ func (a *App) syncViewers() {
 				w.retitle()
 			}
 			go v.pump()
+			if !v.kvm && v.hostHas("dynamic-display") {
+				v.scheduleDisplayConfig(true)
+			}
 		}
 	}
 }
@@ -2843,14 +2849,15 @@ func (v *viewer) barControls() {
 		}
 		for i, label := range []string{L.ViewerFit(), L.ViewerOriginal()} {
 			origChoice := i == 1
-			m.Item(label).Checked(original == origChoice && !v.dynamicResize).OnClick(func() {
+			m.Item(label).Checked(original == origChoice && !v.dynamicResize && v.hostResolution == "").OnClick(func() {
 				v.mu.Lock()
-				wasDyn := v.dynamicResize
+				wasCustom := v.dynamicResize || v.hostResolution != ""
 				v.original = origChoice
 				v.dynamicResize = false
-				v.lastDispReq = [3]int{}
+				v.hostResolution = ""
+				v.lastDispReq = [4]int{}
 				v.mu.Unlock()
-				if wasDyn {
+				if wasCustom {
 					v.sendControl(map[string]any{"type": "display-config", "restore": true})
 				}
 				v.bump()
@@ -2860,12 +2867,15 @@ func (v *viewer) barControls() {
 		}
 		if !v.kvm && v.hostHas("dynamic-display") {
 			v.mu.Lock()
-			dyn, noHiDPI, scPref, canCtrl := v.dynamicResize, v.disableHiDPI, v.scalePref, v.control
+			dyn, noHiDPI, noVirt, hostRes, scPref, canCtrl, peerOS := v.dynamicResize, v.disableHiDPI, v.noVirtualDisplay, v.hostResolution, v.scalePref, v.control, v.phase.Peer.OS
 			v.mu.Unlock()
+			if peerOS == "" && v.app != nil {
+				peerOS = v.app.recentAbout(v.device).OS
+			}
 			if canCtrl {
-				m.Item(L.ViewerDynamicResize()).Checked(!original && dyn).OnClick(func() {
+				m.Item(L.ViewerDynamicResize()).Checked(!original && dyn && hostRes == "").OnClick(func() {
 					v.mu.Lock()
-					v.original, v.dynamicResize = false, true
+					v.original, v.dynamicResize, v.hostResolution = false, true, ""
 					v.mu.Unlock()
 					v.keepSettings()
 					v.scheduleDisplayConfig(true)
@@ -2873,6 +2883,21 @@ func (v *viewer) barControls() {
 					back()
 				})
 				m.Separator()
+				if peerOS == "macos" {
+					m.Item(L.ViewerVirtualRetina()).Checked(!noVirt).OnClick(func() {
+						v.mu.Lock()
+						if !v.dynamicResize && v.hostResolution == "" {
+							v.original, v.dynamicResize, v.noVirtualDisplay = false, true, false
+						} else {
+							v.noVirtualDisplay = !v.noVirtualDisplay
+						}
+						v.mu.Unlock()
+						v.keepSettings()
+						v.scheduleDisplayConfig(true)
+						v.bump()
+						back()
+					})
+				}
 				m.Item(L.ViewerHiDPI()).Checked(!noHiDPI).OnClick(func() {
 					v.mu.Lock()
 					v.disableHiDPI = !v.disableHiDPI
@@ -2895,6 +2920,43 @@ func (v *viewer) barControls() {
 							v.mu.Unlock()
 							v.keepSettings()
 							v.scheduleDisplayConfig(true)
+							back()
+						})
+					}
+				})
+				m.Submenu(L.ViewerHostResolution(), func(rm *ui.Menu) {
+					rm.Item(L.ViewerDynamicResize()).Checked(!original && dyn && hostRes == "").OnClick(func() {
+						v.mu.Lock()
+						v.original, v.dynamicResize, v.hostResolution = false, true, ""
+						v.mu.Unlock()
+						v.keepSettings()
+						v.scheduleDisplayConfig(true)
+						v.bump()
+						back()
+					})
+					rm.Item(L.ViewerResolutionDefault()).Checked(!dyn && hostRes == "").OnClick(func() {
+						v.mu.Lock()
+						wasCustom := v.dynamicResize || v.hostResolution != ""
+						v.dynamicResize, v.hostResolution = false, ""
+						v.lastDispReq = [4]int{}
+						v.mu.Unlock()
+						if wasCustom {
+							v.sendControl(map[string]any{"type": "display-config", "restore": true})
+						}
+						v.keepSettings()
+						v.bump()
+						back()
+					})
+					rm.Separator()
+					for _, spec := range remoteResolutions {
+						res := spec
+						rm.Item(formatResolution(res)).Checked(!original && !dyn && hostRes == res).OnClick(func() {
+							v.mu.Lock()
+							v.original, v.dynamicResize, v.hostResolution = false, false, res
+							v.mu.Unlock()
+							v.keepSettings()
+							v.scheduleDisplayConfig(true)
+							v.bump()
 							back()
 						})
 					}
@@ -2944,6 +3006,23 @@ func (v *viewer) barControls() {
 		// stream says which applies).
 		if b.start.Size != "" {
 			m.Submenu(L.ViewerResolution(), func(m *ui.Menu) {
+				if !v.kvm && v.hostHas("dynamic-display") {
+					v.mu.Lock()
+					dyn, orig, canCtrl := v.dynamicResize, v.original, v.control
+					v.mu.Unlock()
+					if canCtrl {
+						m.Item(L.ViewerDynamicResize()).Checked(!orig && dyn).OnClick(func() {
+							v.mu.Lock()
+							v.original, v.dynamicResize, v.hostResolution = false, true, ""
+							v.mu.Unlock()
+							v.keepSettings()
+							v.scheduleDisplayConfig(true)
+							v.bump()
+							back()
+						})
+						m.Separator()
+					}
+				}
 				for _, size := range resolutions {
 					m.Item(resolutionLabel(size)).Checked(size == b.size).OnClick(func() {
 						v.setSize(size)

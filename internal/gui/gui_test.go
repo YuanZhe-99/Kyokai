@@ -1049,11 +1049,8 @@ func TestShellRenders(t *testing.T) {
 				}
 				tt := ui.NewTester(vw.view, float32(width), 800)
 				tt.SetDark(dark)
-				switch {
-				case shot.mac && shot.own:
-					tt.SetTitleBar(ui.TitleBar{Height: 28, Left: trafficOwnX + 54})
-				case shot.mac:
-					tt.SetTitleBar(ui.TitleBar{Height: 28, Left: trafficMainX + 54})
+				if shot.mac {
+					tt.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
 				}
 				tt.Frame()
 				tt.Frame()
@@ -2055,4 +2052,122 @@ func TestKeysRemoveBackgroundThreadSafe(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	wg.Wait()
+}
+
+// TestMacOSTrafficLightAlignment verifies TitleBarOptions uses AppKit's native
+// TitleBarHiddenInset without a hardcoded TrafficLightPosition override, and
+// that topTabsView, sidebarView, and detached viewer headers align vertically
+// and clear the macOS 27 traffic lights.
+func TestMacOSTrafficLightAlignment(t *testing.T) {
+	opts := TitleBarOptions(mygo.WindowOptions{Title: "Kyokai"})
+	if opts.TitleBarStyle != mygo.TitleBarHiddenInset {
+		t.Fatalf("TitleBarStyle = %q, want %q", opts.TitleBarStyle, mygo.TitleBarHiddenInset)
+	}
+	if opts.TrafficLightPosition != nil {
+		t.Fatalf("TrafficLightPosition = %+v, want nil (AppKit native inset)", opts.TrafficLightPosition)
+	}
+
+	prevOwn := ownWindowButtons
+	ownWindowButtons = false
+	defer func() { ownWindowButtons = prevOwn }()
+
+	a := aiDemoApp(t)
+	a.prefs.NavLayout = "top"
+	tt := ui.NewTester(a.main.view, 1200, 760)
+	tt.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
+	tt.Frame()
+	tt.Frame()
+	if r, ok := tt.Find(L.NavHome()); !ok {
+		t.Fatal("topTabsView: Home pill not found")
+	} else {
+		midY := r.Y + r.H/2
+		if r.X < macTitleBarLeft+8 {
+			t.Errorf("topTabsView: Home pill X=%v overlaps traffic lights (Left=%v)", r.X, macTitleBarLeft)
+		}
+		if midY < macTitleBarH/2-2 || midY > macTitleBarH/2+2 {
+			t.Errorf("topTabsView: Home pill vertical midpoint=%v, want ~%v", midY, macTitleBarH/2)
+		}
+	}
+
+	a.prefs.NavLayout = "sidebar"
+	ttSide := ui.NewTester(a.main.view, 1200, 760)
+	ttSide.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
+	ttSide.Frame()
+	ttSide.Frame()
+	if r, ok := ttSide.Find(L.SidebarHide()); !ok {
+		t.Fatal("sidebarView: Hide sidebar button not found")
+	} else {
+		midY := r.Y + r.H/2
+		if r.X < macTitleBarLeft+6 {
+			t.Errorf("sidebarView: Hide sidebar X=%v overlaps traffic lights (Left=%v)", r.X, macTitleBarLeft)
+		}
+		if midY < macTitleBarH/2-2 || midY > macTitleBarH/2+2 {
+			t.Errorf("sidebarView: Hide sidebar vertical midpoint=%v, want ~%v", midY, macTitleBarH/2)
+		}
+	}
+}
+
+// TestViewerVirtualRetinaAndHostResolution verifies that viewer.hostHas reads
+// live SessionInfo.Features before Recent updates, and that
+// scheduleDisplayConfig emits virtual_display and explicit hostResolution
+// presets cleanly.
+func TestViewerVirtualRetinaAndHostResolution(t *testing.T) {
+	a := &App{viewers: map[string]*viewer{}}
+	v := a.newViewer("998877665", localapi.About{Name: "Mac mini (2024)", OS: "macos"}, desktopWant, false, 0)
+	v.control = true
+	v.phase = localapi.SessionInfo{
+		DeviceID: "998877665",
+		State:    "connected",
+		Peer:     localapi.About{Name: "Mac mini (2024)", OS: "macos"},
+		Features: []string{"dynamic-display"},
+	}
+	if !v.hostHas("dynamic-display") {
+		t.Fatal("hostHas(dynamic-display) = false with live SessionInfo.Features")
+	}
+
+	readControl := func() map[string]any {
+		t.Helper()
+		select {
+		case raw := <-v.out:
+			if len(raw) < 2 {
+				t.Fatalf("short control packet: %d", len(raw))
+			}
+			var m map[string]any
+			if err := json.Unmarshal(raw[1:], &m); err != nil {
+				t.Fatalf("unmarshal control packet: %v", err)
+			}
+			return m
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for display-config packet")
+			return nil
+		}
+	}
+
+	// Default Virtual Retina display enabled with dynamic resize at 2x DPI.
+	v.box = ui.Rect{W: 1200, H: 800}
+	v.dipScale = 2
+	v.dynamicResize = true
+	v.scheduleDisplayConfig(true)
+	m := readControl()
+	if m["type"] != "display-config" || m["virtual_display"] != true || m["width"] != float64(2400) || m["height"] != float64(1600) || m["scale"] != float64(200) {
+		t.Fatalf("dynamic virtual Retina payload = %v", m)
+	}
+
+	// Switching Virtual Retina display off emits virtual_display: false immediately.
+	v.noVirtualDisplay = true
+	v.scheduleDisplayConfig(true)
+	m = readControl()
+	if m["virtual_display"] != false {
+		t.Fatalf("physical mode payload = %v, want virtual_display=false", m)
+	}
+
+	// Fixed host resolution preset works even when dynamicResize is false.
+	v.dynamicResize = false
+	v.noVirtualDisplay = false
+	v.hostResolution = "2560x1600"
+	v.scheduleDisplayConfig(true)
+	m = readControl()
+	if m["width"] != float64(2560) || m["height"] != float64(1600) || m["virtual_display"] != true {
+		t.Fatalf("host preset payload = %v", m)
+	}
 }

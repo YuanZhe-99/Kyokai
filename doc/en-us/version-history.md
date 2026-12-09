@@ -1,5 +1,32 @@
 # Version history
 
+## 1.0.1 (2026-12-09)
+
+- **macOS 27 standard traffic lights & chrome alignment (`internal/gui`)**:
+  - Switched `TitleBarOptions` from hardcoded `TrafficLightPosition` (`(9, 23)` / `(14, 15)`) to
+    AppKit's native `TitleBarHiddenInset` unified toolbar so macOS 26/27 places the red/yellow/green
+    traffic lights at the system's standard inset position with matching window corners.
+  - Aligned `topTabsView`, `sidebarView` top row, `railView` (`railMacW = 92`), `protected-shell`,
+    and detached `viewerWindow.paneHeader` dynamically to `c.TitleBar()`'s height and left inset
+    (`TestMacOSTrafficLightAlignment`).
+- **macOS Virtual Retina Display & `dynamic-display` fixes (`core/kyokai-core`, `internal/localapi`, `internal/gui`, `locales/*`)**:
+  - Replaced the stateless `DisplayModeGuard` with stateful RAII `DisplayModeState`, fixing the
+    drop-order regression where consecutive resizes reverted the display immediately after applying.
+  - Added macOS `CGVirtualDisplay` **Virtual Retina display** (`Kyokai Retina Display`, 2× HiDPI
+    with session-scoped primary physical display mirroring and automatic `2880×1800` @ 2× headless
+    Mac bootstrap), automatic video capture stream reopen with `Auto` → `Native` pixel ceiling
+    promotion, and `agent.rs` session-agent forwarding for `Follow Kyokai` / `Background service`
+    helper modes.
+  - Exposed live `SessionInfo.Features` on `Sessions::list()`, added **Virtual Retina display**
+    (on by default for macOS hosts) and **Host resolution** presets to Kyokai's built-in Display
+    menu, cross-linked **Dynamic resize** in **Quality › Resolution**, and added mobile Display
+    toggles (`TestViewerVirtualRetinaAndHostResolution`, `plan_retina_scales_and_clamps`).
+- **Android**: `versionCode = 10001`.
+- **Upstreams & dependencies**: MyGo moved from `v1.0.0-beta.8` to `v1.0.0-beta.10` (and fixed
+  `tools/deps update` to target the resolved latest version instead of `@latest`). Checked,
+  unchanged: EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg
+  2026.10.16, smoltcp 0.14.0, Bun 1.4.5, Pi 1.8.0 (checked 2026-12-09).
+
 ## 1.0.0 (2026-12-09)
 
 Major `v1.0.0` milestone release delivering cross-platform Apple Screen Sharing audio (pure-Rust

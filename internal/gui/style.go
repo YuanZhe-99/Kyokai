@@ -486,7 +486,7 @@ const (
 	findBarW        float32 = 340 // the terminal's find bar
 	shellSidebarW   float32 = 248 // the sidebar beside the panes
 	railW           float32 = 56  // the sidebar folded to its icons (railWidth)
-	railMacW        float32 = 72  // on macOS: the traffic lights and 9 on either side
+	railMacW        float32 = 92  // on macOS: AppKit's inset traffic lights with balanced side room
 	sbRowH          float32 = 32  // a row of the sidebar
 	sbNameMaxW      float32 = 140 // its name, before the kind beside it gives way
 	sbTopH          float32 = 40  // its top row: hide the sidebar and +
@@ -571,17 +571,12 @@ const (
 	noticeBottom    float32 = 24  // the viewer's notices over the picture, from its bottom edge
 )
 
-// Where the macOS traffic lights sit: the close button's top-left corner,
-// which centres the 14-point buttons on the top pane's header — in the main
-// window at the system's own inset from its edge, over the sidebar's top
-// row, the rail or, with the sidebar hidden, the top-left pane's header
-// (which starts paneMargin from the window's); in a window of its own,
-// whose pane fills it, on its header a little further in.
+// macOS TitleBarHiddenInset geometry used by headless UI tests when simulating
+// AppKit's unified toolbar traffic-light inset on macOS 26/27.
 const (
-	trafficMainX = 9
-	trafficMainY = int(paneMargin + (paneHeaderH-14)/2)
-	trafficOwnX  = 14
-	trafficOwnY  = int((paneHeaderH - 14) / 2)
+	macTitleBarH      = 52
+	macTitleBarLeft   = 78
+	macTitleBarBottom = 33
 )
 
 // paneCorner is the radius of every corner of a pane, a card above the

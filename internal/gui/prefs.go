@@ -257,6 +257,10 @@ type ViewerPrefs struct {
 	DynamicResize bool `json:"dynamic_resize,omitempty"`
 	// DisableHiDPI uses 1x logical points instead of physical Retina/HiDPI pixels.
 	DisableHiDPI bool `json:"disable_hidpi,omitempty"`
+	// NoVirtualDisplay disables macOS CGVirtualDisplay and switches the physical display mode instead.
+	NoVirtualDisplay bool `json:"no_virtual_display,omitempty"`
+	// HostResolution holds an explicit host resolution preset (e.g. "2560x1600") for dynamic-display.
+	HostResolution string `json:"host_resolution,omitempty"`
 	// Scale overrides remote HiDPI UI scale percentage (0 = Auto, 100..300).
 	Scale int `json:"scale,omitempty"`
 	// Folded: the toolbar is folded to its handle.

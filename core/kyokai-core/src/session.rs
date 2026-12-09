@@ -483,8 +483,9 @@ enum Message {
         indices: Vec<usize>,
     },
     /// controller → host (`control-input`, `dynamic-display`): dynamically
-    /// adjust the host's display resolution and Retina/HiDPI scale, or restore
-    /// the original display mode when `restore` is true.
+    /// adjust the host's display resolution and Retina/HiDPI scale (and on
+    /// macOS whether to use a Virtual Retina Display), or restore the original
+    /// display mode when `restore` is true.
     DisplayConfig {
         #[serde(default)]
         width: u32,
@@ -494,6 +495,8 @@ enum Message {
         scale: u32,
         #[serde(default)]
         restore: bool,
+        #[serde(default)]
+        virtual_display: Option<bool>,
     },
     /// controller → host, as the session starts: the codecs it decodes,
     /// and those it decodes in full colour (4:4:4).
@@ -1883,6 +1886,7 @@ impl Sessions {
                     "peer_version": e.peer_version,
                     "peer_source": e.peer_source,
                     "peer": e.peer,
+                    "features": e.features.features,
                     "pq": e.pq,
                     "pq_identity": e.pq_identity,
                     "service": match e.kind {
@@ -4487,7 +4491,13 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }};
     }
     #[cfg(any(windows, target_os = "macos"))]
-    let mut display_guard: Option<crate::display_mode::DisplayModeGuard> = None;
+    let display_state: Arc<std::sync::Mutex<crate::display_mode::DisplayModeState>> = Arc::new(
+        std::sync::Mutex::new(crate::display_mode::DisplayModeState::default()),
+    );
+    #[cfg(any(windows, target_os = "macos"))]
+    let mut dynamic_size_active = false;
+    #[cfg(target_os = "macos")]
+    let mut headless_tried = false;
     let mut ai_sync = tokio::time::interval(AI_SYNC);
     // The host's pointer, which the captured picture leaves out (a
     // NanoKVM's picture has the wired computer's own).
@@ -4719,11 +4729,20 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 let card = card.clone();
                 // The encoder opens at the frame rate and bitrate the session
-                // keeps, at the size the viewer chose.
+                // keeps, at the size the viewer chose (promoting Auto to Native
+                // while dynamic-display is active so Retina pixels are kept 1:1).
+                #[cfg(any(windows, target_os = "macos"))]
+                let effective_size = if dynamic_size_active && matches!(size, video::Size::Auto) {
+                    video::Size::Native
+                } else {
+                    size
+                };
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let effective_size = size;
                 let want = video::Want {
                     fps: qos.fps(),
                     ratio: qos.ratio(),
-                    size,
+                    size: effective_size,
                 };
                 opens += 1;
                 opening = Some(opens);
@@ -4887,6 +4906,30 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     drop((s, list));
                     reopen!(want_display);
                     continue;
+                }
+                #[cfg(target_os = "macos")]
+                if !wired
+                    && wants_video
+                    && !headless_tried
+                    && s.why.as_deref() == Some("no-display")
+                {
+                    headless_tried = true;
+                    let state = display_state.clone();
+                    let applied = tokio::task::spawn_blocking(move || {
+                        state
+                            .lock()
+                            .ok()
+                            .and_then(|mut st| st.ensure_headless_display())
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(applied) = applied {
+                        dynamic_size_active = true;
+                        drop((s, list));
+                        reopen!(applied.display);
+                        continue;
+                    }
                 }
                 opened!(s, list);
             }
@@ -5814,18 +5857,38 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         height,
                         scale,
                         restore,
+                        virtual_display,
                     } if injector.is_some() && !wired => {
+                        let state = display_state.clone();
                         if restore {
-                            display_guard = None;
+                            let restored = tokio::task::spawn_blocking(move || {
+                                state.lock().ok().is_some_and(|mut st| st.restore())
+                            })
+                            .await
+                            .unwrap_or(false);
+                            dynamic_size_active = false;
+                            if restored && wants_video && !chosen.is_empty() && watched.is_empty() {
+                                reopen!(None);
+                            }
                         } else if width > 0 && height > 0 {
-                            let guard = tokio::task::spawn_blocking(move || {
-                                crate::display_mode::apply(width, height, scale)
+                            let applied = tokio::task::spawn_blocking(move || {
+                                state
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut st| st.apply(width, height, scale, virtual_display))
                             })
                             .await
                             .ok()
                             .flatten();
-                            if guard.is_some() {
-                                display_guard = guard;
+                            if let Some(applied) = applied {
+                                dynamic_size_active = true;
+                                if applied.changed
+                                    && wants_video
+                                    && !chosen.is_empty()
+                                    && watched.is_empty()
+                                {
+                                    reopen!(applied.display.or(want_display));
+                                }
                             }
                         }
                     }

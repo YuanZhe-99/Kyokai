@@ -292,7 +292,7 @@ func (a *App) mainWindow() *mygo.Window {
 		// moment.
 		Hidden:  true,
 		Content: ui.View(a.MainView),
-	}, trafficMainX, trafficMainY))
+	}))
 	w.SetContentProtection(!show)
 	a.mu.Lock()
 	a.window = w

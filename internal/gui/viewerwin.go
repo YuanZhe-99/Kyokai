@@ -189,19 +189,15 @@ func (vw *viewerWindow) activeGen() uint64 {
 // tabDrag is what a dragged pane carries: its tabKey.
 type tabDrag struct{ key string }
 
-// TitleBarOptions hides a window's title bar: on macOS its traffic lights
-// sit at the top of the sidebar (or of a pane's header in a window of its
-// own), centred on the top pane's header; on Windows the view draws
-// minimize, maximize and close itself, at the end of the top-right pane's
-// header (windowButtons). The window keeps its resizing edges, shadow and
-// corners; its material shows around the panes. lightsX and lightsY are
-// how far from the window's top-left corner the traffic lights start (trafficMainX and
-// trafficMainY, trafficOwnX and trafficOwnY): MyGo places them only as the
-// window opens.
-func TitleBarOptions(o mygo.WindowOptions, lightsX, lightsY int) mygo.WindowOptions {
-	o.TitleBarStyle = mygo.TitleBarHidden
+// TitleBarOptions hides a window's title bar: on macOS TitleBarHiddenInset
+// attaches an empty unified toolbar so AppKit places the traffic lights at
+// macOS 27's standard inset position and rounds the window accordingly; on
+// Windows and Linux HideWindowButtons removes the system buttons so the view
+// draws minimize, maximize and close itself (windowButtons). The window keeps
+// its resizing edges, shadow and corners; its material shows around the panes.
+func TitleBarOptions(o mygo.WindowOptions) mygo.WindowOptions {
+	o.TitleBarStyle = mygo.TitleBarHiddenInset
 	o.HideWindowButtons = ownWindowButtons
-	o.TrafficLightPosition = &mygo.Point{X: lightsX, Y: lightsY}
 	o.Vibrancy = windowMaterial()
 	return o
 }
@@ -338,7 +334,7 @@ func (a *App) newViewerWindow() *viewerWindow {
 		// moment.
 		Hidden:  true,
 		Content: ui.View(vw.view),
-	}, trafficOwnX, trafficOwnY))
+	}))
 	a.mu.Lock()
 	show := a.prefs.ShowInCapture
 	a.viewerWins = append(a.viewerWins, vw)
@@ -1564,15 +1560,20 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 	}
 	several := d.g.split.root != nil && d.g.split.root.first != nil
 	head := ui.Row().Key("head-"+key).Style(
-		style.Height(paneHeaderH), style.NoShrink(true),
+		style.Height(func() float32 {
+			if !vw.main {
+				return max(paneHeaderH, c.TitleBar().Get().Height)
+			}
+			return paneHeaderH
+		}), style.NoShrink(true),
 		style.Padding(func() style.Edges {
 			bar := c.TitleBar().Get()
 			left := float32(14)
 			switch {
 			case !vw.main && bar.Left > 0:
-				left = bar.Left + 8
+				left = bar.Left + 10
 			case sidebarOn():
-				left = max(bar.Left-paneMargin+8, 8)
+				left = max(bar.Left-paneMargin+10, 8)
 			}
 			return style.Edges{Right: 8, Left: left}
 		}),

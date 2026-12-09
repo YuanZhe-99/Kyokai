@@ -506,6 +506,59 @@ impl Link {
         let _ = self.send("input.close", json!({"injector": id}));
     }
 
+    /// Opens a session-scoped display mode controller in the agent.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn open_display_mode(&self) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let _ = self.send("display.open", json!({"injector": id}));
+        id
+    }
+
+    /// Applies a dynamic resolution / macOS Virtual Retina Display config in the agent.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn apply_display_mode(
+        &self,
+        id: u64,
+        width: u32,
+        height: u32,
+        scale: u32,
+        virtual_display: Option<bool>,
+    ) -> Option<crate::display_mode::Applied> {
+        self.call(
+            "display.apply",
+            json!({
+                "injector": id,
+                "width": width,
+                "height": height,
+                "scale": scale,
+                "virtual_display": virtual_display,
+            }),
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// Bootstraps a headless virtual Retina display in the agent (macOS).
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn ensure_headless_display(&self, id: u64) -> Option<crate::display_mode::Applied> {
+        self.call("display.headless", json!({"injector": id}))
+            .ok()
+            .flatten()
+    }
+
+    /// Restores the display mode owned by controller `id` in the agent.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn restore_display_mode(&self, id: u64) -> bool {
+        self.call("display.restore", json!({"injector": id}))
+            .unwrap_or(false)
+    }
+
+    /// Closes display mode controller `id` in the agent, restoring any active mode.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn close_display_mode(&self, id: u64) {
+        let _ = self.send("display.close", json!({"injector": id}));
+    }
+
     /// Locks the screen of the console session.
     /// Returns: whether Windows locked it (false without an agent).
     pub fn lock_screen(&self) -> bool {
@@ -769,6 +822,8 @@ pub fn serve(input: Box<dyn Read + Send>, out: Box<dyn Write + Send>) {
         sources: HashMap::new(),
         sounds: HashMap::new(),
         injectors: HashMap::new(),
+        #[cfg(any(windows, target_os = "macos"))]
+        display_modes: HashMap::new(),
         clipboard: None,
         last_clip_image: None,
         desks: HashMap::new(),
@@ -810,6 +865,8 @@ struct Agent {
     sources: HashMap<u32, crate::video::Source>,
     sounds: HashMap<u32, crate::audio::Source>,
     injectors: HashMap<u64, Injector>,
+    #[cfg(any(windows, target_os = "macos"))]
+    display_modes: HashMap<u64, Arc<Mutex<crate::display_mode::DisplayModeState>>>,
     clipboard: Option<Box<dyn crate::clipboard::Clipboard>>,
     /// The last image `clip.set` placed on the desktop clipboard (`(w, h, rgba
     /// hash, wire base64 PNG)`), so `clip.item` returns the exact wire PNG
@@ -1036,6 +1093,72 @@ impl Agent {
                 if let Some(mut i) = self.injectors.remove(&injector) {
                     i.release_all();
                 }
+                return Ok(None);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            "display.open" => {
+                self.display_modes.insert(
+                    injector,
+                    Arc::new(Mutex::new(crate::display_mode::DisplayModeState::default())),
+                );
+                return Ok(None);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            "display.apply" => {
+                let state = self
+                    .display_modes
+                    .entry(injector)
+                    .or_insert_with(|| {
+                        Arc::new(Mutex::new(crate::display_mode::DisplayModeState::default()))
+                    })
+                    .clone();
+                let width = req["width"].as_u64().unwrap_or(0) as u32;
+                let height = req["height"].as_u64().unwrap_or(0) as u32;
+                let scale = req["scale"].as_u64().unwrap_or(0) as u32;
+                let virtual_display = req["virtual_display"].as_bool();
+                let work = self.work.clone();
+                std::thread::spawn(move || {
+                    let applied = state
+                        .lock()
+                        .ok()
+                        .and_then(|mut s| s.apply(width, height, scale, virtual_display));
+                    let _ = work.send(Work::Done(id, Box::new(move |_| Ok(json!(applied)))));
+                });
+                return Ok(None);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            "display.headless" => {
+                let state = self
+                    .display_modes
+                    .entry(injector)
+                    .or_insert_with(|| {
+                        Arc::new(Mutex::new(crate::display_mode::DisplayModeState::default()))
+                    })
+                    .clone();
+                let work = self.work.clone();
+                std::thread::spawn(move || {
+                    let applied = state
+                        .lock()
+                        .ok()
+                        .and_then(|mut s| s.ensure_headless_display());
+                    let _ = work.send(Work::Done(id, Box::new(move |_| Ok(json!(applied)))));
+                });
+                return Ok(None);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            "display.restore" => {
+                let state = self.display_modes.get(&injector).cloned();
+                let work = self.work.clone();
+                std::thread::spawn(move || {
+                    let restored =
+                        state.is_some_and(|st| st.lock().ok().is_some_and(|mut s| s.restore()));
+                    let _ = work.send(Work::Done(id, Box::new(move |_| Ok(json!(restored)))));
+                });
+                return Ok(None);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            "display.close" => {
+                self.display_modes.remove(&injector);
                 return Ok(None);
             }
             "input.block" => json!(

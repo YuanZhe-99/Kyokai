@@ -4,9 +4,12 @@ What Kyokai relies on from each upstream, verified by reading the pinned source 
 documentation on 2026-10-16. Measured results from the Phase 0 spikes are added to each section
 when they run; anything not listed here is not assumed.
 
-## MyGo v1.0.0-beta.7
+## MyGo v1.0.0-beta.10
 
-- **v1.0.0-beta.7 (migrated 2026-12-08).** Retained, signal-driven native UI engine: views run once
+- **v1.0.0-beta.10 (updated 2026-12-09).** Retained, signal-driven native UI engine (migrated from
+  v1.0.0-beta.7 on 2026-12-08; adds Windows DirectManipulation smooth scrolling and image-blur
+  fixes; `TitleBarHiddenInset` provides macOS 26/27 native unified-toolbar traffic-light inset and
+  26 pt window corners): views run once
   to construct an element tree whose attributes, subtrees (`ui.Dynamic`, `ui.DynamicOn`, `ui.Show`)
   and side effects (`ui.Watch`, `ui.Effect`) subscribe fine-grained to `*ui.Signal[T]` updates
   instead of rebuilding the whole window per frame. Elements are constructed without passing a

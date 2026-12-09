@@ -117,13 +117,14 @@ when `SCREENSHOT_DIR` is set.
   terminal has the keyboard, Ctrl+K goes to that computer instead (`keysAway`); the magnifier
   still opens search. While the picker or search is open, no picture takes the keyboard
   (`covered`).
-- **The window's controls:** on macOS the traffic lights over the sidebar's top row, 9 points from
-  the window's edge as on the system's own windows, centred on the top pane's header; the rail is
-  72 points wide there (`railWidth`), the lights and 9 on either side, so that they and its icons
-  share one centre line, and protected mode keeps a strip as wide for them beside its pane; with
-  the sidebar hidden they sit on the top-left pane's header, which keeps their room. In a window
-  of its own they sit on its pane's header, 14 points from the edge (MyGo places them only as a
-  window opens: `TitleBarOptions`). On Windows the system's
+- **The window's controls:** on macOS `TitleBarOptions` uses `TitleBarHiddenInset` (with no
+  hardcoded `TrafficLightPosition`), attaching an empty unified toolbar so AppKit places the
+  traffic lights at macOS 27's standard inset position and rounds the window accordingly; the top
+  tab bar (`topTabsView`), the sidebar's top row (`sidebarView`), the folded rail (`railView`, at
+  least 92 points wide on macOS, `railWidth`), protected mode's strip and a detached viewer
+  window's header (`paneHeader`) follow `c.TitleBar()`'s height and left inset so their controls
+  share the traffic lights' vertical centre line and stay clear of them. With the sidebar hidden
+  they sit over the top-left pane's header, which keeps their room. On Windows the system's
   buttons would sit on the window's corner, half outside the pane, and on Linux GTK draws them
   over the pane's own controls, so on both the window hides them
   (`HideWindowButtons`) and the view draws minimize, maximize or restore, and close after a
@@ -499,10 +500,12 @@ when `SCREENSHOT_DIR` is set.
   goes there only with 16 points more than it needs to stay (`barHeadSlack`), so it never goes
   back and forth, and floats again when the room runs out and in full screen, which has no
   header. Its icons, each named by its tooltip:
-  Display (the display by number when the host has several; Fit or Original size), Quality (the
+  Display (the display by number when the host has several; Fit, Original size, and for a
+  `dynamic-display` host with `control-input`: Dynamic resize, macOS Virtual Retina display on by
+  default, High-DPI (Retina), Scale and Host resolution presets), Quality (the
   preset, Custom with its percentages for a host that takes it (0.7.0 and later), Frame rate with
-  the cap such as "30 fps", Resolution — Auto, Native, 4K, 1440p, 1080p,
-  720p — only for a host whose stream says which applies (0.6.15 and later,
+  the cap such as "30 fps", Resolution — Dynamic resize when supported, then Auto, Native, 4K,
+  1440p, 1080p, 720p — only for a host whose stream says which applies (0.6.15 and later,
   [computer-use.md](computer-use.md), "Quality and bandwidth"), Codec with Auto and what both
   computers do, by codec name only, when there is a choice, Full colour and Hardware codec), Keyboard (with `control-input`, on
   Windows, macOS and Linux: the keyboard mode Map, Translate or Legacy, remembered for every viewer, and

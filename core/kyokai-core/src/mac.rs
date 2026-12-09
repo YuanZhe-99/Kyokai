@@ -180,6 +180,11 @@ pub fn displays() -> Vec<Display> {
     list
 }
 
+/// Returns the bounds of `id` if it is currently among the active displays.
+pub(crate) fn display_by_id(id: CGDirectDisplayID) -> Option<Display> {
+    active().into_iter().find(|&a| a == id).map(bounds)
+}
+
 /// The id of the display at `d`'s place.
 fn display_id(d: Display) -> Option<CGDirectDisplayID> {
     active().into_iter().find(|&id| {

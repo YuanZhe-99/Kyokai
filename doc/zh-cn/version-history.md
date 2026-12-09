@@ -1,5 +1,19 @@
 # 版本历史
 
+## 1.0.1（2026-12-09）
+
+- **macOS 27 标准红绿灯位置与顶栏/侧边栏对齐（`internal/gui`）**：
+  - 将 `TitleBarOptions` 从硬编码的 `TrafficLightPosition`（`(9, 23)` / `(14, 15)`）切换为 AppKit 原生
+    `TitleBarHiddenInset` 统一工具栏，使 macOS 26/27 按系统标准内边距放置红绿灯并呈现匹配的窗口圆角。
+  - 将 `topTabsView`、`sidebarView` 顶行、`railView`（`railMacW = 92`）、`protected-shell` 及独立窗口
+    `paneHeader` 动态对齐到 `c.TitleBar()` 的高度与左侧宽度（`TestMacOSTrafficLightAlignment`）。
+- **macOS 虚拟 Retina 显示器与 `dynamic-display` 修复（`core/kyokai-core`、`internal/localapi`、`internal/gui`、`locales/*`）**：
+  - 将无状态 `DisplayModeGuard` 重构为有状态 RAII `DisplayModeState`，修复连续调整窗口尺寸时旧守卫析构顺序导致画面立刻回滚的问题。
+  - 新增 macOS `CGVirtualDisplay` **虚拟 Retina 显示器**（`Kyokai Retina Display`，支持 2× HiDPI、物理主屏会话级镜像与无头 Mac 自动引导 `2880×1800` @ 2×），生效期间自动将 `auto` 画面尺寸提升为 `native` 并重新打开采集流，同时通过 `agent.rs` 转发至用户会话代理以完整支持 `跟随 Kyokai` / `后台服务` 助手模式。
+  - 在 `Sessions::list()` 中暴露实时 `SessionInfo.Features`，在 Kyokai 原生桌面查看器的“显示器”菜单新增 **虚拟 Retina 显示器**（macOS 受控端默认开启）与 **受控端分辨率** 预设、在“画质 › 分辨率”中联动 **动态分辨率**，并同步支持 Android 移动端显示切换（`TestViewerVirtualRetinaAndHostResolution`、`plan_retina_scales_and_clamps`）。
+- **Android**：`versionCode = 10001`。
+- **上游与依赖**：MyGo 自 `v1.0.0-beta.8` 升级至 `v1.0.0-beta.10`（同时修复 `tools/deps update` 使用解析出的最新版本而非 `@latest`）。已检查、未变化：EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 1.0.0（2026-12-09）
 
 `v1.0.0` 正式里程碑版本：新增跨平台纯 Rust AAC-ELD 音频解码彻底修复 Apple 屏幕共享无声问题，支持 Apple VNC 自适应与手动画质档位、消除启动丢包冻结与极度卡顿，为 Kyokai 原生受控端新增自适应动态分辨率与 Retina（`dynamic-display`），新增前端侧边栏 / 顶栏选项卡布局切换，全面推进面向高帧率游戏串流的性能架构升级（最高 240 FPS、150 Mbps QoS、桌面端零拷贝 NV12 GPU 渲染、ABI v11 3D 相对鼠标），并完成全平台受控端与控制端管线审查修复。

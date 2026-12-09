@@ -963,6 +963,8 @@
   "ViewerInputPaused": "输入已暂停——连接跟不上",
   "ViewerHardwareCodec": "硬件编解码",
   "ViewerHiDPI": "高清渲染 (Retina / HiDPI)",
+  "ViewerHostResolution": "受控端分辨率",
+  "ViewerVirtualRetina": "虚拟 Retina 显示器",
   "ViewerScrollDirection": "滚动方向",
   "ViewerScrollStandard": "标准",
   "ViewerScrollReverse": "反向（自然滚动）",

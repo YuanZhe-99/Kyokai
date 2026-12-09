@@ -88,7 +88,9 @@ func (a *App) shellView(vw *viewerWindow) {
 				// as wide as the rail: MyGo places them only as the window opens, so
 				// they stay where the main window has them.
 				ui.Show(func() bool { return c.TitleBar().Get().Left > 0 }, func() {
-					ui.Box().Key("protected-lights").Style(s.Width(railWidth()), s.NoShrink(true), s.Height(s.Fill)).DragWindow()
+					ui.Box().Key("protected-lights").Style(s.Width(func() float32 {
+						return max(railWidth(), c.TitleBar().Get().Left+14)
+					}), s.NoShrink(true), s.Height(s.Fill)).DragWindow()
 				})
 				ui.Column().Key("protected").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(func() s.Edges {
 					left := paneMargin
@@ -298,12 +300,12 @@ func (a *App) topTabsView(vw *viewerWindow) {
 	vw.ensureSigs()
 	const topBarH = 40
 	ui.Row().Key("top-tabs-bar").Style(
-		s.Height(topBarH), s.NoShrink(true), s.Width(s.Fill),
+		s.Height(func() float32 { return max(topBarH, c.TitleBar().Get().Height) }), s.NoShrink(true), s.Width(s.Fill),
 		s.Align(s.Center), s.Gap(4),
 		s.Padding(func() s.Edges {
 			left := float32(10)
 			if tb := c.TitleBar().Get().Left; tb > 0 {
-				left = tb + 6
+				left = tb + 10
 			}
 			return s.Edges{Top: 4, Right: 8, Bottom: 4, Left: left}
 		}),
@@ -451,10 +453,23 @@ func (a *App) sidebarView(vw *viewerWindow) {
 			a.railView(vw)
 			return
 		}
-		ui.Column().Key("sidebar").Style(s.Width(shellSidebarW), s.NoShrink(true), s.Height(s.Fill), s.Padding(10, 10, 10, 12), s.Gap(2)).Children(func() {
-			ui.Row().Key("sb-top").Style(s.Height(sbTopH), s.NoShrink(true), s.Gap(2), s.Align(s.Center), s.Padding(func() s.Edges {
-				return s.Edges{Left: max(c.TitleBar().Get().Left-12, 0)}
-			})).Children(func() {
+		ui.Column().Key("sidebar").Style(s.Width(shellSidebarW), s.NoShrink(true), s.Height(s.Fill), s.Padding(func() s.Edges {
+			top := float32(10)
+			if c.TitleBar().Get().Height > 0 {
+				top = 0
+			}
+			return s.Edges{Top: top, Right: 10, Bottom: 10, Left: 12}
+		}), s.Gap(2)).Children(func() {
+			ui.Row().Key("sb-top").Style(
+				s.Height(func() float32 { return max(sbTopH, c.TitleBar().Get().Height) }),
+				s.NoShrink(true), s.Gap(2), s.Align(s.Center),
+				s.Padding(func() s.Edges {
+					if tb := c.TitleBar().Get().Left; tb > 0 {
+						return s.Edges{Left: max(tb+10-12, 0)}
+					}
+					return s.Edges{}
+				}),
+			).Children(func() {
 				a.sidebarButton("sb-hide", L.SidebarHide(), true)
 				plus := iconButtonBase("sb-new", shellPlus, L.SidebarNew())
 				plus.OnClick(func() {
@@ -654,11 +669,24 @@ func (a *App) ownWindows() []ownWindow {
 func (a *App) railView(vw *viewerWindow) {
 	c := ui.Current()
 	ui.Column().Key("rail").Style(
-		s.Width(func() float32 { return max(railWidth(), c.TitleBar().Get().Left) }),
-		s.NoShrink(true), s.Height(s.Fill), s.Padding(10, 0), s.Gap(4), s.Align(s.Center),
+		s.Width(func() float32 {
+			if tb := c.TitleBar().Get().Left; tb > 0 {
+				return max(railWidth(), tb+14)
+			}
+			return railWidth()
+		}),
+		s.NoShrink(true), s.Height(s.Fill),
+		s.Padding(func() s.Edges {
+			top := float32(10)
+			if c.TitleBar().Get().Height > 0 {
+				top = 0
+			}
+			return s.Edges{Top: top, Bottom: 10}
+		}),
+		s.Gap(4), s.Align(s.Center),
 	).Children(func() {
 		ui.Show(func() bool { return c.TitleBar().Get().Left > 0 }, func() {
-			ui.Box().Style(s.Height(sbTopH), s.NoShrink(true), s.Width(s.Fill)).DragWindow()
+			ui.Box().Style(s.Height(func() float32 { return max(sbTopH, c.TitleBar().Get().Height) }), s.NoShrink(true), s.Width(s.Fill)).DragWindow()
 		})
 		a.sidebarButton("rail-show", L.SidebarShow(), false)
 		plus := iconButtonBase("rail-new", shellPlus, L.SidebarNew())

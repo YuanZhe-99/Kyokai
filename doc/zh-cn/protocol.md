@@ -116,7 +116,7 @@ AI 任务。除此之外，这与其他恢复一样：它的视频重新开始�
 或发给声明了 `custom-quality` 的被控端时为 `custom`，`custom` 即其百分比（10 至 2000，同 RustDesk）；`fps` 是查看窗口的上限，解码不了那么多帧时更低；`i444` 表示在双方都支持时要求全彩（4:4:4）；
 `size` 发给声明了 `resolution` 的被控端，用于选择分辨率（`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。控制端可向声明了 `lock-after` 的被控端发送
 `{"type": "lock-after", on}`：拥有 `control-input` 时，被控端在会话结束时锁定屏幕。有多个显示器时，被控端还会发送 `{"type": "displays", list, current}`（各显示器的位置与尺寸，主显示器在前），控制端可以用
-`{"type": "display", index}` 请求另一个显示器。发送视频期间，被控端还会在指针移动时发送 `{"type": "cursor", x, y, visible}`，即以画面比例表示的指针位置；`visible` 表示它是否在所显示的显示器上。拥有 `control-input` 时，被控端在会话开始时发送
+`{"type": "display", index}` 请求另一个显示器。向声明了 `dynamic-display` 的被控端，拥有 `control-input` 的控制端可发送 `{"type": "display-config", width, height, scale, restore, virtual_display}` 动态调整分辨率或创建 macOS 虚拟 Retina 显示器（`CGVirtualDisplay`），`restore` 为真时恢复原状。发送视频期间，被控端还会在指针移动时发送 `{"type": "cursor", x, y, visible}`，即以画面比例表示的指针位置；`visible` 表示它是否在所显示的显示器上。拥有 `control-input` 时，被控端在会话开始时发送
 `{"type": "actions", ctrl_alt_del, blocked, privacy}`（阻止或隐私模式变化时也会发送），控制端可以发送 `{"type": "action", action}`，其值为 `lock`、`ctrl-alt-del`、`block`、`unblock`、
 `privacy-on`、`privacy-off`，或在被控端声明了 `wake` 时为 `wake`（较旧的被控端改由控制端引擎发送一次 Shift 按下与松开）（[computer-use.md](computer-use.md)）。拥有 `clipboard` 时，任一端都会为本端复制的文本发送 `{"type": "clipboard", text}`（最大 1 MiB），为图片发送
 `{"type": "clipboard-image", png}`（8 位 RGBA PNG 的 base64，最多 3 MiB、3840×2160）。拥有 `files` 时，任一端用 `{"type": "clipboard-files", id,
