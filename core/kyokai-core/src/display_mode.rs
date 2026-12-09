@@ -169,7 +169,7 @@ pub(crate) fn plan_retina(width: u32, height: u32, scale: u32) -> (u32, u32, u32
 
 /// A display mode's size: logical points and backing pixels.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ModeSize {
     /// Width and height in points.
     pub points: (u32, u32),
@@ -197,6 +197,84 @@ pub(crate) fn mode_score(mode: ModeSize, hz: f64, pw: u32, ph: u32, want_hidpi: 
     let dh = u64::from(mph.abs_diff(ph));
     let hz = hz.clamp(0.0, 240.0) as u64;
     (tier << 48) + (dw * dw + dh * dh) * 1000 + (240 - hz)
+}
+
+/// What a display configuration made apart (`display.select`) did.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Selection {
+    /// The mode chosen, when the display's modes could be read.
+    pub chosen: Option<ModeSize>,
+    /// The mode in force afterwards.
+    pub current: Option<ModeSize>,
+    /// Whether the mirroring asked for was set.
+    pub mirrored: bool,
+    /// Whether WindowServer took the configuration.
+    pub configured: bool,
+}
+
+/// A display configuration made in a process of its own
+/// (`kyokai-svc display-mode`, on its stdin): a process that configures a
+/// virtual display keeps it from being removed until it exits, and does not
+/// see the modes of one it made.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SelectRequest {
+    /// The display whose mode is set.
+    pub display: u32,
+    /// The mode wanted (logical points on backing pixels), if any.
+    pub wanted: Option<ModeSize>,
+    /// Whether a HiDPI (2×) mode is wanted.
+    pub hidpi: bool,
+    /// A mirroring to set: the first display mirrors the second, or stops
+    /// mirroring when the second is 0.
+    pub mirror: Option<(u32, u32)>,
+}
+
+impl SelectRequest {
+    /// Whether the request names a display and sizes a display can have
+    /// (checked where it crosses the FFI).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn valid(&self) -> bool {
+        let fits = |(w, h): (u32, u32)| (1..=16_384).contains(&w) && (1..=16_384).contains(&h);
+        self.display != 0
+            && self.wanted.is_none_or(|m| fits(m.points) && fits(m.pixels))
+            && self.mirror.is_none_or(|(d, master)| d != 0 && d != master)
+            && (self.wanted.is_some() || self.mirror.is_some())
+    }
+}
+
+/// Picks the display to mirror onto a new virtual display: the main display
+/// when it is a physical one, else the first online physical display.
+/// Inputs: `online` lists each online display with whether it is virtual
+/// (macOS's headless stub or a Kyokai display); `made` holds the virtual
+/// displays this process made, whose model the process may not see.
+/// Notes: regression: a lingering Kyokai virtual display that had become the
+/// main display was mirrored onto the new one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mirror_source(main: u32, online: &[(u32, bool)], made: &[u32]) -> Option<u32> {
+    let physical =
+        |id: u32| id != 0 && !made.contains(&id) && online.iter().any(|&(d, v)| d == id && !v);
+    if physical(main) {
+        return Some(main);
+    }
+    online.iter().map(|&(d, _)| d).find(|&d| physical(d))
+}
+
+/// Chooses a virtual display's mode for `kyokai-svc display-mode`
+/// (`display.select`).
+/// Inputs: `params`, a [`SelectRequest`], checked here.
+/// Returns: the [`Selection`], or why the request was refused.
+#[cfg(target_os = "macos")]
+pub(crate) fn select_request(params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let req: SelectRequest =
+        serde_json::from_value(params).map_err(|e| format!("bad display request: {e}"))?;
+    if !req.valid() {
+        return Err("bad display request".into());
+    }
+    let sel = imp::select(req, true);
+    serde_json::to_value(sel).map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
@@ -317,7 +395,9 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{Applied, ModeSize, mode_score, plan_retina};
+    use super::{
+        Applied, ModeSize, SelectRequest, Selection, mirror_source, mode_score, plan_retina,
+    };
     use dispatch2::{DispatchQueue, DispatchRetained};
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -325,8 +405,12 @@ mod imp {
     use objc2_core_foundation::{CGPoint, CGSize};
     use objc2_foundation::{NSArray, NSObject, NSString};
     use std::ffi::c_void;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
+    use std::time::Instant;
 
     type CGDirectDisplayID = u32;
     type CGDisplayModeRef = *mut c_void;
@@ -346,6 +430,20 @@ mod imp {
     const MODE_POLL: Duration = Duration::from_millis(25);
 
     static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
+    /// The product (and model number) of Kyokai's virtual displays.
+    const K_KYOKAI_PRODUCT: u32 = 0x4B59;
+    /// How long a `kyokai-svc display-mode` process may take (within the
+    /// session agent's answer time).
+    const APART_WAIT: Duration = Duration::from_millis(2000);
+    /// The virtual displays this process made: Core Graphics may not tell
+    /// this process their model.
+    static MADE: Mutex<Vec<CGDirectDisplayID>> = Mutex::new(Vec::new());
+
+    /// Whether a display model is a virtual display's: macOS's headless stub
+    /// or one of Kyokai's.
+    fn virtual_model(model: u32) -> bool {
+        model == K_VIRTUAL_MODEL_NUMBER || model == K_KYOKAI_PRODUCT
+    }
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -439,7 +537,7 @@ mod imp {
         // SAFETY: querying model number of online displays returned by CoreGraphics.
         ids[..n]
             .iter()
-            .all(|&id| unsafe { CGDisplayModelNumber(id) } == K_VIRTUAL_MODEL_NUMBER)
+            .all(|&id| virtual_model(unsafe { CGDisplayModelNumber(id) }))
     }
 
     /// Creates the options dictionary requesting duplicate low-resolution modes
@@ -596,6 +694,142 @@ mod imp {
         }
     }
 
+    /// Makes `req`'s configuration in one session-scoped display
+    /// configuration: the mode of `req.display` closest to `req.wanted`
+    /// (`mode_score`) and `req.mirror`, then the mode alone if the mirroring
+    /// is refused.
+    /// Inputs: `wait` keeps looking for the display's modes while Core
+    /// Graphics lists none (a process sees a new display's modes a moment
+    /// after it appears); without it, none listed means no mode is set.
+    /// Returns: the mode chosen, the mode in force afterwards and what
+    /// WindowServer took.
+    pub(super) fn select(req: SelectRequest, wait: bool) -> Selection {
+        let display = req.display;
+        let mut list = None;
+        if let Some(wanted) = req.wanted {
+            let (pw, ph) = wanted.pixels;
+            let deadline = Instant::now() + MODE_WAIT;
+            loop {
+                match Modes::of(display) {
+                    Some(modes) => {
+                        let exact = modes
+                            .best(pw, ph, req.hidpi)
+                            .is_some_and(|(_, size)| size == wanted);
+                        list = Some(modes);
+                        if exact {
+                            break;
+                        }
+                    }
+                    None if !wait => break,
+                    None => {}
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(MODE_POLL);
+            }
+        }
+        let best = req
+            .wanted
+            .and_then(|w| list.as_ref()?.best(w.pixels.0, w.pixels.1, req.hidpi));
+        let mode = best.map(|(m, _)| m);
+        let mut sel = Selection {
+            chosen: best.map(|(_, size)| size),
+            ..Selection::default()
+        };
+        if mode.is_some() || req.mirror.is_some() {
+            // SAFETY: `mode` comes from `list`, alive here.
+            sel.configured = unsafe { configure(display, mode, req.mirror) };
+            sel.mirrored = sel.configured && req.mirror.is_some();
+            if !sel.configured && req.mirror.is_some() && mode.is_some() {
+                // SAFETY: as above.
+                sel.configured = unsafe { configure(display, mode, None) };
+            }
+        }
+        drop(list);
+        sel.current = current_mode(display);
+        sel
+    }
+
+    /// Makes `req`'s configuration in a `kyokai-svc display-mode` process
+    /// started for it, so that this process sees the modes of a virtual
+    /// display it made and does not keep it from being removed by having
+    /// configured it.
+    /// Returns: what the process did, or what this process did itself when
+    /// none could run (a core loaded by another program).
+    fn configure_apart(req: SelectRequest) -> Selection {
+        match run_apart(&req) {
+            Ok(sel) => sel,
+            Err(e) => {
+                log::warn!("display_mode: the display-mode process failed ({e}); configuring here");
+                select(req, false)
+            }
+        }
+    }
+
+    /// Runs this protected `kyokai-svc` as `display-mode` with `req` on its
+    /// stdin and reads its [`Selection`] from its stdout.
+    /// Side effects: starts a child process, killed after `APART_WAIT`.
+    fn run_apart(req: &SelectRequest) -> Result<Selection, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if exe.file_stem().is_none_or(|s| s != "kyokai-svc") {
+            return Err("not started by kyokai-svc".into());
+        }
+        let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+        let mut child = Command::new(&exe)
+            .arg("display-mode")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        // The request is written whole and stdin closed (dropped) at once.
+        let wrote = child.stdin.take().map(|mut i| i.write_all(&body));
+        let deadline = Instant::now() + APART_WAIT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(MODE_POLL),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("no answer in time".into());
+                }
+            }
+        };
+        if !matches!(wrote, Some(Ok(()))) || !status.success() {
+            return Err(format!("it ended with {status}"));
+        }
+        let mut out = String::new();
+        child
+            .stdout
+            .take()
+            .ok_or("no output")?
+            .read_to_string(&mut out)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(out.trim()).map_err(|e| format!("bad answer: {e}"))
+    }
+
+    /// The physical display to mirror onto a new virtual display
+    /// (`mirror_source`), if any.
+    fn mirror_target() -> Option<CGDirectDisplayID> {
+        let mut ids = [0 as CGDirectDisplayID; 16];
+        let mut count = 0u32;
+        // SAFETY: `ids` holds 16 elements and `count` receives the online display count.
+        if unsafe { CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) } != 0 {
+            return None;
+        }
+        let n = (count as usize).min(ids.len());
+        // SAFETY: plain Core Graphics queries of the online displays.
+        let online: Vec<(CGDirectDisplayID, bool)> = ids[..n]
+            .iter()
+            .map(|&id| (id, virtual_model(unsafe { CGDisplayModelNumber(id) })))
+            .collect();
+        let made = MADE.lock().map(|m| m.clone()).unwrap_or_default();
+        // SAFETY: a plain Core Graphics query.
+        mirror_source(unsafe { CGMainDisplayID() }, &online, &made)
+    }
+
     /// Whether `obj` answers `sel`: the private `CGVirtualDisplay*` classes
     /// change between macOS releases, and an unknown selector raises.
     fn responds(obj: &NSObject, sel: Sel) -> bool {
@@ -677,7 +911,7 @@ mod imp {
                 let () = msg_send![&*desc, setWhitePoint: CGPoint { x: 0.3125, y: 0.3291 }];
                 let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
                 let () = msg_send![&*desc, setVendorID: 505_u32];
-                let () = msg_send![&*desc, setProductID: 0x4B59_u32];
+                let () = msg_send![&*desc, setProductID: K_KYOKAI_PRODUCT];
                 if responds(&desc, sel!(setSerialNum:)) {
                     let () = msg_send![&*desc, setSerialNum: serial];
                 } else if responds(&desc, sel!(setSerialNumber:)) {
@@ -693,6 +927,9 @@ mod imp {
                 }
                 self.vdisp = Some(disp);
                 self.vdisp_id = id;
+                if let Ok(mut made) = MADE.lock() {
+                    made.push(id);
+                }
                 self.max_pixels = (pw, ph);
                 self.queue = Some(queue);
                 Some(())
@@ -704,11 +941,10 @@ mod imp {
         /// (2× when `want_hidpi`), mirroring the physical main display onto
         /// it the first time.
         /// Notes: the display offers one `pw`×`ph` mode, which WindowServer
-        /// also offers as `lw`×`lh` @ 2× with `want_hidpi`. Core Graphics does
-        /// not list the modes of a virtual display to the process that made
-        /// it, so the 2× mode is set (with the mirroring, in one
-        /// configuration) only where they can be read; the points the display
-        /// came up at are logged.
+        /// also offers as `lw`×`lh` @ 2× with `want_hidpi`; that mode and the
+        /// mirroring are set in one configuration by a `kyokai-svc
+        /// display-mode` process (`configure_apart`), and the points the
+        /// display came up at are logged.
         fn apply_virtual(
             &mut self,
             lw: u32,
@@ -739,16 +975,8 @@ mod imp {
 
             let mut phys_to_mirror: Option<CGDirectDisplayID> = None;
             if self.vdisp.is_none() {
-                // SAFETY: plain Core Graphics queries.
-                let (main_id, model) = unsafe {
-                    let id = CGMainDisplayID();
-                    (id, CGDisplayModelNumber(id))
-                };
-                if !headless
-                    && main_id != K_CG_NULL_DIRECT_DISPLAY
-                    && model != K_VIRTUAL_MODEL_NUMBER
-                {
-                    phys_to_mirror = Some(main_id);
+                if !headless {
+                    phys_to_mirror = mirror_target();
                 }
                 // SAFETY: see `create_virtual`.
                 unsafe { self.create_virtual(pw, ph, want_hidpi)? };
@@ -788,43 +1016,26 @@ mod imp {
                 points: (lw, lh),
                 pixels: (pw, ph),
             };
-            // WindowServer publishes the new modes shortly after the settings;
-            // a maker that cannot read them at all (the usual case) does not
-            // wait for them.
-            let mut list = None;
-            let deadline = std::time::Instant::now() + MODE_WAIT;
-            while let Some(modes) = Modes::of(vdisp_id) {
-                let exact = modes
-                    .best(pw, ph, want_hidpi)
-                    .is_some_and(|(_, size)| size == wanted);
-                list = Some(modes);
-                if exact || std::time::Instant::now() >= deadline {
-                    break;
-                }
-                std::thread::sleep(MODE_POLL);
-            }
-            let best = list.as_ref().and_then(|l| l.best(pw, ph, want_hidpi));
-
-            let mirror = phys_to_mirror
-                .filter(|&p| p != vdisp_id && self.mirrored_physical.is_none())
-                .map(|p| (p, vdisp_id));
-            let mode = best.map(|(m, _)| m);
-            // SAFETY: `mode` comes from `list`, alive here.
-            let mut configured = unsafe { configure(vdisp_id, mode, mirror) };
-            if configured {
-                if let Some((p, _)) = mirror {
-                    self.mirrored_physical = Some(p);
-                }
+            // The mode and the mirroring are set by a process of their own:
+            // Core Graphics lists a virtual display's modes only to processes
+            // other than its maker, and a display its maker configured stays
+            // until the maker exits.
+            let mirror =
+                phys_to_mirror.filter(|&p| p != vdisp_id && self.mirrored_physical.is_none());
+            let sel = configure_apart(SelectRequest {
+                display: vdisp_id,
+                wanted: Some(wanted),
+                hidpi: want_hidpi,
+                mirror: mirror.map(|p| (p, vdisp_id)),
+            });
+            if sel.mirrored {
+                self.mirrored_physical = mirror;
             } else if mirror.is_some() {
                 log::warn!("display_mode: mirroring onto the virtual display failed");
-                // SAFETY: as above.
-                configured = unsafe { configure(vdisp_id, mode, None) };
             }
-            drop(list);
-            if !configured {
+            if !sel.configured {
                 log::warn!("display_mode: setting the virtual display's mode failed");
             }
-
             // Wait briefly for WindowServer to publish the updated virtual
             // display bounds: `lw`×`lh` points when it came up Retina,
             // `pw`×`ph` when at 1× (the same pixels either way).
@@ -844,8 +1055,7 @@ mod imp {
 
             crate::mac::set_virtual(Some((vdisp_id, pw, ph)));
             self.last_spec = Some(spec);
-            let chosen = best.map(|(_, s)| s);
-            let current = current_mode(vdisp_id);
+            let (chosen, current) = (sel.chosen, sel.current);
             let points = found.map(|d| (d.width, d.height));
             let retina = points == Some((lw, lh)) && want_hidpi;
             log::info!(
@@ -907,8 +1117,13 @@ mod imp {
             let had = self.vdisp.is_some() || self.mirrored_physical.is_some();
             if let Some(phys_id) = self.mirrored_physical.take() {
                 let none = K_CG_NULL_DIRECT_DISPLAY;
-                // SAFETY: unmirroring the physical display for the current session.
-                let _ = unsafe { configure(phys_id, None, Some((phys_id, none))) };
+                // Apart, like the mirroring: see `configure_apart`.
+                let _ = configure_apart(SelectRequest {
+                    display: phys_id,
+                    wanted: None,
+                    hidpi: false,
+                    mirror: Some((phys_id, none)),
+                });
             }
             if had {
                 crate::mac::set_virtual(None);
@@ -963,7 +1178,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModeSize, mode_score, plan_retina};
+    use super::{ModeSize, SelectRequest, mirror_source, mode_score, plan_retina};
 
     #[test]
     fn plan_retina_scales_and_clamps() {
@@ -1046,5 +1261,76 @@ mod tests {
             (size(1440, 900, 2880, 1800), 60.0),
         ];
         assert_eq!(pick(&rates, 2880, 1800, true), 1);
+    }
+
+    /// The display mirrored onto a new virtual display is a physical one:
+    /// never macOS's headless stub, a Kyokai display (by model) or one this
+    /// process made (regression: a lingering Kyokai display that had become
+    /// the main display was mirrored onto the new one).
+    #[test]
+    fn mirror_source_is_physical() {
+        type Case<'a> = (u32, &'a [(u32, bool)], &'a [u32], Option<u32>);
+        let cases: &[Case] = &[
+            (1, &[(1, false)], &[], Some(1)),
+            (100, &[(1, false), (100, true)], &[], Some(1)),
+            (100, &[(100, false), (2, false)], &[100], Some(2)),
+            (100, &[(100, true), (101, false)], &[101], None),
+            (0, &[], &[], None),
+        ];
+        for &(main, online, made, want) in cases {
+            assert_eq!(mirror_source(main, online, made), want, "main {main}");
+        }
+    }
+
+    /// A configuration request crosses to the `display-mode` process as
+    /// JSON and is checked there.
+    #[test]
+    fn select_request_crosses_and_is_checked() {
+        let wanted = ModeSize {
+            points: (1662, 851),
+            pixels: (3324, 1702),
+        };
+        let req = SelectRequest {
+            display: 98,
+            wanted: Some(wanted),
+            hidpi: true,
+            mirror: Some((1, 98)),
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<SelectRequest>(&json).unwrap(), req);
+        assert!(req.valid());
+        let unmirror = SelectRequest {
+            display: 1,
+            wanted: None,
+            hidpi: false,
+            mirror: Some((1, 0)),
+        };
+        assert!(unmirror.valid());
+        for bad in [
+            SelectRequest { display: 0, ..req },
+            SelectRequest {
+                mirror: Some((98, 98)),
+                ..req
+            },
+            SelectRequest {
+                mirror: Some((0, 98)),
+                ..req
+            },
+            SelectRequest {
+                wanted: Some(ModeSize {
+                    points: (0, 851),
+                    pixels: (3324, 1702),
+                }),
+                ..req
+            },
+            SelectRequest {
+                wanted: None,
+                mirror: None,
+                ..req
+            },
+        ] {
+            assert!(!bad.valid(), "{bad:?}");
+        }
+        assert!(serde_json::from_str::<SelectRequest>(r#"{"display":1,"extra":1}"#).is_err());
     }
 }

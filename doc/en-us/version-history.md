@@ -1,5 +1,25 @@
 # Version history
 
+## 1.0.5 (2026-12-09)
+
+- **macOS Virtual Retina display: the exact Retina mode, mirroring, and displays that go away
+  (`core/kyokai-core`, `cmd/kyokai-svc`)**:
+  - Core Graphics does not list a virtual display's modes to the process that made it, and a virtual
+    display its maker configured is not removed until the maker exits: in 1.0.4 macOS picked the
+    display's size itself (1344×688 points for a 1662×851 request, or 1×), mirroring onto it failed,
+    and earlier virtual displays stayed until the stream found a display it could not capture. Each
+    configuration (the mode, the mirroring, ending it) is now made by the host's protected
+    `kyokai-svc display-mode`, started for it, which picks the exact 2× mode, sets it with the
+    mirroring in one session-scoped configuration and exits (`display.select`, `displayModeCmd`,
+    `select_request_crosses_and_is_checked`).
+  - The display mirrored onto the virtual one is a physical one, never macOS's headless stub or a
+    Kyokai display (`mirror_source`, `mirror_source_is_physical`).
+- **Android**: `versionCode = 10005`.
+- **Upstreams & dependencies**: Pi 1.8.0 → 1.9.0 (`sidecar/package.json`, `bun.lock`; no change to
+  the SDK calls the sidecar uses; `bun test` 18/18). Checked, unchanged: MyGo `v1.0.0-beta.10`,
+  EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp
+  0.14.0, Bun 1.4.5 (checked 2026-12-09).
+
 ## 1.0.4 (2026-12-09)
 
 - **macOS Dynamic resize no longer crashes the session agent (`core/kyokai-core`)**:

@@ -44,6 +44,8 @@ func main() {
 		err = agentCmd(os.Args[2:])
 	case "clip-image":
 		err = clipImageCmd()
+	case "display-mode":
+		err = displayModeCmd()
 	case "version":
 		fmt.Println(version.Version)
 	default:

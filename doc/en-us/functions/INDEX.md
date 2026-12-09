@@ -7,7 +7,7 @@ returns, side effects and notes where non-trivial).
 | Package / crate | Role | Start with |
 |---|---|---|
 | `cmd/kyokai` | GUI entry point (desktop and Android) | `main` |
-| `cmd/kyokai-svc` | Engine entry point | `run`, `helperCmd`, `runHelper`, `asService`, `agentCmd`, `clipImageCmd` |
+| `cmd/kyokai-svc` | Engine entry point | `run`, `helperCmd`, `runHelper`, `asService`, `agentCmd`, `clipImageCmd`, `displayModeCmd` |
 | `cmd/kyokai-cli` | The console `kyokai` | `main` |
 | `internal/androidhost` | MyGo Kotlin + Cgo native module for Android: Keystore master key, foreground session service, MediaCodec probing & NDK NV12 decoder, Opus audio, clipboard images, Material You dynamic colors, touch capture routing, foldable hinge posture | `Host`, `NewHost`, `DynamicPalette`, `WatchTouch`, `WatchTaskRemoved`, `SetTouchBounds`, `Posture.Orientation`, `OpenVideoDecoder`, `SplitParameterSets`, `SplitH264ParameterSets` |
 | `internal/ctl` | The command line (`kyokai`, `kyokai-svc ctl`) | `Main`, `run`, `requests`, `commands`, `newFlags`, `parse`, `flagFor`, `screenshot`, `watch`, `ctlKeys`, `ctlTunnel`, `ctlCredentials`, `ctlWatchStatus` |

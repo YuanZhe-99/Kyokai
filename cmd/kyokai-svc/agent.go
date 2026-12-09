@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -77,4 +78,42 @@ func clipImageCmd() error {
 		return err
 	}
 	return lib.Call("clipboard.set_image", map[string]any{"png": png}, nil)
+}
+
+// maxDisplayRequest bounds the display-mode request read from stdin.
+const maxDisplayRequest = 4096
+
+// displayModeCmd makes one macOS display configuration (a virtual display's
+// mode, a mirroring) for the session agent or engine that started it, and
+// exits: Core Graphics lists a virtual display's modes only to processes
+// other than its maker, and a display its maker configured cannot be removed
+// until the maker exits (doc/en-us/computer-use.md, "Displays").
+//
+//	kyokai-svc display-mode < request.json
+//
+// Inputs: the request as JSON on stdin (checked by the core).
+// Side effects: changes the session's display configuration; writes the
+// result as JSON to stdout.
+func displayModeCmd() error {
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxDisplayRequest+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxDisplayRequest || !json.Valid(raw) {
+		return fmt.Errorf("bad display request")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	lib, err := core.Load(core.LibraryPath(filepath.Dir(exe)))
+	if err != nil {
+		return err
+	}
+	var out json.RawMessage
+	if err := lib.Call("display.select", json.RawMessage(raw), &out); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(append(out, '\n'))
+	return err
 }

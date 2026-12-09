@@ -243,11 +243,15 @@ open windows, Dock and Menu Bar appear on the virtual Retina screen, and automat
 `virtual_display: false`, it switches the physical main display's CoreGraphics mode instead. The
 virtual display is made for the backing pixels asked for (`maxPixelsWide`/`maxPixelsHigh`; a larger
 request makes a new one) and offers one mode of those pixels, which WindowServer also offers at half
-its size in points (the Retina mode), so the display comes up on the backing pixels either way. Core
-Graphics does not list a virtual display's modes to the process that made it: where it does, the
-host picks the exact 2× mode (`mode_score`); the mode and the mirroring are set in one
-session-scoped display configuration, and the log gives the points the display came up at
-(`retina=true` when they are the logical size). Capture finds the virtual display among displays sharing its place (a
+its size in points (the Retina mode). Core Graphics does not list a virtual display's modes to the
+process that made it, and a virtual display its maker configured cannot be removed until the maker
+exits, so the host starts its protected `kyokai-svc display-mode` for each configuration (the mode,
+the mirroring, ending the mirroring): that process picks the exact 2× mode (`mode_score`), sets it
+and the mirroring in one session-scoped display configuration, answers on stdout and exits
+(`display.select`; the host configures itself only when it was not started from `kyokai-svc`). The
+display mirrored onto the virtual one is the main display when physical, else the first physical
+one — never macOS's headless stub or a Kyokai display (`mirror_source`). The log gives the points
+the display came up at (`retina=true` when they are the logical size). Capture finds the virtual display among displays sharing its place (a
 display mirroring another is not listed) and takes its backing pixels from its mode, else the size
 it was set to (the master of a mirror set may have no mode), else a mirroring display's mode, and
 the larger of that and ScreenCaptureKit's filter size (points × `pointPixelScale`, macOS 14 and

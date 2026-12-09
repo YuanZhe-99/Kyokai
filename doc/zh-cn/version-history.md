@@ -1,5 +1,13 @@
 # 版本历史
 
+## 1.0.5（2026-12-09）
+
+- **macOS 虚拟 Retina 显示器：精确的 Retina 模式、镜像，以及能够移除的显示器（`core/kyokai-core`、`cmd/kyokai-svc`）**：
+  - Core Graphics 不向创建虚拟显示器的进程列出其模式，而创建者配置过的虚拟显示器在创建者退出前不会移除：1.0.4 中显示器尺寸由 macOS 自行决定（请求 1662×851 时为 1344×688 点，或 1×），镜像到它失败，之前的虚拟显示器一直残留，直到视频流找到一个无法采集的显示器。现在每次配置（模式、镜像、结束镜像）都由受控端为此启动的受保护 `kyokai-svc display-mode` 完成：它选择恰好 2× 的模式，在同一次会话级配置中连同镜像一起设置后退出（`display.select`、`displayModeCmd`、`select_request_crosses_and_is_checked`）。
+  - 镜像到虚拟显示器的是物理显示器，绝不是 macOS 的无头占位显示器或 Kyokai 的显示器（`mirror_source`、`mirror_source_is_physical`）。
+- **Android**：`versionCode = 10005`。
+- **上游与依赖**：Pi 1.8.0 → 1.9.0（`sidecar/package.json`、`bun.lock`；sidecar 使用的 SDK 调用无变化；`bun test` 18/18）。已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5（2026-12-09 检查）。
+
 ## 1.0.4（2026-12-09）
 
 - **macOS“动态分辨率”不再使会话代理崩溃（`core/kyokai-core`）**：

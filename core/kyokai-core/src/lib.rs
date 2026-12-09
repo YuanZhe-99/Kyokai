@@ -1124,6 +1124,10 @@ fn call(input: &[u8]) -> Result<Value, String> {
             Some(socket) => agent::run_agent_socket(socket).map(|()| json!({})),
             None => Err("bad agent request".into()),
         },
+        // Makes a display configuration for `kyokai-svc display-mode`, the
+        // process the session agent (or engine) starts for it on macOS.
+        #[cfg(target_os = "macos")]
+        "display.select" => display_mode::select_request(req.params.take()),
         "password.reveal" => with_core(|c| json!({"temporary": c.password.reveal()})),
         "password.regenerate" => try_core(|c| {
             c.new_password()?;

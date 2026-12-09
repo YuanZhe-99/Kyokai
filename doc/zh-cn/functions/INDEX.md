@@ -6,7 +6,7 @@
 | 包 / crate | 职责 | 从这里读起 |
 |---|---|---|
 | `cmd/kyokai` | 界面入口（桌面与 Android） | `main` |
-| `cmd/kyokai-svc` | 引擎入口 | `run`、`helperCmd`、`runHelper`、`asService`、`agentCmd`、`clipImageCmd` |
+| `cmd/kyokai-svc` | 引擎入口 | `run`、`helperCmd`、`runHelper`、`asService`、`agentCmd`、`clipImageCmd`、`displayModeCmd` |
 | `cmd/kyokai-cli` | 控制台程序 `kyokai` | `main` |
 | `internal/androidhost` | Android 的 MyGo Kotlin + Cgo 原生模块：Keystore 主密钥、会话前台服务、MediaCodec 探测与 NDK NV12 解码器、Opus 声音、剪贴板图片、Material You 动态取色、触控路由、折叠屏铰链姿态 | `Host`、`NewHost`、`DynamicPalette`、`WatchTouch`、`WatchTaskRemoved`、`SetTouchBounds`、`Posture.Orientation`、`OpenVideoDecoder`、`SplitParameterSets`、`SplitH264ParameterSets` |
 | `internal/ctl` | 命令行（`kyokai`、`kyokai-svc ctl`） | `Main`、`run`、`requests`、`commands`、`newFlags`、`parse`、`flagFor`、`screenshot`、`watch`、`ctlKeys`、`ctlTunnel`、`ctlCredentials`、`ctlWatchStatus` |
