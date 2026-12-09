@@ -406,7 +406,8 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use super::{
-        Applied, ModeSize, SelectRequest, Selection, mirror_source, mode_score, plan_retina,
+        Applied, ModeSize, SelectRequest, Selection, mirror_source, mode_points, mode_score,
+        plan_retina,
     };
     use dispatch2::{DispatchQueue, DispatchRetained};
     use objc2::rc::{Allocated, Retained};
