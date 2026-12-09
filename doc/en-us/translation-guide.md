@@ -192,6 +192,8 @@ and Latin words only where it helps readability.
 | Post-quantum fingerprint | 后量子指纹 |
 | All displays / Select & arrange displays… | 全部显示器 / 选择与排布显示器… |
 | Host layout / Side by side / Stacked / Grid | 跟随被控端 / 横向并排 / 纵向堆叠 / 网格 |
+| Navigation layout / Sidebar / Top tabs | 导航栏布局 / 侧边栏 / 顶栏选项卡 |
+| Relative mouse (3D games) | 相对鼠标（3D 游戏） |
 
 ## 6. Review checklist
 

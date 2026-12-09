@@ -17568,3 +17568,183 @@ func ViewerDisplayPrimary() string {
 func (msgs Messages) ViewerDisplayPrimary() string {
 	return Catalog.Format(msgs.locale, "ViewerDisplayPrimary", nil)
 }
+
+// QualityAuto says "Auto"
+// in the language the app shows.
+func QualityAuto() string {
+	return i18n.Say(func(l string) string { return In(l).QualityAuto() })
+}
+
+// QualityAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) QualityAuto() string {
+	return Catalog.Format(msgs.locale, "QualityAuto", nil)
+}
+
+// QualityLow says "Low"
+// in the language the app shows.
+func QualityLow() string {
+	return i18n.Say(func(l string) string { return In(l).QualityLow() })
+}
+
+// QualityLow says "Low"
+// in the language of msgs.
+func (msgs Messages) QualityLow() string {
+	return Catalog.Format(msgs.locale, "QualityLow", nil)
+}
+
+// QualityHigh says "High"
+// in the language the app shows.
+func QualityHigh() string {
+	return i18n.Say(func(l string) string { return In(l).QualityHigh() })
+}
+
+// QualityHigh says "High"
+// in the language of msgs.
+func (msgs Messages) QualityHigh() string {
+	return Catalog.Format(msgs.locale, "QualityHigh", nil)
+}
+
+// QualityUltra says "Ultra"
+// in the language the app shows.
+func QualityUltra() string {
+	return i18n.Say(func(l string) string { return In(l).QualityUltra() })
+}
+
+// QualityUltra says "Ultra"
+// in the language of msgs.
+func (msgs Messages) QualityUltra() string {
+	return Catalog.Format(msgs.locale, "QualityUltra", nil)
+}
+
+// QualityLossless says "Lossless"
+// in the language the app shows.
+func QualityLossless() string {
+	return i18n.Say(func(l string) string { return In(l).QualityLossless() })
+}
+
+// QualityLossless says "Lossless"
+// in the language of msgs.
+func (msgs Messages) QualityLossless() string {
+	return Catalog.Format(msgs.locale, "QualityLossless", nil)
+}
+
+// ViewerVolume says "Volume"
+// in the language the app shows.
+func ViewerVolume() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerVolume() })
+}
+
+// ViewerVolume says "Volume"
+// in the language of msgs.
+func (msgs Messages) ViewerVolume() string {
+	return Catalog.Format(msgs.locale, "ViewerVolume", nil)
+}
+
+// ViewerVolumeMute says "Mute"
+// in the language the app shows.
+func ViewerVolumeMute() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerVolumeMute() })
+}
+
+// ViewerVolumeMute says "Mute"
+// in the language of msgs.
+func (msgs Messages) ViewerVolumeMute() string {
+	return Catalog.Format(msgs.locale, "ViewerVolumeMute", nil)
+}
+
+// ViewerPointerLock says "Relative mouse (3D games)"
+// in the language the app shows.
+func ViewerPointerLock() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPointerLock() })
+}
+
+// ViewerPointerLock says "Relative mouse (3D games)"
+// in the language of msgs.
+func (msgs Messages) ViewerPointerLock() string {
+	return Catalog.Format(msgs.locale, "ViewerPointerLock", nil)
+}
+
+// ViewerPointerLockExitHint says "Pointer locked · Ctrl+Alt+Shift+M to release"
+// in the language the app shows.
+func ViewerPointerLockExitHint() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPointerLockExitHint() })
+}
+
+// ViewerPointerLockExitHint says "Pointer locked · Ctrl+Alt+Shift+M to release"
+// in the language of msgs.
+func (msgs Messages) ViewerPointerLockExitHint() string {
+	return Catalog.Format(msgs.locale, "ViewerPointerLockExitHint", nil)
+}
+
+// SettingsNavLayout says "Navigation layout"
+// in the language the app shows.
+func SettingsNavLayout() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavLayout() })
+}
+
+// SettingsNavLayout says "Navigation layout"
+// in the language of msgs.
+func (msgs Messages) SettingsNavLayout() string {
+	return Catalog.Format(msgs.locale, "SettingsNavLayout", nil)
+}
+
+// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
+// in the language the app shows.
+func SettingsNavLayoutAbout() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavLayoutAbout() })
+}
+
+// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
+// in the language of msgs.
+func (msgs Messages) SettingsNavLayoutAbout() string {
+	return Catalog.Format(msgs.locale, "SettingsNavLayoutAbout", nil)
+}
+
+// SettingsNavSidebar says "Sidebar"
+// in the language the app shows.
+func SettingsNavSidebar() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavSidebar() })
+}
+
+// SettingsNavSidebar says "Sidebar"
+// in the language of msgs.
+func (msgs Messages) SettingsNavSidebar() string {
+	return Catalog.Format(msgs.locale, "SettingsNavSidebar", nil)
+}
+
+// SettingsNavTop says "Top tabs"
+// in the language the app shows.
+func SettingsNavTop() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavTop() })
+}
+
+// SettingsNavTop says "Top tabs"
+// in the language of msgs.
+func (msgs Messages) SettingsNavTop() string {
+	return Catalog.Format(msgs.locale, "SettingsNavTop", nil)
+}
+
+// PaletteNavSidebar says "Switch to sidebar navigation"
+// in the language the app shows.
+func PaletteNavSidebar() string {
+	return i18n.Say(func(l string) string { return In(l).PaletteNavSidebar() })
+}
+
+// PaletteNavSidebar says "Switch to sidebar navigation"
+// in the language of msgs.
+func (msgs Messages) PaletteNavSidebar() string {
+	return Catalog.Format(msgs.locale, "PaletteNavSidebar", nil)
+}
+
+// PaletteNavTop says "Switch to top tab bar"
+// in the language the app shows.
+func PaletteNavTop() string {
+	return i18n.Say(func(l string) string { return In(l).PaletteNavTop() })
+}
+
+// PaletteNavTop says "Switch to top tab bar"
+// in the language of msgs.
+func (msgs Messages) PaletteNavTop() string {
+	return Catalog.Format(msgs.locale, "PaletteNavTop", nil)
+}

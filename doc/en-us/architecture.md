@@ -56,7 +56,7 @@ integers and pointers only:
 
 | Export | Does |
 |---|---|
-| `kyokai_abi_version() -> u32` | ABI version (10); hosts refuse a mismatch |
+| `kyokai_abi_version() -> u32` | ABI version (11); hosts refuse a mismatch |
 | `kyokai_decoder_available(codec, len) -> i32` | Whether this platform has a working decoder for `"h264"`, `"hevc"`, `"opus"`, `"aac-eld"`, etc. (`1` / `0`) |
 | `kyokai_start(json, len, *out, *out_len) -> i32` | Starts the core with `{version, state_dir, profile}` |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | Answers `{method, params}`; calls run concurrently (the Go binding gives each its own response slot; `kyokai_stop` waits for them). What takes time — the networks' views (refreshed in the background every 2 s; one older than 10 s shows as connecting), exports and their key derivation, the permanent password, `protect.set`, `keys.sign`, the macOS helper's permissions, the Keychain prompt — runs without the core's lock, which is taken only to read and swap; rebuilding the core still holds it |
@@ -70,6 +70,8 @@ integers and pointers only:
 | `kyokai_decoder_close(id)` | Releases a decoder |
 | `kyokai_audio_open() -> u64` | Opens a decoder of the host's sound (Opus); 0 when it cannot. Needs no started core |
 | `kyokai_audio_open_codec(codec, len) -> u64` | Opens a 48 kHz stereo sound decoder for `"opus"` or `"aac-eld"`; 0 when unavailable. Needs no started core |
+| `kyokai_pointer_grab(window_handle, grab) -> i32` | Enables or disables OS-level relative pointer lock (`0` on success, `-1` when unsupported) for 3D gaming mouse input |
+| `kyokai_pointer_read(dx, dy) -> i32` | Reads and resets accumulated relative mouse delta `(dx, dy)` in pixels while grabbed (`0` on success, `-1` otherwise) |
 | `kyokai_audio_decode(id, packet, len, out, cap) -> i32` | Decodes one audio packet (Opus or AAC-ELD) into the caller's float buffer as interleaved stereo at 48 kHz: the frames written, -1 error, -3 too large |
 | `kyokai_audio_close(id)` | Releases a sound decoder |
 | `kyokai_keyboard_grab(window, mode, len) -> i32` | Grabs the keyboard for a viewer window (its native handle) in mode `map` or `translate`, or ends its grab with `off`; a grab asked again renews it (the macOS tap turned on again or started anew, the Windows hook installed again, the Linux seat grab taken again; on Linux the handle is the GtkWindow and GTK is called only on its main thread): 0, -1 unknown mode or no window, -2 not available here (no hook; on macOS, an event tap needs the app's Accessibility permission; on Linux, no GTK 3 in the process). Needs no started core |

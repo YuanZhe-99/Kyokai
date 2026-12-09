@@ -1399,6 +1399,13 @@ impl Injector {
                 }
                 self.at = at;
             }
+            Event::PointerRel { dx, dy } => {
+                if *dx != 0 || *dy != 0 {
+                    let next = CGPoint::new(self.at.x + f64::from(*dx), self.at.y + f64::from(*dy));
+                    self.mouse(CGEventType::MouseMoved, CGMouseButton::Left, next, 0);
+                    self.at = next;
+                }
+            }
             Event::Scroll { dx, dy } => {
                 // Wheel notches as lines; fractions add up to a line.
                 self.scroll.0 += dx;

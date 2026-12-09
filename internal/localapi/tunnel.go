@@ -21,6 +21,17 @@ const PacketTunnelUDP byte = 18
 // maxTunnelUDPLegs is the maximum number of loopback UDP legs per VNC tunnel.
 const maxTunnelUDPLegs = 2
 
+// maxTunnelUDPPayload is the largest UDP datagram payload carried in PacketTunnelUDP.
+const maxTunnelUDPPayload = 2048
+
+// udpLegQueueDepth is the bounded receive queue per loopback UDP leg, large
+// enough to absorb full 4K Retina IDR keyframe bursts without tail drops.
+const udpLegQueueDepth = 1024
+
+// tunnelReadQueueDepth is the bounded TCP chunk queue between the demux reader
+// goroutine and tunnelConn.Read.
+const tunnelReadQueueDepth = 64
+
 // TunnelWait is how long the engine waits for the host to admit a tunnel
 // (its user may be asked) before it answers tunnel.open.
 const TunnelWait = 90 * time.Second
@@ -40,7 +51,13 @@ func (c *Client) Tunnel(ctx context.Context, t TunnelRequest) (net.Conn, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &tunnelConn{Conn: conn}, nil
+	tc := &tunnelConn{
+		Conn:    conn,
+		tcpCh:   make(chan []byte, tunnelReadQueueDepth),
+		readEnd: make(chan struct{}),
+	}
+	tc.startReader()
+	return tc, nil
 }
 
 // openStream sends a streaming request and reads its answer, waiting up to
@@ -87,38 +104,74 @@ func (c *Client) openStream(ctx context.Context, req Request, wait time.Duration
 	return conn, nil
 }
 
-// tunnelConn is a tunnel's bytes over a packet stream: reads take the
-// bytes of tunnel packets, writes send them in packets, and optional VNC
-// loopback UDP legs multiplex PacketTunnelUDP packets over the same stream.
+// tunnelConn is a tunnel's bytes over a packet stream: a dedicated demux
+// reader goroutine continuously reads packets from the local API socket so
+// PacketTunnelUDP datagrams are delivered immediately even while the TCP
+// caller is busy processing RFB messages.
 type tunnelConn struct {
 	net.Conn
-	rmu     sync.Mutex
-	buf     []byte
-	pending []byte
-	wmu     sync.Mutex
-	udpMu   sync.Mutex
-	udpLegs [maxTunnelUDPLegs]*tunnelUDPLeg
-	closed  bool
+	rmu       sync.Mutex
+	pending   []byte
+	tcpCh     chan []byte
+	readEnd   chan struct{}
+	readErr   error
+	readOnce  sync.Once
+	wmu       sync.Mutex
+	udpMu     sync.Mutex
+	udpLegs   [maxTunnelUDPLegs]*tunnelUDPLeg
+	closed    bool
+	closedCh  chan struct{}
+	closeOnce sync.Once
+	rdeadMu   sync.Mutex
+	rdead     time.Time
+	rdeadWake chan struct{}
 }
 
-// Read returns the tunnel's next bytes, dispatching any PacketTunnelUDP
-// datagrams to registered UDP legs without stalling TCP.
-func (t *tunnelConn) Read(p []byte) (int, error) {
-	t.rmu.Lock()
-	defer t.rmu.Unlock()
-	for len(t.pending) == 0 {
-		pkt, err := ReadPacket(t.Conn, t.buf)
-		if err != nil {
-			t.closeUDPLegs()
-			return 0, err
+// startReader launches the single background demux reader goroutine once.
+func (t *tunnelConn) startReader() {
+	t.readOnce.Do(func() {
+		if t.tcpCh == nil {
+			t.tcpCh = make(chan []byte, tunnelReadQueueDepth)
 		}
-		t.buf = pkt
+		if t.readEnd == nil {
+			t.readEnd = make(chan struct{})
+		}
+		if t.closedCh == nil {
+			t.closedCh = make(chan struct{})
+		}
+		go t.readLoop()
+	})
+}
+
+// readLoop continuously reads local API packets and dispatches PacketTunnel
+// chunks to tcpCh and PacketTunnelUDP datagrams directly to their UDP legs.
+func (t *tunnelConn) readLoop() {
+	defer func() {
+		t.closeUDPLegs()
+		close(t.readEnd)
+	}()
+	var buf []byte
+	for {
+		pkt, err := ReadPacket(t.Conn, buf)
+		if err != nil {
+			t.readErr = err
+			return
+		}
+		buf = pkt
 		if len(pkt) == 0 {
 			continue
 		}
 		switch pkt[0] {
 		case PacketTunnel:
-			t.pending = pkt[1:]
+			if len(pkt) <= 1 {
+				continue
+			}
+			chunk := append([]byte(nil), pkt[1:]...)
+			select {
+			case t.tcpCh <- chunk:
+			case <-t.closedCh:
+				return
+			}
 		case PacketTunnelUDP:
 			if len(pkt) >= 4 {
 				leg := pkt[1]
@@ -134,6 +187,84 @@ func (t *tunnelConn) Read(p []byte) (int, error) {
 			}
 		}
 	}
+}
+
+// SetReadDeadline sets the read deadline for TCP tunnel reads without
+// interrupting the shared background demux reader goroutine.
+func (t *tunnelConn) SetReadDeadline(dead time.Time) error {
+	t.rdeadMu.Lock()
+	t.rdead = dead
+	if t.rdeadWake != nil {
+		close(t.rdeadWake)
+		t.rdeadWake = nil
+	}
+	t.rdeadMu.Unlock()
+	return nil
+}
+
+// SetDeadline sets both read and write deadlines on the tunnel connection.
+func (t *tunnelConn) SetDeadline(dead time.Time) error {
+	_ = t.SetReadDeadline(dead)
+	return t.Conn.SetWriteDeadline(dead)
+}
+
+// Read returns the tunnel's next TCP bytes from the demux queue.
+func (t *tunnelConn) Read(p []byte) (int, error) {
+	t.startReader()
+	t.rmu.Lock()
+	defer t.rmu.Unlock()
+	for len(t.pending) == 0 {
+		// Fast path: return already-queued TCP data before checking errors.
+		select {
+		case chunk := <-t.tcpCh:
+			t.pending = chunk
+			continue
+		default:
+		}
+		t.rdeadMu.Lock()
+		dead := t.rdead
+		if t.rdeadWake == nil {
+			t.rdeadWake = make(chan struct{})
+		}
+		wake := t.rdeadWake
+		t.rdeadMu.Unlock()
+		var timer *time.Timer
+		var timeout <-chan time.Time
+		if !dead.IsZero() {
+			d := time.Until(dead)
+			if d <= 0 {
+				return 0, osTimeoutErr{}
+			}
+			timer = time.NewTimer(d)
+			timeout = timer.C
+		}
+		select {
+		case chunk := <-t.tcpCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			t.pending = chunk
+		case <-t.readEnd:
+			if timer != nil {
+				timer.Stop()
+			}
+			select {
+			case chunk := <-t.tcpCh:
+				t.pending = chunk
+			default:
+				if t.readErr != nil {
+					return 0, t.readErr
+				}
+				return 0, net.ErrClosed
+			}
+		case <-timeout:
+			return 0, osTimeoutErr{}
+		case <-wake:
+			if timer != nil {
+				timer.Stop()
+			}
+		}
+	}
 	n := copy(p, t.pending)
 	t.pending = t.pending[n:]
 	return n, nil
@@ -141,6 +272,11 @@ func (t *tunnelConn) Read(p []byte) (int, error) {
 
 // Close closes the underlying tunnel connection and any open UDP legs.
 func (t *tunnelConn) Close() error {
+	t.closeOnce.Do(func() {
+		if t.closedCh != nil {
+			close(t.closedCh)
+		}
+	})
 	t.closeUDPLegs()
 	return t.Conn.Close()
 }
@@ -169,6 +305,7 @@ func (t *tunnelConn) OpenUDP(leg uint8, remotePort uint16) (net.PacketConn, erro
 	if remotePort < 1024 {
 		return nil, errors.New("tunnel UDP port must be >= 1024")
 	}
+	t.startReader()
 	t.udpMu.Lock()
 	defer t.udpMu.Unlock()
 	if t.closed {
@@ -182,7 +319,7 @@ func (t *tunnelConn) OpenUDP(leg uint8, remotePort uint16) (net.PacketConn, erro
 		leg:    leg,
 		port:   remotePort,
 		addr:   &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(remotePort)},
-		ch:     make(chan []byte, 64),
+		ch:     make(chan []byte, udpLegQueueDepth),
 		done:   make(chan struct{}),
 	}
 	t.udpLegs[leg] = u
@@ -191,8 +328,8 @@ func (t *tunnelConn) OpenUDP(leg uint8, remotePort uint16) (net.PacketConn, erro
 
 // writeUDP sends one PacketTunnelUDP frame through the parent tunnel.
 func (t *tunnelConn) writeUDP(leg uint8, port uint16, payload []byte) (int, error) {
-	if len(payload) > 1500 {
-		return 0, errors.New("tunnel UDP payload exceeds 1500 bytes")
+	if len(payload) > maxTunnelUDPPayload {
+		return 0, errors.New("tunnel UDP payload exceeds maximum size")
 	}
 	pkt := make([]byte, 4+len(payload))
 	pkt[0] = PacketTunnelUDP

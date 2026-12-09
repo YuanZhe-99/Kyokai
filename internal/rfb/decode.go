@@ -21,15 +21,17 @@ const (
 )
 
 type decoders struct {
-	zlib      zlibStream
-	zrle      zlibStream
-	tight     [4]zlibStream
-	halftone  zlibStream
-	gray      zlibStream
-	thousands zlibStream
-	mvs       *mvs.Decoder
-	payload   []byte
-	tile      []byte
+	zlib          zlibStream
+	zrle          zlibStream
+	tight         [4]zlibStream
+	halftone      zlibStream
+	gray          zlibStream
+	thousands     zlibStream
+	mvs           *mvs.Decoder
+	payload       []byte
+	tile          []byte
+	tightGradPrev []int
+	tightGradCur  []int
 }
 
 func (d *decoders) resetMVS(width, height int) {

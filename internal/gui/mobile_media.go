@@ -204,6 +204,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 					v.nv12Sizes[free] = [2]int{w, h}
 					v.ready, v.readyAt = free, decoded
 				}
+				statsRolled := false
 				if el := decoded.Sub(v.counted); el >= time.Second {
 					v.fps = float64(v.frames) / el.Seconds()
 					v.kbps = float64(v.bytes) * 8 / 1000 / el.Seconds()
@@ -211,6 +212,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 					v.drawMS = v.drawing.Seconds() * 1000 / float64(max(v.drawn, 1))
 					v.frames, v.drawn, v.bytes, v.counted = 0, 0, 0, decoded
 					v.decoding, v.drawing = 0, 0
+					statsRolled = true
 				}
 				if changed {
 					v.fpsLimit = limit
@@ -220,7 +222,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 					v.sendQuality()
 				}
 				if !behind {
-					v.update(func() { v.present() })
+					v.updateFrame(statsRolled)
 				}
 
 			case codec == "mjpeg":
@@ -254,7 +256,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 				v.pictureAt = decoded
 				v.ready, v.readyAt = free, decoded
 				v.mu.Unlock()
-				v.update(func() { v.present() })
+				v.updateFrame(false)
 
 			case rawDec != nil:
 				first := fresh
@@ -478,7 +480,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				v.decoding += decoded.Sub(began)
 				v.mu.Unlock()
 				if !behind {
-					v.update(func() { v.present() })
+					v.updateFrame(false)
 				}
 
 			case codec == "mjpeg":
@@ -511,7 +513,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				v.bytes += len(data)
 				v.pictureAt = decoded
 				v.mu.Unlock()
-				v.update(func() { v.present() })
+				v.updateFrame(false)
 
 			case rawDec != nil:
 				fresh = false

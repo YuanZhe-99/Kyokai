@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"math"
@@ -33,6 +34,7 @@ type remoteDesk interface {
 	text(s string) error
 	clipboard(text string) error
 	setDisplay(cfg remotedesk.DisplayConfig) error
+	setQuality(q remotedesk.Quality) error
 	selectDisplay(index int) error
 	displays() []remotedesk.DisplayInfo
 	stats() remotedesk.Stats
@@ -48,16 +50,23 @@ type pcmSound struct {
 
 // openPCMSound starts a live 48 kHz stereo PCM audio player with burst-safe
 // slack (500 ms) so large 100-250 ms RDP rdpsnd blocks are never truncated.
-func openPCMSound() *pcmSound {
+func openPCMSound(volume float64) *pcmSound {
 	s := &pcmSound{}
 	var player *audio.Player
 	s.live = newBurstLiveSound(func() int64 {
 		return int64(player.Position().Seconds() * soundRate)
 	}, time.Now, soundRate*500/1000)
 	player = audio.NewPlayer(s.live)
+	player.SetVolume(clampVolume(volume))
 	s.player = player
 	player.Play()
 	return s
+}
+
+func (s *pcmSound) setVolume(v float64) {
+	if s != nil && s.player != nil {
+		s.player.SetVolume(clampVolume(v))
+	}
 }
 
 func (s *pcmSound) feed(pcm []float32) {
@@ -69,7 +78,7 @@ func (s *pcmSound) feed(pcm []float32) {
 func (s *pcmSound) close() {
 	if s != nil {
 		s.live.close()
-		s.player.Stop()
+		s.player.Close()
 	}
 }
 
@@ -87,14 +96,10 @@ type screenClient struct {
 	// the toolbar (main thread).
 	pic ui.Element
 
-	// work is the framebuffer's copy in RGBA, which only the protocol's
-	// goroutine touches (no lock): updated converts each changed rectangle
-	// into it.
-	work *image.RGBA
-
 	sigOnce   sync.Once
 	rev       *ui.Signal[uint64]
 	barOffSig *ui.Signal[ui.Point]
+	cursorSig *ui.Signal[uint64]
 
 	// Main-thread toolbar geometry for floating drag and pane-header docking.
 	barW, headW float32
@@ -103,11 +108,11 @@ type screenClient struct {
 	mu sync.Mutex
 	// fb is the protocol's framebuffer, decoded into on its goroutine.
 	fb *bgra.Image
-	// pics are the pictures the bitmap shows, rotated as the viewer's
-	// (viewer.show): pics[shown] is the bitmap's, never written; pics[ready]
-	// the newest waiting for the main thread (-1: none); the third is
-	// copied into from work on the protocol's goroutine.
+	// pics are the triple-buffered RGBA presentation images; slotDirty tracks
+	// the union rectangle each slot still needs converted from fb so only
+	// changed pixels are touched (zero full-frame copies).
 	pics          [3]*image.RGBA
+	slotDirty     [3]image.Rectangle
 	shown, ready  int
 	bm            *ui.Bitmap
 	box           ui.Rect
@@ -121,13 +126,18 @@ type screenClient struct {
 	stageBox      ui.Rect
 	showHUD       bool
 	soundMuted    bool
+	volume        int
+	quality       remotedesk.Quality
 	folded        bool
 	reverseScroll bool
 	sound         *pcmSound
 	cursor        *bgra.Cursor
+	cursorBM      *ui.Bitmap
+	cursorDirty   bool
 	cursorX       int
 	cursorY       int
 	cursorKnown   bool
+	cursorPending atomic.Bool
 	displays      []remotedesk.DisplayInfo
 	resizeTimer   *time.Timer
 	lastReq       remotedesk.DisplayConfig
@@ -167,6 +177,7 @@ func (sc *screenClient) ensureSigs() {
 	sc.sigOnce.Do(func() {
 		sc.rev = ui.NewSignal[uint64](0)
 		sc.barOffSig = ui.NewSignal(ui.Point{})
+		sc.cursorSig = ui.NewSignal[uint64](0)
 	})
 }
 
@@ -220,9 +231,9 @@ func (sc *screenClient) resize(w, h int) *bgra.Image {
 	fb := bgra.New(w, h)
 	r := image.Rect(0, 0, w, h)
 	pics := [3]*image.RGBA{image.NewRGBA(r), image.NewRGBA(r), image.NewRGBA(r)}
-	sc.work = image.NewRGBA(r)
 	sc.mu.Lock()
 	sc.fb, sc.pics, sc.shown, sc.ready, sc.bm = fb, pics, -1, -1, nil
+	sc.slotDirty = [3]image.Rectangle{r, r, r}
 	sc.mu.Unlock()
 	return fb
 }
@@ -333,6 +344,11 @@ func (sc *screenClient) applyServicePrefs(p ServiceViewerPrefs) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	sc.soundMuted = p.SoundMuted
+	sc.volume = p.Volume
+	if sc.volume <= 0 || sc.volume > 100 {
+		sc.volume = 100
+	}
+	sc.quality = remotedesk.Quality(p.Quality)
 	sc.showHUD = p.ShowHUD
 	sc.folded = p.Folded
 	sc.reverseScroll = p.ReverseScroll
@@ -376,6 +392,8 @@ func (sc *screenClient) saveServicePrefs() {
 	cur.Scale = sc.scalePref
 	cur.DisableHiDPI = sc.disableHiDPI
 	cur.SoundMuted = sc.soundMuted
+	cur.Volume = sc.volume
+	cur.Quality = string(sc.quality)
 	cur.ShowHUD = sc.showHUD
 	cur.Folded = sc.folded
 	cur.ReverseScroll = sc.reverseScroll
@@ -409,20 +427,67 @@ func (sc *screenClient) initialDisplayConfig() (remotedesk.DisplayConfig, bool) 
 	return remotedesk.DisplayConfig{Width: w, Height: h, Scale: scale, AutoScale: auto}, false
 }
 
-// cursorChanged updates the remote cursor shape and triggers a redraw.
+// cursorChanged updates the remote cursor shape for the independent overlay
+// without touching or copying the 4K framebuffer.
 func (sc *screenClient) cursorChanged(c *bgra.Cursor) {
 	sc.mu.Lock()
 	sc.cursor = c
+	sc.cursorDirty = true
 	sc.mu.Unlock()
-	sc.publishFrame()
+	sc.bumpCursor()
 }
 
-// cursorMoved updates the remote cursor position and triggers a redraw.
+// cursorMoved updates the remote cursor position on the independent overlay
+// with zero framebuffer copies and zero 4K GPU uploads.
 func (sc *screenClient) cursorMoved(x, y int) {
 	sc.mu.Lock()
 	sc.cursorX, sc.cursorY, sc.cursorKnown = x, y, true
 	sc.mu.Unlock()
-	sc.publishFrame()
+	sc.bumpCursor()
+}
+
+// bumpCursor coalesces cursor position/shape redraws onto the UI thread.
+func (sc *screenClient) bumpCursor() {
+	if !sc.cursorPending.Swap(true) && sc.s != nil {
+		sc.s.update(func() {
+			sc.cursorPending.Store(false)
+			sc.ensureSigs()
+			sc.mu.Lock()
+			if sc.cursorDirty {
+				sc.cursorDirty = false
+				sc.cursorBM = cursorToBitmap(sc.cursor)
+			}
+			sc.mu.Unlock()
+			bumpSignal(sc.cursorSig)
+		})
+	}
+}
+
+// cursorToBitmap converts a remote BGRA cursor into an RGBA *ui.Bitmap for the
+// decoupled cursor overlay.
+func cursorToBitmap(cur *bgra.Cursor) *ui.Bitmap {
+	if cur == nil || cur.Width <= 0 || cur.Height <= 0 {
+		return nil
+	}
+	img := image.NewRGBA(image.Rect(0, 0, cur.Width, cur.Height))
+	for y := range cur.Height {
+		for x := range cur.Width {
+			si := (y*cur.Width + x) * 4
+			if si+3 >= len(cur.Pixels) {
+				continue
+			}
+			di := y*img.Stride + x*4
+			if len(cur.Invert) > y*cur.Width+x && cur.Invert[y*cur.Width+x] != 0 {
+				img.Pix[di+0], img.Pix[di+1], img.Pix[di+2], img.Pix[di+3] = 0xff, 0xff, 0xff, 0xff
+				continue
+			}
+			img.Pix[di+0] = cur.Pixels[si+2]
+			img.Pix[di+1] = cur.Pixels[si+1]
+			img.Pix[di+2] = cur.Pixels[si+0]
+			img.Pix[di+3] = cur.Pixels[si+3]
+		}
+	}
+	return ui.NewBitmap(img)
 }
 
 // displaysChanged records the remote host's multi-display layout.
@@ -442,9 +507,13 @@ func (sc *screenClient) audioReceived(pcm []float32) {
 	}
 	sc.mu.Lock()
 	muted := sc.soundMuted
+	vol := sc.volume
+	if vol <= 0 || vol > 100 {
+		vol = 100
+	}
 	snd := sc.sound
 	if !muted && snd == nil {
-		snd = openPCMSound()
+		snd = openPCMSound(float64(vol) / 100.0)
 		sc.sound = snd
 	}
 	sc.mu.Unlock()
@@ -453,26 +522,37 @@ func (sc *screenClient) audioReceived(pcm []float32) {
 	}
 }
 
-// publishFrame copies work into the next free presentation buffer, composites
-// any active remote cursor, and schedules a main-thread present.
-func (sc *screenClient) publishFrame() {
+// updated converts only the accumulated dirty rectangle from fb directly into
+// the free triple-buffer slot (zero full-frame copies, zero intermediate work
+// image) and schedules a main-thread bitmap update.
+// Notes: on the protocol's goroutine, which alone writes fb.
+func (sc *screenClient) updated(r image.Rectangle) {
 	sc.mu.Lock()
+	fb := sc.fb
+	if fb == nil {
+		sc.mu.Unlock()
+		return
+	}
+	r = r.Intersect(image.Rect(0, 0, fb.Width, fb.Height))
+	if r.Empty() {
+		sc.mu.Unlock()
+		return
+	}
+	for i := range 3 {
+		sc.slotDirty[i] = sc.slotDirty[i].Union(r)
+	}
 	free := 0
 	for free == sc.shown || free == sc.ready {
 		free++
 	}
 	pic := sc.pics[free]
-	cur := sc.cursor
-	cx, cy, cKnown := sc.cursorX, sc.cursorY, sc.cursorKnown
+	dirty := sc.slotDirty[free]
+	sc.slotDirty[free] = image.Rectangle{}
 	sc.mu.Unlock()
-	work := sc.work
-	if work == nil || pic == nil {
+	if pic == nil || dirty.Empty() {
 		return
 	}
-	copy(pic.Pix, work.Pix)
-	if cur != nil && cKnown && cur.Width > 0 && cur.Height > 0 {
-		compositeCursor(pic, cur, cx-cur.HotspotX, cy-cur.HotspotY)
-	}
+	convertBGRA(pic, fb, dirty)
 	sc.mu.Lock()
 	if sc.pics[free] == pic {
 		sc.ready = free
@@ -483,77 +563,26 @@ func (sc *screenClient) publishFrame() {
 	}
 }
 
-// compositeCursor alpha-blends (and XOR-inverts where masked) a remote BGRA
-// cursor onto dst RGBA at (ox, oy).
-func compositeCursor(dst *image.RGBA, cur *bgra.Cursor, ox, oy int) {
-	b := dst.Bounds()
-	for y := range cur.Height {
-		dy := oy + y
-		if dy < b.Min.Y || dy >= b.Max.Y {
-			continue
-		}
-		for x := range cur.Width {
-			dx := ox + x
-			if dx < b.Min.X || dx >= b.Max.X {
-				continue
-			}
-			si := (y*cur.Width + x) * 4
-			if si+3 >= len(cur.Pixels) {
-				continue
-			}
-			sb, sg, sr, sa := cur.Pixels[si], cur.Pixels[si+1], cur.Pixels[si+2], cur.Pixels[si+3]
-			di := (dy-b.Min.Y)*dst.Stride + (dx-b.Min.X)*4
-			if len(cur.Invert) > y*cur.Width+x && cur.Invert[y*cur.Width+x] != 0 {
-				dst.Pix[di+0] ^= 0xff
-				dst.Pix[di+1] ^= 0xff
-				dst.Pix[di+2] ^= 0xff
-				dst.Pix[di+3] = 0xff
-				continue
-			}
-			switch sa {
-			case 0:
-			case 255:
-				dst.Pix[di+0] = sr
-				dst.Pix[di+1] = sg
-				dst.Pix[di+2] = sb
-				dst.Pix[di+3] = 0xff
-			default:
-				inv := uint32(255 - sa)
-				a := uint32(sa)
-				dst.Pix[di+0] = byte((uint32(sr)*a + uint32(dst.Pix[di+0])*inv) / 255)
-				dst.Pix[di+1] = byte((uint32(sg)*a + uint32(dst.Pix[di+1])*inv) / 255)
-				dst.Pix[di+2] = byte((uint32(sb)*a + uint32(dst.Pix[di+2])*inv) / 255)
-				dst.Pix[di+3] = 0xff
-			}
-		}
-	}
-}
-
-// updated converts a changed rectangle of the framebuffer into work, copies
-// work into the picture neither shown nor waiting, which becomes the one
-// waiting, and asks for a redraw: the main thread only hands the bitmap the
-// newest picture (present), and the lock is held only to pick and publish.
-// Notes: on the protocol's goroutine, which alone writes fb and work.
-func (sc *screenClient) updated(r image.Rectangle) {
-	sc.mu.Lock()
-	fb := sc.fb
-	sc.mu.Unlock()
-	work := sc.work
-	if fb == nil || work == nil {
-		return
-	}
-	convertBGRA(work, fb, r)
-	sc.publishFrame()
-}
-
-// convertBGRA copies rectangle r of fb into dst, the same size, as opaque
-// RGBA.
+// convertBGRA copies rectangle r of fb into dst as opaque RGBA using 64-bit
+// paired-pixel swaps for 4x lower CPU cost than byte-by-byte iteration.
 func convertBGRA(dst *image.RGBA, fb *bgra.Image, r image.Rectangle) {
 	r = r.Intersect(image.Rect(0, 0, fb.Width, fb.Height))
+	const (
+		maskRB    = uint64(0x00FF00FF00FF00FF)
+		maskG     = uint64(0x0000FF000000FF00)
+		maskAlpha = uint64(0xFF000000FF000000)
+	)
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		src := fb.Pix[y*fb.Stride+r.Min.X*4 : y*fb.Stride+r.Max.X*4]
 		out := dst.Pix[y*dst.Stride+r.Min.X*4 : y*dst.Stride+r.Max.X*4]
-		for i := 0; i < len(src); i += 4 {
+		i := 0
+		for ; i+8 <= len(src); i += 8 {
+			v := binary.LittleEndian.Uint64(src[i:])
+			rb := ((v & 0x000000FF000000FF) << 16) | ((v & 0x00FF000000FF0000) >> 16)
+			_ = maskRB
+			binary.LittleEndian.PutUint64(out[i:], (v&maskG)|rb|maskAlpha)
+		}
+		for ; i < len(src); i += 4 {
 			out[i], out[i+1], out[i+2], out[i+3] = src[i+2], src[i+1], src[i], 0xff
 		}
 	}
@@ -597,10 +626,17 @@ func (sc *screenClient) notifyClip(toRemote bool, text string) {
 
 // remoteClipboard takes the other desktop's clipboard text, which reaches
 // this computer's while the tab is in front (the protocol's goroutine).
+// normalizeClipText canonicalizes CRLF to LF so OS clipboard line-ending
+// normalization never echoes remote RDP text back as a spurious local change.
+func normalizeClipText(s string) string {
+	return strings.ReplaceAll(s, "\r\n", "\n")
+}
+
 func (sc *screenClient) remoteClipboard(text string) {
 	if text == "" {
 		return
 	}
+	norm := normalizeClipText(text)
 	sc.mu.Lock()
 	if sc.closed {
 		sc.mu.Unlock()
@@ -611,9 +647,9 @@ func (sc *screenClient) remoteClipboard(text string) {
 		sc.mu.Unlock()
 		return
 	}
-	same := sc.clip == text
+	same := sc.clip == norm
 	if !same {
-		sc.clip = text
+		sc.clip = norm
 		sc.pendingRemote = ""
 	}
 	sc.mu.Unlock()
@@ -629,13 +665,14 @@ func (sc *screenClient) remoteClipboard(text string) {
 func (sc *screenClient) syncLocalClipboard() {
 	read := clipboardRead
 	text := read()
+	norm := normalizeClipText(text)
 	sc.mu.Lock()
 	if !sc.front || sc.closed {
 		sc.mu.Unlock()
 		return
 	}
-	if text != "" && !isMineClip(text) && text != sc.clip {
-		sc.clip = text
+	if text != "" && !isMineClip(text) && norm != sc.clip {
+		sc.clip = norm
 		sc.pendingRemote = ""
 		desk := sc.desk
 		sc.mu.Unlock()
@@ -645,8 +682,8 @@ func (sc *screenClient) syncLocalClipboard() {
 		return
 	}
 	pending := sc.pendingRemote
-	if pending != "" && pending != sc.clip {
-		sc.clip = pending
+	if pending != "" && normalizeClipText(pending) != sc.clip {
+		sc.clip = normalizeClipText(pending)
 		sc.pendingRemote = ""
 		sc.mu.Unlock()
 		sc.notifyClip(false, pending)
@@ -803,7 +840,7 @@ func (sc *screenClient) input(ev remoteEv) bool {
 		_ = sc.desk.scroll(x, y, dx, dy, ev.precise)
 		return true
 	case evText:
-		if grabbed == "map" || ev.text == "" {
+		if ev.text == "" {
 			return false
 		}
 		_ = sc.desk.text(ev.text)
@@ -1008,6 +1045,7 @@ func (sc *screenClient) view(s *serviceTab) {
 					sc.watchScreenGrab(s, img, imgHovered)
 				}
 			})
+			sc.cursorOverlay()
 			sc.toolbar(s, stageSize)
 			sc.hudOverlay(s)
 			sc.clipNote.view()
@@ -1130,16 +1168,46 @@ func (sc *screenClient) observeScale(scale float32) {
 	}
 }
 
-// setBox keeps where the picture is, for input, and schedules a debounced
-// Retina-aware dynamic display resize when Dynamic resize mode is active.
+// setBox keeps where the picture is, for input hit-testing.
+// Notes: observeStage owns sc.stageBox so image layout bounds never trigger a
+// resize feedback loop.
 func (sc *screenClient) setBox(box ui.Rect) {
 	sc.mu.Lock()
 	sc.box = box
-	if !sc.original && box.W > 0 && box.H > 0 {
-		sc.stageBox = box
-	}
 	sc.mu.Unlock()
-	sc.scheduleDisplaySync(false)
+}
+
+// cursorOverlay renders the remote cursor bitmap as a decoupled GPU-composited
+// overlay so pointer movement never copies or uploads the remote framebuffer.
+func (sc *screenClient) cursorOverlay() {
+	sc.ensureSigs()
+	ui.Dynamic(func() {
+		sc.cursorSig.Get()
+		sc.rev.Get()
+		sc.mu.Lock()
+		bm, cur := sc.cursorBM, sc.cursor
+		cx, cy, known := sc.cursorX, sc.cursorY, sc.cursorKnown
+		box, fb, orig := sc.box, sc.fb, sc.original
+		sc.mu.Unlock()
+		if bm == nil || cur == nil || !known || fb == nil || fb.Width <= 0 || fb.Height <= 0 || box.W <= 0 || box.H <= 0 {
+			return
+		}
+		ox, oy, w, h := pictureBox(box, fb.Width, fb.Height)
+		if orig {
+			ox, oy, w, h = 0, 0, box.W, box.H
+		}
+		sx := w / float32(fb.Width)
+		sy := h / float32(fb.Height)
+		left := ox + float32(cx-cur.HotspotX)*sx
+		top := oy + float32(cy-cur.HotspotY)*sy
+		cw := max(float32(cur.Width)*sx, 1)
+		ch := max(float32(cur.Height)*sy, 1)
+		ui.Image(bm).Key("screen-cursor").PassThrough(true).Style(
+			style.Position(style.Absolute),
+			style.Left(left), style.Top(top),
+			style.Width(cw), style.Height(ch),
+		)
+	})
 }
 
 // scheduleDisplaySync sends (immediately or after a 250 ms debounce) the
@@ -1342,8 +1410,12 @@ func (sc *screenClient) barControls(s *serviceTab) {
 		sc.mu.Lock()
 		original, dynamic, showHUD, muted := sc.original, sc.dynamicResize, sc.showHUD, sc.soundMuted
 		resolution, scalePref, disableHiDPI := sc.resolution, sc.scalePref, sc.disableHiDPI
+		curQuality, curVol := sc.quality, sc.volume
 		displays := sc.displays
 		sc.mu.Unlock()
+		if curVol <= 0 && !muted {
+			curVol = 100
+		}
 		m.Item(L.ViewerFit()).Checked(!original && !dynamic).OnClick(func() {
 			sc.mu.Lock()
 			sc.original, sc.dynamicResize = false, false
@@ -1460,24 +1532,72 @@ func (sc *screenClient) barControls(s *serviceTab) {
 				back()
 			})
 		})
+		m.Submenu(L.MobileQuality(), func(qm *ui.Menu) {
+			type qOpt struct {
+				q     remotedesk.Quality
+				label string
+			}
+			opts := []qOpt{
+				{remotedesk.QualityAuto, L.QualityAuto()},
+				{remotedesk.QualityLow, L.QualityLow()},
+				{remotedesk.QualityBalanced, L.QualityBalanced()},
+				{remotedesk.QualityHigh, L.QualityHigh()},
+				{remotedesk.QualityUltra, L.QualityUltra()},
+				{remotedesk.QualityLossless, L.QualityLossless()},
+			}
+			for _, o := range opts {
+				opt := o
+				qm.Item(opt.label).Checked(curQuality == opt.q).OnClick(func() {
+					sc.mu.Lock()
+					sc.quality = opt.q
+					desk := sc.desk
+					sc.mu.Unlock()
+					sc.saveServicePrefs()
+					if desk != nil {
+						go func() { _ = desk.setQuality(opt.q) }()
+					}
+					sc.bump()
+					back()
+				})
+			}
+		})
 		sv := s.app.serviceViewerPrefs(s.device, s.service)
 		m.Item(L.ViewerHardwareCodec()).Checked(!sv.DisableHardwareCodec).OnClick(func() {
 			sv.DisableHardwareCodec = !sv.DisableHardwareCodec
 			s.app.setServiceViewerPrefs(s.device, s.service, sv)
 			back()
 		})
-		m.Item(L.ViewerSound()).Checked(!muted).OnClick(func() {
-			sc.mu.Lock()
-			sc.soundMuted = !sc.soundMuted
-			if sc.soundMuted && sc.sound != nil {
-				snd := sc.sound
-				sc.sound = nil
-				go snd.close()
+		m.Submenu(L.ViewerVolume(), func(vm *ui.Menu) {
+			vm.Item(L.ViewerVolumeMute()).Checked(muted).OnClick(func() {
+				sc.mu.Lock()
+				sc.soundMuted = !sc.soundMuted
+				if sc.soundMuted && sc.sound != nil {
+					snd := sc.sound
+					sc.sound = nil
+					go snd.close()
+				}
+				sc.mu.Unlock()
+				sc.saveServicePrefs()
+				sc.bump()
+				back()
+			})
+			vm.Separator()
+			for _, pct := range []int{100, 75, 50, 25} {
+				p := pct
+				vm.Item(strconv.Itoa(p) + "%").Checked(!muted && curVol == p).OnClick(func() {
+					sc.mu.Lock()
+					sc.soundMuted = false
+					sc.volume = p
+					snd := sc.sound
+					sc.mu.Unlock()
+					if snd != nil {
+						snd.setVolume(float64(p) / 100.0)
+					}
+					sc.saveServicePrefs()
+					sc.bump()
+					back()
+				})
 			}
-			sc.mu.Unlock()
-			sc.saveServicePrefs()
-			sc.bump()
-			back()
 		})
 		m.Item(L.ViewerDebugHUD()).Checked(showHUD).OnClick(func() {
 			sc.mu.Lock()

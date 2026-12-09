@@ -1607,5 +1607,20 @@
   "ViewerLayoutGrid": "网格",
   "ViewerLayoutCustom": "自定义",
   "ViewerLayoutReset": "重置为被控端排布",
-  "ViewerDisplayPrimary": "主屏"
+  "ViewerDisplayPrimary": "主屏",
+  "QualityAuto": "自动",
+  "QualityLow": "低",
+  "QualityHigh": "高",
+  "QualityUltra": "极高",
+  "QualityLossless": "无损",
+  "ViewerVolume": "音量",
+  "ViewerVolumeMute": "静音",
+  "ViewerPointerLock": "相对鼠标（3D 游戏）",
+  "ViewerPointerLockExitHint": "鼠标已锁定 · Ctrl+Alt+Shift+M 释放",
+  "SettingsNavLayout": "导航栏布局",
+  "SettingsNavLayoutAbout": "在左侧边栏或顶部选项卡栏中显示已打开的会话。",
+  "SettingsNavSidebar": "侧边栏",
+  "SettingsNavTop": "顶栏选项卡",
+  "PaletteNavSidebar": "切换为侧边栏导航",
+  "PaletteNavTop": "切换为顶栏选项卡"
 }

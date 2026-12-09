@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/YuanZhe-99/Kyokai/internal/core"
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
 
@@ -35,13 +36,16 @@ const (
 	audioControlLength      = 4
 	audioTrainingLength     = 4
 
-	audioCapabilityAlive = 0x00000001
-	audioVolumeMaximum   = 0xffffffff
-	audioQualityHigh     = 2
-	waveFormatPCM        = 1
-	audioBitsPerSample   = 16
-	audioMinimumRate     = 8000
-	audioMaximumRate     = 192000
+	audioCapabilityAlive  = 0x00000001
+	audioCapabilityVolume = 0x00000002
+	audioVolumeMaximum    = 0xffffffff
+	audioQualityHigh      = 2
+	waveFormatPCM         = WaveFormatPCM
+	waveFormatDVIADPCM    = WaveFormatDVIADPCM
+	waveFormatOpus        = WaveFormatOpus
+	audioBitsPerSample    = 16
+	audioMinimumRate      = 8000
+	audioMaximumRate      = 192000
 )
 
 type audioPendingWave struct {
@@ -191,14 +195,14 @@ func (c *audioChannel) negotiate(r *reader) error {
 	if r.err != nil {
 		return r.err
 	}
-	formats, encoded, err := readPCMFormats(r, count)
+	formats, encoded, err := readSupportedAudioFormats(r, count)
 	if err != nil {
 		return err
 	}
 	if r.remaining() != 0 {
 		return E.New("rdp: ", r.remaining(), " bytes after the audio formats")
 	}
-	body := binary.LittleEndian.AppendUint32(nil, audioCapabilityAlive)
+	body := binary.LittleEndian.AppendUint32(nil, audioCapabilityAlive|audioCapabilityVolume)
 	body = binary.LittleEndian.AppendUint32(body, audioVolumeMaximum)
 	body = binary.LittleEndian.AppendUint32(body, 0)
 	body = binary.LittleEndian.AppendUint16(body, 0)
@@ -229,8 +233,11 @@ func (c *audioChannel) validateWave(wave *audioPendingWave) error {
 	if int(wave.format) >= len(c.formats) {
 		return E.New("rdp: audio format index ", wave.format, " is outside the ", len(c.formats), " negotiated formats")
 	}
-	if frame := c.formats[wave.format].Channels * 2; wave.dataSize%frame != 0 {
-		return E.New("rdp: audio wave of ", wave.dataSize, " bytes is not a whole number of ", frame, "-byte frames")
+	f := c.formats[wave.format]
+	if f.Tag == 0 || f.Tag == waveFormatPCM {
+		if frame := f.Channels * 2; wave.dataSize%frame != 0 {
+			return E.New("rdp: audio wave of ", wave.dataSize, " bytes is not a whole number of ", frame, "-byte frames")
+		}
 	}
 	return nil
 }
@@ -271,6 +278,88 @@ func (c *audioTimestampClock) extend(raw uint32, bits uint, arrival time.Time) u
 	return c.elapsed
 }
 
+// readSupportedAudioFormats parses server RDPSND audio formats and orders
+// supported compressed formats (Opus, DVI/IMA ADPCM) ahead of uncompressed PCM.
+func readSupportedAudioFormats(r *reader, count int) ([]AudioFormat, []byte, error) {
+	if count > r.remaining()/audioFormatMinimum {
+		return nil, nil, E.New("rdp: ", count, " audio formats do not fit in ", r.remaining(), " bytes")
+	}
+	hasOpus := core.Shared() != nil && core.Shared().DecoderAvailable("opus")
+	type entry struct {
+		prio int
+		fmt  AudioFormat
+		raw  []byte
+	}
+	var picked []entry
+	for range count {
+		tag := r.u16()
+		channels := r.u16()
+		sampleRate := r.u32()
+		bytesPerSecond := r.u32()
+		blockAlign := r.u16()
+		bits := r.u16()
+		extraLen := int(r.u16())
+		extra := r.take(extraLen)
+		if r.err != nil {
+			return nil, nil, r.err
+		}
+		if (channels != 1 && channels != 2) || sampleRate < audioMinimumRate || sampleRate > audioMaximumRate {
+			continue
+		}
+		prio := -1
+		switch tag {
+		case waveFormatOpus:
+			if hasOpus && sampleRate == 48000 {
+				prio = 0
+			}
+		case waveFormatDVIADPCM:
+			if bits == 4 && blockAlign >= channels*4 {
+				prio = 1
+			}
+		case waveFormatPCM:
+			if bits == audioBitsPerSample && blockAlign == channels*2 && bytesPerSecond == sampleRate*uint32(blockAlign) {
+				prio = 2
+			}
+		}
+		if prio < 0 {
+			continue
+		}
+		raw := make([]byte, 0, audioFormatMinimum+len(extra))
+		raw = binary.LittleEndian.AppendUint16(raw, tag)
+		raw = binary.LittleEndian.AppendUint16(raw, channels)
+		raw = binary.LittleEndian.AppendUint32(raw, sampleRate)
+		raw = binary.LittleEndian.AppendUint32(raw, bytesPerSecond)
+		raw = binary.LittleEndian.AppendUint16(raw, blockAlign)
+		raw = binary.LittleEndian.AppendUint16(raw, bits)
+		raw = binary.LittleEndian.AppendUint16(raw, uint16(len(extra)))
+		raw = append(raw, extra...)
+		picked = append(picked, entry{
+			prio: prio,
+			fmt: AudioFormat{
+				Tag:           tag,
+				Channels:      int(channels),
+				SampleRate:    int(sampleRate),
+				BitsPerSample: int(bits),
+				BlockAlign:    int(blockAlign),
+			},
+			raw: raw,
+		})
+	}
+	// Stable priority ordering: Opus (0) -> DVI-ADPCM (1) -> PCM (2).
+	var formats []AudioFormat
+	var encoded []byte
+	for p := range 3 {
+		for _, e := range picked {
+			if e.prio == p {
+				formats = append(formats, e.fmt)
+				encoded = append(encoded, e.raw...)
+			}
+		}
+	}
+	return formats, encoded, nil
+}
+
+// readPCMFormats parses server PCM-only audio formats (used by microphone redirection).
 func readPCMFormats(r *reader, count int) ([]AudioFormat, []byte, error) {
 	if count > r.remaining()/audioFormatMinimum {
 		return nil, nil, E.New("rdp: ", count, " audio formats do not fit in ", r.remaining(), " bytes")
@@ -294,9 +383,11 @@ func readPCMFormats(r *reader, count int) ([]AudioFormat, []byte, error) {
 			continue
 		}
 		formats = append(formats, AudioFormat{
+			Tag:           waveFormatPCM,
 			Channels:      int(channels),
 			SampleRate:    int(sampleRate),
 			BitsPerSample: int(bits),
+			BlockAlign:    int(blockAlign),
 		})
 		encoded = binary.LittleEndian.AppendUint16(encoded, waveFormatPCM)
 		encoded = binary.LittleEndian.AppendUint16(encoded, channels)

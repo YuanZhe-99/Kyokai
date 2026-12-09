@@ -291,7 +291,7 @@ var customLevels = []int{10, 25, 50, 75, 100, 200, 500, 1000, 2000}
 
 // fpsCaps are the frame-rate caps the viewer offers, as it shows them
 // (setQuality reads the number), up to the host's most (video::MAX_FPS).
-var fpsCaps = []string{"5 fps", "10 fps", "15 fps", "20 fps", "24 fps", "30 fps", "45 fps", "60 fps"}
+var fpsCaps = []string{"5 fps", "10 fps", "15 fps", "20 fps", "24 fps", "30 fps", "45 fps", "60 fps", "90 fps", "120 fps", "144 fps", "240 fps"}
 
 // The host features the viewer's controls need (session::feature).
 const (
@@ -438,10 +438,58 @@ func (v *viewer) keepSettings() {
 		return
 	}
 	v.mu.Lock()
-	vp := ViewerPrefs{Preset: v.preset, FPS: v.fpsCap, Full: v.full, Codec: v.codec, Size: v.size, Swap: v.swap, Mute: v.mute, Folded: v.folded,
-		Original: v.original, NoClipboard: v.clip.off, Custom: v.custom, Software: v.software, LockAfter: v.lockAfter, MultiDisplay: v.multiPrefsLocked()}
+	vp := ViewerPrefs{Preset: v.preset, FPS: v.fpsCap, Full: v.full, Codec: v.codec, Size: v.size, Swap: v.swap, Mute: v.mute, Volume: v.volume, Folded: v.folded,
+		Original: v.original, NoClipboard: v.clip.off, Custom: v.custom, Software: v.software, LockAfter: v.lockAfter,
+		DynamicResize: v.dynamicResize, DisableHiDPI: v.disableHiDPI, Scale: v.scalePref, MultiDisplay: v.multiPrefsLocked()}
 	v.mu.Unlock()
 	v.app.setViewerPrefs(v.prefsKey(), vp)
+}
+
+// scheduleDisplayConfig debounces and sends a `display-config` message to a
+// `dynamic-display`-capable host when Dynamic resolution / Retina is enabled.
+func (v *viewer) scheduleDisplayConfig(immediate bool) {
+	v.mu.Lock()
+	if !v.dynamicResize || v.original || !v.control || v.kvm {
+		v.mu.Unlock()
+		return
+	}
+	box := v.box
+	dip := max(v.dipScale, 1)
+	scalePref, disableHiDPI := v.scalePref, v.disableHiDPI
+	v.mu.Unlock()
+	if box.W <= 0 || box.H <= 0 {
+		return
+	}
+	cfg, ok := computeDisplayConfig(box.W, box.H, dip, true, "", scalePref, disableHiDPI)
+	if !ok {
+		return
+	}
+	req := [3]int{cfg.Width, cfg.Height, cfg.Scale}
+	v.mu.Lock()
+	if req == v.lastDispReq {
+		v.mu.Unlock()
+		return
+	}
+	v.lastDispReq = req
+	if v.resizeTimer != nil {
+		v.resizeTimer.Stop()
+		v.resizeTimer = nil
+	}
+	send := func() {
+		v.sendControl(map[string]any{
+			"type":   "display-config",
+			"width":  cfg.Width,
+			"height": cfg.Height,
+			"scale":  cfg.Scale,
+		})
+	}
+	if immediate {
+		v.mu.Unlock()
+		send()
+		return
+	}
+	v.resizeTimer = time.AfterFunc(250*time.Millisecond, send)
+	v.mu.Unlock()
 }
 
 // setSound plays the host's sound or not; the host captures it only while
@@ -452,6 +500,25 @@ func (v *viewer) setSound(on bool) {
 	v.mu.Unlock()
 	v.keepSettings()
 	v.sendControl(map[string]any{"type": "audio", "on": on})
+}
+
+// setVolume sets this viewer's independent playback volume (1..100) and
+// unmutes if currently muted.
+func (v *viewer) setVolume(pct int) {
+	if pct < 1 {
+		pct = 1
+	} else if pct > 100 {
+		pct = 100
+	}
+	v.mu.Lock()
+	wasMuted := v.mute
+	v.mute = false
+	v.volume = pct
+	v.mu.Unlock()
+	v.keepSettings()
+	if wasMuted {
+		v.sendControl(map[string]any{"type": "audio", "on": true})
+	}
 }
 
 // setSwap swaps Ctrl and Cmd (the Windows key) in what this viewer sends,
@@ -1349,7 +1416,78 @@ func (v *viewer) missedKeyLocked(name string, now time.Time) {
 
 // endGrab ends this viewer's keyboard grab as its window closes, which
 // releases the keys it held.
+// setPointerLock toggles OS-level relative mouse lock (ABI 11) for 3D gaming
+// mouse input. When enabled, a 1000 Hz polling goroutine reads raw pointer
+// deltas via kyokai_pointer_read and sends Event::PointerRel to the host.
+// Side effects: confines/releases the OS cursor and starts/stops the delta loop.
+func (v *viewer) setPointerLock(on bool) {
+	v.mu.Lock()
+	if on == v.ptrLocked {
+		v.mu.Unlock()
+		return
+	}
+	if !on {
+		stop := v.ptrStop
+		v.ptrLocked = false
+		v.ptrStop = nil
+		v.mu.Unlock()
+		if stop != nil {
+			close(stop)
+		}
+		if lib, err := coreLib(); err == nil {
+			lib.PointerGrab(0, false)
+		}
+		v.bump()
+		return
+	}
+	w := v.home.Load()
+	v.mu.Unlock()
+	if w == nil || w.win == nil {
+		return
+	}
+	hwnd := w.win.NativeHandle()
+	if hwnd == 0 {
+		return
+	}
+	lib, err := coreLib()
+	if err != nil || !lib.PointerGrab(hwnd, true) {
+		return
+	}
+	stop := make(chan struct{})
+	v.mu.Lock()
+	v.ptrLocked = true
+	v.ptrStop = stop
+	v.mu.Unlock()
+	v.bump()
+	go func() {
+		tk := time.NewTicker(time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				dx, dy, ok := lib.PointerRead()
+				if !ok {
+					v.setPointerLock(false)
+					return
+				}
+				if dx != 0 || dy != 0 {
+					pkt := controlPacket(inputEvent{Kind: "pointer-rel", DX: float32(dx), DY: float32(dy)})
+					select {
+					case v.out <- pkt:
+					default:
+					}
+				}
+			}
+		}
+	}()
+}
+
+// endGrab lets go of the keyboard hook when the pane loses focus, a menu
+// opens or the connection ends.
 func (v *viewer) endGrab() {
+	v.setPointerLock(false)
 	v.mu.Lock()
 	window, grabbed := v.window, v.grabbed
 	v.grabbed = ""

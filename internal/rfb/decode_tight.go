@@ -161,8 +161,21 @@ func (d *decoders) decodeTight(input *stream, framebuffer *bgra.Image, x, y, wid
 		if err != nil {
 			return err
 		}
-		prevRow := make([]int, width*3)
-		curRow := make([]int, width*3)
+		need := width * 3
+		if cap(d.tightGradPrev) < need {
+			d.tightGradPrev = make([]int, need)
+		} else {
+			d.tightGradPrev = d.tightGradPrev[:need]
+			clear(d.tightGradPrev)
+		}
+		if cap(d.tightGradCur) < need {
+			d.tightGradCur = make([]int, need)
+		} else {
+			d.tightGradCur = d.tightGradCur[:need]
+			clear(d.tightGradCur)
+		}
+		prevRow := d.tightGradPrev
+		curRow := d.tightGradCur
 		off := 0
 		for row := range height {
 			dst := framebuffer.Pix[(y+row)*framebuffer.Stride+x*4:]

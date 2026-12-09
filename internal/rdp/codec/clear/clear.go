@@ -96,6 +96,8 @@ func (d *Decoder) Decode(src []byte, width, height int, dst *bgra.Image) error {
 	if flags&flagCacheReset != 0 {
 		d.vbarCursor = 0
 		d.shortVBarCursor = 0
+		clear(d.vbarHeights)
+		clear(d.shortVBarHeights)
 	}
 	glyphIndex := -1
 	if flags&flagGlyphIndex != 0 {

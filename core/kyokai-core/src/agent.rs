@@ -1819,6 +1819,16 @@ mod windows_impl {
     /// (logged once per desktop: a thread that owns windows or hooks
     /// cannot, and the agent's request thread asks at every request).
     pub fn follow_input_desktop() -> Desk {
+        thread_local! {
+            static LAST_CHECK: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+        }
+        let now = std::time::Instant::now();
+        if let Some(prev) = LAST_CHECK.with(Cell::get)
+            && now.duration_since(prev) < Duration::from_millis(50)
+        {
+            return Desk::Same;
+        }
+        LAST_CHECK.with(|t| t.set(Some(now)));
         let failed = |why: String| {
             if FAILED.with(|f| f.replace(why.clone())) != why {
                 log::info!("agent: {why}");

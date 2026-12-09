@@ -139,6 +139,8 @@ func dialRemoteDesktop(ctx context.Context, s *serviceTab, typed *credForm, prot
 		DynamicDisplay: hasInitDisp,
 		Clipboard:      true,
 		Audio:          true,
+		Quality:        remotedesk.Quality(svcPrefs.Quality),
+		MaxFPS:         svcPrefs.MaxFPS,
 		HardwareCodec:  !svcPrefs.DisableHardwareCodec,
 		VerifyHostKey:  verifyHostKey,
 		DialTimeout:    remoteTimeout,
@@ -213,7 +215,8 @@ func (d unifiedDesk) clipboard(text string) error { return d.sess.SetClipboard(t
 func (d unifiedDesk) setDisplay(cfg remotedesk.DisplayConfig) error {
 	return d.sess.SetDisplayConfig(cfg)
 }
-func (d unifiedDesk) selectDisplay(index int) error { return d.sess.SelectDisplay(index) }
+func (d unifiedDesk) setQuality(q remotedesk.Quality) error { return d.sess.SetQuality(q) }
+func (d unifiedDesk) selectDisplay(index int) error         { return d.sess.SelectDisplay(index) }
 func (d unifiedDesk) displays() []remotedesk.DisplayInfo {
 	return d.sess.Displays()
 }

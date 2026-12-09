@@ -52,7 +52,7 @@
 
 | 导出 | 作用 |
 |---|---|
-| `kyokai_abi_version() -> u32` | ABI 版本（10）；不一致时宿主拒绝加载 |
+| `kyokai_abi_version() -> u32` | ABI 版本（11）；不一致时宿主拒绝加载 |
 | `kyokai_decoder_available(codec, len) -> i32` | 本平台是否存在可用的 `"h264"`、`"hevc"`、`"opus"`、`"aac-eld"` 等解码器（`1` / `0`） |
 | `kyokai_start(json, len, *out, *out_len) -> i32` | 以 `{version, state_dir, profile}` 启动核心 |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | 应答 `{method, params}`；调用可并发进行（Go 绑定为每个调用提供自己的响应槽；`kyokai_stop` 会等待它们）。耗时的工作——各网络的视图（每 2 秒在后台刷新；超过 10 秒的视图显示为正在连接）、导出及其密钥派生、固定密码、`protect.set`、`keys.sign`、macOS 助手的权限、钥匙串提示——都不持有核心的锁，只在读取与替换时才取锁；重建核心仍持有它 |
@@ -66,6 +66,8 @@
 | `kyokai_decoder_close(id)` | 释放解码器 |
 | `kyokai_audio_open() -> u64` | 打开被控端声音（Opus）的解码器；无法打开时为 0。不需要已启动的核心 |
 | `kyokai_audio_open_codec(codec, len) -> u64` | 为 `"opus"` 或 `"aac-eld"` 打开 48 kHz 立体声解码器；不可用时为 0。不需要已启动的核心 |
+| `kyokai_pointer_grab(window_handle, grab) -> i32` | 开启或释放操作系统级相对鼠标锁定（成功返回 `0`，不支持返回 `-1`），用于 3D 游戏相对鼠标输入 |
+| `kyokai_pointer_read(dx, dy) -> i32` | 在鼠标锁定期间读取并清零累计相对位移 `(dx, dy)`（像素；成功返回 `0`，否则 `-1`） |
 | `kyokai_audio_decode(id, packet, len, out, cap) -> i32` | 把一个音频数据包（Opus 或 AAC-ELD）解码到调用方的浮点缓冲区，为 48 kHz 交错立体声：返回写入的帧数，-1 错误，-3 放不下 |
 | `kyokai_audio_close(id)` | 释放声音解码器 |
 | `kyokai_keyboard_grab(window, mode, len) -> i32` | 以 `map` 或 `translate` 模式为查看窗口（其原生句柄）抓取键盘，或以 `off` 结束抓取；再次请求抓取即重新持有它（macOS 的事件监听被重新打开或重新创建，Windows 的钩子被重新安装，Linux 的座席抓取被重新取得；Linux 上句柄是 GtkWindow，且只在 GTK 的主线程上调用 GTK）：0，-1 未知模式或没有窗口，-2 此处不可用（没有钩子；在 macOS 上，事件监听需要应用的“辅助功能”权限；在 Linux 上，进程中没有 GTK 3）。不需要已启动的核心 |

@@ -161,7 +161,7 @@ pub fn info(id: u64) -> Option<(&'static str, bool)> {
 /// One sound stream's decoder (Opus or Apple Screen Sharing AAC-ELD).
 enum SoundDecoder {
     Opus(crate::opus::Decoder),
-    AacEld(crate::aac_eld::Decoder),
+    AacEld(Box<crate::aac_eld::Decoder>),
 }
 
 impl SoundDecoder {
@@ -188,7 +188,7 @@ pub fn audio_open() -> Result<u64, String> {
 pub fn audio_open_codec(codec: &str) -> Result<u64, String> {
     let d = match codec {
         "opus" => SoundDecoder::Opus(crate::opus::Decoder::new()?),
-        "aac-eld" => SoundDecoder::AacEld(crate::aac_eld::Decoder::new()?),
+        "aac-eld" => SoundDecoder::AacEld(Box::new(crate::aac_eld::Decoder::new()?)),
         other => return Err(format!("no audio decoder for {other}")),
     };
     let id = NEXT.fetch_add(1, Ordering::Relaxed);

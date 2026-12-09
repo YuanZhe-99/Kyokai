@@ -145,6 +145,15 @@ func (a *App) generalView() {
 					a.setPrefs(p)
 				})
 			})
+			navLayouts := []string{"sidebar", "top"}
+			navIdx := syncedSignal(func() int {
+				return max(slices.Index(navLayouts, a.effectiveNavLayout()), 0)
+			}, a.prefsRev)
+			r.row("nav-layout", tile(shellSidebar), setting{title: L.SettingsNavLayout(), about: L.SettingsNavLayoutAbout()}, func() {
+				ui.Segmented(navIdx, L.SettingsNavSidebar(), L.SettingsNavTop()).Key("nav-layout-seg").OnChange(func() {
+					a.setNavLayout(navLayouts[navIdx.Peek()])
+				})
+			})
 		})
 		a.section("terminal", L.SectionTerminal(), nil, func(r *rows) {
 			ui.Dynamic(func() {

@@ -36,6 +36,13 @@ type ServiceViewerPrefs struct {
 	DisableHardwareCodec bool `json:"disable_hardware_codec,omitempty"`
 	// SoundMuted mutes remote desktop audio playback when true.
 	SoundMuted bool `json:"sound_muted,omitempty"`
+	// Volume is the independent controller playback volume (1..100; 0 means 100%).
+	Volume int `json:"volume,omitempty"`
+	// Quality selects the VNC / Apple Screen Sharing quality preset
+	// ("", "low", "balanced", "high", "ultra", "lossless").
+	Quality string `json:"quality,omitempty"`
+	// MaxFPS caps Apple Screen Sharing refresh rate (30 or 60; 0 means 60).
+	MaxFPS int `json:"max_fps,omitempty"`
 	// ShowHUD shows the live protocol / FPS / RTT / decode Debug HUD overlay.
 	ShowHUD bool `json:"show_hud,omitempty"`
 	// Folded keeps the floating remote desktop toolbar folded to its handle.
@@ -71,6 +78,9 @@ type Prefs struct {
 	// SidebarHidden hides the sidebar altogether, its button on the
 	// top-left pane's header; SidebarRail still says how it comes back.
 	SidebarHidden bool `json:"sidebar_hidden,omitempty"`
+	// NavLayout selects the main window navigation layout: "" or "sidebar" for
+	// the left sidebar, "top" for a horizontal top tab bar.
+	NavLayout string `json:"nav_layout,omitempty"`
 	// OthersInNetworks also shows on Home the Kyokai devices the joined
 	// networks reach that this one never connected to (off by default).
 	OthersInNetworks bool `json:"others_in_networks,omitempty"`
@@ -241,6 +251,14 @@ type ViewerPrefs struct {
 	Swap   *bool  `json:"swap,omitempty"`
 	// Mute: the host's sound is not played.
 	Mute bool `json:"mute,omitempty"`
+	// Volume is the independent controller playback volume (1..100; 0 means 100%).
+	Volume int `json:"volume,omitempty"`
+	// DynamicResize enables dynamic host display resolution matching the viewer pane.
+	DynamicResize bool `json:"dynamic_resize,omitempty"`
+	// DisableHiDPI uses 1x logical points instead of physical Retina/HiDPI pixels.
+	DisableHiDPI bool `json:"disable_hidpi,omitempty"`
+	// Scale overrides remote HiDPI UI scale percentage (0 = Auto, 100..300).
+	Scale int `json:"scale,omitempty"`
 	// Folded: the toolbar is folded to its handle.
 	Folded bool `json:"folded,omitempty"`
 	// Original: the picture shows at one point per pixel, scrolled,

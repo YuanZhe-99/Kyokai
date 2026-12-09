@@ -40,16 +40,18 @@ type picture struct {
 }
 
 type Decoder struct {
-	session  videoSession
-	units    [][]byte
-	rects    []image.Rectangle
-	auxRects []image.Rectangle
-	combined []image.Rectangle
-	frame    frame444
+	session    videoSession
+	auxSession videoSession
+	units      [][]byte
+	rects      []image.Rectangle
+	auxRects   []image.Rectangle
+	combined   []image.Rectangle
+	frame      frame444
 }
 
 func (d *Decoder) Close() {
 	d.session.close()
+	d.auxSession.close()
 	d.frame = frame444{}
 }
 
@@ -60,7 +62,7 @@ func (d *Decoder) DecodeAVC420(src []byte, dst *bgra.Image) ([]image.Rectangle, 
 		return nil, err
 	}
 	defer d.session.release()
-	decoded, ok, err := d.decodePicture(bitstream, dst)
+	decoded, ok, err := d.decodePicture(&d.session, bitstream, dst)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -119,6 +121,7 @@ func (d *Decoder) DecodeAVC444(src []byte, version2 bool, dst *bgra.Image) ([]im
 		}
 	}
 	defer d.session.release()
+	defer d.auxSession.release()
 	var updated []image.Rectangle
 	if mainStream != nil {
 		updated, err = d.combine(updated, mainBitstream, mainRects, dst, true, combineMain)
@@ -143,7 +146,11 @@ func (d *Decoder) DecodeAVC444(src []byte, version2 bool, dst *bgra.Image) ([]im
 }
 
 func (d *Decoder) combine(updated []image.Rectangle, bitstream []byte, rects []image.Rectangle, dst *bgra.Image, main bool, combine func(*frame444, *picture, image.Rectangle)) ([]image.Rectangle, error) {
-	decoded, ok, err := d.decodePicture(bitstream, dst)
+	sess := &d.session
+	if !main {
+		sess = &d.auxSession
+	}
+	decoded, ok, err := d.decodePicture(sess, bitstream, dst)
 	if err != nil || !ok {
 		return updated, err
 	}
@@ -179,13 +186,13 @@ func (d *Decoder) combine(updated []image.Rectangle, bitstream []byte, rects []i
 	return updated, nil
 }
 
-func (d *Decoder) decodePicture(bitstream []byte, dst *bgra.Image) (picture, bool, error) {
+func (d *Decoder) decodePicture(sess *videoSession, bitstream []byte, dst *bgra.Image) (picture, bool, error) {
 	units, err := splitAnnexB(bitstream, d.units)
 	if err != nil {
 		return picture{}, false, err
 	}
 	d.units = units
-	decoded, ok, err := d.session.decode(units, dst.Width, dst.Height)
+	decoded, ok, err := sess.decode(units, dst.Width, dst.Height)
 	clear(units)
 	return decoded, ok, err
 }

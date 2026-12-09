@@ -860,19 +860,28 @@ mod loopback {
     use super::{Device, Pcm};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
-        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-        DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
-        MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole, eRender,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient,
+        IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        eCapture, eConsole, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
     };
-    use windows::core::{HSTRING, PWSTR};
+    use windows::core::{GUID, HSTRING, PWSTR};
+
+    /// `WAVE_FORMAT_IEEE_FLOAT` format tag.
+    const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
+    /// `WAVE_FORMAT_EXTENSIBLE` format tag.
+    const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    /// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` (`00000003-0000-0010-8000-00aa00389b71`).
+    const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
+        GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
     /// The capture thread, stopped when this is dropped.
     pub struct Loopback {
@@ -899,14 +908,37 @@ mod loopback {
                 // when it ends.
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                    match open(&source) {
-                        Ok((client, capture, channels, rate, float)) => {
-                            let _ = tx.send(Ok(()));
-                            run(&capture, channels, rate, float, &pcm, &stopped);
-                            let _ = client.Stop();
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
+                    let mut tx = Some(tx);
+                    while !stopped.load(Ordering::Relaxed) {
+                        match open(&source) {
+                            Ok((client, capture, channels, rate, float, endpoint_id)) => {
+                                if let Some(t) = tx.take() {
+                                    let _ = t.send(Ok(()));
+                                }
+                                let reopen = run(
+                                    &capture,
+                                    channels,
+                                    rate,
+                                    float,
+                                    &source,
+                                    &endpoint_id,
+                                    &pcm,
+                                    &stopped,
+                                );
+                                let _ = client.Stop();
+                                if !reopen {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(150));
+                            }
+                            Err(e) => {
+                                if let Some(t) = tx.take() {
+                                    let _ = t.send(Err(e));
+                                    break;
+                                }
+                                // Hot-plug retry after default device switch/unplug.
+                                std::thread::sleep(Duration::from_millis(300));
+                            }
                         }
                     }
                     CoUninitialize();
@@ -965,11 +997,11 @@ mod loopback {
 
     /// Opens `source`'s stream in its own format: the default output
     /// device's loopback for "", else the input device of that id.
-    /// Returns: the client, its capture service, the channels, the rate and
-    /// whether samples are 32-bit floats (else 16-bit integers).
+    /// Returns: the client, its capture service, the channels, the rate,
+    /// whether samples are 32-bit floats (else 16-bit integers), and endpoint id.
     unsafe fn open(
         source: &str,
-    ) -> Result<(IAudioClient, IAudioCaptureClient, usize, u32, bool), String> {
+    ) -> Result<(IAudioClient, IAudioCaptureClient, usize, u32, bool, String), String> {
         // SAFETY: COM calls on objects this function owns; the mix format
         // is read and then freed with CoTaskMemFree.
         unsafe {
@@ -989,12 +1021,21 @@ mod loopback {
                     0,
                 ),
             };
+            let endpoint_id = device.GetId().map(|p| take_string(p)).unwrap_or_default();
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(e("client"))?;
             let mix = client.GetMixFormat().map_err(e("format"))?;
             let format: WAVEFORMATEX = std::ptr::read_unaligned(mix);
             let channels = format.nChannels as usize;
             let rate = format.nSamplesPerSec;
             let bits = format.wBitsPerSample;
+            let is_float = if format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && format.cbSize >= 22 {
+                let ext: WAVEFORMATEXTENSIBLE =
+                    std::ptr::read_unaligned(mix as *const WAVEFORMATEXTENSIBLE);
+                let sub = ext.SubFormat;
+                sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+            } else {
+                format.wFormatTag == WAVE_FORMAT_IEEE_FLOAT || bits == 32
+            };
             let started = client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 flags,
@@ -1005,40 +1046,74 @@ mod loopback {
             );
             CoTaskMemFree(Some(mix as *const _));
             started.map_err(e("capture"))?;
-            if channels == 0 || !(bits == 32 || bits == 16) {
+            if channels == 0 || !((bits == 32 && is_float) || (bits == 16 && !is_float)) {
                 return Err(format!(
-                    "unsupported sound format: {bits}-bit, {channels} channels"
+                    "unsupported sound format: {bits}-bit (float={is_float}), {channels} channels"
                 ));
             }
             let capture: IAudioCaptureClient = client.GetService().map_err(e("capture"))?;
             client.Start().map_err(e("start"))?;
-            Ok((client, capture, channels, rate, bits == 32))
+            Ok((client, capture, channels, rate, is_float, endpoint_id))
         }
     }
 
-    /// Reads the stream every 5 ms until stopped.
+    /// Reads the stream every 5 ms until stopped or invalidated/switched.
+    /// Returns: `true` if the caller should reopen the endpoint (hot-plug).
+    #[allow(clippy::too_many_arguments)]
     unsafe fn run(
         capture: &IAudioCaptureClient,
         channels: usize,
         rate: u32,
         float: bool,
+        source: &str,
+        endpoint_id: &str,
         pcm: &Pcm,
         stop: &AtomicBool,
-    ) {
+    ) -> bool {
         let mut samples: Vec<f32> = Vec::new();
+        let idle_chunk = ((rate as usize / 200).max(1)) * channels;
+        let mut last_endpoint_check = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(5));
+            // Periodically check if the default render endpoint switched.
+            if source.is_empty() && last_endpoint_check.elapsed() >= Duration::from_secs(1) {
+                last_endpoint_check = Instant::now();
+                // SAFETY: COM lookup on this COM-initialized thread; `take_string` frees `p`.
+                let cur_id = unsafe {
+                    CoCreateInstance::<_, IMMDeviceEnumerator>(
+                        &MMDeviceEnumerator,
+                        None,
+                        CLSCTX_ALL,
+                    )
+                    .and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eConsole))
+                    .and_then(|dev| dev.GetId())
+                    .map(|p| take_string(p))
+                    .unwrap_or_default()
+                };
+                if !cur_id.is_empty() && cur_id != endpoint_id {
+                    return true;
+                }
+            }
             // SAFETY: the capture client's buffers are read between
             // GetBuffer and ReleaseBuffer, for the frames it reported.
             unsafe {
-                while capture.GetNextPacketSize().unwrap_or(0) > 0 {
+                let mut got_packet = false;
+                loop {
+                    let pkt_len = match capture.GetNextPacketSize() {
+                        Ok(n) => n,
+                        Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => return true,
+                        Err(_) => break,
+                    };
+                    if pkt_len == 0 {
+                        break;
+                    }
+                    got_packet = true;
                     let mut data = std::ptr::null_mut();
                     let (mut frames, mut flags) = (0u32, 0u32);
-                    if capture
-                        .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
-                        .is_err()
-                    {
-                        break;
+                    match capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) {
+                        Ok(()) => {}
+                        Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => return true,
+                        Err(_) => break,
                     }
                     let n = frames as usize * channels;
                     samples.clear();
@@ -1054,8 +1129,16 @@ mod loopback {
                     let _ = capture.ReleaseBuffer(frames);
                     pcm.push(&samples, channels, rate);
                 }
+                if !got_packet {
+                    // WASAPI loopback yields zero packets when all apps stop playing;
+                    // push 5 ms of silence so Pcm's 500 ms silence gate flushes cleanly.
+                    samples.clear();
+                    samples.resize(idle_chunk, 0.0);
+                    pcm.push(&samples, channels, rate);
+                }
             }
         }
+        false
     }
 }
 

@@ -49,10 +49,21 @@ type Options struct {
 	Logger            *slog.Logger
 }
 
+const (
+	// WaveFormatPCM is uncompressed little-endian signed 16-bit PCM.
+	WaveFormatPCM uint16 = 0x0001
+	// WaveFormatDVIADPCM is 4-bit IMA/DVI ADPCM (4x smaller than PCM, offered by Windows RDP).
+	WaveFormatDVIADPCM uint16 = 0x0011
+	// WaveFormatOpus is Opus 48 kHz compressed audio (offered by FreeRDP / xrdp).
+	WaveFormatOpus uint16 = 0x704F
+)
+
 type AudioFormat struct {
+	Tag           uint16
 	Channels      int
 	SampleRate    int
 	BitsPerSample int
+	BlockAlign    int
 }
 
 type Update struct {

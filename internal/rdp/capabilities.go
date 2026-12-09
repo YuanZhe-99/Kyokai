@@ -65,7 +65,7 @@ const (
 	surfaceSetBits              = 0x02
 	surfaceFrameMarker          = 0x10
 	surfaceStreamBits           = 0x40
-	maximumUnacknowledgedFrames = 2
+	maximumUnacknowledgedFrames = 8
 
 	nsCodecDynamicFidelity   = 1
 	nsCodecSubsampling       = 1

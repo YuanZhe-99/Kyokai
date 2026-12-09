@@ -251,6 +251,14 @@ func (c *Client) MediaStream() *media.Stream {
 	return c.media.stream
 }
 
+// RequestMediaKeyframe asks the active Apple High Performance media stream to
+// send an immediate RTCP FIR keyframe request when a decoder error occurs.
+func (c *Client) RequestMediaKeyframe() {
+	if s := c.MediaStream(); s != nil {
+		s.RequestKeyframe()
+	}
+}
+
 func (c *Client) receiveMediaStream() error {
 	// ScreenSharing dispatches media subtypes 1/2/3 as ports/answer/error
 	// (ScreenSharing 776.27, macOS 27.0.1 26A434, UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50,

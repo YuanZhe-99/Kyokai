@@ -63,6 +63,29 @@ func (c *Client) SendScancode(code uint8, extended bool, down bool) error {
 	return c.input.scancode(scancode, down)
 }
 
+// SendPause sends the PC/AT Pause/Break sequence (`E1 1D` + `45` make/break)
+// on key press; release is a no-op as hardware Pause has no separate break code.
+func (c *Client) SendPause(down bool) error {
+	if !down || !c.session.active.Load() {
+		return nil
+	}
+	c.input.access.Lock()
+	defer c.input.access.Unlock()
+	return c.input.send(pauseEvents, false)
+}
+
+// SyncLocks synchronizes the remote session's Caps Lock and Num Lock states
+// via TS_SYNC_EVENT when the controller's keyboard lock state differs.
+func (c *Client) SyncLocks(caps, num bool) error {
+	active := c.session.active.Load()
+	c.input.access.Lock()
+	defer c.input.access.Unlock()
+	if err := c.input.setLock(capsLock, caps, active); err != nil {
+		return err
+	}
+	return c.input.setLock(numLock, num, active)
+}
+
 func (c *Client) SendKeyCode(keyCode uint16, iso bool, keysym uint32, down bool) error {
 	active := c.session.active.Load()
 	if keyCode == macKeyCapsLock {

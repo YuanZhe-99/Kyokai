@@ -304,6 +304,19 @@ type viewer struct {
 	swap *bool
 	// mute: the host's sound is not played (and not asked for).
 	mute bool
+	// volume: controller playback level in percent (1..100, default 100).
+	volume int
+	// ptrLocked: OS relative pointer lock is active for 3D gaming mouse input.
+	ptrLocked bool
+	ptrStop   chan struct{}
+	// dynamicResize, disableHiDPI, scalePref: adaptive dynamic resolution &
+	// Retina settings when the host announces `dynamic-display`.
+	dynamicResize bool
+	disableHiDPI  bool
+	scalePref     int
+	dipScale      float32
+	lastDispReq   [3]int
+	resizeTimer   *time.Timer
 	// original shows the picture at one point per pixel, scrolled, instead
 	// of fitted to the window.
 	original bool
@@ -595,12 +608,16 @@ func (a *App) newViewer(device string, about localapi.About, want []string, kvm 
 		title = L.PickThisComputer()
 	}
 	v := &viewer{app: a, device: device, kvm: kvm, own: own, title: title, want: want, n: n,
-		counted: time.Now(), out: make(chan []byte, 256), moved: make(chan struct{}, 1), preset: 1, fpsCap: "30 fps", codec: "auto", size: "auto", custom: 50,
+		counted: time.Now(), out: make(chan []byte, 256), moved: make(chan struct{}, 1), preset: 1, fpsCap: "30 fps", codec: "auto", size: "auto", custom: 50, volume: 100, dipScale: 1,
 		arrangeDragIdx: -1}
 	// The settings chosen for this connection last time; a custom quality
 	// the host does not take is Balanced.
 	if vp, ok := a.viewerPrefs(v.prefsKey()); ok {
 		v.preset, v.full, v.swap, v.mute, v.folded = min(max(vp.Preset, 0), presetCustom), vp.Full, vp.Swap, vp.Mute, vp.Folded
+		v.dynamicResize, v.disableHiDPI, v.scalePref = vp.DynamicResize, vp.DisableHiDPI, vp.Scale
+		if vp.Volume > 0 && vp.Volume <= 100 {
+			v.volume = vp.Volume
+		}
 		v.original, v.clip.off, v.software, v.lockAfter = vp.Original, vp.NoClipboard, vp.Software, vp.LockAfter
 		if vp.MultiDisplay != nil && len(vp.MultiDisplay.Selected) >= 2 {
 			cp := *vp.MultiDisplay
@@ -1546,16 +1563,28 @@ func (v *viewer) playSound(lib *core.Lib, sound <-chan []byte, pool packetPool) 
 			snd.close()
 		}
 	}()
+	lastVol := -1
 	for p := range sound {
 		v.mu.Lock()
-		mute := v.mute
+		mute, vol := v.mute, v.volume
 		v.mu.Unlock()
+		if vol <= 0 || vol > 100 {
+			vol = 100
+		}
 		switch {
 		case mute && snd != nil:
 			snd.close()
 			snd = nil
+			lastVol = -1
 		case !mute && snd == nil:
 			snd, _ = openSound(lib)
+			if snd != nil {
+				snd.setVolume(float64(vol) / 100.0)
+				lastVol = vol
+			}
+		case !mute && snd != nil && vol != lastVol:
+			snd.setVolume(float64(vol) / 100.0)
+			lastVol = vol
 		}
 		if snd != nil && len(p) > 1 {
 			snd.packet(p[1:])
@@ -1603,37 +1632,60 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	for free == v.shown || free == v.ready {
 		free++
 	}
-	pic := v.imgs[free]
 	sw, sh := v.start.Width, v.start.Height
-	if pic != nil {
-		// The waiting picture is the size it shows at; another size is
-		// made once, as the size changes.
-		if pw, ph := shrunk(sw, f), shrunk(sh, f); pic.Rect.Dx() != pw || pic.Rect.Dy() != ph {
-			pic = image.NewRGBA(image.Rect(0, 0, pw, ph))
-			v.imgs[free] = pic
+	useNV12 := !behind && f == 1 && !v.start.I444 && sw > 0 && sh > 0 && sw%2 == 0 && sh%2 == 0
+	var nv12Buf []byte
+	var pic *image.RGBA
+	if useNV12 {
+		need := sw * sh * 3 / 2
+		if cap(v.nv12s[free]) < need {
+			v.nv12s[free] = make([]byte, need)
+		} else {
+			v.nv12s[free] = v.nv12s[free][:need]
+		}
+		nv12Buf = v.nv12s[free]
+	} else {
+		pic = v.imgs[free]
+		if pic != nil {
+			// The waiting picture is the size it shows at; another size is
+			// made once, as the size changes.
+			if pw, ph := shrunk(sw, f), shrunk(sh, f); pic.Rect.Dx() != pw || pic.Rect.Dy() != ph {
+				pic = image.NewRGBA(image.Rect(0, 0, pw, ph))
+				v.imgs[free] = pic
+			}
 		}
 	}
 	v.bytes += len(data)
 	fpsCap := v.fpsCap
 	v.mu.Unlock()
-	if pic == nil {
+	if !useNV12 && pic == nil {
 		return nil
 	}
-	into, want := pic, core.Full
-	switch {
-	case behind:
-		want = core.Skip
-	case f > 2:
-		hw, hh := shrunk(sw, 2), shrunk(sh, 2)
-		if v.whole == nil || v.whole.Rect.Dx() != hw || v.whole.Rect.Dy() != hh {
-			v.whole = image.NewRGBA(image.Rect(0, 0, hw, hh))
+	var (
+		outBuf []byte
+		into   *image.RGBA
+		want   core.Want
+	)
+	if useNV12 {
+		outBuf, want = nv12Buf, core.WantNV12
+	} else {
+		into, want = pic, core.Full
+		switch {
+		case behind:
+			want = core.Skip
+		case f > 2:
+			hw, hh := shrunk(sw, 2), shrunk(sh, 2)
+			if v.whole == nil || v.whole.Rect.Dx() != hw || v.whole.Rect.Dy() != hh {
+				v.whole = image.NewRGBA(image.Rect(0, 0, hw, hh))
+			}
+			into, want = v.whole, core.Half
+		case f == 2:
+			want = core.Half
 		}
-		into, want = v.whole, core.Half
-	case f == 2:
-		want = core.Half
+		outBuf = into.Pix
 	}
 	began := time.Now()
-	w, h, ok, err := dec.Decode(data, into.Pix, want)
+	w, h, ok, err := dec.Decode(data, outBuf, want)
 	switch {
 	case err != nil:
 		return err
@@ -1642,7 +1694,7 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	case w != sw || h != sh:
 		return fmt.Errorf("a %d×%d picture in a %d×%d stream", w, h, sw, sh)
 	}
-	if want == core.Half && f > 2 {
+	if !useNV12 && want == core.Half && f > 2 {
 		v.sums = shrinkInto(pic, into, f/2, v.sums)
 	}
 	decoded := time.Now()
@@ -1653,6 +1705,12 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	v.decodeFailed = false
 	v.decoding += decoded.Sub(began)
 	if !behind {
+		if useNV12 {
+			v.nv12Mode = true
+			v.nv12Sizes[free] = [2]int{w, h}
+		} else {
+			v.nv12Mode = false
+		}
 		v.ready, v.readyAt = free, decoded
 	}
 	statsRolled := false
@@ -2283,6 +2341,7 @@ func (v *viewer) picture(bm *ui.Bitmap, state string, start videoStart) {
 				v.mu.Lock()
 				v.box = box
 				v.mu.Unlock()
+				v.scheduleDisplayConfig(false)
 			})
 			v.watchPictureGrab(img, imgHovered)
 
@@ -2475,6 +2534,7 @@ func (v *viewer) originalPicture(bm *ui.Bitmap, start videoStart) {
 					v.mu.Lock()
 					v.box = box
 					v.mu.Unlock()
+					v.scheduleDisplayConfig(false)
 				})
 				v.watchPictureGrab(img, imgHovered)
 				pointerRingDynamic(func() (float32, float32, bool) {
@@ -2782,14 +2842,64 @@ func (v *viewer) barControls() {
 			}
 		}
 		for i, label := range []string{L.ViewerFit(), L.ViewerOriginal()} {
-			m.Item(label).Checked(original == (i == 1)).OnClick(func() {
+			origChoice := i == 1
+			m.Item(label).Checked(original == origChoice && !v.dynamicResize).OnClick(func() {
 				v.mu.Lock()
-				v.original = i == 1
+				wasDyn := v.dynamicResize
+				v.original = origChoice
+				v.dynamicResize = false
+				v.lastDispReq = [3]int{}
 				v.mu.Unlock()
+				if wasDyn {
+					v.sendControl(map[string]any{"type": "display-config", "restore": true})
+				}
 				v.bump()
 				v.keepSettings()
 				back()
 			})
+		}
+		if !v.kvm && v.hostHas("dynamic-display") {
+			v.mu.Lock()
+			dyn, noHiDPI, scPref, canCtrl := v.dynamicResize, v.disableHiDPI, v.scalePref, v.control
+			v.mu.Unlock()
+			if canCtrl {
+				m.Item(L.ViewerDynamicResize()).Checked(!original && dyn).OnClick(func() {
+					v.mu.Lock()
+					v.original, v.dynamicResize = false, true
+					v.mu.Unlock()
+					v.keepSettings()
+					v.scheduleDisplayConfig(true)
+					v.bump()
+					back()
+				})
+				m.Separator()
+				m.Item(L.ViewerHiDPI()).Checked(!noHiDPI).OnClick(func() {
+					v.mu.Lock()
+					v.disableHiDPI = !v.disableHiDPI
+					v.mu.Unlock()
+					v.keepSettings()
+					v.scheduleDisplayConfig(true)
+					v.bump()
+					back()
+				})
+				m.Submenu(L.ViewerScale(), func(sm *ui.Menu) {
+					for _, pct := range remoteScales {
+						p := pct
+						label := L.ViewerScaleAuto()
+						if p > 0 {
+							label = strconv.Itoa(p) + "%"
+						}
+						sm.Item(label).Checked(scPref == p).OnClick(func() {
+							v.mu.Lock()
+							v.scalePref = p
+							v.mu.Unlock()
+							v.keepSettings()
+							v.scheduleDisplayConfig(true)
+							back()
+						})
+					}
+				})
+			}
 		}
 	})
 
@@ -2960,8 +3070,12 @@ func (v *viewer) barControls() {
 		}
 		barMenu(v.app, "bar-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
 			v.mu.Lock()
-			a, lockAfter := v.actions, v.lockAfter
+			a, lockAfter, ptrLocked := v.actions, v.lockAfter, v.ptrLocked
 			v.mu.Unlock()
+			m.Item(L.ViewerPointerLock()).Checked(ptrLocked).OnClick(func() {
+				v.setPointerLock(!ptrLocked)
+				back()
+			})
 			m.Item(L.ViewerTypeClipboard()).OnClick(func() {
 				go v.typeClipboard()
 				back()
@@ -3032,9 +3146,27 @@ func (v *viewer) barControls() {
 			if !on {
 				icon = barSoundOff
 			}
-			barToggle("bar-sound", soundSig, icon, L.ViewerSound(), L.ViewerSoundHint(), func(next bool) {
-				v.setSound(next)
-				back()
+			barMenu(v.app, "bar-sound", icon, L.ViewerSound(), func(m *ui.Menu) {
+				v.mu.Lock()
+				muted, curVol := v.mute, v.volume
+				v.mu.Unlock()
+				if curVol <= 0 {
+					curVol = 100
+				}
+				m.Item(L.ViewerVolumeMute()).Checked(muted).OnClick(func() {
+					v.setSound(muted)
+					v.bump()
+					back()
+				})
+				m.Separator()
+				for _, pct := range []int{100, 75, 50, 25} {
+					p := pct
+					m.Item(strconv.Itoa(p) + "%").Checked(!muted && curVol == p).OnClick(func() {
+						v.setVolume(p)
+						v.bump()
+						back()
+					})
+				}
 			})
 		})
 	}

@@ -2568,5 +2568,20 @@
   "ViewerLayoutGrid": "Grid",
   "ViewerLayoutCustom": "Custom",
   "ViewerLayoutReset": "Reset to host layout",
-  "ViewerDisplayPrimary": "Primary"
+  "ViewerDisplayPrimary": "Primary",
+  "QualityAuto": "Auto",
+  "QualityLow": "Low",
+  "QualityHigh": "High",
+  "QualityUltra": "Ultra",
+  "QualityLossless": "Lossless",
+  "ViewerVolume": "Volume",
+  "ViewerVolumeMute": "Mute",
+  "ViewerPointerLock": "Relative mouse (3D games)",
+  "ViewerPointerLockExitHint": "Pointer locked · Ctrl+Alt+Shift+M to release",
+  "SettingsNavLayout": "Navigation layout",
+  "SettingsNavLayoutAbout": "Show open sessions in the left sidebar or in a top tab bar.",
+  "SettingsNavSidebar": "Sidebar",
+  "SettingsNavTop": "Top tabs",
+  "PaletteNavSidebar": "Switch to sidebar navigation",
+  "PaletteNavTop": "Switch to top tab bar"
 }

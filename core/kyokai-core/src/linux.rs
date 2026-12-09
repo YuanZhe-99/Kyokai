@@ -1253,6 +1253,21 @@ impl XInput {
                     }
                 }
             }
+            Event::PointerRel { dx, dy } => {
+                if *dx != 0 || *dy != 0 {
+                    let _ = self.conn.warp_pointer(
+                        x11rb::NONE,
+                        x11rb::NONE,
+                        0,
+                        0,
+                        0,
+                        0,
+                        (*dx).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                        (*dy).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                    );
+                    let _ = self.conn.flush();
+                }
+            }
             Event::Scroll { dx, dy } => {
                 self.scroll.0 += dx;
                 self.scroll.1 += dy;

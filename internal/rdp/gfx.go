@@ -143,7 +143,7 @@ func gfxCapabilities(allowAVC bool) []byte {
 		if version >= gfxCapsVersion10 && !avc {
 			flags |= gfxCapsAVCDisabled
 		}
-		if version == gfxCapsVersion107 {
+		if version >= gfxCapsVersion104 {
 			flags |= gfxCapsScaledMapDisable
 		}
 		b = binary.LittleEndian.AppendUint32(b, version)
@@ -240,11 +240,14 @@ func (p *rdpgfx) process(command uint16, r *reader) error {
 		if err != nil {
 			return err
 		}
-		p.memory.limit = gfxMemoryLimit(width, height)
-		// FreeRDP fills every surface with 0xFF bytes when the graphics are reset.
-		for _, surface := range p.surfaces {
-			surface.image.Fill(surface.image.Bounds(), gfxResetFill)
+		// [MS-RDPEGFX] §3.3.5.2.12: ResetGraphics implicitly deletes all
+		// surfaces and resets graphics memory allocations.
+		for id, surface := range p.surfaces {
+			surface.close()
+			p.memory.release(surface.reserved)
+			delete(p.surfaces, id)
 		}
+		p.memory.limit = gfxMemoryLimit(width, height)
 	case gfxCreateSurface:
 		id, width, height, format := r.u16(), int(r.u16()), int(r.u16()), r.u8()
 		if r.err != nil {
@@ -253,8 +256,10 @@ func (p *rdpgfx) process(command uint16, r *reader) error {
 		if !validDesktopSize(width, height) || !gfxValidFormat(format) {
 			return E.New("invalid ", width, "x", height, " surface in pixel format 0x", strconv.FormatUint(uint64(format), 16))
 		}
-		if p.surfaces[id] != nil {
-			return E.New("duplicate surface ", id)
+		if old := p.surfaces[id]; old != nil {
+			old.close()
+			p.memory.release(old.reserved)
+			delete(p.surfaces, id)
 		}
 		if len(p.surfaces) >= gfxMaxSurfaces {
 			return E.New("surface ", id, " exceeds the limit of ", gfxMaxSurfaces, " surfaces")
@@ -340,12 +345,13 @@ func (p *rdpgfx) process(command uint16, r *reader) error {
 			return E.New("unmatched end frame ", frameID)
 		}
 		p.inFrame = false
-		p.g.endFrame()
 		p.framesDecoded++
 		ack := binary.LittleEndian.AppendUint32(nil, gfxQueueDepthUnavailable)
 		ack = binary.LittleEndian.AppendUint32(ack, frameID)
 		ack = binary.LittleEndian.AppendUint32(ack, p.framesDecoded)
-		return p.send(gfxPacket(gfxFrameAcknowledge, ack))
+		err := p.send(gfxPacket(gfxFrameAcknowledge, ack))
+		p.g.endFrame()
+		return err
 	default:
 		return E.New("unsupported command")
 	}

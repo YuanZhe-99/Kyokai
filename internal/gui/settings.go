@@ -593,6 +593,7 @@ func settingsHits() []settingsHit {
 	hits := []settingsHit{
 		{pageGeneral, L.SettingsLanguage(), L.SettingsLanguageAbout()},
 		{pageGeneral, L.SettingsTheme(), join(L.SettingsThemeAbout(), L.ThemeSystem(), L.ThemeLight(), L.ThemeDark())},
+		{pageGeneral, L.SettingsNavLayout(), join(L.SettingsNavLayoutAbout(), L.SettingsNavSidebar(), L.SettingsNavTop())},
 		{pageGeneral, L.SettingsOpenAtLogin(), L.SettingsOpenAtLoginHint()},
 		{pageGeneral, L.SettingsStartHidden(), L.SettingsStartHiddenAbout()},
 		{pageGeneral, L.SettingsCloseButton(), join(L.SettingsCloseButtonAbout(), L.CloseHide(), L.CloseQuit())},

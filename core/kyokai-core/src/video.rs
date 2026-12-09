@@ -348,8 +348,8 @@ use tokio::sync::mpsc;
 
 /// Frame rate the host captures and encodes at.
 pub const FPS: u32 = 30;
-/// Highest frame-rate cap a viewer may choose.
-pub const MAX_FPS: u32 = 60;
+/// Highest frame-rate cap a viewer may choose (supports 90/120/144/240 Hz gaming monitors).
+pub const MAX_FPS: u32 = 240;
 /// Largest picture a NanoKVM USB's card is sent at; bigger ones are scaled
 /// down.
 pub(crate) const MAX_SIZE: (u32, u32) = (1920, 1080);
@@ -452,6 +452,9 @@ pub fn fit_short(width: u32, height: u32, short: u32) -> (u32, u32) {
     )
 }
 
+/// Maximum target bitrate ceiling (150 Mbps) for 4K 120–240 Hz LAN game streaming.
+const MAX_BITRATE_KBPS: u32 = 150_000;
+
 /// The bitrate a stream of `width`×`height` gets at QoS `ratio`, in kbit/s:
 /// RustDesk's base for the size times the ratio, and for hardware H.264 and
 /// HEVC RustDesk's extra (×2 and ×1.5 below a 2 Mbit/s base, falling
@@ -469,7 +472,7 @@ pub fn bitrate_kbps(width: u32, height: u32, ratio: f32, codec: &str, hardware: 
     } else {
         1.0 + extra
     };
-    (base * factor) as u32
+    ((base * factor) as u32).min(MAX_BITRATE_KBPS)
 }
 
 /// What a stream opens with: the session's frame rate and QoS ratio, so
@@ -498,8 +501,9 @@ impl Default for Want {
 /// trip, few enough that a slow path delays the picture by a few frames,
 /// not seconds. The helper's channel from its agent holds as many.
 pub const IN_FLIGHT: u32 = 3;
-/// The most frames the host sends ahead on a long round trip (`window`).
-pub const MAX_IN_FLIGHT: u32 = 12;
+/// The most frames the host sends ahead on a long round trip (`window`),
+/// sized for up to 240 fps over WAN RTTs without stalling.
+pub const MAX_IN_FLIGHT: u32 = 48;
 
 /// How many frames the host may send ahead of the acknowledgements: enough
 /// for `fps` over the path's round trip `rtt_ms` (its lowest of late, so

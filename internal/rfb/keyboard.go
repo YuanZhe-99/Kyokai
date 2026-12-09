@@ -83,6 +83,30 @@ func (c *Client) SupportsKeyCodes() bool {
 	return c.info.Accepts(0x10)
 }
 
+// SupportsQEMUKeyEvent reports whether the standard RFB server confirmed
+// EncodingQEMUExtendedKeyEvent (-258).
+func (c *Client) SupportsQEMUKeyEvent() bool {
+	return c.qemuKeyEvent.Load()
+}
+
+// SendQEMUKey sends a QEMU Extended Key Event (message 255, submessage 0)
+// carrying both the X11 keysym and the RFB XT keycode.
+func (c *Client) SendQEMUKey(keysym, xtKeycode uint32, down bool) error {
+	if !c.SupportsQEMUKeyEvent() {
+		if keysym == 0 {
+			return nil
+		}
+		return c.SendKey(keysym, down)
+	}
+	if c.observing() {
+		return E.New("rfb: key events are not sent while observing")
+	}
+	if keysym != 0 {
+		c.trackKey(keysym, down)
+	}
+	return c.sendKeyboard(qemuExtendedKeyEventMessage(down, keysym, xtKeycode))
+}
+
 func (c *Client) observing() bool {
 	c.access.Lock()
 	defer c.access.Unlock()

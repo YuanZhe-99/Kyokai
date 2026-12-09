@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"sync"
+	"time"
 
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
@@ -33,7 +34,7 @@ func normalizeLayout(width, height, scale int) (int, int, int) {
 		ratio := math.Sqrt(float64(maxGraphicsPixels) / float64(width*height))
 		width, height = int(float64(width)*ratio), int(float64(height)*ratio)
 	}
-	return width - width%DisplayWidthMultiple, height, max(100, min(scale, 500))
+	return max(200, width-width%DisplayWidthMultiple), max(200, height-height%DisplayWidthMultiple), max(100, min(scale, 500))
 }
 
 type displayChannel struct {
@@ -51,6 +52,9 @@ type displayChannel struct {
 	pending     bool
 	logonSeen   bool
 	beforeLogon bool
+	lastSent    time.Time
+	throttle    *time.Timer
+	actualSize  func() (int, int)
 }
 
 func (d *displayChannel) OnOpen(send func([]byte) error) error {
@@ -65,6 +69,10 @@ func (d *displayChannel) OnClose() {
 	d.access.Lock()
 	d.send = nil
 	d.maxMonitors, d.maxArea = 0, 0
+	if d.throttle != nil {
+		d.throttle.Stop()
+		d.throttle = nil
+	}
 	d.access.Unlock()
 	d.changed()
 }
@@ -82,6 +90,12 @@ func (d *displayChannel) OnData(data []byte) error {
 	}
 	d.access.Lock()
 	d.maxMonitors, d.maxArea = monitors, uint64(monitors)*uint64(a)*uint64(b)
+	if !d.pending && d.width > 0 && d.height > 0 && d.actualSize != nil {
+		aw, ah := d.actualSize()
+		if aw > 0 && ah > 0 && (aw != d.width || ah != d.height) {
+			d.pending = true
+		}
+	}
 	err := d.flush()
 	d.access.Unlock()
 	if err != nil {
@@ -106,7 +120,14 @@ func (d *displayChannel) layoutScale() int {
 func (d *displayChannel) set(width, height, scale int) error {
 	d.access.Lock()
 	defer d.access.Unlock()
-	if !d.pending && width == d.width && height == d.height && scale == d.scale {
+	actualMatches := true
+	if d.actualSize != nil {
+		aw, ah := d.actualSize()
+		if aw > 0 && ah > 0 && (aw != width || ah != height) {
+			actualMatches = false
+		}
+	}
+	if !d.pending && actualMatches && width == d.width && height == d.height && scale == d.scale {
 		return nil
 	}
 	if d.maxMonitors > 0 && uint64(width)*uint64(height) > d.maxArea {
@@ -136,6 +157,20 @@ func (d *displayChannel) flush() error {
 	if !d.pending || d.send == nil || d.maxMonitors == 0 {
 		return nil
 	}
+	const minLayoutInterval = 200 * time.Millisecond
+	if !d.lastSent.IsZero() {
+		if wait := minLayoutInterval - time.Since(d.lastSent); wait > 0 {
+			if d.throttle == nil {
+				d.throttle = time.AfterFunc(wait, func() {
+					d.access.Lock()
+					d.throttle = nil
+					_ = d.flush()
+					d.access.Unlock()
+				})
+			}
+			return nil
+		}
+	}
 	if uint64(d.width)*uint64(d.height) > d.maxArea {
 		d.pending = false
 		return E.New("rdp: the server does not accept a ", d.width, "x", d.height, " display, over its ", d.maxArea, "-pixel limit")
@@ -158,6 +193,7 @@ func (d *displayChannel) flush() error {
 	if err != nil {
 		return err
 	}
+	d.lastSent = time.Now()
 	d.pending = false
 	d.sentScale = d.scale
 	d.beforeLogon = !d.logonSeen

@@ -3,17 +3,16 @@
 //!
 //! Platform backends:
 //! - macOS: AudioToolbox (`AudioConverter` with `kAudioFormatMPEG4AAC_ELD`).
-//! - Linux: system FFmpeg (`libavcodec` `AV_CODEC_ID_AAC_LATM`, carrying the
-//!   4-byte `AudioSpecificConfig` in-band via LOAS/LATM framing).
-//! - Windows: Media Foundation (`MFAudioFormat_AAC` -> `MFAudioFormat_Float`)
-//!   when an installed transform accepts AAC-ELD (`AOT 39`); otherwise
-//!   `available()` returns `false` without affecting video.
+//! - Linux: system FFmpeg (`libavcodec` `AV_CODEC_ID_AAC_LATM`), falling back
+//!   to the built-in pure-Rust `aac_eld_sw` decoder when `libavcodec` is absent.
+//! - Windows & Android: built-in pure-Rust `aac_eld_sw` decoder (`AOT 39`,
+//!   48 kHz stereo, 480-sample frames).
 
 /// Sample rate of Apple Screen Sharing system audio, in Hz.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 pub const RATE: u32 = 48_000;
 /// Stereo channel count.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 pub const CHANNELS: u32 = 2;
 /// Samples per channel per AAC-ELD access unit (10 ms at 48 kHz).
 #[cfg(target_os = "macos")]
@@ -21,7 +20,7 @@ pub const FRAMES_PER_PACKET: usize = 480;
 
 /// ISO/IEC 14496-3 AudioSpecificConfig for 48 kHz stereo 480-sample AAC-ELD
 /// (`AOT = 39`, `sfi = 3`, `ch = 2`, `frameLengthFlag = 1`, no SBR/resilience).
-#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub const AUDIO_SPECIFIC_CONFIG: [u8; 4] = [0xf8, 0xe6, 0x50, 0x00];
 
 /// Builds the ISO/IEC 14496-3 LOAS/LATM `AudioSyncStream` carrying one raw
@@ -226,6 +225,8 @@ mod imp {
         desc: AudioStreamPacketDescription,
     }
 
+    const NEED_MORE_INPUT: i32 = -1;
+
     unsafe extern "C" fn feed_packet(
         _converter: *mut c_void,
         io_number_data_packets: *mut u32,
@@ -243,7 +244,10 @@ mod imp {
                 *io_number_data_packets = 0;
                 (*io_data).buffers[0].data_byte_size = 0;
                 (*io_data).buffers[0].data = std::ptr::null_mut();
-                return 0;
+                // Return a non-zero sentinel status rather than `noErr` (0):
+                // CoreAudio treats `noErr` + 0 packets as end-of-stream (EOF),
+                // draining the AAC-ELD overlap-add decoder.
+                return NEED_MORE_INPUT;
             }
             state.consumed = true;
             *io_number_data_packets = 1;
@@ -356,7 +360,7 @@ mod imp {
                     std::ptr::null_mut(),
                 )
             };
-            if status != 0 && out_packets == 0 {
+            if status != 0 && status != NEED_MORE_INPUT && out_packets == 0 {
                 pcm.clear();
                 return Err(format!("AudioConverterFillComplexBuffer: {status}"));
             }
@@ -375,252 +379,53 @@ mod imp {
 }
 
 // ---------------------------------------------------------------------------
-// Linux: system FFmpeg (libavcodec) via LOAS/LATM
+// Linux: system FFmpeg (libavcodec) via LOAS/LATM, with pure-Rust fallback
 // ---------------------------------------------------------------------------
 #[cfg(target_os = "linux")]
 mod imp {
-    /// Linux AAC-ELD decoder backed by system `libavcodec` (`ff::AacEldDecoder`).
-    pub struct Decoder(crate::ff::AacEldDecoder);
+    /// Linux AAC-ELD decoder: prefers system `libavcodec` (`ff::AacEldDecoder`),
+    /// falling back to the built-in pure-Rust `aac_eld_sw::Decoder`.
+    pub enum Decoder {
+        Ffmpeg(crate::ff::AacEldDecoder),
+        Software(crate::aac_eld_sw::Decoder),
+    }
 
     impl Decoder {
-        /// Opens a Linux FFmpeg AAC-ELD decoder.
+        /// Opens a Linux AAC-ELD decoder (FFmpeg if available, otherwise pure-Rust).
         pub fn new() -> Result<Self, String> {
-            Ok(Self(crate::ff::AacEldDecoder::new()?))
+            match crate::ff::AacEldDecoder::new() {
+                Ok(d) => Ok(Self::Ffmpeg(d)),
+                Err(_) => Ok(Self::Software(crate::aac_eld_sw::Decoder::new()?)),
+            }
+        }
+
+        /// Decodes one raw AAC-ELD access unit into interleaved 48 kHz stereo `f32`.
+        pub fn decode(&mut self, packet: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
+            match self {
+                Self::Ffmpeg(d) => d.decode(packet, pcm),
+                Self::Software(d) => d.decode(packet, pcm),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Windows, Android, and other platforms: built-in pure-Rust AAC-ELD decoder
+// ---------------------------------------------------------------------------
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod imp {
+    /// Software AAC-ELD decoder (`AOT 39`, 48 kHz stereo, 480-sample frames).
+    pub struct Decoder(crate::aac_eld_sw::Decoder);
+
+    impl Decoder {
+        /// Creates a new pure-Rust AAC-ELD software decoder.
+        pub fn new() -> Result<Self, String> {
+            Ok(Self(crate::aac_eld_sw::Decoder::new()?))
         }
 
         /// Decodes one raw AAC-ELD access unit into interleaved 48 kHz stereo `f32`.
         pub fn decode(&mut self, packet: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
             self.0.decode(packet, pcm)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Windows: Media Foundation AAC decoder probe (only active if an MFT accepts ELD)
-// ---------------------------------------------------------------------------
-#[cfg(windows)]
-mod imp {
-    use super::{AUDIO_SPECIFIC_CONFIG, CHANNELS, RATE};
-    use std::mem::ManuallyDrop;
-    use windows::Win32::Media::MediaFoundation::*;
-    use windows::Win32::System::Com::CoTaskMemFree;
-
-    /// Windows Media Foundation AAC-ELD decoder when an installed MFT accepts
-    /// `AUDIO_SPECIFIC_CONFIG` (`AOT 39`).
-    pub struct Decoder {
-        mft: IMFTransform,
-        out_buf_size: u32,
-        need_sample: bool,
-    }
-
-    // SAFETY: Media Foundation objects created in COINIT_MULTITHREADED may be
-    // called across threads when serialized by `&mut self`.
-    unsafe impl Send for Decoder {}
-
-    impl Decoder {
-        /// Probes Media Foundation audio decoders for an AAC-ELD transform.
-        pub fn new() -> Result<Self, String> {
-            crate::mf::startup()?;
-            let input_reg = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: MFMediaType_Audio,
-                guidSubtype: MFAudioFormat_AAC,
-            };
-            let output_reg = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: MFMediaType_Audio,
-                guidSubtype: MFAudioFormat_Float,
-            };
-            let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
-            let mut count = 0u32;
-            // SAFETY: MFTEnumEx allocates `list` of `count` activates; freed below.
-            unsafe {
-                MFTEnumEx(
-                    MFT_CATEGORY_AUDIO_DECODER,
-                    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-                    Some(&input_reg),
-                    Some(&output_reg),
-                    &mut list,
-                    &mut count,
-                )
-                .map_err(|e| format!("MFTEnumEx(aac-eld): {e}"))?;
-            }
-            let mut activates = Vec::with_capacity(count as usize);
-            if !list.is_null() {
-                // SAFETY: `list` holds `count` elements from MFTEnumEx.
-                unsafe {
-                    for i in 0..count as usize {
-                        if let Some(a) = (*list.add(i)).take() {
-                            activates.push(a);
-                        }
-                    }
-                    CoTaskMemFree(Some(list.cast()));
-                }
-            }
-            for act in activates {
-                // SAFETY: activating a Media Foundation audio transform.
-                let Ok(mft) = (unsafe { act.ActivateObject::<IMFTransform>() }) else {
-                    continue;
-                };
-                if let Ok(dec) = Self::configure(mft) {
-                    return Ok(dec);
-                }
-            }
-            Err("no Media Foundation AAC-ELD decoder available".into())
-        }
-
-        fn configure(mft: IMFTransform) -> Result<Self, String> {
-            // SAFETY: configuring IMFMediaType attributes and probing SetInputType/SetOutputType.
-            unsafe {
-                let in_type = MFCreateMediaType().map_err(|e| e.to_string())?;
-                in_type
-                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-                    .map_err(|e| e.to_string())?;
-                in_type
-                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
-                    .map_err(|e| e.to_string())?;
-                in_type
-                    .SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
-                    .map_err(|e| e.to_string())?;
-                in_type
-                    .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS)
-                    .map_err(|e| e.to_string())?;
-                in_type
-                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)
-                    .map_err(|e| e.to_string())?;
-                in_type
-                    .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-                    .map_err(|e| e.to_string())?;
-                // HEAACWAVEINFO 12-byte header + AudioSpecificConfig (AOT 39).
-                let mut user_data = vec![0u8; 12 + AUDIO_SPECIFIC_CONFIG.len()];
-                user_data[2] = 0xfe; // wAudioProfileLevelIndication unspecified
-                user_data[12..].copy_from_slice(&AUDIO_SPECIFIC_CONFIG);
-                in_type
-                    .SetBlob(&MF_MT_USER_DATA, &user_data)
-                    .map_err(|e| e.to_string())?;
-                mft.SetInputType(0, &in_type, 0)
-                    .map_err(|e| format!("SetInputType(aac-eld): {e}"))?;
-
-                let out_type = MFCreateMediaType().map_err(|e| e.to_string())?;
-                out_type
-                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-                    .map_err(|e| e.to_string())?;
-                out_type
-                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)
-                    .map_err(|e| e.to_string())?;
-                out_type
-                    .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS)
-                    .map_err(|e| e.to_string())?;
-                out_type
-                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)
-                    .map_err(|e| e.to_string())?;
-                out_type
-                    .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)
-                    .map_err(|e| e.to_string())?;
-                out_type
-                    .SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS * 4)
-                    .map_err(|e| e.to_string())?;
-                out_type
-                    .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * CHANNELS * 4)
-                    .map_err(|e| e.to_string())?;
-                mft.SetOutputType(0, &out_type, 0)
-                    .map_err(|e| format!("SetOutputType(aac-eld): {e}"))?;
-
-                let info = mft.GetOutputStreamInfo(0).map_err(|e| e.to_string())?;
-                let need_sample = (info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) == 0;
-                let out_buf_size = info.cbSize.max(4096);
-                let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-                let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-                Ok(Self {
-                    mft,
-                    out_buf_size,
-                    need_sample,
-                })
-            }
-        }
-
-        /// Decodes one raw AAC-ELD access unit into interleaved 48 kHz stereo `f32`.
-        pub fn decode(&mut self, packet: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
-            pcm.clear();
-            if packet.is_empty() {
-                return Ok(0);
-            }
-            // SAFETY: creating temporary MF input/output samples and locking their buffers.
-            unsafe {
-                let sample = MFCreateSample().map_err(|e| e.to_string())?;
-                let buf = MFCreateMemoryBuffer(packet.len() as u32).map_err(|e| e.to_string())?;
-                let mut ptr = std::ptr::null_mut();
-                buf.Lock(&mut ptr, None, None).map_err(|e| e.to_string())?;
-                std::ptr::copy_nonoverlapping(packet.as_ptr(), ptr, packet.len());
-                let _ = buf.Unlock();
-                buf.SetCurrentLength(packet.len() as u32)
-                    .map_err(|e| e.to_string())?;
-                sample.AddBuffer(&buf).map_err(|e| e.to_string())?;
-                self.mft
-                    .ProcessInput(0, &sample, 0)
-                    .map_err(|e| format!("ProcessInput(aac-eld): {e}"))?;
-
-                let out_sample = if self.need_sample {
-                    let s = MFCreateSample().map_err(|e| e.to_string())?;
-                    let b = MFCreateMemoryBuffer(self.out_buf_size).map_err(|e| e.to_string())?;
-                    s.AddBuffer(&b).map_err(|e| e.to_string())?;
-                    Some(s)
-                } else {
-                    None
-                };
-                let mut out_data = [MFT_OUTPUT_DATA_BUFFER {
-                    dwStreamID: 0,
-                    pSample: ManuallyDrop::new(out_sample),
-                    dwStatus: 0,
-                    pEvents: ManuallyDrop::new(None),
-                }];
-                let mut status = 0u32;
-                let res = self.mft.ProcessOutput(0, &mut out_data, &mut status);
-                let produced = ManuallyDrop::into_inner(std::ptr::read(&out_data[0].pSample));
-                let _events = ManuallyDrop::into_inner(std::ptr::read(&out_data[0].pEvents));
-                if res.is_err() {
-                    return Ok(0);
-                }
-                if let Some(s) = produced
-                    && let Ok(mb) = s.ConvertToContiguousBuffer()
-                {
-                    let mut out_ptr = std::ptr::null_mut();
-                    let mut len = 0u32;
-                    if mb.Lock(&mut out_ptr, None, Some(&mut len)).is_ok() {
-                        let floats = (len as usize) / 4;
-                        let frames = floats / CHANNELS as usize;
-                        pcm.resize(frames * CHANNELS as usize, 0.0);
-                        std::ptr::copy_nonoverlapping(
-                            out_ptr as *const f32,
-                            pcm.as_mut_ptr(),
-                            pcm.len(),
-                        );
-                        let _ = mb.Unlock();
-                        return Ok(frames);
-                    }
-                }
-                Ok(0)
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Other platforms (e.g. Android): unavailable
-// ---------------------------------------------------------------------------
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-mod imp {
-    /// Placeholder AAC-ELD decoder on platforms without a native backend.
-    pub struct Decoder;
-
-    impl Decoder {
-        /// Always returns an error on platforms without an AAC-ELD backend.
-        pub fn new() -> Result<Self, String> {
-            Err("AAC-ELD decoder unavailable on this platform".into())
-        }
-
-        /// Unreachable placeholder decode method.
-        pub fn decode(&mut self, _packet: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
-            pcm.clear();
-            Err("AAC-ELD decoder unavailable on this platform".into())
         }
     }
 }

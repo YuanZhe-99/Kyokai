@@ -619,6 +619,7 @@ fn mod_bits(m: crate::input::Mods) -> u8 {
 enum Report {
     Keyboard([u8; 8]),
     Pointer { data: [u8; 7], moves_only: bool },
+    PointerRel([u8; 5]),
 }
 
 impl Report {
@@ -627,6 +628,7 @@ impl Report {
         match self {
             Report::Keyboard(d) => frame(cmd::KEYBOARD, d),
             Report::Pointer { data, .. } => frame(cmd::MOUSE_ABS, data),
+            Report::PointerRel(d) => frame(0x05, d),
         }
     }
 }
@@ -728,9 +730,28 @@ impl Hold {
                 }
                 out.push(self.pointer(0, *action == PointerAction::Move));
             }
-            // Positive dy moves the content down: the wheel turned up.
+            // Relative pointer delta via CH9329 CMD_SEND_MS_REL_DATA (0x05).
+            Event::PointerRel { dx, dy } => {
+                let mut rx = *dx;
+                let mut ry = *dy;
+                while rx != 0 || ry != 0 {
+                    let sx = rx.clamp(-127, 127) as i8;
+                    let sy = ry.clamp(-127, 127) as i8;
+                    out.push(Report::PointerRel([
+                        0x01,
+                        self.buttons,
+                        sx as u8,
+                        sy as u8,
+                        0,
+                    ]));
+                    rx -= i32::from(sx);
+                    ry -= i32::from(sy);
+                }
+            }
+            // Positive dy scrolls down in Kyokai; CH9329 wheel byte is positive for up,
+            // negative for down (HID Usage Page 0x01 Wheel).
             Event::Scroll { dy, .. } => {
-                let lines = dy.round().clamp(-127.0, 127.0) as i8;
+                let lines = (-dy).round().clamp(-127.0, 127.0) as i8;
                 if lines != 0 {
                     out.push(self.pointer(lines, false));
                     out.push(self.pointer(0, false));
@@ -1365,7 +1386,7 @@ mod tests {
             .iter()
             .map(|r| match r {
                 Report::Keyboard(d) => *d,
-                Report::Pointer { .. } => panic!("a pointer report"),
+                Report::Pointer { .. } | Report::PointerRel(_) => panic!("a pointer report"),
             })
             .collect();
         assert_eq!(
@@ -1412,10 +1433,13 @@ mod tests {
                 moves_only: false
             }]
         );
-        // Scrolling down (content up) turns the wheel down, then stops it.
-        let (r, _) = h.event(&Event::Scroll { dx: 0.0, dy: -3.0 }, None);
+        // Positive dy scrolls down: CH9329 HID wheel byte is negative (0xFD = -3), then stops it.
+        let (r, _) = h.event(&Event::Scroll { dx: 0.0, dy: 3.0 }, None);
         assert_eq!(r.len(), 2);
         assert!(matches!(r[0], Report::Pointer { data, .. } if data[1] == 1 && data[6] == 0xFD));
+        // Relative pointer delta uses CH9329 0x05 relative mouse report while preserving buttons.
+        let (rel, _) = h.event(&Event::PointerRel { dx: 10, dy: -5 }, None);
+        assert_eq!(rel, vec![Report::PointerRel([0x01, 1, 10, 0xFB, 0])]);
         assert_eq!(h.release()[1], h.pointer(0, false));
         assert_eq!(h.buttons, 0);
     }

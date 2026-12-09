@@ -413,7 +413,11 @@ func (s *ProgressiveSurface) decodeFirstTile(job *progressiveJob, sc *scratch) e
 		return err
 	}
 	tile := job.tile
+	wasValid := tile.valid
 	tile.valid = false
+	if !wasValid {
+		tile.coefficients = [3][tileCoefficients]int16{}
+	}
 	for c := range 3 {
 		for band := range bandCount {
 			tile.bitPos[c][band] = quants[c][band] + prog[c][band]

@@ -17,7 +17,7 @@ import (
 
 // ABIVersion is the C ABI this package speaks; the library must report the
 // same one.
-const ABIVersion = 10
+const ABIVersion = 11
 
 // LibraryName is the file name of the core library on this platform.
 func LibraryName() string {
@@ -53,6 +53,7 @@ type Lib struct {
 	decOpen, decDecode, decClose, decInfo, decAvail uintptr
 	audOpen, audOpenCodec, audDecode, audClose      uintptr
 	kbGrab, kbRead, kbState, privacy                uintptr
+	ptrGrab, ptrRead                                uintptr
 	// mu lets calls run together (each takes it for reading: the core
 	// guards its own state, and a slow call such as tunnel.wait or
 	// session.identify holds none of the core's locks meanwhile) and lets
@@ -62,8 +63,10 @@ type Lib struct {
 	// which never moves) rather than on a goroutine stack, which may move
 	// between converting its address to a uintptr and the C call. Guarded
 	// by kbMu.
-	kbMu  sync.Mutex
-	kbBuf [256]byte
+	kbMu   sync.Mutex
+	kbBuf  [256]byte
+	ptrMu  sync.Mutex
+	ptrBuf [2]int32
 }
 
 // outSlot receives one call's response buffer. Each call takes its own
@@ -192,6 +195,7 @@ func Load(path string) (*Lib, error) {
 		"kyokai_audio_open": &l.audOpen, "kyokai_audio_open_codec": &l.audOpenCodec,
 		"kyokai_audio_decode": &l.audDecode, "kyokai_audio_close": &l.audClose,
 		"kyokai_keyboard_grab": &l.kbGrab, "kyokai_keyboard_read": &l.kbRead, "kyokai_keyboard_state": &l.kbState,
+		"kyokai_pointer_grab": &l.ptrGrab, "kyokai_pointer_read": &l.ptrRead,
 		"kyokai_privacy_request": &l.privacy,
 	} {
 		if *dst, err = symbol(h, name); err != nil {
@@ -633,4 +637,35 @@ func (k *Keyboard) Read(timeout time.Duration) (KeyEvent, bool, error) {
 		return KeyEvent{}, false, nil
 	}
 	return KeyEvent{}, false, ErrNoKeyboard
+}
+
+// PointerGrab enables or disables OS-level relative pointer lock for 3D gaming
+// mouse input on the given native window handle (`HWND` / `NSWindow*`).
+// Returns: true if the grab or release succeeded.
+func (l *Lib) PointerGrab(hwnd uintptr, grab bool) bool {
+	if l == nil || l.ptrGrab == 0 {
+		return false
+	}
+	var flag uintptr
+	if grab {
+		flag = 1
+	}
+	return int32(syscallN(l.ptrGrab, hwnd, flag)) == 0
+}
+
+// PointerRead reads and resets the accumulated relative mouse delta (dx, dy) in
+// pixels while pointer grab is active.
+// Returns: (dx, dy, true) while grabbed, or (0, 0, false) otherwise.
+func (l *Lib) PointerRead() (int32, int32, bool) {
+	if l == nil || l.ptrRead == 0 {
+		return 0, 0, false
+	}
+	l.ptrMu.Lock()
+	defer l.ptrMu.Unlock()
+	rc := int32(syscallN(l.ptrRead, uintptr(unsafe.Pointer(&l.ptrBuf[0])), uintptr(unsafe.Pointer(&l.ptrBuf[1]))))
+	runtime.KeepAlive(l)
+	if rc != 0 {
+		return 0, 0, false
+	}
+	return l.ptrBuf[0], l.ptrBuf[1], true
 }

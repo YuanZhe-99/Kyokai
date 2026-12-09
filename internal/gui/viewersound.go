@@ -19,12 +19,14 @@ const (
 	// starts at soundStart, grows by soundGrow each time playing ran dry
 	// while sound came (the network's jitter), up to soundMax, and shrinks
 	// by soundShrink after soundCalm without that, down to soundMin.
-	soundStart  = soundRate * 80 / 1000
-	soundMin    = soundRate * 40 / 1000
-	soundMax    = soundRate * 400 / 1000
-	soundGrow   = soundRate * 40 / 1000
-	soundShrink = soundRate * 10 / 1000
-	soundCalm   = 10 * time.Second
+	soundStart    = soundRate * 80 / 1000
+	soundMin      = soundRate * 40 / 1000
+	soundLowStart = soundRate * 16 / 1000
+	soundLowMin   = soundRate * 12 / 1000
+	soundMax      = soundRate * 400 / 1000
+	soundGrow     = soundRate * 40 / 1000
+	soundShrink   = soundRate * 10 / 1000
+	soundCalm     = 10 * time.Second
 	// soundSlack: sound ahead beyond target+soundSlack (a burst, a host
 	// whose clock runs fast) is cut back to the target, oldest first, so
 	// the sound stays with the picture.
@@ -53,6 +55,7 @@ type liveSound struct {
 	// target is the frames kept ahead; filling while they are gathered;
 	// last when sound last came; calm since when playing has not run dry.
 	target     int64
+	minTarget  int64
 	slack      int64
 	burst      bool
 	filling    bool
@@ -61,7 +64,16 @@ type liveSound struct {
 }
 
 func newLiveSound(played func() int64, now func() time.Time) *liveSound {
-	s := &liveSound{played: played, now: now, target: soundStart, slack: soundSlack, filling: true}
+	s := &liveSound{played: played, now: now, target: soundStart, minTarget: soundMin, slack: soundSlack, filling: true}
+	s.cond.L = &s.mu
+	return s
+}
+
+// newLowLatencyLiveSound creates a liveSound jitter buffer tuned for interactive
+// gaming sessions (16 ms initial target, 12 ms floor, growing adaptively only on
+// real network underruns).
+func newLowLatencyLiveSound(played func() int64, now func() time.Time) *liveSound {
+	s := &liveSound{played: played, now: now, target: soundLowStart, minTarget: soundLowMin, slack: soundSlack, filling: true}
 	s.cond.L = &s.mu
 	return s
 }
@@ -74,7 +86,7 @@ func newBurstLiveSound(played func() int64, now func() time.Time, slack int64) *
 	if slack < soundSlack {
 		slack = soundSlack
 	}
-	s := &liveSound{played: played, now: now, target: soundStart, slack: slack, burst: true, filling: true}
+	s := &liveSound{played: played, now: now, target: soundStart, minTarget: soundMin, slack: slack, burst: true, filling: true}
 	s.cond.L = &s.mu
 	return s
 }
@@ -100,7 +112,11 @@ func (s *liveSound) feed(pcm []float32) {
 	case s.calm.IsZero():
 		s.calm = now
 	case now.Sub(s.calm) > soundCalm:
-		s.target, s.calm = max(s.target-soundShrink, soundMin), now
+		floor := s.minTarget
+		if floor <= 0 {
+			floor = soundMin
+		}
+		s.target, s.calm = max(s.target-soundShrink, floor), now
 	}
 	s.last = now
 	s.buf = append(s.buf, pcm...)
@@ -164,22 +180,53 @@ type viewerSound struct {
 	pcm    []float32
 }
 
-// openSound starts playing the host's sound.
+// openSound starts playing the host's sound at volume (0.0..1.0).
 // Returns: an error when the core has no sound decoder.
 func openSound(lib *core.Lib) (*viewerSound, error) {
+	return openSoundWithOptions(lib, false, 1.0)
+}
+
+// openSoundWithOptions starts playing the host's sound with optional low-latency
+// jitter buffering and initial playback volume (0.0..1.0).
+func openSoundWithOptions(lib *core.Lib, lowLatency bool, volume float64) (*viewerSound, error) {
 	dec, err := lib.OpenAudio()
 	if err != nil {
 		return nil, err
 	}
 	s := &viewerSound{dec: dec, pcm: make([]float32, soundPacket)}
 	var player *audio.Player
-	s.live = newLiveSound(func() int64 {
+	played := func() int64 {
 		return int64(player.Position().Seconds() * soundRate)
-	}, time.Now)
+	}
+	if lowLatency {
+		s.live = newLowLatencyLiveSound(played, time.Now)
+	} else {
+		s.live = newLiveSound(played, time.Now)
+	}
 	player = audio.NewPlayer(s.live)
+	player.SetVolume(clampVolume(volume))
 	s.player = player
 	player.Play()
 	return s, nil
+}
+
+// setVolume adjusts the viewer's independent playback volume (0.0..1.0) using
+// MyGo's click-free 5 ms linear ramp without affecting the remote host.
+func (s *viewerSound) setVolume(v float64) {
+	if s != nil && s.player != nil {
+		s.player.SetVolume(clampVolume(v))
+	}
+}
+
+// clampVolume constrains a linear volume gain to [0.0, 1.0].
+func clampVolume(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
 }
 
 // packet decodes and plays one Opus packet; a bad one is left out.
@@ -190,9 +237,9 @@ func (s *viewerSound) packet(p []byte) {
 	}
 }
 
-// close stops the sound and releases its decoder.
+// close stops the sound, closes the audio player goroutine, and releases its decoder.
 func (s *viewerSound) close() {
 	s.live.close()
-	s.player.Stop()
+	s.player.Close()
 	s.dec.Close()
 }

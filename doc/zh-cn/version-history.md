@@ -1,5 +1,31 @@
 # 版本历史
 
+## 1.0.0（2026-12-09）
+
+`v1.0.0` 正式里程碑版本：新增跨平台纯 Rust AAC-ELD 音频解码彻底修复 Apple 屏幕共享无声问题，支持 Apple VNC 自适应与手动画质档位、消除启动丢包冻结与极度卡顿，为 Kyokai 原生受控端新增自适应动态分辨率与 Retina（`dynamic-display`），新增前端侧边栏 / 顶栏选项卡布局切换，全面推进面向高帧率游戏串流的性能架构升级（最高 240 FPS、150 Mbps QoS、桌面端零拷贝 NV12 GPU 渲染、ABI v11 3D 相对鼠标），并完成全平台受控端与控制端管线审查修复。
+
+- **Apple 屏幕共享音频、画质与卡顿冻结修复（`core/kyokai-core`、`internal/rfb`、`internal/remotedesk`、`internal/localapi`、`internal/gui`）**：
+  - 内置纯 Rust ISO/IEC 14496-3 AAC-ELD（`AOT 39`，48 kHz 立体声，480 帧/包）软解器（`aac_eld_sw.rs` + `aac_eld_tables.rs`，静态表取自 FFmpeg `libavcodec/aactab.c`，LGPL-2.1+），在 Windows、Android 以及缺少系统 `libavcodec` 的 Linux 上开箱即用；同时修复 macOS AudioToolbox `feed_packet` 误返回 `0`（EOF）而非 `NEED_MORE_INPUT`（`-1`）的问题。
+  - 新增 Apple VNC / 远程服务 **画质** 档位菜单（`自动`、`低`、`均衡`、`高`、`极高`、`无损`）并支持会话内实时动态调整（`SetQuality`）；为 Kyokai 桌面查看器及 RDP/VNC 查看器新增独立于受控端系统音量的 **音量** 菜单（`静音`、`25%`–`100%`），配合无爆音淡入淡出与 `player.Close()` 干净退出。
+  - 彻底消除 Apple VNC 启动冻结与卡顿：确保 `SetDisplayConfig` 在启动 Apple 媒体流前下发，补齐 `OfferOptions`（`HEVC`/`H264`、`DecoderMaxPixelRate`、`ImmediatePlayout`），新增 AVCC/HVCC 转 Annex B 与解码错误自动 `RequestMediaKeyframe()`，为 macOS 环回 UDP 隧道新增 `LAN_IP -> 127.0.0.1` 桥接（`SO_REUSEADDR`、4 MiB `SO_RCVBUF`）、独立 localapi 解复用 `readLoop`、加大隧道缓冲（`UDP_QUEUE = 1024`、`MAX_UDP_PAYLOAD = 2048`、`PIECES = 32`、`KEEP = 16 MiB`、即时 `ack_due`），并将远端光标解耦为零拷贝 GPU 叠加层配合按槽位脏矩形 64 位 `convertBGRA`。
+- **标准 VNC、RDP 与 SSH/SFTP 升级（`internal/rfb`、`internal/rdp`、`internal/remotedesk`、`internal/gui`）**：
+  - 标准 VNC：实现 `ContinuousUpdates`（`-313` / 消息 `150`）、`QEMU Extended Key Event`（`-258` / 消息 `255/0`）、Tight 梯度缓冲复用、单屏 `ExtendedDesktopSize` 与补全缺失键符号（`Pause`、`ISO <`、`F13–F20`）。
+  - RDP：修复 `AVC444`/`AVC444v2` 双路 H.264 解码会话、GFX 表面清理与提前 `FrameAcknowledge`、`DisplayControl` 偶数高度与 200 ms 节流，优先于 PCM 协商 `WaveFormatOpus` 与纯 Go `WaveFormatDVIADPCM` 音频解码，并支持 `SendPause` / `SyncLocks`。
+  - SSH 文件传输：启用 SFTP 并发读写（`MaxConcurrentRequestsPerFile(64)`）与 256 KiB 缓冲 SCP。
+- **前端侧边栏 / 顶栏选项卡切换与 Android 移动端修复（`internal/gui`、`locales/*`）**：
+  - 在 **设置 › 通用** 与 `Ctrl+K` 命令面板中新增实时 **导航栏布局** 切换（`侧边栏` / `顶栏选项卡`，持久化至 `Prefs.NavLayout`），实现 `topTabsView` 并补充 `ui.NewTester` 回归测试。
+  - Android 移动端查看器：将视频帧到达时的 60 Hz 全树重建改为 `v.updateFrame(...)`，在比较 `(fbW, fbH)` 前先按比例钳位至 `3840×2160` 消除 QHD+ 竖屏无限重设分辨率循环，将动态分辨率扩展至 VNC，并挂载 `clipNote.view()` 气泡。
+- **Kyokai 受控端自适应动态分辨率与 Retina 及跨平台全面审查（`core/kyokai-core`、`core/third_party/rustdesk-dxgi`、`internal/gui`）**：
+  - 新增 `dynamic-display` 能力（`display-config` 消息，严格校验 `control-input` 权限）与 RAII `DisplayModeGuard`（macOS CoreGraphics HiDPI/Retina 模式切换与退出恢复，Windows `CDS_FULLSCREEN` 切换与恢复），并接入 Kyokai 原生桌面查看器“显示”菜单。
+  - Windows 受控端：启动时调用 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`，修复 `rustdesk-dxgi` `Displays::next` 跳过无输出适配器，升级 `mf.rs` 支持最多 4 路并发硬件编码、遍历多硬件 MFT（修复双显卡 Optimus）与 `Encoder::pump` `yield_now()`，修复 WASAPI `WAVEFORMATEXTENSIBLE.SubFormat` 校验、`AUDCLNT_E_DEVICE_INVALIDATED`/默认音频设备热插拔重连及空闲 5 ms 静音尾帧推送，修复 `input.rs` 触控板分数滚动累积、`Event::Text` 释放修饰键与 `MapVirtualKeyW` `wScan`，并将 `agent::follow_input_desktop` 节流至 50 ms。
+  - Linux 与 NanoKVM 受控端：`va/hevc.rs` 将 `VA_ENC_PACKED_HEADER_SLICE` 改为可选以解锁 AMD Mesa `radeonsi` HEVC 硬编，Wayland `SelectSourcesOptions` 传入 `restore_token`，修复 NanoKVM 滚轮方向（`-dy`）并支持 CH9329 相对鼠标（`0x05`）。
+  - 剪贴板与会话 QoS：4K 剪贴板图片改用 `Compression::Fast` + `Filter::Sub` 且脱离 `run_session` `select!` 异步编码；将 `Out` 发送器升级为三级优先级队列（`urgent` → `video` → `bulk`）。
+- **100x 游戏串流性能架构与 ABI v11（`core/kyokai-core`、`internal/core`、`internal/localapi`、`internal/gui`）**：
+  - 将 `video::MAX_FPS` 提升至 `240`（新增 `90 / 120 / 144 / 240 fps` 选项）、`MAX_IN_FLIGHT` 提升至 `48`、QoS 码率上限提升至 `150 Mbps`；桌面端 4:2:0 原始比例流启用零拷贝 `WantNV12` → `bm.UpdateYUV(ui.NV12)`；将 `localapi.WritePacket` 升级为单次系统调用 `net.Buffers`（`writev`）。
+  - 将 `kyokai_abi_version` 从 `10` 升至 `11`，导出 `kyokai_pointer_grab` 与 `kyokai_pointer_read`，为 Windows、macOS、Linux 与 NanoKVM 提供 1000 Hz 3D 游戏相对鼠标输入（`Event::PointerRel`）。
+- **Android**：`versionCode = 10000`。
+- **上游与依赖**：已检查、未变化：MyGo v1.0.0-beta.8、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 0.9.1（2026-12-09）
 
 优化远程桌面（RDP）、Apple 屏幕共享与 VNC 在 Retina / HiDPI 控制端上的清晰度与显示选项，修复移除密钥导致界面闪退的线程安全问题，加固后量子认证并升级至 RFC 9881 标准 ML-DSA-65 密钥格式，补齐 RDP/VNC 标题栏与悬浮工具栏体验，修复 RDP 与 Apple 屏幕共享音频，修正 macOS VNC 鼠标/触控板滚动逻辑并支持滚动方向切换，以及修复剪贴板同步并新增剪贴板更新方向气泡。

@@ -1042,11 +1042,12 @@ impl Displays {
 impl Iterator for Displays {
     type Item = Display;
     fn next(&mut self) -> Option<Display> {
-        if let Some(res) = self.read_and_invalidate() {
-            res
-        } else {
-            // We need to replace the adapter.
-
+        loop {
+            if let Some(res) = self.read_and_invalidate() {
+                return res;
+            }
+            // Advance to the next adapter; skip adapters that have zero outputs
+            // (e.g. headless compute/dGPU adapters on hybrid-GPU systems).
             self.ndisplay = 0;
             self.nadapter += 1;
 
@@ -1055,12 +1056,8 @@ impl Iterator for Displays {
                 (*self.factory.0).EnumAdapters1(self.nadapter, &mut adapter);
                 ComPtr(adapter)
             };
-
-            if let Some(res) = self.read_and_invalidate() {
-                res
-            } else {
-                // All subsequent adapters will also be empty.
-                None
+            if self.adapter.0.is_null() {
+                return None;
             }
         }
     }

@@ -564,7 +564,7 @@ func (vw *viewerWindow) needNow() size {
 	a.mu.Lock()
 	side, protected := shellSidebarW, a.protected()
 	switch {
-	case a.prefs.SidebarHidden:
+	case a.prefs.NavLayout == "top" || a.prefs.SidebarHidden:
 		side = paneMargin / 2
 	case a.prefs.SidebarRail:
 		side = railWidth()
@@ -1558,7 +1558,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 	sidebarOn := func() bool {
 		a.prefsRev.Get()
 		a.mu.Lock()
-		hidden := a.prefs.SidebarHidden
+		hidden := a.prefs.SidebarHidden && a.prefs.NavLayout != "top"
 		a.mu.Unlock()
 		return vw.main && hidden && v == d.topLeft
 	}
@@ -1741,18 +1741,21 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		if v == d.topRight {
 			// Under the Settings sheet they keep their room, unseen: the
 			// sheet shows them in this very place, above the dimming.
-			ui.Row().Key("head-win").Style(style.Gap(4), style.Align(style.Center), style.Opacity(func() float32 {
-				a.uiRev.Get()
-				a.mu.Lock()
-				open := vw.main && a.settingsOpen
-				a.mu.Unlock()
-				if open {
-					return 0
-				}
-				return 1
-			})).Children(func() {
-				windowButtons("head-win", vw.win, false)
-			})
+			// In top-tab-bar mode the main window's buttons live in topTabsView.
+			if !(vw.main && a.effectiveNavLayout() == "top") {
+				ui.Row().Key("head-win").Style(style.Gap(4), style.Align(style.Center), style.Opacity(func() float32 {
+					a.uiRev.Get()
+					a.mu.Lock()
+					open := vw.main && a.settingsOpen
+					a.mu.Unlock()
+					if open {
+						return 0
+					}
+					return 1
+				})).Children(func() {
+					windowButtons("head-win", vw.win, false)
+				})
+			}
 		}
 	})
 }

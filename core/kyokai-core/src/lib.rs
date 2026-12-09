@@ -7,6 +7,10 @@
 //! buffer the core allocates, which the caller hands back to `kyokai_free`.
 
 mod aac_eld;
+#[cfg(not(target_os = "macos"))]
+mod aac_eld_sw;
+#[cfg(not(target_os = "macos"))]
+mod aac_eld_tables;
 mod about;
 mod access;
 mod agent;
@@ -20,6 +24,7 @@ mod backup;
 mod clipboard;
 mod convert;
 mod decode;
+mod display_mode;
 mod external;
 #[cfg(target_os = "linux")]
 mod ff;
@@ -41,6 +46,7 @@ mod net;
 #[cfg_attr(target_os = "android", path = "android/opus.rs")]
 mod opus;
 mod password;
+mod pointer;
 mod power;
 mod pq;
 #[cfg(windows)]
@@ -72,7 +78,7 @@ use std::sync::{Arc, Mutex};
 
 /// Version of the C ABI. Hosts compare it with their own before any other
 /// call; changing an export's signature or meaning bumps it.
-pub const ABI_VERSION: u32 = 10;
+pub const ABI_VERSION: u32 = 11;
 
 /// The running core: what `kyokai_start` set up, until `kyokai_stop`.
 struct Core {
@@ -246,12 +252,60 @@ pub unsafe extern "C" fn kyokai_start(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        };
+        // Ensure headless `kyokai-svc` and helper processes observe physical
+        // pixels on HiDPI displays instead of virtualized 96-DPI coordinates.
+        // SAFETY: process-wide DPI awareness query/set is safe to call early;
+        // returns an error harmlessly if the manifest or GUI already set it.
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
     // SAFETY: forwarded from this function's contract.
     unsafe {
         exchange(cfg, cfg_len, out, out_len, |input| {
             start(input).map(|()| status())
         })
     }
+}
+
+/// Enables or disables OS-level relative pointer grab for 3D gaming mouse input.
+/// Inputs: `window_handle` — native window handle (`HWND` / `NSWindow*`);
+/// `grab` — non-zero to lock, `0` to release.
+/// Returns: `0` on success, `-1` if unsupported or failed.
+#[unsafe(no_mangle)]
+pub extern "C" fn kyokai_pointer_grab(window_handle: usize, grab: u32) -> i32 {
+    if pointer::grab(window_handle, grab != 0) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Reads and resets the accumulated relative pointer delta `(dx, dy)` in pixels
+/// while pointer grab is active.
+/// Inputs: `dx`, `dy` — caller-owned output pointers written on success.
+/// Returns: `0` when grabbed and written, `-1` when not grabbed or null pointer.
+///
+/// # Safety
+/// `dx` and `dy` must be valid, aligned, non-null pointers for `i32` writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kyokai_pointer_read(dx: *mut i32, dy: *mut i32) -> i32 {
+    if dx.is_null() || dy.is_null() {
+        return -1;
+    }
+    let Some((x, y)) = pointer::read() else {
+        return -1;
+    };
+    // SAFETY: caller guarantees `dx` and `dy` are valid aligned pointers.
+    unsafe {
+        *dx = x;
+        *dy = y;
+    }
+    0
 }
 
 /// Answers one JSON `Call` (`{"method": …, "params": …}`).

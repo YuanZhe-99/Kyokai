@@ -49,6 +49,8 @@ const POC_BITS: u32 = 12;
 #[derive(Clone, Copy)]
 struct Tools {
     low_power: bool,
+    /// Whether the driver requires packed slice headers (Intel iHD: yes; AMD Mesa radeonsi: no).
+    packed_slice: bool,
     /// log2 of the coding tree block, the smallest coding block and the
     /// smallest and largest transform blocks; the transform depths.
     ctb: u8,
@@ -147,7 +149,7 @@ impl Display {
             return None;
         }
         entries.truncate(n.max(0) as usize);
-        let wanted = va::VA_ENC_PACKED_HEADER_SEQUENCE | va::VA_ENC_PACKED_HEADER_SLICE;
+        let required = va::VA_ENC_PACKED_HEADER_SEQUENCE;
         [false, true].into_iter().find_map(|low_power| {
             let entry = entry(low_power);
             if !entries.contains(&entry) {
@@ -170,7 +172,7 @@ impl Display {
             let [packed, rc, features, sizes] = attrs.map(|a| a.value);
             if got != va::VA_STATUS_SUCCESS as i32
                 || packed == va::VA_ATTRIB_NOT_SUPPORTED
-                || packed & wanted != wanted
+                || packed & required != required
                 || rc == va::VA_ATTRIB_NOT_SUPPORTED
                 || rc & va::VA_RC_CBR == 0
             {
@@ -179,6 +181,7 @@ impl Display {
             let bits = |v: u32, at: u32| ((v >> at) & 3) as u8;
             let mut t = Tools {
                 low_power,
+                packed_slice: (packed & va::VA_ENC_PACKED_HEADER_SLICE) != 0,
                 ctb: 5,
                 min_cb: 3,
                 min_tb: 2,
@@ -529,7 +532,12 @@ impl Encoder {
             },
             va::VAConfigAttrib {
                 type_: va::VAConfigAttribType::VAConfigAttribEncPackedHeaders,
-                value: va::VA_ENC_PACKED_HEADER_SEQUENCE | va::VA_ENC_PACKED_HEADER_SLICE,
+                value: va::VA_ENC_PACKED_HEADER_SEQUENCE
+                    | if tools.packed_slice {
+                        va::VA_ENC_PACKED_HEADER_SLICE
+                    } else {
+                        0
+                    },
             },
         ];
         let (w, h) = (shape.coded_w, shape.coded_h);
@@ -856,11 +864,13 @@ impl Encoder {
                     ids,
                 )?;
             }
-            self.packed(
-                va::VAEncPackedHeaderTypeHEVC::VAEncPackedHeaderHEVC_Slice,
-                &s.slice_header(idr, poc),
-                ids,
-            )?;
+            if t.packed_slice {
+                self.packed(
+                    va::VAEncPackedHeaderTypeHEVC::VAEncPackedHeaderHEVC_Slice,
+                    &s.slice_header(idr, poc),
+                    ids,
+                )?;
+            }
 
             let mut slice: va::VAEncSliceParameterBufferHEVC = std::mem::zeroed();
             slice.num_ctu_in_slice = s.ctbs();

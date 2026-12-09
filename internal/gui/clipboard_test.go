@@ -162,6 +162,7 @@ func (f *fakeRemoteDesk) scroll(int, int, float64, float64, bool) error { return
 func (f *fakeRemoteDesk) key(remoteKey, bool) error                     { return nil }
 func (f *fakeRemoteDesk) text(string) error                             { return nil }
 func (f *fakeRemoteDesk) setDisplay(remotedesk.DisplayConfig) error     { return nil }
+func (f *fakeRemoteDesk) setQuality(remotedesk.Quality) error           { return nil }
 func (f *fakeRemoteDesk) selectDisplay(int) error                       { return nil }
 func (f *fakeRemoteDesk) displays() []remotedesk.DisplayInfo            { return nil }
 func (f *fakeRemoteDesk) stats() remotedesk.Stats                       { return remotedesk.Stats{} }

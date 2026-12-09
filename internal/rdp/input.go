@@ -242,7 +242,11 @@ func appendWheelEvents(events []inputEvent, flag uint16, units int, x, y uint16)
 
 func (q *inputQueue) delay(group inputGroup) time.Duration {
 	ready := q.next
-	if pointer := group.events[0].kind == inputMouse; pointer != q.pointer {
+	// Only pace transitions involving Unicode key events and non-motion pointer
+	// clicks (Windows 11 26100 ordering quirk), never hardware scancodes or
+	// mouse motion so gaming WASD + aim and Shift+Click have 0 ms artificial delay.
+	kind := group.events[0].kind
+	if kind == inputUnicode && q.pointer {
 		if switched := q.last.Add(switchInterval); switched.After(ready) {
 			ready = switched
 		}

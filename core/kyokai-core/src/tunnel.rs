@@ -26,12 +26,15 @@ pub const MAX_UDP_LEGS: usize = 2;
 /// Lowest loopback UDP port a VNC tunnel may address (unprivileged ports only).
 pub const MIN_UDP_PORT: u16 = 1024;
 /// Largest UDP datagram payload carried inside a VNC tunnel.
-pub const MAX_UDP_PAYLOAD: usize = 1500;
-/// Bounded queue depth for unreliable UDP datagrams each way.
-const UDP_QUEUE: usize = 64;
+pub const MAX_UDP_PAYLOAD: usize = 2048;
+/// Bounded queue depth for unreliable UDP datagrams each way, large enough
+/// to absorb full 4K Retina IDR keyframe bursts without tail drops.
+const UDP_QUEUE: usize = 1024;
+/// Kernel receive buffer size for loopback VNC media UDP sockets (4 MiB).
+const UDP_RECV_BUF: usize = 4 << 20;
 /// Pieces waiting each way between the service (or the GUI) and the
 /// session.
-const PIECES: usize = 16;
+const PIECES: usize = 32;
 /// Largest piece: a frame's plaintext less the tag (just under 64 KiB).
 pub const PIECE: usize = MAX_PLAINTEXT - 1;
 /// A tunnel with no frame from its peer for this long is gone (a slow
@@ -274,14 +277,121 @@ pub fn bridge(
     (in_rx, out_tx, reading)
 }
 
-/// Bridges loopback UDP legs (`0..MAX_UDP_LEGS`, `127.0.0.1`, ports
-/// `>= MIN_UDP_PORT`) for a host's `use-vnc` tunnel.
+/// Reaches `service` on this computer's loopback (or kernel-local address
+/// pair on macOS for VNC so Apple `ScreensharingAgent`'s same-port UDP
+/// `bind((src, P))` + `connect((remote, P))` does not collide on `127.0.0.1`).
+/// Returns: the connected TCP stream, or None when unreachable within SERVICE_WAIT.
+pub async fn reach_service(service: Service, port: u16) -> Option<tokio::net::TcpStream> {
+    #[cfg(target_os = "macos")]
+    if service == Service::Vnc {
+        if let Some(s) = reach_macos_vnc(port).await {
+            return Some(s);
+        }
+    }
+    let _ = service;
+    reach(port).await
+}
+
+/// Connects to local macOS `screensharingd` using a distinct kernel-local
+/// `(client_ip, server_ip)` pair (`LAN_IP -> 127.0.0.1`, or `fe80::1%lo0 -> ::1`
+/// when offline) so `ScreensharingAgent` does not bind and connect its media
+/// UDP socket to the same `(127.0.0.1, P)` endpoint.
+#[cfg(target_os = "macos")]
+async fn reach_macos_vnc(port: u16) -> Option<tokio::net::TcpStream> {
+    use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
+    let mut pairs: Vec<(std::net::SocketAddr, std::net::SocketAddr)> = Vec::new();
+    if let Ok(ifaces) = NetworkInterface::show() {
+        for iface in ifaces {
+            for addr in iface.addr {
+                if let Addr::V4(v4) = addr
+                    && !v4.ip.is_loopback()
+                    && !v4.ip.is_unspecified()
+                    && !v4.ip.is_link_local()
+                {
+                    pairs.push((
+                        std::net::SocketAddr::from((v4.ip, 0)),
+                        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    let attempt = async {
+        for (local, remote) in pairs {
+            let Ok(sock) = (match local {
+                std::net::SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+                std::net::SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+            }) else {
+                continue;
+            };
+            if sock.bind(local).is_err() {
+                continue;
+            }
+            if let Ok(stream) = sock.connect(remote).await {
+                let _ = stream.set_nodelay(true);
+                return Some(stream);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(SERVICE_WAIT, attempt)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Opens a loopback/local UDP socket for one VNC media leg.
+/// When `client_ip != server_ip`, binds `(client_ip, port)` with `SO_REUSEADDR`
+/// so Apple `ScreensharingAgent`'s connected `(server_ip, port) -> (client_ip, port)`
+/// socket matches cleanly; sets a 4 MiB receive buffer to absorb IDR bursts.
+fn open_udp_leg(
+    client_ip: std::net::IpAddr,
+    server_ip: std::net::IpAddr,
+    port: u16,
+) -> std::io::Result<tokio::net::UdpSocket> {
+    let domain = match server_ip {
+        std::net::IpAddr::V4(_) => socket2::Domain::IPV4,
+        std::net::IpAddr::V6(_) => socket2::Domain::IPV6,
+    };
+    let sock = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    let _ = sock.set_reuse_address(true);
+    let _ = sock.set_recv_buffer_size(UDP_RECV_BUF);
+    sock.set_nonblocking(true)?;
+    let bind_port = if client_ip != server_ip { port } else { 0 };
+    if sock
+        .bind(&std::net::SocketAddr::new(client_ip, bind_port).into())
+        .is_err()
+    {
+        sock.bind(&std::net::SocketAddr::new(client_ip, 0).into())?;
+    }
+    sock.connect(&std::net::SocketAddr::new(server_ip, port).into())?;
+    let std_sock: std::net::UdpSocket = sock.into();
+    tokio::net::UdpSocket::from_std(std_sock)
+}
+
+/// Bridges loopback UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`) for a
+/// host's `use-vnc` tunnel on `127.0.0.1`.
+#[cfg(test)]
+pub fn bridge_udp() -> (
+    mpsc::Receiver<UdpDatagram>,
+    mpsc::Sender<UdpDatagram>,
+    tokio::task::JoinHandle<()>,
+) {
+    let lo = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+    bridge_udp_for(lo, lo)
+}
+
+/// Bridges local UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`) for a
+/// host's `use-vnc` tunnel using the `(client_ip, server_ip)` pair established
+/// by `reach_service`.
 /// Returns: datagrams received from local services (`in_rx`), sender for
 /// datagrams from the controller (`out_tx`), and the manager task handle
 /// (aborting it closes every bound UDP socket).
-/// Notes: sockets are created lazily on first outbound datagram per leg and
-/// connected strictly to `127.0.0.1:<port>`.
-pub fn bridge_udp() -> (
+pub fn bridge_udp_for(
+    client_ip: std::net::IpAddr,
+    server_ip: std::net::IpAddr,
+) -> (
     mpsc::Receiver<UdpDatagram>,
     mpsc::Sender<UdpDatagram>,
     tokio::task::JoinHandle<()>,
@@ -308,18 +418,9 @@ pub fn bridge_udp() -> (
                 if let Some(old) = legs[idx].take() {
                     old.reader.abort();
                 }
-                let Ok(sock) =
-                    tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await
-                else {
+                let Ok(sock) = open_udp_leg(client_ip, server_ip, dgram.port) else {
                     continue;
                 };
-                if sock
-                    .connect((std::net::Ipv4Addr::LOCALHOST, dgram.port))
-                    .await
-                    .is_err()
-                {
-                    continue;
-                }
                 let sock = Arc::new(sock);
                 let rsock = sock.clone();
                 let tx = in_tx.clone();
@@ -382,12 +483,12 @@ enum Read {
 
 /// Bytes sent and not yet confirmed that a side keeps for a resumed tunnel;
 /// beyond them it stops reading its service or the GUI until the peer
-/// confirms.
-const KEEP: usize = 4 << 20;
-/// A resumable tunnel tells its peer what it received after this many new
-/// bytes, or GOT_EVERY after the last word, and at least every QUIET (a
-/// word that keeps the peer hearing it while nothing else flows).
-const GOT_BYTES: u64 = 256 << 10;
+/// confirms (16 MiB supports >1 Gbps at 100 ms RTT).
+const KEEP: usize = 16 << 20;
+/// A resumable tunnel tells its peer what it received immediately after this
+/// many new bytes (`ack_due`), or GOT_EVERY after the last word, and at least
+/// every QUIET (a word that keeps the peer hearing it while nothing else flows).
+const GOT_BYTES: u64 = 512 << 10;
 const GOT_EVERY: Duration = Duration::from_millis(250);
 const QUIET: Duration = Duration::from_secs(1);
 /// How often a resumable tunnel looks at its counts and for silence.
@@ -510,11 +611,16 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let delivering = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let peer_got = Arc::new(AtomicU64::new(0));
     let peer_said = Arc::new(Notify::new());
-    let (heard_r, delivering_r, peer_got_r, peer_said_r) = (
+    let ack_told = Arc::new(AtomicU64::new(wire.got.load(Ordering::Relaxed)));
+    let ack_due = Arc::new(Notify::new());
+    let resumable = how.resumable;
+    let (heard_r, delivering_r, peer_got_r, peer_said_r, ack_told_r, ack_due_r) = (
         heard.clone(),
         delivering.clone(),
         peer_got.clone(),
         peer_said.clone(),
+        ack_told.clone(),
+        ack_due.clone(),
     );
     let mut reader = tokio::spawn(async move {
         let mut plain = vec![0u8; MAX_FRAME];
@@ -537,7 +643,12 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if sent.is_err() {
                         return Ok(Read::Local);
                     }
-                    got.fetch_add(len, Ordering::Relaxed);
+                    let total = got.fetch_add(len, Ordering::Relaxed) + len;
+                    if resumable
+                        && total.saturating_sub(ack_told_r.load(Ordering::Relaxed)) >= GOT_BYTES
+                    {
+                        ack_due_r.notify_one();
+                    }
                 }
                 Some((&TAG_UDP, bytes)) => {
                     if let Some(ref tx) = local_udp_out
@@ -651,12 +762,26 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if !synced {
                         synced = true;
                         wire.synced = true;
+                        // Drop stale pre-disconnect UDP datagrams so only fresh
+                        // media packets cross the resumed connection.
+                        if let Some(rx) = wire.udp_up.as_mut() {
+                            while rx.try_recv().is_ok() {}
+                        }
                         // What the peer missed goes again, in order,
                         // before anything new.
                         let again: Vec<Vec<u8>> = wire.kept.iter().cloned().collect();
                         for piece in &again {
                             data!(piece);
                         }
+                    }
+                }
+                () = ack_due.notified(), if how.resumable => {
+                    let n = wire.got.load(Ordering::Relaxed);
+                    if n > told {
+                        let g = serde_json::to_vec(&Control::Got { n }).map_err(|_| Failure::Broken)?;
+                        send!(&g);
+                        ack_told.store(n, Ordering::Relaxed);
+                        (told, told_at) = (n, std::time::Instant::now());
                     }
                 }
                 Some(Control::Ping) = control.recv() => send!(&pong),
@@ -692,6 +817,7 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if due || told_at.elapsed() >= QUIET {
                         let g = serde_json::to_vec(&Control::Got { n }).map_err(|_| Failure::Broken)?;
                         send!(&g);
+                        ack_told.store(n, Ordering::Relaxed);
                         (told, told_at) = (n, std::time::Instant::now());
                     }
                 }

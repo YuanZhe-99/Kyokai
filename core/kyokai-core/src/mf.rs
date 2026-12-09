@@ -346,10 +346,32 @@ pub struct Encoder {
     empty: u32,
 }
 
-/// Whether a hardware encoder is open in this process: one at a time (the
-/// GPU's encoder may not take several, and several crashed one here); the
-/// others use the software encoder.
-static HARDWARE_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Maximum concurrent hardware encode streams in this process (modern NVENC /
+/// Intel QSV / AMD VCN support 3–8+ sessions; cap at 4 to keep VRAM bounded).
+const MAX_HARDWARE_STREAMS: usize = 4;
+
+/// Active hardware encoder count in this process.
+static HARDWARE_STREAMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Acquires one hardware encoder slot if below `MAX_HARDWARE_STREAMS`.
+fn acquire_hardware_slot() -> bool {
+    HARDWARE_STREAMS
+        .try_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |cur| (cur < MAX_HARDWARE_STREAMS).then_some(cur + 1),
+        )
+        .is_ok()
+}
+
+/// Releases one hardware encoder slot.
+fn release_hardware_slot() {
+    let _ = HARDWARE_STREAMS.try_update(
+        std::sync::atomic::Ordering::AcqRel,
+        std::sync::atomic::Ordering::Acquire,
+        |cur| Some(cur.saturating_sub(1)),
+    );
+}
 
 /// How long one encode waits for a hardware transform's output before the
 /// frame's output is left for the next call.
@@ -382,20 +404,26 @@ impl Encoder {
         hardware: bool,
     ) -> Result<Self, String> {
         startup()?;
-        // The GPU's encoder, if it opens and encodes a few frames; some need
-        // a Direct3D device or reject system memory, so it is tried first.
-        if hardware && !HARDWARE_IN_USE.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            if let Some(t) = find_transform(
+        // Try every enumerated hardware encoder (fixes Optimus dual-GPU laptops
+        // where the first MFT belongs to an adapter that rejects system memory).
+        if hardware && acquire_hardware_slot() {
+            for act in transforms(
                 MFT_CATEGORY_VIDEO_ENCODER,
                 true,
                 MFVideoFormat_NV12,
                 codec.subtype(),
-            ) && let Ok(mut e) = Encoder::open(t, codec, width, height, fps, bitrate, true)
-                && e.works()
-            {
-                return Ok(e);
+            ) {
+                // SAFETY: activating one enumerated IMFActivate into an IMFTransform.
+                let Ok(t) = (unsafe { act.ActivateObject::<IMFTransform>() }) else {
+                    continue;
+                };
+                if let Ok(mut e) = Encoder::open(t, codec, width, height, fps, bitrate, true)
+                    && e.works()
+                {
+                    return Ok(e);
+                }
             }
-            HARDWARE_IN_USE.store(false, std::sync::atomic::Ordering::Release);
+            release_hardware_slot();
         }
         let t = find_transform(
             MFT_CATEGORY_VIDEO_ENCODER,
@@ -769,7 +797,10 @@ impl Encoder {
                     if (fed && !out.is_empty() && own) || std::time::Instant::now() >= until {
                         return Ok(out);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    // Yield instead of `sleep(1ms)` (which stalls 15.6 ms on
+                    // Windows' default timer tick) so hardware MFT output is
+                    // picked up within microseconds.
+                    std::thread::yield_now();
                 }
                 Err(e) => return Err(e),
             }
@@ -792,17 +823,17 @@ impl Drop for Encoder {
                     let _ = s.Shutdown();
                 }
             }
-            HARDWARE_IN_USE.store(false, std::sync::atomic::Ordering::Release);
+            release_hardware_slot();
         }
     }
 }
 
 /// Whether this process may open a hardware encoder for `codec` now: the
-/// GPU has one and no stream holds it (the host prefers HEVC then).
+/// GPU has one and a hardware slot is free (the host prefers HEVC then).
 /// Notes: it only looks; the hardware encoder may still fail its trial, and
 /// then the codec's software encoder is used.
 pub fn hardware_free(codec: Codec) -> bool {
-    !HARDWARE_IN_USE.load(std::sync::atomic::Ordering::Acquire)
+    HARDWARE_STREAMS.load(std::sync::atomic::Ordering::Acquire) < MAX_HARDWARE_STREAMS
         && startup().is_ok()
         && !transforms(
             MFT_CATEGORY_VIDEO_ENCODER,

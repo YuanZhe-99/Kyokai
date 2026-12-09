@@ -119,22 +119,39 @@ func (a *App) shellView(vw *viewerWindow) {
 			})
 			a.settingsSheet(vw.win)
 		default:
-			ui.Row().Key("shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-				a.sidebarView(vw)
-				ui.Column().Key("main").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(func() s.Edges {
-					a.prefsRev.Get()
-					a.mu.Lock()
-					hidden := a.prefs.SidebarHidden
-					a.mu.Unlock()
-					left := float32(0)
-					if hidden {
-						left = paneMargin / 2
-					}
-					return s.Edges{Top: paneMargin / 2, Right: paneMargin / 2, Bottom: paneMargin / 2, Left: left}
-				})).Children(func() {
-					a.bannersView()
-					vw.panesView()
-					a.toastView()
+			navMode := func() string {
+				a.prefsRev.Get()
+				return a.effectiveNavLayout()
+			}
+			ui.DynamicOn(navMode, func(layout string) {
+				if layout == "top" {
+					ui.Column().Key("shell-top").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+						a.topTabsView(vw)
+						ui.Column().Key("main").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, paneMargin/2, paneMargin/2, paneMargin/2)).Children(func() {
+							a.bannersView()
+							vw.panesView()
+							a.toastView()
+						})
+					})
+					return
+				}
+				ui.Row().Key("shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+					a.sidebarView(vw)
+					ui.Column().Key("main").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(func() s.Edges {
+						a.prefsRev.Get()
+						a.mu.Lock()
+						hidden := a.prefs.SidebarHidden
+						a.mu.Unlock()
+						left := float32(0)
+						if hidden {
+							left = paneMargin / 2
+						}
+						return s.Edges{Top: paneMargin / 2, Right: paneMargin / 2, Bottom: paneMargin / 2, Left: left}
+					})).Children(func() {
+						a.bannersView()
+						vw.panesView()
+						a.toastView()
+					})
 				})
 			})
 			a.settingsSheet(vw.win)
@@ -246,6 +263,159 @@ func groupName(tabs []tab) string {
 		}
 	}
 	return strings.Join(names, " + ")
+}
+
+// effectiveNavLayout returns the active desktop navigation layout:
+// "top" for the horizontal top tab bar, or "sidebar" (default).
+func (a *App) effectiveNavLayout() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.prefs.NavLayout == "top" {
+		return "top"
+	}
+	return "sidebar"
+}
+
+// setNavLayout switches between "sidebar" and "top" tab-bar navigation and
+// persists the choice in gui.json.
+func (a *App) setNavLayout(layout string) {
+	if layout != "top" {
+		layout = "sidebar"
+	}
+	a.mu.Lock()
+	p := a.prefs
+	p.NavLayout = layout
+	a.mu.Unlock()
+	a.setPrefs(p)
+}
+
+// topTabsView renders the horizontal top tab bar navigation alternative to
+// sidebarView: Home pill, + connect picker, scrollable open session tabs,
+// drag region, search, theme, settings, network status chip, and window buttons.
+func (a *App) topTabsView(vw *viewerWindow) {
+	c := ui.Current()
+	a.ensureSigs()
+	vw.ensureSigs()
+	const topBarH = 40
+	ui.Row().Key("top-tabs-bar").Style(
+		s.Height(topBarH), s.NoShrink(true), s.Width(s.Fill),
+		s.Align(s.Center), s.Gap(4),
+		s.Padding(func() s.Edges {
+			left := float32(10)
+			if tb := c.TitleBar().Get().Left; tb > 0 {
+				left = tb + 6
+			}
+			return s.Edges{Top: 4, Right: 8, Bottom: 4, Left: left}
+		}),
+	).Children(func() {
+		ui.Dynamic(func() {
+			vw.rev.Get()
+			vw.focusRev.Get()
+			a.uiRev.Get()
+			entries := vw.entries()
+			homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
+			topTabPill("top-home", appMark, L.NavHome(), homeShown, nil, func() {
+				vw.showHome()
+			})
+		})
+		plus := iconButtonBase("top-new", shellPlus, L.SidebarNew())
+		plus.OnClick(func() {
+			a.openPicker("top-tabs", false, "", zoneMiddle)
+		})
+		a.pickerView("top-tabs", plus)
+		ui.ScrollView().Key("top-tabs-scroll").Style(
+			s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+		).Children(func() {
+			ui.Row().Key("top-tabs-list").Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+				ui.Dynamic(func() {
+					vw.rev.Get()
+					vw.focusRev.Get()
+					a.uiRev.Get()
+					entries := vw.entries()
+					for i, e := range entries {
+						if e.homeAlone() {
+							continue
+						}
+						ent := e
+						if len(ent.tabs) == 1 {
+							v := ent.tabs[0]
+							h := v.head()
+							topTabPill("top-tab-"+v.tabKey(), h.icon, h.title, ent.shown, func() {
+								vw.closeTab(v)
+							}, func() {
+								vw.showGroup(ent.g, nil)
+							})
+						} else {
+							topTabPill("top-group-"+strconv.Itoa(i), paneSplitRight, groupName(ent.tabs), ent.shown, nil, func() {
+								vw.showGroup(ent.g, nil)
+							})
+						}
+					}
+					for _, w := range a.ownWindows() {
+						ownWin := w
+						h := ownWin.tab.head()
+						topTabPill("top-own-"+ownWin.tab.tabKey(), h.icon, h.title, false, nil, func() {
+							if ownWin.win.win != nil {
+								ownWin.win.win.Show()
+								ownWin.win.win.Focus()
+							}
+						})
+					}
+				})
+				ui.Box().Key("top-drag").Style(s.Grow(1), s.MinWidth(24), s.Height(s.Fill)).DragWindow()
+			})
+		})
+		iconButton("top-search", shellSearch, L.SidebarSearch(shortcutName("K")), func() {
+			a.openPalette()
+		})
+		a.themeButton()
+		iconButton("top-settings", shellGear, L.NavSettings(), func() {
+			a.openSettings(pageGeneral)
+		})
+		a.networkChip()
+		ui.Row().Key("top-win").Style(s.Gap(4), s.Align(s.Center), s.Opacity(func() float32 {
+			a.uiRev.Get()
+			a.mu.Lock()
+			open := vw.main && a.settingsOpen
+			a.mu.Unlock()
+			if open {
+				return 0
+			}
+			return 1
+		})).Children(func() {
+			windowButtons("top-win", vw.win, false)
+		})
+	})
+}
+
+// topTabPill renders one compact horizontal tab pill in topTabsView.
+func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, onClick func()) {
+	bg := s.Transparent
+	fg := s.Palette.TextMuted
+	weight := s.Regular
+	if selected {
+		bg = s.Palette.Background
+		fg = s.Palette.Text
+		weight = s.Bold
+	}
+	pill := ui.Row().Key(key).Style(
+		s.Height(28), s.NoShrink(true), s.Radius(8), s.Padding(0, 6), s.Gap(4), s.Align(s.Center),
+		s.Background(bg),
+	)
+	if selected {
+		pill.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	}
+	pill.Children(func() {
+		ui.Row().Key(key+"-hit").Style(s.Height(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).OnClick(onClick).Children(func() {
+			if icon != nil {
+				ui.Icon(icon).Style(s.FontSize(13), s.TextColor(fg), s.NoShrink(true))
+			}
+			ui.Text(title).Style(s.FontSize(sizeSmall), s.FontWeight(weight), s.TextColor(fg), s.MaxWidth(160), s.Overflow(s.Clip))
+		})
+		if onClose != nil {
+			iconButton(key+"-x", paneClose, L.PaneClose(), onClose)
+		}
+	})
 }
 
 // sidebarView is the main window's sidebar (doc/en-us/gui.md, "Windows"),

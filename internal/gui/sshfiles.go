@@ -153,7 +153,12 @@ func localName(name string) bool {
 func openRemoteFiles(conn *ssh.Client, windows bool, changed func()) *remoteFiles {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &remoteFiles{conn: conn, windows: windows, ctx: ctx, cancel: cancel, changed: changed, dirs: map[string]*remoteDir{}}
-	if c, err := sftp.NewClient(conn); err == nil {
+	if c, err := sftp.NewClient(
+		conn,
+		sftp.UseConcurrentReads(true),
+		sftp.UseConcurrentWrites(true),
+		sftp.MaxConcurrentRequestsPerFile(64),
+	); err == nil {
 		r.sftp = c
 		if home, err := c.Getwd(); err == nil {
 			r.home = home
@@ -629,7 +634,7 @@ func (r *remoteFiles) sftpPutFile(x *fileXfer, from, to string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, &progressReader{r: src, x: x})
+	_, err = dst.ReadFromWithConcurrency(&progressReader{r: src, x: x}, 0)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
@@ -888,7 +893,7 @@ func (r *remoteFiles) scp(x *fileXfer, mode, p string, fn func(in io.Writer, out
 	if err := sess.Start("scp " + mode + " " + scpQuote(p, r.windows)); err != nil {
 		return err
 	}
-	err = fn(in, bufio.NewReader(out))
+	err = fn(in, bufio.NewReaderSize(out, 256<<10))
 	_ = in.Close()
 	if werr := sess.Wait(); err == nil && werr != nil {
 		var exit *ssh.ExitError

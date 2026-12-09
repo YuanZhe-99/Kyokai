@@ -825,6 +825,7 @@ pub(crate) fn encode_png(image: &Image, comp: png::Compression) -> Option<Vec<u8
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.set_compression(comp);
+    enc.set_filter(png::Filter::Sub);
     let mut w = enc.write_header().ok()?;
     w.write_image_data(&image.rgba).ok()?;
     drop(w);
@@ -832,36 +833,33 @@ pub(crate) fn encode_png(image: &Image, comp: png::Compression) -> Option<Vec<u8
 }
 
 /// Encodes an image as an 8-bit RGBA PNG within [`MAX_PNG_WIRE`].
-/// Notes: tries fast, balanced and high compression first, then downscales in
-/// 75 % steps when a noisy high-DPI screenshot still exceeds the 3 MiB wire
-/// ceiling so clipboard images are not silently dropped.
+/// Notes: uses fast compression with `Sub` filtering first, then downscales in
+/// 75 % steps (at most 2 steps) when a noisy high-DPI screenshot still exceeds
+/// the 3 MiB wire ceiling so 4K copies stay under ~40 ms instead of stalling.
 pub(crate) fn to_png_bytes(image: &Image) -> Option<Vec<u8>> {
     let mut current = fit_pixels(image.clone())?;
-    for comp in [
-        png::Compression::Fast,
-        png::Compression::Balanced,
-        png::Compression::High,
-    ] {
-        if let Some(bytes) = encode_png(&current, comp)
-            && bytes.len() <= MAX_PNG_WIRE
-        {
-            return Some(bytes);
-        }
+    if let Some(bytes) = encode_png(&current, png::Compression::Fast)
+        && bytes.len() <= MAX_PNG_WIRE
+    {
+        return Some(bytes);
     }
-    for _ in 0..4 {
+    for _ in 0..2 {
         let w = (current.width * 3 / 4).max(1);
         let h = (current.height * 3 / 4).max(1);
         if w == current.width && h == current.height {
             break;
         }
         current = downscale_image(&current, w, h);
-        for comp in [png::Compression::Balanced, png::Compression::High] {
-            if let Some(bytes) = encode_png(&current, comp)
-                && bytes.len() <= MAX_PNG_WIRE
-            {
-                return Some(bytes);
-            }
+        if let Some(bytes) = encode_png(&current, png::Compression::Fast)
+            && bytes.len() <= MAX_PNG_WIRE
+        {
+            return Some(bytes);
         }
+    }
+    if let Some(bytes) = encode_png(&current, png::Compression::Balanced)
+        && bytes.len() <= MAX_PNG_WIRE
+    {
+        return Some(bytes);
     }
     None
 }

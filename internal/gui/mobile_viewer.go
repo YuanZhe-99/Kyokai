@@ -1374,18 +1374,37 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 						}
 						dOx, dOy, dPw, dPh = ox, oy, pw, ph
 
-						// Dynamic RDP resolution matching on rotation / foldable resize / laptop half-open.
-						if s.service == serviceRDP && bounds.W > 200 && bounds.H > 120 && sc.desk != nil {
+						// Dynamic RDP/VNC resolution matching on rotation / foldable resize / laptop half-open.
+						// Clamp proportionally to 3840x2160 BEFORE comparing against (fbW, fbH) so
+						// portrait QHD+ phones never enter an infinite resize loop.
+						if (s.service == serviceRDP || s.service == serviceVNC) && bounds.W > 200 && bounds.H > 120 && sc.desk != nil {
 							scFactor := max(u.dipScale, 1)
-							wantW := (int(bounds.W*scFactor) / 2) * 2
-							wantH := (int(bounds.H*scFactor) / 2) * 2
-							if wantW > 0 && wantH > 0 && (absInt(wantW-fbW) > 64 || absInt(wantH-fbH) > 64) {
-								_ = sc.desk.setDisplay(remotedesk.DisplayConfig{
-									Width:     min(wantW, 3840),
-									Height:    min(wantH, 2160),
+							wantW := int(bounds.W * scFactor)
+							wantH := int(bounds.H * scFactor)
+							if wantW > 3840 || wantH > 2160 {
+								scaleDown := min(3840.0/float64(max(wantW, 1)), 2160.0/float64(max(wantH, 1)))
+								wantW = int(float64(wantW) * scaleDown)
+								wantH = int(float64(wantH) * scaleDown)
+							}
+							wantW = max((wantW/2)*2, 200)
+							wantH = max((wantH/2)*2, 200)
+							if absInt(wantW-fbW) > 64 || absInt(wantH-fbH) > 64 {
+								cfg := remotedesk.DisplayConfig{
+									Width:     wantW,
+									Height:    wantH,
 									Scale:     remotedesk.SnapScaleFromFactor(float64(scFactor)),
 									AutoScale: true,
-								})
+								}
+								sc.mu.Lock()
+								changed := cfg != sc.lastReq
+								if changed {
+									sc.lastReq = cfg
+								}
+								sc.mu.Unlock()
+								if changed {
+									desk := sc.desk
+									go func() { _ = desk.setDisplay(cfg) }()
+								}
 							}
 						}
 
@@ -1423,6 +1442,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 							).PassThrough(true)
 						})
 					})
+					sc.clipNote.view()
 
 					hitLayer := ui.Box().Key("mob-dhit-"+s.tabKey()).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0))
 					hitLayer.OnTouch(func(te ui.Touch) {

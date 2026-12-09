@@ -49,6 +49,8 @@ pub enum Event {
         #[serde(default)]
         num: bool,
     },
+    /// Relative pointer displacement in pixels (for 3D gaming mouse pointer lock).
+    PointerRel { dx: i32, dy: i32 },
 }
 
 /// Whether a scan code names a key: a set-1 code, the same 0xE0-prefixed,
@@ -141,7 +143,7 @@ impl Event {
             | Event::Key { down: false, .. }
             | Event::Scan { down: false, .. } => Guard::None,
             Event::Pointer { x, y, .. } => Guard::At(*x, *y),
-            Event::Scroll { .. } => Guard::Pointer,
+            Event::PointerRel { .. } | Event::Scroll { .. } => Guard::Pointer,
             Event::Key { .. } | Event::Text { .. } | Event::Scan { .. } => Guard::Focus,
         }
     }
@@ -192,6 +194,9 @@ impl Event {
         match self {
             Event::Pointer { button, x, y, .. } => {
                 *button <= 2 && (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)
+            }
+            Event::PointerRel { dx, dy } => {
+                (-16384..=16384).contains(dx) && (-16384..=16384).contains(dy)
             }
             Event::Scroll { dx, dy } => {
                 dx.is_finite() && dy.is_finite() && dx.abs() <= 100.0 && dy.abs() <= 100.0
@@ -534,6 +539,10 @@ mod windows_impl {
         /// The privacy mode this session holds: the mask's generation and
         /// the block's that comes with it.
         privacy: Option<(u64, u64)>,
+        /// Sub-detent scroll remainder in Windows wheel units (120 per notch)
+        /// so high-precision trackpad gestures never truncate to zero.
+        scroll_rem_x: f32,
+        scroll_rem_y: f32,
     }
 
     impl Default for Injector {
@@ -547,6 +556,8 @@ mod windows_impl {
                 area: None,
                 block: None,
                 privacy: None,
+                scroll_rem_x: 0.0,
+                scroll_rem_y: 0.0,
             }
         }
     }
@@ -691,13 +702,28 @@ mod windows_impl {
                     }
                     send(&[mouse(ax, ay, 0, flags)]);
                 }
+                Event::PointerRel { dx, dy } => {
+                    if *dx != 0 || *dy != 0 {
+                        send(&[mouse(*dx, *dy, 0, MOUSEEVENTF_MOVE)]);
+                    }
+                }
                 Event::Scroll { dx, dy } => {
                     let mut batch = Vec::new();
                     if *dy != 0.0 {
-                        batch.push(mouse(0, 0, (-dy * 120.0) as i32, MOUSEEVENTF_WHEEL));
+                        let total = -dy * 120.0 + self.scroll_rem_y;
+                        let step = total.trunc() as i32;
+                        self.scroll_rem_y = total - step as f32;
+                        if step != 0 {
+                            batch.push(mouse(0, 0, step, MOUSEEVENTF_WHEEL));
+                        }
                     }
                     if *dx != 0.0 {
-                        batch.push(mouse(0, 0, (dx * 120.0) as i32, MOUSEEVENTF_HWHEEL));
+                        let total = dx * 120.0 + self.scroll_rem_x;
+                        let step = total.trunc() as i32;
+                        self.scroll_rem_x = total - step as f32;
+                        if step != 0 {
+                            batch.push(mouse(0, 0, step, MOUSEEVENTF_HWHEEL));
+                        }
                     }
                     send(&batch);
                 }
@@ -721,7 +747,9 @@ mod windows_impl {
                 }
                 Event::Text { text } => {
                     let mut batch = Vec::new();
-                    self.sync_mods(&e.mods_held().unwrap_or_default(), &mut batch);
+                    // Release held modifiers before KEYEVENTF_UNICODE so Shift/Ctrl/Alt
+                    // do not corrupt or suppress Unicode text injection.
+                    self.sync_mods(&Mods::default(), &mut batch);
                     for unit in text.encode_utf16() {
                         batch.push(unicode(unit, false));
                         batch.push(unicode(unit, true));
@@ -1210,12 +1238,14 @@ mod windows_impl {
         if extended {
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
+        // SAFETY: MapVirtualKeyW is a stateless virtual-key to scan-code lookup.
+        let scan = unsafe { MapVirtualKeyW(u32::from(code), MAPVK_VK_TO_VSC) } as u16;
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: VIRTUAL_KEY(code),
-                    wScan: 0,
+                    wScan: scan,
                     dwFlags: flags,
                     time: 0,
                     dwExtraInfo: INJECTED_TAG,

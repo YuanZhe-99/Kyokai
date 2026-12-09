@@ -127,6 +127,12 @@ func (a *App) paletteItems() []paletteItem {
 				a.setSidebar(!rail, false)
 			}
 		}},
+		paletteItem{group: actions, title: L.PaletteNavSidebar(), icon: shellSidebar, do: func() {
+			a.setNavLayout("sidebar")
+		}},
+		paletteItem{group: actions, title: L.PaletteNavTop(), icon: shellSidebar, do: func() {
+			a.setNavLayout("top")
+		}},
 	)
 	for _, th := range []struct {
 		theme, title string

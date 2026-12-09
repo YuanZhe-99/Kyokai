@@ -1607,5 +1607,20 @@
   "ViewerLayoutGrid": "グリッド",
   "ViewerLayoutCustom": "カスタム",
   "ViewerLayoutReset": "ホストの配置にリセット",
-  "ViewerDisplayPrimary": "メイン"
+  "ViewerDisplayPrimary": "メイン",
+  "QualityAuto": "自動",
+  "QualityLow": "低",
+  "QualityHigh": "高",
+  "QualityUltra": "最高",
+  "QualityLossless": "ロスレス",
+  "ViewerVolume": "音量",
+  "ViewerVolumeMute": "ミュート",
+  "ViewerPointerLock": "相対マウス（3D ゲーム）",
+  "ViewerPointerLockExitHint": "ポインター固定中 · Ctrl+Alt+Shift+M で解除",
+  "SettingsNavLayout": "ナビゲーション配置",
+  "SettingsNavLayoutAbout": "開いているセッションを左サイドバーまたは上部のタブバーに表示します。",
+  "SettingsNavSidebar": "サイドバー",
+  "SettingsNavTop": "上部タブ",
+  "PaletteNavSidebar": "サイドバー表示に切り替え",
+  "PaletteNavTop": "上部タブバーに切り替え"
 }

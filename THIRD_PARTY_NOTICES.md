@@ -30,7 +30,7 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 
 | Crate | License | Source |
 |---|---|---|
-| EasyTier (`easytier`, `easytier-core`, `easytier-proto`), v2.7.0 at commit `8b7f1f0` | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
+| EasyTier (`easytier`, `easytier-core`, `easytier-proto`), v2.7.1 at commit `0d9c52b` | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
 | tokio | MIT | https://github.com/tokio-rs/tokio |
 | uuid | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid |
 | anyhow | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
@@ -43,9 +43,9 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 | windows-sys (Windows) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | security-framework (macOS) | MIT OR Apache-2.0 | https://github.com/kornelski/rust-security-framework |
 | objc2, block2, dispatch2 and the framework bindings `objc2-*` (macOS: ScreenCaptureKit, Core Graphics, Core Media, Core Video, Application Services) | MIT; some bindings and dispatch2 Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
-| RustDesk's video QoS (`rustdesk-qos`, vendored from 1.5.0 at commit `fada664`, with its tests) | AGPL-3.0 | https://github.com/rustdesk/rustdesk |
-| RustDesk's DXGI and GDI screen capture (`rustdesk-dxgi`, vendored from 1.5.0 at commit `fada664`; Windows) | AGPL-3.0 (the original scrap code by Ram is MIT) | https://github.com/rustdesk/rustdesk |
-| RustDesk's libvpx and libaom wrappers (`rustdesk-codec`, vendored from 1.5.0 at commit `fada664`) | AGPL-3.0 | https://github.com/rustdesk/rustdesk |
+| RustDesk's video QoS (`rustdesk-qos`, vendored from 1.5.5 at commit `c8fcee5`, with its tests) | AGPL-3.0 | https://github.com/rustdesk/rustdesk |
+| RustDesk's DXGI and GDI screen capture (`rustdesk-dxgi`, vendored from 1.5.5 at commit `c8fcee5`; Windows) | AGPL-3.0 (the original scrap code by Ram is MIT) | https://github.com/rustdesk/rustdesk |
+| RustDesk's libvpx and libaom wrappers (`rustdesk-codec`, vendored from 1.5.5 at commit `c8fcee5`) | AGPL-3.0 | https://github.com/rustdesk/rustdesk |
 | windows, winapi (Windows: Media Foundation, DXGI) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs, https://github.com/retep998/winapi-rs |
 | snow, opaque-ke | Apache-2.0 OR MIT; MIT | https://github.com/mcginty/snow, https://github.com/facebook/opaque-ke |
 | rand_core | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
@@ -53,6 +53,7 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 | rustls, with ring | Apache-2.0 OR ISC OR MIT; ring: Apache-2.0 AND ISC | https://github.com/rustls/rustls, https://github.com/briansmith/ring |
 | png | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | arboard (clipboard) | MIT OR Apache-2.0; its Windows crates `clipboard-win` and `error-code` are BSL-1.0 | https://github.com/1Password/arboard |
+| FFmpeg static AAC-ELD lookup tables (`core/kyokai-core/src/aac_eld_tables.rs`, extracted from `libavcodec/aactab.c`) | LGPL-2.1+ (compatible with AGPL-3.0-only) | https://ffmpeg.org |
 
 `cargo deny` checks every crate in the graph against the allowed licenses (`core/deny.toml`).
 

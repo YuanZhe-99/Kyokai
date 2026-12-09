@@ -39,6 +39,22 @@ func keyEventMessage(down bool, keysym uint32) []byte {
 	return binary.BigEndian.AppendUint32(message, keysym)
 }
 
+// qemuExtendedKeyEventMessage builds RFB client message 255 submessage 0
+// (QEMU Extended Key Event) carrying both X11 keysym and RFB XT keycode.
+func qemuExtendedKeyEventMessage(down bool, keysym, keycode uint32) []byte {
+	message := []byte{255, 0, 0, boolByte(down)}
+	message = binary.BigEndian.AppendUint32(message, keysym)
+	return binary.BigEndian.AppendUint32(message, keycode)
+}
+
+// enableContinuousUpdatesMessage builds RFB client message 150
+// (EnableContinuousUpdates) for the full desktop rectangle.
+func enableContinuousUpdatesMessage(enable bool, width, height int) []byte {
+	message := []byte{150, boolByte(enable), 0, 0, 0, 0}
+	message = binary.BigEndian.AppendUint16(message, clampUint16(width))
+	return binary.BigEndian.AppendUint16(message, clampUint16(height))
+}
+
 func pointerEventMessage(buttons uint8, x, y int) []byte {
 	message := []byte{5, buttons}
 	message = binary.BigEndian.AppendUint16(message, clampUint16(x))

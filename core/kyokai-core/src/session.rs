@@ -76,6 +76,8 @@ pub mod feature {
     /// Loopback UDP datagram multiplexing inside `use-vnc` tunnels (`TAG_UDP = 0x07`,
     /// Apple High Performance Screen Sharing SRTP/SRTCP media).
     pub const TUNNEL_UDP: &str = "tunnel-udp";
+    /// Dynamic host display resolution & Retina/HiDPI scaling (`display-config`).
+    pub const DYNAMIC_DISPLAY: &str = "dynamic-display";
 }
 
 /// The features this build announces.
@@ -95,6 +97,8 @@ pub const FEATURES: &[&str] = &[
     feature::PQ_IDENTITY,
     feature::MULTI_DISPLAY,
     feature::TUNNEL_UDP,
+    #[cfg(any(windows, target_os = "macos"))]
+    feature::DYNAMIC_DISPLAY,
     #[cfg(windows)]
     feature::LOCK_AFTER,
 ];
@@ -477,6 +481,19 @@ enum Message {
     /// single-display mode).
     DisplaysWatch {
         indices: Vec<usize>,
+    },
+    /// controller → host (`control-input`, `dynamic-display`): dynamically
+    /// adjust the host's display resolution and Retina/HiDPI scale, or restore
+    /// the original display mode when `restore` is true.
+    DisplayConfig {
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        scale: u32,
+        #[serde(default)]
+        restore: bool,
     },
     /// controller → host, as the session starts: the codecs it decodes,
     /// and those it decodes in full colour (4:4:4).
@@ -2311,12 +2328,20 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 e.granted = granted;
             });
             let _awake = crate::power::keep_awake();
+            let udp_addrs = if is_vnc {
+                let lo = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+                let client_ip = service.local_addr().map(|a| a.ip()).unwrap_or(lo);
+                let server_ip = service.peer_addr().map(|a| a.ip()).unwrap_or(lo);
+                Some((client_ip, server_ip))
+            } else {
+                None
+            };
             let (from_service, to_service, reading) = crate::tunnel::bridge(service);
             let mut wire = crate::tunnel::Wire::new(from_service, to_service);
             // Loopback UDP relay is strictly limited to `use-vnc` tunnels
             // (Apple High Performance Screen Sharing SRTP/SRTCP media).
-            let udp_task = if is_vnc {
-                let (udp_in, udp_out, task) = crate::tunnel::bridge_udp();
+            let udp_task = if let Some((client_ip, server_ip)) = udp_addrs {
+                let (udp_in, udp_out, task) = crate::tunnel::bridge_udp_for(client_ip, server_ip);
                 wire.attach_udp(udp_in, udp_out);
                 Some(task)
             } else {
@@ -2772,7 +2797,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
                 let _ = ch.send(&refuse(Refusal::Denied)).await;
                 return Err(Failure::Refused(Refusal::Denied));
             }
-            match crate::tunnel::reach(ctx.access.service_ports().port(s)).await {
+            match crate::tunnel::reach_service(s, ctx.access.service_ports().port(s)).await {
                 Some(stream) => Some(stream),
                 None => {
                     let _ = ch.send(&refuse(Refusal::ServiceDown)).await;
@@ -3882,7 +3907,10 @@ struct Out {
     /// URGENT_BYTES (their bytes and URGENT_ENTRY each).
     urgent_bytes: Arc<AtomicUsize>,
     video: mpsc::UnboundedSender<Vec<u8>>,
-    /// The video and file plaintexts waiting for the writer, and word as
+    /// Low-priority bulk lane (file transfer chunks and large clipboard blobs),
+    /// always drained strictly after `urgent` and `video`.
+    bulk: mpsc::UnboundedSender<Vec<u8>>,
+    /// The video and bulk plaintexts waiting for the writer, and word as
     /// they go (`bulk_room`).
     queued: Arc<AtomicUsize>,
     room: Arc<Notify>,
@@ -3924,6 +3952,7 @@ impl Out {
         let urgent_bytes = Arc::new(AtomicUsize::new(0));
         let waiting = urgent_bytes.clone();
         let (video, mut video_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (bulk, mut bulk_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let queued = Arc::new(AtomicUsize::new(0));
         let room = Arc::new(Notify::new());
         let (left, freed) = (queued.clone(), room.clone());
@@ -3943,6 +3972,11 @@ impl Out {
                         left.fetch_sub(1, Ordering::Relaxed);
                         freed.notify_one();
                         Outgoing::Plain(v)
+                    }
+                    Some(b) = bulk_rx.recv() => {
+                        left.fetch_sub(1, Ordering::Relaxed);
+                        freed.notify_one();
+                        Outgoing::Plain(b)
                     }
                     else => return,
                 };
@@ -3982,6 +4016,7 @@ impl Out {
                 urgent,
                 urgent_bytes,
                 video,
+                bulk,
                 queued,
                 room,
                 pong: Arc::default(),
@@ -4051,6 +4086,21 @@ impl Out {
     fn chunk(&self, chunk: Vec<u8>) -> Result<(), Failure> {
         self.queued.fetch_add(1, Ordering::Relaxed);
         self.video.send(chunk).map_err(|_| Failure::Broken)
+    }
+
+    /// Queues one bulk plaintext (file transfer piece or large clipboard blob)
+    /// strictly below `urgent` and `video` priority.
+    fn bulk(&self, chunk: Vec<u8>) -> Result<(), Failure> {
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        self.bulk.send(chunk).map_err(|_| Failure::Broken)
+    }
+
+    /// Queues a bulk JSON message (in parts when long) below video priority.
+    fn bulk_json<T: Serialize>(&self, msg: &T) -> Result<(), Failure> {
+        for part in plaintexts(msg)? {
+            self.bulk(part)?;
+        }
+        Ok(())
     }
 
     /// Waits until few video or file plaintexts wait for the writer
@@ -4394,6 +4444,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         .unwrap_or_default();
     let mut waiting: Option<crate::clipboard::Item> = None;
     let mut receiving_files: Option<Vec<crate::files::Entry>> = None;
+    let (clip_png_tx, mut clip_png_rx) = mpsc::channel::<String>(2);
     // Offers a local copy to the other side (files through their
     // transfers) and adds it to a controller's history.
     macro_rules! offer {
@@ -4407,31 +4458,35 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 }
                 _ if !text_ok => None,
                 crate::clipboard::Item::Text(text) => Some(Message::Clipboard { text }),
-                // Encoding takes a while for a large image: off the
-                // network's threads.
+                // Offload PNG encoding to the blocking pool without stalling
+                // `run_session`'s `select!` loop.
                 crate::clipboard::Item::Image(img) => {
-                    tokio::task::spawn_blocking(move || crate::clipboard::to_png(&img))
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|png| Message::ClipboardImage { png })
+                    let tx = clip_png_tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(png) = crate::clipboard::to_png(&img) {
+                            let _ = tx.blocking_send(png);
+                        }
+                    });
+                    None
                 }
                 crate::clipboard::Item::Png(png) => Some(Message::ClipboardImage { png }),
             };
             if let Some(m) = msg {
-                out.json(&m)?;
                 match &m {
                     Message::Clipboard { text } => {
-                        clip_history(&queue, "controller", Crossed::Text(text))
+                        out.json(&m)?;
+                        clip_history(&queue, "controller", Crossed::Text(text));
                     }
                     Message::ClipboardImage { png } => {
-                        clip_history(&queue, "controller", Crossed::Png(png))
+                        out.bulk_json(&m)?;
+                        clip_history(&queue, "controller", Crossed::Png(png));
                     }
-                    _ => {}
+                    _ => out.json(&m)?,
                 }
             }
         }};
     }
+    let mut display_guard: Option<crate::display_mode::DisplayModeGuard> = None;
     let mut ai_sync = tokio::time::interval(AI_SYNC);
     // The host's pointer, which the captured picture leaves out (a
     // NanoKVM's picture has the wired computer's own).
@@ -4924,6 +4979,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     offer!(item);
                 }
             }
+            Some(png) = clip_png_rx.recv() => {
+                if text_ok {
+                    clip_history(&queue, "controller", Crossed::Png(&png));
+                    out.bulk_json(&Message::ClipboardImage { png })?;
+                }
+            }
             step = async {
                 match transfers.as_mut() {
                     // A file's pieces wait for the video's turn (BULK_ROOM).
@@ -4940,7 +5001,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         clip_history(&queue, "controller", Crossed::Files(&files));
                         out.json(&Message::ClipboardFiles { id, files })?;
                     }
-                    Step::Piece(p) => out.chunk(p)?,
+                    Step::Piece(p) => out.bulk(p)?,
                     Step::Cancel(id) => out.json(&Message::FilesCancel { id })?,
                     Step::Stop(id) => {
                         receiving_files = None;
@@ -5323,7 +5384,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     continue;
                 }
                 // Only messages a GUI may send pass on to the host.
-                if let Ok(m @ (Message::KeyFrame { .. } | Message::Display { .. } | Message::DisplaysWatch { .. } | Message::Codecs { .. } | Message::Input { .. } | Message::Action { .. } | Message::Quality { .. } | Message::Codec { .. } | Message::Audio { .. } | Message::LockAfter { .. } | Message::AiStart { .. } | Message::AiCommand { .. } | Message::AiDecide { .. } | Message::AiDraft { .. } | Message::NoPicture { .. })) = serde_json::from_value::<Message>(msg) {
+                if let Ok(m @ (Message::KeyFrame { .. } | Message::Display { .. } | Message::DisplaysWatch { .. } | Message::DisplayConfig { .. } | Message::Codecs { .. } | Message::Input { .. } | Message::Action { .. } | Message::Quality { .. } | Message::Codec { .. } | Message::Audio { .. } | Message::LockAfter { .. } | Message::AiStart { .. } | Message::AiCommand { .. } | Message::AiDecide { .. } | Message::AiDraft { .. } | Message::NoPicture { .. })) = serde_json::from_value::<Message>(msg) {
                     // The viewer's latest choices, for a resumed session.
                     if let (Some(c), Ok(v)) = (&choices, serde_json::to_value(&m))
                         && let Ok(mut c) = c.lock()
@@ -5746,6 +5807,27 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                     }
                     Message::DisplaysWatch { .. } => {}
+                    Message::DisplayConfig {
+                        width,
+                        height,
+                        scale,
+                        restore,
+                    } if injector.is_some() && !wired => {
+                        if restore {
+                            display_guard = None;
+                        } else if width > 0 && height > 0 {
+                            let guard = tokio::task::spawn_blocking(move || {
+                                crate::display_mode::apply(width, height, scale)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            if guard.is_some() {
+                                display_guard = guard;
+                            }
+                        }
+                    }
+                    Message::DisplayConfig { .. } => {}
                     // The controller's codecs: the video starts in the best
                     // of them this host can send.
                     Message::Codecs { decode, i444 } => {

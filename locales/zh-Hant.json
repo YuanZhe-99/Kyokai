@@ -1607,5 +1607,20 @@
   "ViewerLayoutGrid": "格狀",
   "ViewerLayoutCustom": "自訂",
   "ViewerLayoutReset": "重設為受控端排布",
-  "ViewerDisplayPrimary": "主螢幕"
+  "ViewerDisplayPrimary": "主螢幕",
+  "QualityAuto": "自動",
+  "QualityLow": "低",
+  "QualityHigh": "高",
+  "QualityUltra": "極高",
+  "QualityLossless": "無損",
+  "ViewerVolume": "音量",
+  "ViewerVolumeMute": "靜音",
+  "ViewerPointerLock": "相對滑鼠（3D 遊戲）",
+  "ViewerPointerLockExitHint": "滑鼠已鎖定 · Ctrl+Alt+Shift+M 釋放",
+  "SettingsNavLayout": "導覽列版面",
+  "SettingsNavLayoutAbout": "在左側邊欄或頂部頁籤列中顯示已開啟的工作階段。",
+  "SettingsNavSidebar": "側邊欄",
+  "SettingsNavTop": "頂部頁籤",
+  "PaletteNavSidebar": "切換為側邊欄導覽",
+  "PaletteNavTop": "切換為頂部頁籤列"
 }

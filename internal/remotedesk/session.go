@@ -98,6 +98,19 @@ type DisplayConfig struct {
 	AutoScale bool
 }
 
+// Quality selects the target visual quality and bandwidth profile for VNC and
+// Apple Screen Sharing sessions.
+type Quality string
+
+const (
+	QualityAuto     Quality = ""
+	QualityLow      Quality = "low"
+	QualityBalanced Quality = "balanced"
+	QualityHigh     Quality = "high"
+	QualityUltra    Quality = "ultra"
+	QualityLossless Quality = "lossless"
+)
+
 // Config describes how to open a unified remote desktop session over an
 // existing Kyokai tunnel (Conn) or dialer (DialConn).
 type Config struct {
@@ -117,6 +130,11 @@ type Config struct {
 	DynamicDisplay bool
 	Clipboard      bool
 	Audio          bool
+	// Quality selects the bandwidth/encoding quality preset for VNC and Apple
+	// Screen Sharing (Auto, Low, Balanced, High, Ultra, Lossless).
+	Quality Quality
+	// MaxFPS caps the target refresh rate for Apple Screen Sharing (30 or 60; 0 = Auto/60).
+	MaxFPS int
 	// HardwareCodec enables hardware video decoding (RDP AVC420/AVC444 and
 	// Apple High Performance HEVC/H.264) when kyokai_core provides a decoder.
 	HardwareCodec bool
@@ -215,6 +233,8 @@ type Session interface {
 	// SetDisplayConfig requests a dynamic desktop resolution/scale change with
 	// explicit vs controller-DPI AutoScale semantics.
 	SetDisplayConfig(cfg DisplayConfig) error
+	// SetQuality updates the active visual quality / bandwidth profile live.
+	SetQuality(q Quality) error
 	// SelectDisplay switches the active display on multi-display hosts.
 	SelectDisplay(index int) error
 	// Displays returns the currently known remote displays.

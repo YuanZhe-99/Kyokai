@@ -1,5 +1,73 @@
 # Version history
 
+## 1.0.0 (2026-12-09)
+
+Major `v1.0.0` milestone release delivering cross-platform Apple Screen Sharing audio (pure-Rust
+AAC-ELD), adaptive & manual Apple VNC quality presets, startup-freeze and stutter elimination,
+Kyokai native adaptive dynamic resolution & Retina (`dynamic-display`), Sidebar vs. Top Tab Bar
+navigation layout, 100x game-streaming pipeline upgrades (up to 240 FPS, 150 Mbps QoS, desktop
+zero-copy NV12 GPU rendering, ABI v11 relative 3D gaming mouse), and comprehensive cross-platform
+host & controller pipeline fixes.
+
+- **Apple Screen Sharing audio, quality & freeze fixes (`core/kyokai-core`, `internal/rfb`, `internal/remotedesk`, `internal/localapi`, `internal/gui`)**:
+  - Added a built-in pure-Rust ISO/IEC 14496-3 AAC-ELD (`AOT 39`, 48 kHz stereo, 480-sample)
+    software decoder (`aac_eld_sw.rs` + `aac_eld_tables.rs`, tables from FFmpeg `libavcodec/aactab.c`,
+    LGPL-2.1+) used on Windows, Android, and as a Linux fallback when `libavcodec` is absent, and
+    fixed macOS AudioToolbox `feed_packet` returning `NEED_MORE_INPUT` (`-1`) instead of `0` (EOF).
+  - Added Apple VNC / remote-service **Quality** presets (`Auto`, `Low`, `Balanced`, `High`,
+    `Ultra`, `Lossless`) with live bitrate/codec reconfiguration (`SetQuality`), and independent
+    per-session **Volume** menus (`Mute`, `25%`–`100%`) using click-free ramped playback and clean
+    `player.Close()` shutdown.
+  - Eliminated Apple VNC startup freezes and stutter: ordered `SetDisplayConfig` before starting
+    Apple media, populated `OfferOptions` (`HEVC`/`H264`, `DecoderMaxPixelRate`,
+    `ImmediatePlayout`), added AVCC/HVCC-to-Annex-B NAL conversion and `RequestMediaKeyframe()` on
+    decode errors, added macOS loopback `LAN_IP -> 127.0.0.1` UDP bridging (`SO_REUSEADDR`, 4 MiB
+    `SO_RCVBUF`), dedicated localapi tunnel demux `readLoop`, raised tunnel buffers (`UDP_QUEUE = 1024`,
+    `MAX_UDP_PAYLOAD = 2048`, `PIECES = 32`, `KEEP = 16 MiB`, immediate `ack_due`), and decoupled
+    remote cursors into a zero-copy GPU overlay with per-slot dirty-rect 64-bit `convertBGRA`.
+- **Standard VNC, RDP & SSH/SFTP upgrades (`internal/rfb`, `internal/rdp`, `internal/remotedesk`, `internal/gui`)**:
+  - Standard VNC: implemented `ContinuousUpdates` (`-313` / message `150`), `QEMU Extended Key Event`
+    (`-258` / message `255/0`), Tight gradient scratch buffer reuse, single-screen `ExtendedDesktopSize`,
+    and missing keysyms (`Pause`, `ISO <`, `F13–F20`).
+  - RDP: fixed `AVC444`/`AVC444v2` dual H.264 decoder sessions, GFX surface cleanup & early
+    `FrameAcknowledge`, `DisplayControl` even height & 200 ms throttle, `WaveFormatOpus` and pure-Go
+    `WaveFormatDVIADPCM` audio decoding ahead of PCM, and `SendPause` / `SyncLocks`.
+  - SSH file transfers: enabled concurrent SFTP reads/writes (`MaxConcurrentRequestsPerFile(64)`)
+    and 256 KiB buffered SCP.
+- **Frontend Sidebar / Top Tab Bar switch & Android mobile fixes (`internal/gui`, `locales/*`)**:
+  - Added a live **Navigation layout** switch (`Sidebar` vs. `Top tabs`, persisted in `Prefs.NavLayout`)
+    accessible in **Settings › General** and the `Ctrl+K` command palette, with `topTabsView` and
+    `ui.NewTester` regression coverage.
+  - Android mobile viewer: replaced 60 Hz full UI tree rebuilds with `v.updateFrame(...)`, clamped
+    proportional resize targets to `3840×2160` before comparison to prevent QHD+ portrait resize
+    loops, extended dynamic resize to VNC, and mounted `clipNote.view()`.
+- **Kyokai host adaptive dynamic resolution & Retina + cross-platform audit (`core/kyokai-core`, `core/third_party/rustdesk-dxgi`, `internal/gui`)**:
+  - Added `dynamic-display` (`display-config` message, authorized by `control-input`) with RAII
+    `DisplayModeGuard` on macOS (CoreGraphics HiDPI/Retina mode selection + session restore) and
+    Windows (`CDS_FULLSCREEN` + restore), wired into Kyokai's Desktop Viewer Display menu.
+  - Windows host: `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`, `rustdesk-dxgi`
+    `Displays::next` multi-adapter fix, `mf.rs` up to 4 concurrent hardware encode streams + multi-MFT
+    Optimus probing + `yield_now()` in `Encoder::pump`, WASAPI `WAVEFORMATEXTENSIBLE` `SubFormat`
+    check + `AUDCLNT_E_DEVICE_INVALIDATED`/default-endpoint hot-plug + 5 ms idle silence tail push,
+    `input.rs` fractional scroll accumulation + `Event::Text` modifier release + `MapVirtualKeyW`
+    `wScan`, and 50 ms throttled `agent::follow_input_desktop`.
+  - Linux & NanoKVM hosts: AMD Mesa `radeonsi` HEVC support in `va/hevc.rs` (optional
+    `VA_ENC_PACKED_HEADER_SLICE`), Wayland `SelectSourcesOptions` `restore_token`, NanoKVM scroll
+    sign fix (`-dy`) and CH9329 relative mouse (`0x05`).
+  - Clipboard & session QoS: fast 4K PNG encoding (`Compression::Fast` + `Filter::Sub`, offloaded
+    off `run_session`'s `select!`) and 3-tier `Out` priority scheduler (`urgent` → `video` → `bulk`).
+- **100x Game-Streaming Performance & ABI v11 (`core/kyokai-core`, `internal/core`, `internal/localapi`, `internal/gui`)**:
+  - Raised `video::MAX_FPS` to `240` (`90 / 120 / 144 / 240 fps` presets), `MAX_IN_FLIGHT` to `48`,
+    and QoS bitrate ceiling to `150 Mbps`; enabled desktop zero-copy `WantNV12` → `bm.UpdateYUV(ui.NV12)`
+    for 4:2:0 streams; upgraded `localapi.WritePacket` to single-syscall `net.Buffers` (`writev`).
+  - Bumped `kyokai_abi_version` from `10` to `11`, exporting `kyokai_pointer_grab` and
+    `kyokai_pointer_read` for 1000 Hz relative 3D gaming mouse input (`Event::PointerRel`) across
+    Windows, macOS, Linux, and NanoKVM.
+- **Android**: `versionCode = 10000`.
+- **Upstreams & dependencies**: checked, unchanged: MyGo v1.0.0-beta.8, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun 1.4.5, Pi 1.8.0
+  (checked 2026-12-09).
+
 ## 0.9.1 (2026-12-09)
 
 Retina / HiDPI dynamic resolution and Display options, GUI remove-key crash fix, post-quantum

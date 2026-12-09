@@ -1267,10 +1267,8 @@ const MaxPacket = 32 << 20
 func WritePacket(w io.Writer, p []byte) error {
 	var head [4]byte
 	binary.BigEndian.PutUint32(head[:], uint32(len(p)))
-	if _, err := w.Write(head[:]); err != nil {
-		return err
-	}
-	_, err := w.Write(p)
+	bufs := net.Buffers{head[:], p}
+	_, err := bufs.WriteTo(w)
 	return err
 }
 

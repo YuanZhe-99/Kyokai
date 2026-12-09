@@ -18,10 +18,13 @@ import (
 )
 
 type vncSession struct {
-	c       *rfb.Client
-	handler Handler
-	auth    AuthMethod
-	hwCodec bool
+	c        *rfb.Client
+	handler  Handler
+	auth     AuthMethod
+	hwCodec  bool
+	audioCfg bool
+	maxFPS   int
+	overUDP  bool
 
 	mu             sync.Mutex
 	displays       []DisplayInfo
@@ -30,7 +33,10 @@ type vncSession struct {
 	audioOn        atomic.Bool
 	mediaActive    atomic.Bool
 	mediaCodec     string
+	quality        Quality
 	pendingDisplay *DisplayConfig
+	lastSentW      int
+	lastSentH      int
 	rawCursor      *bgra.Cursor
 	cursorScale    int
 
@@ -54,20 +60,32 @@ func dialVNC(ctx context.Context, cfg Config, handler Handler) (Session, error) 
 		handler:     handler,
 		auth:        cfg.AuthMethod,
 		hwCodec:     cfg.HardwareCodec,
+		audioCfg:    cfg.Audio,
+		maxFPS:      cfg.MaxFPS,
+		quality:     cfg.Quality,
 		cursorScale: 1,
 		lastSample:  time.Now(),
 	}
 	s.appliedScale.Store(100)
 
+	_, hasOpenUDP := cfg.Conn.(interface {
+		OpenUDP(leg uint8, remotePort uint16) (net.PacketConn, error)
+	})
+	s.overUDP = hasOpenUDP
+
 	opts := rfb.Options{
-		Address:          cfg.Address,
-		Conn:             cfg.Conn,
-		DialConn:         cfg.DialConn,
-		ClientName:       cfg.ClientName,
-		Mode:             rfb.ModeControl,
-		Clipboard:        cfg.Clipboard,
-		AutomaticUpdates: true,
-		Logger:           cfg.Logger,
+		Address:             cfg.Address,
+		Conn:                cfg.Conn,
+		DialConn:            cfg.DialConn,
+		ClientName:          cfg.ClientName,
+		Mode:                rfb.ModeControl,
+		Quality:             rfbQualityFor(cfg.Quality),
+		UpdateInterval:      rfbUpdateIntervalFor(cfg.MaxFPS),
+		DecoderMaxPixelRate: 1_224_720_000,
+		MaximumFrameRate:    clampAppleMaxFPS(cfg.MaxFPS),
+		Clipboard:           cfg.Clipboard,
+		AutomaticUpdates:    true,
+		Logger:              cfg.Logger,
 	}
 	if cfg.VerifyHostKey != nil {
 		opts.VerifyServerKey = func(fp string, authenticated bool) error {
@@ -97,10 +115,9 @@ func dialVNC(ctx context.Context, cfg Config, handler Handler) (Session, error) 
 	s.width.Store(int32(w))
 	s.height.Store(int32(h))
 
-	// Attempt Apple High Performance Screen Sharing (HEVC/H.264 SRTP over
-	// Kyokai's encrypted VNC UDP tunnel relay) when supported; any failure
-	// silently falls back to Apple MVS / RFB frames without dropping the session.
-	s.tryStartAppleMedia(cfg)
+	// Apply initial dynamic virtual display BEFORE starting Apple High
+	// Performance MediaStream so ScreensharingAgent does not immediately tear
+	// down avconferenced on kCGSDisplayWillReconfigure (1.5-3 s startup stall).
 	if cfg.DynamicDisplay && cfg.Width > 0 && cfg.Height > 0 {
 		_ = s.SetDisplayConfig(DisplayConfig{
 			Width:     cfg.Width,
@@ -109,15 +126,95 @@ func dialVNC(ctx context.Context, cfg Config, handler Handler) (Session, error) 
 			AutoScale: cfg.AutoScale,
 		})
 	}
+	// Attempt Apple High Performance Screen Sharing (HEVC/H.264 SRTP over
+	// Kyokai's encrypted VNC UDP tunnel relay) when supported and not in
+	// Lossless mode; any failure silently falls back to Apple MVS / RFB frames.
+	if cfg.Quality != QualityLossless {
+		s.tryStartAppleMedia(cfg.Conn, cfg.Quality)
+	}
 	return s, nil
 }
 
-func (s *vncSession) tryStartAppleMedia(cfg Config) {
+// rfbQualityFor maps a unified remotedesk.Quality preset to rfb.Quality.
+func rfbQualityFor(q Quality) rfb.Quality {
+	switch q {
+	case QualityLossless:
+		return rfb.QualityFull
+	case QualityHigh, QualityUltra:
+		return rfb.QualityHigh
+	case QualityBalanced:
+		return rfb.QualityMedium
+	case QualityLow:
+		return rfb.QualityLow
+	default:
+		return rfb.QualityAdaptive
+	}
+}
+
+// rfbUpdateIntervalFor returns the Apple RFBAutoFrameUpdate pacing interval.
+func rfbUpdateIntervalFor(maxFPS int) time.Duration {
+	if maxFPS == 30 {
+		return time.Second / 30
+	}
+	return time.Second / 60
+}
+
+// clampAppleMaxFPS normalizes the requested FPS cap to Apple's supported 30/60 Hz.
+func clampAppleMaxFPS(maxFPS int) int {
+	if maxFPS == 30 {
+		return 30
+	}
+	return 60
+}
+
+// appleMediaOfferOptions constructs media.OfferOptions matching the controller's
+// available decoders, transport type, and selected Quality preset.
+func (s *vncSession) appleMediaOfferOptions(q Quality, hasHEVC, hasH264, wantAudio bool) media.OfferOptions {
+	codecs := make([]media.Codec, 0, 2)
+	if hasHEVC {
+		codecs = append(codecs, media.CodecHEVC)
+	}
+	if hasH264 {
+		codecs = append(codecs, media.CodecH264)
+	}
+	opts := media.OfferOptions{
+		Codecs:              codecs,
+		DecoderMaxPixelRate: 1_224_720_000,
+		MaximumFrameRate:    clampAppleMaxFPS(s.maxFPS),
+		MaximumBitrate:      20_000_000,
+		PixelFormats:        media.PixelFormat420VideoRange,
+		TilesPerFrame:       1,
+		VideoMode:           media.VideoModeAutomatic,
+		Audio:               wantAudio,
+		ImmediatePlayout:    true,
+	}
+	switch q {
+	case QualityLow:
+		opts.VideoMode = media.VideoModeCoreDevice
+		opts.MaximumBitrate = 5_000_000
+		opts.MaximumFrameRate = 30
+		opts.ImmediatePlayout = false
+	case QualityBalanced:
+		opts.MaximumBitrate = 15_000_000
+	case QualityHigh:
+		opts.MaximumBitrate = 35_000_000
+	case QualityUltra:
+		opts.MaximumBitrate = 60_000_000
+		opts.TilesPerFrame = 4
+	default:
+		if !s.overUDP {
+			opts.MaximumBitrate = 40_000_000
+		}
+	}
+	return opts
+}
+
+func (s *vncSession) tryStartAppleMedia(conn net.Conn, q Quality) {
 	info := s.c.Info()
 	if info.Dialect != rfb.DialectApple || !info.Accepts(media.ClientMessageMediaStream) {
 		return
 	}
-	if !s.hwCodec {
+	if !s.hwCodec || q == QualityLossless {
 		return
 	}
 	hasHEVC := media.VideoDecoderAvailable(media.CodecHEVC)
@@ -126,29 +223,59 @@ func (s *vncSession) tryStartAppleMedia(cfg Config) {
 		return
 	}
 	// Check whether transport supports UDP (either direct *net.TCPAddr or Kyokai tunnel OpenUDP).
-	_, hasOpenUDP := cfg.Conn.(interface {
-		OpenUDP(leg uint8, remotePort uint16) (net.PacketConn, error)
-	})
-	if cfg.Conn != nil && !hasOpenUDP {
-		if _, ok := cfg.Conn.RemoteAddr().(*net.TCPAddr); !ok {
+	if conn != nil && !s.overUDP {
+		if _, ok := conn.RemoteAddr().(*net.TCPAddr); !ok {
 			return
 		}
 	}
 	dec := media.NewBandDecoder()
 	s.mu.Lock()
+	if old := s.mediaDecoder; old != nil {
+		old.Close()
+	}
 	s.mediaDecoder = dec
 	s.mu.Unlock()
-	wantAudio := cfg.Audio && core.Shared() != nil && core.Shared().DecoderAvailable("aac-eld")
-	if err := s.c.StartMediaStream(media.OfferOptions{
-		Audio: wantAudio,
-	}, &appleMediaSink{s: s, dec: dec, pcm: make([]float32, 4800*2)}); err != nil {
+	wantAudio := s.audioCfg && core.Shared() != nil && core.Shared().DecoderAvailable("aac-eld")
+	opts := s.appleMediaOfferOptions(q, hasHEVC, hasH264, wantAudio)
+	if err := s.c.StartMediaStream(opts, &appleMediaSink{s: s, dec: dec, pcm: make([]float32, 4800*2)}); err != nil {
 		dec.Close()
 		s.mu.Lock()
-		s.mediaDecoder = nil
+		if s.mediaDecoder == dec {
+			s.mediaDecoder = nil
+		}
 		s.mu.Unlock()
 		return
 	}
 	s.mediaActive.Store(true)
+}
+
+// SetQuality updates the VNC or Apple Screen Sharing quality preset live.
+func (s *vncSession) SetQuality(q Quality) error {
+	s.mu.Lock()
+	prev := s.quality
+	s.quality = q
+	s.mu.Unlock()
+	if prev == q {
+		return nil
+	}
+	if s.c == nil {
+		return nil
+	}
+	info := s.c.Info()
+	if info.Dialect == rfb.DialectApple && info.Accepts(media.ClientMessageMediaStream) && s.hwCodec {
+		if s.mediaActive.Load() {
+			_ = s.c.StopMediaStream()
+			s.mediaActive.Store(false)
+		}
+		if q != QualityLossless {
+			s.tryStartAppleMedia(nil, q)
+			return nil
+		}
+	}
+	if err := s.c.SetQuality(rfbQualityFor(q)); err != nil {
+		return err
+	}
+	return s.c.RequestRefresh()
 }
 
 func classifyVNCError(err error, auth AuthMethod) error {
@@ -232,7 +359,44 @@ func (s *vncSession) SendScrollPrecise(x, y int, dx, dy float64, precise bool) e
 	return s.c.SendScrollWithPrecision(x, y, wx, wy, precise)
 }
 
+// scanToQEMUXT converts a Windows/PC set-1 scan code (0xE0xx for extended
+// keys, 0xE11D for Pause) into the RFB QEMU Extended Key Event XT keycode.
+func scanToQEMUXT(scan uint16) uint32 {
+	if scan == 0xE11D {
+		return 0xC6
+	}
+	if (scan & 0xFF00) == 0xE000 {
+		return uint32(0x80 | (scan & 0x7F))
+	}
+	return uint32(scan & 0x7F)
+}
+
+// pcScanToMacKeyCode maps standard PC set-1 scan codes to macOS virtual key
+// codes for Apple Screen Sharing's encrypted key-code message (0x10).
+var pcScanToMacKeyCode = map[uint16]uint16{
+	0x01: 53, 0x02: 18, 0x03: 19, 0x04: 20, 0x05: 21, 0x06: 23, 0x07: 22, 0x08: 26, 0x09: 28, 0x0A: 25, 0x0B: 29,
+	0x0C: 27, 0x0D: 24, 0x0E: 51, 0x0F: 48,
+	0x10: 12, 0x11: 13, 0x12: 14, 0x13: 15, 0x14: 17, 0x15: 16, 0x16: 32, 0x17: 34, 0x18: 31, 0x19: 35, 0x1A: 33, 0x1B: 30, 0x1C: 36,
+	0x1D: 59, 0x1E: 0, 0x1F: 1, 0x20: 2, 0x21: 3, 0x22: 5, 0x23: 4, 0x24: 38, 0x25: 40, 0x26: 37, 0x27: 41, 0x28: 39, 0x29: 50,
+	0x2A: 56, 0x2B: 42, 0x2C: 6, 0x2D: 7, 0x2E: 8, 0x2F: 9, 0x30: 11, 0x31: 45, 0x32: 46, 0x33: 43, 0x34: 47, 0x35: 44,
+	0x36: 60, 0x37: 67, 0x38: 58, 0x39: 49, 0x3A: 57,
+	0x3B: 122, 0x3C: 120, 0x3D: 99, 0x3E: 118, 0x3F: 96, 0x40: 97, 0x41: 98, 0x42: 100, 0x43: 101, 0x44: 109,
+	0x57: 103, 0x58: 111, 0x56: 10,
+	0xE01C: 76, 0xE01D: 62, 0xE035: 75, 0xE038: 61,
+	0xE047: 115, 0xE048: 126, 0xE049: 116, 0xE04B: 123, 0xE04D: 124, 0xE04F: 119, 0xE050: 125, 0xE051: 121,
+	0xE052: 114, 0xE053: 117, 0xE05B: 55, 0xE05C: 54,
+}
+
 func (s *vncSession) SendKey(ev KeyEvent) error {
+	if ev.ScanCode != 0 {
+		if s.c.SupportsKeyCodes() {
+			if macCode, ok := pcScanToMacKeyCode[ev.ScanCode]; ok {
+				return s.c.SendKeyCode(macCode, rfb.KeyboardANSI, ev.Keysym, ev.Down)
+			}
+		} else if s.c.SupportsQEMUKeyEvent() {
+			return s.c.SendQEMUKey(ev.Keysym, scanToQEMUXT(ev.ScanCode), ev.Down)
+		}
+	}
 	if ev.Keysym == 0 {
 		return nil
 	}
@@ -287,6 +451,13 @@ func (s *vncSession) SetDisplayConfig(cfg DisplayConfig) error {
 		if int(s.width.Load()) == w && int(s.height.Load()) == h {
 			return nil
 		}
+		s.mu.Lock()
+		if s.lastSentW == w && s.lastSentH == h {
+			s.mu.Unlock()
+			return nil
+		}
+		s.lastSentW, s.lastSentH = w, h
+		s.mu.Unlock()
 		return s.c.SetDesktopSize(w, h)
 	}
 	// Standard RFB servers advertise ExtendedDesktopSize in the first
@@ -487,13 +658,15 @@ func (*vncAdapter) ChooseSession(rfb.SessionRequest) (rfb.SessionChoice, error) 
 // from an Apple High Performance media stream and decodes them into the RFB
 // framebuffer and audio callback.
 type appleMediaSink struct {
-	s   *vncSession
-	dec *media.BandDecoder
-	pcm []float32
+	s            *vncSession
+	dec          *media.BandDecoder
+	pcm          []float32
+	pendingDirty image.Rectangle
 }
 
 func (m *appleMediaSink) VideoFormat(f media.VideoFormat) {
 	m.dec.SetFormat(f)
+	m.pendingDirty = image.Rectangle{}
 	m.s.mu.Lock()
 	if f.Codec == media.CodecHEVC {
 		m.s.mediaCodec = "HEVC"
@@ -505,18 +678,27 @@ func (m *appleMediaSink) VideoFormat(f media.VideoFormat) {
 
 func (m *appleMediaSink) VideoAccessUnit(unit media.VideoAccessUnit) {
 	start := time.Now()
-	var dirty image.Rectangle
-	var ok bool
-	var err error
-	m.s.c.Framebuffer(func(fb *bgra.Image) {
-		dirty, ok, err = m.dec.Decode(unit, fb)
-	})
+	dstW := int(m.s.width.Load())
+	dstH := int(m.s.height.Load())
+	band, ok, err := m.dec.DecodeBand(unit, dstW, dstH)
 	if err != nil {
 		m.s.drops.Add(1)
+		m.s.c.RequestMediaKeyframe()
 		return
 	}
 	m.s.decodeNanos.Store(time.Since(start).Nanoseconds())
-	if ok && !dirty.Empty() {
+	if ok {
+		var dirty image.Rectangle
+		m.s.c.Framebuffer(func(fb *bgra.Image) {
+			dirty = media.BlitBand(band, fb)
+		})
+		if !dirty.Empty() {
+			m.pendingDirty = m.pendingDirty.Union(dirty)
+		}
+	}
+	if unit.FrameEnd && !m.pendingDirty.Empty() {
+		dirty := m.pendingDirty
+		m.pendingDirty = image.Rectangle{}
 		m.s.frames.Add(1)
 		m.s.handler.FramebufferUpdated(dirty)
 	}

@@ -138,6 +138,8 @@ type Client struct {
 	lastInput           atomic.Int64
 	pixelsReceived      atomic.Bool
 	extendedDesktopSize atomic.Bool
+	qemuKeyEvent        atomic.Bool
+	continuousActive    atomic.Bool
 	extendedScreens     []extendedScreen
 	inputReady          bool
 	heldInput           [][]byte
@@ -370,7 +372,9 @@ func (c *Client) encodings() []Encoding {
 	quality, mediaStream := c.quality, c.mediaStream
 	c.access.Unlock()
 	if c.info.Dialect != DialectApple {
-		return append(slices.Clone(standardPictureEncodings), standardMetadataEncodings...)
+		out := slices.Clone(standardPictureEncodings)
+		out = append(out, standardQualityEncodings(quality)...)
+		return append(out, standardMetadataEncodings...)
 	}
 	var encodings []Encoding
 	if mediaStream {
@@ -610,6 +614,14 @@ func (c *Client) receiveMessage() error {
 		return c.receivePasteboard()
 	case 0x20:
 		return c.receiveDrag()
+	case 150:
+		// RFB EndOfContinuousUpdates (150): server confirmed ContinuousUpdates (-313).
+		if c.options.AutomaticUpdates && !c.downloading {
+			c.continuousActive.Store(true)
+			w, h := c.FramebufferSize()
+			return c.send(enableContinuousUpdatesMessage(true, w, h))
+		}
+		return nil
 	}
 	return E.New("rfb: unknown server message type 0x", strconv.FormatUint(uint64(messageType), 16))
 }
@@ -649,7 +661,7 @@ func (c *Client) afterUpdate() error {
 	c.access.Lock()
 	pushing, mediaStream := c.pushing && !c.downloading, c.mediaStream
 	c.access.Unlock()
-	if pushing || mediaStream {
+	if pushing || mediaStream || c.continuousActive.Load() {
 		return nil
 	}
 	return c.send(framebufferUpdateRequestMessage(true, c.width, c.height))
@@ -739,6 +751,9 @@ func (c *Client) receiveRectangle(rectangle Rectangle) error {
 		return c.stream.discard(int(length))
 	case EncodingMediaStream:
 		return c.receiveMediaStream()
+	case EncodingQEMUExtendedKeyEvent:
+		c.qemuKeyEvent.Store(true)
+		return nil
 	default:
 		return E.New("rfb: unsupported encoding")
 	}
@@ -771,6 +786,11 @@ func (c *Client) resizeAndRefresh(width, height int) error {
 	changed, err := c.resizeLocked(width, height)
 	if err != nil || !changed || !c.running {
 		return err
+	}
+	if c.continuousActive.Load() {
+		if err := c.send(enableContinuousUpdatesMessage(true, c.width, c.height)); err != nil {
+			return err
+		}
 	}
 	return c.send(framebufferUpdateRequestMessage(false, c.width, c.height))
 }
@@ -805,6 +825,9 @@ func (c *Client) SetDesktopSize(width, height int) error {
 	if len(screens) == 0 {
 		screens = []extendedScreen{{id: 1, w: uint16(width), h: uint16(height)}}
 	} else {
+		// In single-pane resize mode, clamp to the primary screen so stale
+		// secondary screens outside (width, height) do not trigger status 3.
+		screens = screens[:1]
 		screens[0].x = 0
 		screens[0].y = 0
 		screens[0].w = uint16(width)

@@ -400,11 +400,17 @@ fn open() -> Result<Portal, String> {
 const APP_ID: &str = "com.yuanzhe.kyokai";
 
 /// The sources a session shares: every monitor, the pointer drawn in.
-fn sources() -> SelectSourcesOptions {
-    SelectSourcesOptions::default()
+fn sources(persist: Option<&str>) -> SelectSourcesOptions {
+    let mut opts = SelectSourcesOptions::default()
         .set_cursor_mode(CursorMode::EMBEDDED)
         .set_sources(SourceType::MONITOR)
-        .set_multiple(true)
+        .set_multiple(true);
+    if persist.is_some() {
+        opts = opts
+            .set_persist_mode(PersistMode::ExplicitlyRevoked)
+            .set_restore_token(persist.filter(|t| !t.is_empty()));
+    }
+    opts
 }
 
 /// Starts a RemoteDesktop session sharing the screen and requesting the
@@ -428,7 +434,7 @@ async fn start_remote(
             .set_restore_token(persist.filter(|t| !t.is_empty()));
     }
     rd.select_devices(&session, devices).await?;
-    sc.select_sources(&session, sources()).await?;
+    sc.select_sources(&session, sources(persist)).await?;
     let cb = match PortalClipProxy::new().await {
         Ok(cb) => match cb
             .request(&session, RequestClipboardOptions::default())
@@ -463,7 +469,7 @@ async fn start_cast(
     OwnedFd,
 )> {
     let session = sc.create_session(Default::default()).await?;
-    let mut options = sources();
+    let mut options = sources(None);
     if persist.is_some() {
         options = options
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -1242,6 +1248,7 @@ impl Injector {
                     }
                 }
             }
+            Event::PointerRel { .. } => {}
             Event::Scroll { dx, dy } => {
                 self.scroll.0 += dx;
                 self.scroll.1 += dy;

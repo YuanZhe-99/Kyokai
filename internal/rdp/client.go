@@ -209,7 +209,17 @@ func Dial(ctx context.Context, opts Options, events Events) (*Client, error) {
 	}}
 	c.graphics = newGraphics(events, c.logger, opts.Width, opts.Height, c)
 	c.clipboard = &clipboardChannel{events: events, changed: c.refreshInfo, shared: opts.Clipboard}
-	c.display = &displayChannel{logger: c.logger, changed: c.refreshInfo, width: opts.Width, height: opts.Height, scale: opts.DesktopScaleFactor, sentScale: opts.DesktopScaleFactor}
+	c.display = &displayChannel{
+		logger:    c.logger,
+		changed:   c.refreshInfo,
+		width:     opts.Width,
+		height:    opts.Height,
+		scale:     opts.DesktopScaleFactor,
+		sentScale: opts.DesktopScaleFactor,
+		actualSize: func() (int, int) {
+			return int(c.graphics.width.Load()), int(c.graphics.height.Load())
+		},
+	}
 	c.touch = &touchChannel{logger: c.logger, changed: c.refreshInfo}
 	c.audio = &audioChannel{events: events, changed: c.refreshInfo}
 	c.dynamicAudio = &audioChannel{events: events, changed: c.refreshInfo}
