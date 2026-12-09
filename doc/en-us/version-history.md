@@ -1,5 +1,22 @@
 # Version history
 
+## 1.0.4 (2026-12-09)
+
+- **macOS Dynamic resize no longer crashes the session agent (`core/kyokai-core`)**:
+  - `Modes::of` built its value with an eager `then_some`, so when Core Graphics gave no mode list
+    (always, for a virtual display the agent made itself) a null array was released and
+    `CFRelease(NULL)` aborted the agent on every Dynamic resize: the stream stopped, the virtual
+    display went with the process and the session saw "no session agent". The null case now
+    releases nothing (`modes_of_a_display_without_modes_is_none`).
+  - The virtual display offers one mode of the backing pixels, which macOS also offers at half its
+    size in points (the Retina mode), instead of also offering the logical size, which could come
+    up as a 1× display; the host no longer waits a second for modes its own process cannot read;
+    the log gives the points the display came up at (`retina=`).
+- **Android**: `versionCode = 10004`.
+- **Upstreams & dependencies**: Checked, unchanged: MyGo `v1.0.0-beta.10`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.8.0 (checked 2026-12-09).
+
 ## 1.0.3 (2026-12-09)
 
 - **Retina controller → macOS host sharpness (`internal/gui`)**:

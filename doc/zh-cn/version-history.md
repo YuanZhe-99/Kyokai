@@ -1,5 +1,13 @@
 # 版本历史
 
+## 1.0.4（2026-12-09）
+
+- **macOS“动态分辨率”不再使会话代理崩溃（`core/kyokai-core`）**：
+  - `Modes::of` 用立即求值的 `then_some` 构造返回值，因此 Core Graphics 不给出模式列表时（对代理自己创建的虚拟显示器总是如此）会释放一个空数组，`CFRelease(NULL)` 在每次“动态分辨率”时终止代理：视频流停止，虚拟显示器随进程消失，会话显示“没有会话代理”。现在空值时不释放任何东西（`modes_of_a_display_without_modes_is_none`）。
+  - 虚拟显示器只提供一个后备像素的模式，macOS 另以其一半的点数提供它（即 Retina 模式），不再同时提供逻辑尺寸（那样可能以 1× 显示器出现）；受控端不再为本进程读不到的模式等待一秒；日志记录显示器出现时的点数（`retina=`）。
+- **Android**：`versionCode = 10004`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 1.0.3（2026-12-09）
 
 - **Retina 控制端 → macOS 受控端清晰度（`internal/gui`）**：

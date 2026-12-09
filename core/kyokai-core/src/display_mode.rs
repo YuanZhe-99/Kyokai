@@ -502,7 +502,12 @@ mod imp {
     struct Modes(CFArrayRef);
 
     impl Modes {
-        /// The modes `display` offers now, or `None`.
+        /// The modes `display` offers now, or `None` (always for a virtual
+        /// display this process made: Core Graphics does not list its
+        /// modes to its maker).
+        /// Notes: regression: `then_some(Modes(modes))` built the value
+        /// eagerly, so a null array was dropped and released, and
+        /// `CFRelease(NULL)` aborted the session agent on every resize.
         fn of(display: CGDirectDisplayID) -> Option<Modes> {
             // SAFETY: the options dictionary is released after the copy; the
             // copied array is owned by the returned `Modes`.
@@ -512,7 +517,11 @@ mod imp {
                 if !opts.is_null() {
                     CFRelease(opts);
                 }
-                (!modes.is_null()).then_some(Modes(modes))
+                if modes.is_null() {
+                    None
+                } else {
+                    Some(Modes(modes))
+                }
             }
         }
 
@@ -694,10 +703,12 @@ mod imp {
         /// with exact `(lw, lh)` logical points on `(pw, ph)` backing pixels
         /// (2× when `want_hidpi`), mirroring the physical main display onto
         /// it the first time.
-        /// Notes: the display offers both `pw`×`ph` and `lw`×`lh`, from which
-        /// WindowServer makes the `lw`×`lh` @ 2× mode; that mode and the
-        /// mirroring are set in one configuration, and the mode and size
-        /// actually in force are logged.
+        /// Notes: the display offers one `pw`×`ph` mode, which WindowServer
+        /// also offers as `lw`×`lh` @ 2× with `want_hidpi`. Core Graphics does
+        /// not list the modes of a virtual display to the process that made
+        /// it, so the 2× mode is set (with the mirroring, in one
+        /// configuration) only where they can be read; the points the display
+        /// came up at are logged.
         fn apply_virtual(
             &mut self,
             lw: u32,
@@ -748,18 +759,13 @@ mod imp {
             // display configuration is done through `configure`.
             unsafe {
                 let disp = self.vdisp.as_ref()?;
-                let mut sizes = vec![(lw, lh)];
-                if want_hidpi && (pw, ph) != (lw, lh) {
-                    sizes.insert(0, (pw, ph));
-                }
-                let mut modes = Vec::with_capacity(sizes.len());
-                for (w, h) in sizes {
-                    let mode_alloc: Allocated<NSObject> = msg_send![mode_cls, alloc];
-                    let mode: Option<Retained<NSObject>> =
-                        msg_send![mode_alloc, initWithWidth: w, height: h, refreshRate: 60.0_f64];
-                    modes.push(mode?);
-                }
-                let modes = NSArray::from_retained_slice(&modes);
+                // One mode of the backing pixels: with hiDPI, macOS also
+                // offers it at half its size in points, the Retina mode, so
+                // the display comes up on `pw`×`ph` pixels either way.
+                let mode_alloc: Allocated<NSObject> = msg_send![mode_cls, alloc];
+                let mode: Option<Retained<NSObject>> =
+                    msg_send![mode_alloc, initWithWidth: pw, height: ph, refreshRate: 60.0_f64];
+                let modes = NSArray::from_retained_slice(&[mode?]);
 
                 let settings: Option<Retained<NSObject>> = msg_send![settings_cls, new];
                 let settings = settings?;
@@ -782,20 +788,17 @@ mod imp {
                 points: (lw, lh),
                 pixels: (pw, ph),
             };
-            // WindowServer publishes the new modes shortly after the settings.
+            // WindowServer publishes the new modes shortly after the settings;
+            // a maker that cannot read them at all (the usual case) does not
+            // wait for them.
             let mut list = None;
             let deadline = std::time::Instant::now() + MODE_WAIT;
-            loop {
-                if let Some(modes) = Modes::of(vdisp_id) {
-                    let exact = modes
-                        .best(pw, ph, want_hidpi)
-                        .is_some_and(|(_, size)| size == wanted);
-                    list = Some(modes);
-                    if exact {
-                        break;
-                    }
-                }
-                if std::time::Instant::now() >= deadline {
+            while let Some(modes) = Modes::of(vdisp_id) {
+                let exact = modes
+                    .best(pw, ph, want_hidpi)
+                    .is_some_and(|(_, size)| size == wanted);
+                list = Some(modes);
+                if exact || std::time::Instant::now() >= deadline {
                     break;
                 }
                 std::thread::sleep(MODE_POLL);
@@ -822,12 +825,13 @@ mod imp {
                 log::warn!("display_mode: setting the virtual display's mode failed");
             }
 
-            // Wait briefly for WindowServer to publish the updated virtual display bounds.
+            // Wait briefly for WindowServer to publish the updated virtual
+            // display bounds: `lw`×`lh` points when it came up Retina,
+            // `pw`×`ph` when at 1× (the same pixels either way).
             let mut found = None;
             for _ in 0..16 {
                 if let Some(d) = crate::mac::display_by_id(vdisp_id)
-                    && d.width == lw
-                    && d.height == lh
+                    && ((d.width, d.height) == (lw, lh) || (d.width, d.height) == (pw, ph))
                 {
                     found = Some(d);
                     break;
@@ -842,13 +846,15 @@ mod imp {
             self.last_spec = Some(spec);
             let chosen = best.map(|(_, s)| s);
             let current = current_mode(vdisp_id);
+            let points = found.map(|d| (d.width, d.height));
+            let retina = points == Some((lw, lh)) && want_hidpi;
             log::info!(
-                "display_mode: macOS virtual Retina display id={vdisp_id} logical={lw}x{lh} pixels={pw}x{ph} hiDPI={want_hidpi} chosen={chosen:?} current={current:?} bounds={found:?} mirrored={:?}",
+                "display_mode: macOS virtual Retina display id={vdisp_id} logical={lw}x{lh} pixels={pw}x{ph} hiDPI={want_hidpi} points={points:?} retina={retina} chosen={chosen:?} current={current:?} mirrored={:?}",
                 self.mirrored_physical
             );
-            if chosen.is_some_and(|c| c != wanted) {
+            if want_hidpi && !retina {
                 log::warn!(
-                    "display_mode: the virtual display offers no {lw}x{lh} mode on {pw}x{ph} pixels; using {chosen:?}"
+                    "display_mode: the virtual display shows {points:?} points on {pw}x{ph} pixels, not the {lw}x{lh} Retina mode"
                 );
             }
             Some(Applied {
@@ -937,6 +943,20 @@ mod imp {
             let a = self.teardown_virtual();
             let b = self.restore_physical();
             a || b
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Modes;
+
+        /// A display whose modes Core Graphics does not give (as for the
+        /// virtual display a process made itself) has none, and nothing is
+        /// released (regression: `CFRelease(NULL)` aborted the session agent
+        /// on every Dynamic resize).
+        #[test]
+        fn modes_of_a_display_without_modes_is_none() {
+            assert!(Modes::of(0xFFFF_FFF0).is_none());
         }
     }
 }
