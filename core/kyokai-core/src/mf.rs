@@ -975,6 +975,9 @@ pub struct Decoder {
     t: IMFTransform,
     /// The decoded picture's size and row stride, once known.
     format: Option<(u32, u32, u32)>,
+    /// The display aperture (unpadded picture size) when the output media
+    /// type advertises `MF_MT_MINIMUM_DISPLAY_APERTURE`.
+    aperture: Option<(u32, u32)>,
     n: i64,
     /// Whether it decodes on the GPU (it was given a Direct3D device).
     gpu: bool,
@@ -1040,7 +1043,12 @@ impl Decoder {
                     }
                     Codec::Vp9 => {}
                 }
-                t.SetInputType(0, &video_type(&codec.subtype(), width, height, 0)?, 0)?;
+                let (init_w, init_h) = if width > 0 && height > 0 {
+                    (width, height)
+                } else {
+                    (1280, 720)
+                };
+                t.SetInputType(0, &video_type(&codec.subtype(), init_w, init_h, 0)?, 0)?;
             }
             Ok((t, on_gpu))
         };
@@ -1048,6 +1056,7 @@ impl Decoder {
         let mut d = Decoder {
             t,
             format: None,
+            aperture: None,
             n: 0,
             gpu,
             spare: None,
@@ -1089,6 +1098,21 @@ impl Decoder {
                     let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(w);
                     (w, h, stride.max(w))
                 });
+                let mut area = MFVideoArea::default();
+                let area_bytes = std::slice::from_raw_parts_mut(
+                    (&mut area as *mut MFVideoArea).cast::<u8>(),
+                    std::mem::size_of::<MFVideoArea>(),
+                );
+                self.aperture = if t
+                    .GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, area_bytes, None)
+                    .is_ok()
+                    && area.Area.cx > 0
+                    && area.Area.cy > 0
+                {
+                    Some((area.Area.cx as u32, area.Area.cy as u32))
+                } else {
+                    None
+                };
                 return Ok(());
             }
         }
@@ -1146,7 +1170,13 @@ impl Decoder {
             match output_once(&self.t, &mut self.spare)? {
                 Output::Sample(s) => {
                     if let Some((pw, ph, stride)) = self.format {
-                        let size = (width.min(pw), height.min(ph));
+                        let size = if width > 0 && height > 0 {
+                            (width.min(pw), height.min(ph))
+                        } else if let Some((aw, ah)) = self.aperture {
+                            (aw.min(pw), ah.min(ph))
+                        } else {
+                            (pw, ph)
+                        };
                         sample_to_rgba(&s, size, (stride, ph), out)?;
                         shown = Some(size);
                     }

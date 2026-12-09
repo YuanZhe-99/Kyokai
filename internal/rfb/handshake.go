@@ -1,9 +1,8 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/handshake.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/handshake.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: Kerberos removed, default security types and dialect choice, standard-library helpers, named greeting, refusal and dropped sign-in errors.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
@@ -14,29 +13,36 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
+	"github.com/YuanZhe-99/Kyokai/internal/outbox"
 )
 
 var ErrAuthenticationFailed = E.New("rfb: authentication failed")
 
 var ErrPermissionDenied = E.New("rfb: the request to share the screen was declined")
 
-// ErrClosedBeforeGreeting is a server that ended the connection before its greeting (Kyokai): what TightVNC
-// and UltraVNC do on Windows to a connection from their own computer while loopback connections are off.
-var ErrClosedBeforeGreeting = E.New("rfb: the server closed the connection before greeting")
+// ErrClosedBeforeGreeting is returned when the server closes the connection
+// before sending its RFB greeting (e.g. loopback connections disabled).
+var ErrClosedBeforeGreeting = E.New("rfb: the server closed the connection before its greeting")
 
-// ErrSignInDropped is a server that closed the connection during a sign-in
-// instead of answering it (Kyokai): what a Mac does to repeated failures.
-var ErrSignInDropped = E.New("rfb: the server closed the connection during the sign-in")
+// ErrSignInDropped is returned when the server closes the connection mid-auth.
+var ErrSignInDropped = E.New("rfb: the server closed the connection during sign-in")
 
-// RefusedError is a server refusing the connection with its own reason (Kyokai).
-type RefusedError struct{ Reason string }
+// RefusedError wraps a server-supplied refusal reason string during handshake.
+type RefusedError struct {
+	Reason string
+}
 
-func (e *RefusedError) Error() string { return "rfb: server refused the connection: " + e.Reason }
+func (e *RefusedError) Error() string {
+	return "rfb: server refused the connection: " + e.Reason
+}
 
 type ProtocolVersion struct {
 	Major int
@@ -81,57 +87,118 @@ func (s *ServerInfo) Accepts(messageType uint8) bool {
 	return s.Commands[index]&(0x80>>(messageType%8)) != 0
 }
 
+func (s *ServerInfo) MaximumVirtualDisplays() int {
+	return int(s.Flags >> 5)
+}
+
 type handshake struct {
-	ctx          context.Context
-	conn         net.Conn
-	stream       *stream
-	options      *Options
-	logger       *slog.Logger
-	info         ServerInfo
-	securityType SecurityType
-	wrapKey      []byte
-	selected     func(SecurityType)
+	ctx       context.Context
+	conn      net.Conn
+	stream    *stream
+	writer    *outbox.Writer
+	options   *Options
+	logger    *slog.Logger
+	info      ServerInfo
+	method    Method
+	preferred []Method
+	fallback  *securityFallback
+	wrapKey   []byte
+	selected  func(SecurityType)
+}
+
+// screensharingd removes a viewer about 200 ms after a login check closes its connection. On macOS 27
+// ScreenSharingLiveActivityAgent then ends its Live Activity, takes that end for a request to disconnect
+// every viewer and passes it on; screensharingd closes all connections open at that moment and, if there
+// was any, closes new ones without a greeting for 480 ticks of 1/60 s (ScreenSharingLiveActivityAgent,
+// macOS 27.3 26C5047e, "Handling disconnect all request from Live Activity" 5 to 12 ms after
+// screensharingd's "Remove viewer"; screensharingd 756.36.5.2, macOS 27.0.1 26A434,
+// UUID 44908B06-F788-3822-ABC4-2285001F6A8D, sub_100007ab8 0x100007bdc..0x100007bf4,
+// sub_10002fcb4 0x10002fd14..0x10002fdb0).
+const loginCheckRemoval = time.Second
+
+var loginCheckClosed atomic.Int64
+
+func connect(ctx context.Context, options *Options, logger *slog.Logger, attempt func(h *handshake) error) error {
+	select {
+	case <-time.After(time.Until(time.Unix(0, loginCheckClosed.Load()).Add(loginCheckRemoval))):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	dialer := net.Dialer{
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     5 * time.Second,
+			Interval: 5 * time.Second,
+			Count:    3,
+		},
+	}
+	var fallback securityFallback
+	firstConn := options.Conn
+	hasCustomTransport := options.Conn != nil || options.DialConn != nil
+	for {
+		var (
+			conn net.Conn
+			err  error
+		)
+		switch {
+		case firstConn != nil:
+			conn = firstConn
+			firstConn = nil
+		case options.DialConn != nil:
+			conn, err = options.DialConn(ctx)
+		case !hasCustomTransport:
+			conn, err = dialer.DialContext(ctx, "tcp", options.Address)
+		default:
+			return E.New("rfb: cannot reconnect for security fallback without DialConn")
+		}
+		if err != nil {
+			return err
+		}
+		stop := context.AfterFunc(ctx, func() {
+			conn.Close()
+		})
+		err = attempt(&handshake{ctx: ctx, conn: conn, stream: newStream(conn), writer: outbox.NewWriter(conn), options: options, logger: logger, fallback: &fallback})
+		if !stop() {
+			err = E.Errors(ctx.Err(), err)
+		}
+		if err == nil {
+			return nil
+		}
+		conn.Close()
+		if !errors.Is(err, errSecurityFallback) || ctx.Err() != nil || (hasCustomTransport && options.DialConn == nil) {
+			return err
+		}
+		logger.Debug("retry with another security type", "error", err)
+	}
 }
 
 func (h *handshake) negotiateVersion() error {
 	banner, err := h.stream.bytes(12)
 	if err != nil {
-		return E.Extend(ErrClosedBeforeGreeting, err)
+		if errors.Is(err, io.EOF) {
+			return ErrClosedBeforeGreeting
+		}
+		return E.Cause(err, "read protocol version")
 	}
 	var server ProtocolVersion
 	_, err = fmt.Sscanf(string(banner), "RFB %03d.%03d\n", &server.Major, &server.Minor)
 	if err != nil {
 		return E.New("rfb: server greeting ", strconv.Quote(string(banner)), " is not RFB")
 	}
-	dialect := h.options.Dialect
-	if dialect == DialectAutomatic {
-		// Kyokai: Apple's dialect needs an account login for its record layer; without a user name
-		// an Apple server is spoken to as a standard one, which it accepts.
-		if server.apple() && h.options.Username != "" {
-			dialect = DialectApple
-		} else {
-			dialect = DialectStandard
-		}
-	}
+	dialect := DialectStandard
 	var client ProtocolVersion
-	maximum := 8
-	if h.options.MaximumVersion.Major == 3 && h.options.MaximumVersion.Minor > 0 {
-		maximum = h.options.MaximumVersion.Minor
-	}
 	switch {
-	case dialect == DialectApple:
-		if !server.apple() {
-			return E.Extend(ErrUnsupportedServer, "it speaks RFB ", server, ", not Apple's 003.889")
-		}
+	case server.apple():
+		dialect = DialectApple
 		client = ProtocolVersion{3, 889}
-	case (server.Major > 3 || server.Minor >= 8) && maximum >= 8:
+	case server.Major > 3 || server.Minor >= 8:
 		client = ProtocolVersion{3, 8}
-	case server.Minor >= 7 && maximum >= 7:
+	case server.Minor >= 7:
 		client = ProtocolVersion{3, 7}
 	default:
 		client = ProtocolVersion{3, 3}
 	}
-	_, err = fmt.Fprintf(h.conn, "RFB %s\n", client)
+	err = h.writer.Write([][]byte{fmt.Appendf(nil, "RFB %s\n", client)})
 	if err != nil {
 		return err
 	}
@@ -141,34 +208,16 @@ func (h *handshake) negotiateVersion() error {
 	return nil
 }
 
-// refused reads the reason of a server's refusal (Kyokai).
-func (h *handshake) refused() error {
-	reason, err := h.reason()
-	if err != nil {
-		return E.Cause(err, "server refused the connection")
-	}
-	return &RefusedError{Reason: reason}
-}
-
 func (h *handshake) readReason() error {
-	reason, err := h.reason()
+	length, err := h.stream.u32()
 	if err != nil {
 		return err
 	}
-	return E.New(reason)
-}
-
-// reason reads a length-prefixed reason string.
-func (h *handshake) reason() (string, error) {
-	length, err := h.stream.u32()
-	if err != nil {
-		return "", err
-	}
 	reason, err := h.stream.bytes(int(min(length, 1<<16)))
 	if err != nil {
-		return "", err
+		return err
 	}
-	return string(reason), nil
+	return &RefusedError{Reason: string(reason)}
 }
 
 func (h *handshake) readSecurityTypes() error {
@@ -178,11 +227,7 @@ func (h *handshake) readSecurityTypes() error {
 			return E.Cause(err, "read security type")
 		}
 		if securityType == 0 {
-			return h.refused()
-		}
-		// Kyokai: a type beyond a byte (UltraVNC's MS-Logon) is named whole, not cut to one.
-		if securityType > 255 {
-			return E.Extend(ErrUnsupportedServer, "it requires security type ", securityType)
+			return E.Cause(h.readReason(), "server refused the connection")
 		}
 		h.info.SecurityTypes = []SecurityType{SecurityType(securityType)}
 		return nil
@@ -192,7 +237,7 @@ func (h *handshake) readSecurityTypes() error {
 		return E.Cause(err, "read security types")
 	}
 	if count == 0 {
-		return h.refused()
+		return E.Cause(h.readReason(), "server refused the connection")
 	}
 	offered, err := h.stream.bytes(int(count))
 	if err != nil {
@@ -205,51 +250,65 @@ func (h *handshake) readSecurityTypes() error {
 	return nil
 }
 
-func (h *handshake) authenticate() error {
-	preferred := h.options.SecurityTypes
-	if len(preferred) == 0 {
-		preferred = defaultSecurityTypes(h.options)
+func defaultMethods(opts *Options) []Method {
+	if len(opts.Methods) > 0 {
+		return opts.Methods
 	}
+	if opts.Username != "" {
+		host, _, _ := net.SplitHostPort(opts.Address)
+		return AccountMethods(host)
+	}
+	if opts.Password != "" {
+		return PasswordMethods
+	}
+	return methodsOf(0, SecurityX509None, SecurityNone)
+}
+
+func (h *handshake) authenticate() error {
+	preferred := defaultMethods(h.options)
+	h.preferred = filterSlice(preferred, func(method Method) bool {
+		return !slices.Contains(h.fallback.excluded, method)
+	})
 	err := h.readSecurityTypes()
 	if err != nil {
 		return err
 	}
-	h.securityType, err = h.chooseSecurityType(preferred)
+	h.method, err = h.chooseSecurityType()
 	if err != nil {
 		return err
 	}
-	if h.info.Version.Minor != 3 && h.securityType != SecurityAppleRSA && h.securityType != SecurityAppleSRP {
-		_, err = h.conn.Write([]byte{byte(h.securityType)})
+	h.info.SecurityType = carrier(h.method.Type)
+	if h.info.Version.Minor != 3 && h.info.SecurityType != SecurityAppleRSA && h.info.SecurityType != SecurityAppleSRP {
+		err = h.writer.Write([][]byte{{byte(h.info.SecurityType)}})
 		if err != nil {
 			return err
 		}
 	}
-	h.info.SecurityType = h.securityType
-	h.logger.Debug("security", "offered", h.info.SecurityTypes, "selected", h.securityType)
+	h.logger.Debug("security", "offered", h.info.SecurityTypes, "selected", h.info.SecurityType)
+	if h.info.SecurityType == SecurityVeNCrypt {
+		h.method, err = h.chooseVeNCryptSubtype()
+		if err != nil {
+			return E.Cause(err, "authenticate with ", h.info.SecurityType)
+		}
+	}
 	if h.selected != nil {
-		h.selected(h.securityType)
+		h.selected(h.method.Type)
 	}
-	h.wrapKey, err = authenticators[h.securityType](h)
+	h.wrapKey, err = authenticators[h.method.Type](h)
 	if err != nil {
-		return E.Cause(dropped(err), "authenticate with ", h.securityType)
+		return E.Cause(err, "authenticate with ", h.info.SecurityType)
 	}
-	if h.securityType == SecurityNone && h.info.Version.Minor < 8 {
+	if h.method.Type == SecurityNone && h.info.Version.Minor < 8 {
 		return nil
 	}
 	result, err := h.stream.u32()
 	if err != nil {
-		return E.Cause(dropped(err), "read security result")
+		if errors.Is(err, io.EOF) {
+			return ErrSignInDropped
+		}
+		return E.Cause(err, "read security result")
 	}
 	return h.securityResult(result)
-}
-
-// dropped names a sign-in's error ErrSignInDropped when the server closed
-// the connection (Kyokai).
-func dropped(err error) error {
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return E.Extend(ErrSignInDropped, err)
-	}
-	return err
 }
 
 func (h *handshake) securityResult(result uint32) error {
@@ -257,11 +316,18 @@ func (h *handshake) securityResult(result uint32) error {
 		return nil
 	}
 	cause := ErrAuthenticationFailed
-	if h.securityType == SecurityAskControl || h.securityType == SecurityAskObserve {
+	if h.method.Type == SecurityAskControl || h.method.Type == SecurityAskObserve {
 		cause = ErrPermissionDenied
 	}
 	if h.info.Version.Minor == 8 {
-		return E.Cause1(cause, h.readReason())
+		reason := h.readReason()
+		if reason.Error() == "" {
+			return cause
+		}
+		return E.Cause1(cause, reason)
+	}
+	if result == 1 {
+		return cause
 	}
 	return E.Extend(cause, "result ", result)
 }
@@ -274,7 +340,7 @@ func (h *handshake) initialize() error {
 		// _RFBAuthenticateCore 0x1cc1407fc, 0x1cc1408b0, 0x1cc140998..0x1cc1409a4).
 		clientInit = 0xc1
 	}
-	_, err := h.conn.Write([]byte{clientInit})
+	err := h.writer.Write([][]byte{{clientInit}})
 	if err != nil {
 		return err
 	}

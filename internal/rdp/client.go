@@ -227,7 +227,7 @@ func Dial(ctx context.Context, opts Options, events Events) (*Client, error) {
 	c.input = newInputQueue(c.session.sendInput, c.writerDone, c.logger, opts.KeepAlive)
 	c.session.input = c.input
 	c.dynamic = &drdynvc{logger: c.logger, listeners: []*dynamicListener{
-		{name: dynamicChannelGraphics, handler: &rdpgfx{g: c.graphics}, required: true},
+		{name: dynamicChannelGraphics, handler: &rdpgfx{g: c.graphics, disableAVC: opts.DisableAVC}, required: true},
 		{name: dynamicChannelDisplay, handler: c.display},
 		{name: dynamicChannelTouch, handler: c.touch},
 	}}
@@ -483,12 +483,17 @@ func (c *Client) refreshInfo() {
 }
 
 func (c *Client) Statistics() Statistics {
+	rtt := time.Duration(c.roundTrip.Load())
 	statistics := Statistics{
-		BytesRead:    c.transport.read.Load(),
-		BytesWritten: c.transport.written + c.writer.Written(),
-		Frames:       c.graphics.frames.Load(),
-		Encoding:     encodingNames[c.graphics.encoding.Load()],
-		RoundTrip:    time.Duration(c.roundTrip.Load()),
+		BytesRead:           c.transport.read.Load(),
+		BytesWritten:        c.transport.written + c.writer.Written(),
+		Frames:              c.graphics.frames.Load(),
+		FramesDropped:       c.graphics.framesDropped.Load(),
+		Encoding:            encodingNames[c.graphics.encoding.Load()],
+		HardwareAccelerated: c.graphics.hardware.Load(),
+		DecodeDuration:      time.Duration(c.graphics.decodeNanos.Load()),
+		RoundTrip:           rtt,
+		RoundTripKnown:      rtt > 0,
 	}
 	return statistics
 }

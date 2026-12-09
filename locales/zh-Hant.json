@@ -931,6 +931,8 @@
   "ViewerDirectLater": "暫不",
   "ViewerDirectOffer": "這台裝置在你的網路中，但連線經由伺服器中轉。",
   "ViewerDisplay": "顯示器",
+  "ViewerDynamicResize": "動態解析度",
+  "ViewerDebugHUD": "連線統計疊加層",
   "ViewerDisplayN": "顯示器 {number}",
   "@ViewerDisplayN": {
     "placeholders": {

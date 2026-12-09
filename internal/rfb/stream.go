@@ -1,9 +1,8 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/stream.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/stream.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: import paths.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
@@ -16,11 +15,7 @@ import (
 type stream struct {
 	raw     *bufio.Reader
 	source  io.Reader
-	records *recordReader
-
-	capturing bool
-	captured  []byte
-	scratch   [8]byte
+	scratch [8]byte
 }
 
 func newStream(conn net.Conn) *stream {
@@ -34,7 +29,6 @@ func (s *stream) startRecords(keys recordKeys) error {
 	if err != nil {
 		return err
 	}
-	s.records = records
 	s.source = records
 	return nil
 }
@@ -49,13 +43,7 @@ func (s *stream) Read(data []byte) (int, error) {
 
 func (s *stream) readFull(data []byte) error {
 	_, err := io.ReadFull(s.source, data)
-	if err != nil {
-		return err
-	}
-	if s.capturing {
-		s.captured = append(s.captured, data...)
-	}
-	return nil
+	return err
 }
 
 func (s *stream) bytes(length int) ([]byte, error) {
@@ -90,14 +78,4 @@ func (s *stream) discard(length int) error {
 		length -= chunk
 	}
 	return nil
-}
-
-func (s *stream) startCapture() {
-	s.capturing = true
-	s.captured = s.captured[:0]
-}
-
-func (s *stream) stopCapture() []byte {
-	s.capturing = false
-	return s.captured
 }

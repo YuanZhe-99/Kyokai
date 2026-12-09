@@ -113,8 +113,7 @@ func (o *Outbox) take() ([][]byte, []chan error, bool) {
 
 type Writer struct {
 	conn    net.Conn
-	encode  func(wire []byte, data []byte) []byte
-	data    []byte
+	encode  func(wire []byte, messages [][]byte) []byte
 	wire    []byte
 	written atomic.Uint64
 }
@@ -123,7 +122,7 @@ func NewWriter(conn net.Conn) *Writer {
 	return &Writer{conn: conn}
 }
 
-func (w *Writer) SetEncoder(encode func(wire []byte, data []byte) []byte) {
+func (w *Writer) SetEncoder(encode func(wire []byte, messages [][]byte) []byte) {
 	w.encode = encode
 }
 
@@ -145,14 +144,14 @@ func (w *Writer) send(data []byte) error {
 }
 
 func (w *Writer) Write(messages [][]byte) error {
-	w.data = w.data[:0]
-	for _, message := range messages {
-		w.data = append(w.data, message...)
+	w.wire = w.wire[:0]
+	if w.encode != nil {
+		w.wire = w.encode(w.wire, messages)
+	} else {
+		for _, message := range messages {
+			w.wire = append(w.wire, message...)
+		}
 	}
-	if w.encode == nil {
-		return w.send(w.data)
-	}
-	w.wire = w.encode(w.wire[:0], w.data)
 	return w.send(w.wire)
 }
 

@@ -1,9 +1,9 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rdp/negotiation.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rdp/negotiation.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
 // prior consent. Modified by Kyokai: Options.Conn used instead of dialing, import paths, the
-// protocols requested by whether credentials are set.
+// protocols requested by whether credentials are set, tunnel-safe Probe, VerifyCertificate(fp, authenticated).
 
 package rdp
 
@@ -52,7 +52,10 @@ var (
 	ErrNLAUnavailable = E.New("rdp: the server does not offer Network Level Authentication; no password was sent")
 )
 
-func Probe(ctx context.Context, conn net.Conn) (_ string, err error) {
+// Probe negotiates TLS over conn and returns the server certificate's SHA-256
+// fingerprint (uppercase hex). Optional serverName overrides the TLS SNI host
+// when conn is a tunnel whose RemoteAddr is not a host:port pair.
+func Probe(ctx context.Context, conn net.Conn, serverName ...string) (_ string, err error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer func() {
 		stop()
@@ -60,9 +63,13 @@ func Probe(ctx context.Context, conn net.Conn) (_ string, err error) {
 			err = E.Errors(ctx.Err(), err)
 		}
 	}()
-	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
-	if err != nil {
-		return "", err
+	host := "localhost"
+	if len(serverName) > 0 && serverName[0] != "" {
+		host = serverName[0]
+	} else if addr := conn.RemoteAddr(); addr != nil {
+		if h, _, splitErr := net.SplitHostPort(addr.String()); splitErr == nil && h != "" {
+			host = h
+		}
 	}
 	certificate, err := newTransport(conn).negotiate(host, requestedProtocols)
 	if err != nil {
@@ -113,15 +120,22 @@ func negotiateTransport(ctx context.Context, opts Options, authenticating func()
 	if err != nil {
 		return nil, err
 	}
-	err = opts.VerifyCertificate(fingerprint(certificate))
-	if err != nil {
-		return nil, err
-	}
-	if t.protocol != protocolSSL {
+	if t.protocol == protocolSSL {
+		err = opts.VerifyCertificate(fingerprint(certificate), false)
+		if err != nil {
+			return nil, err
+		}
+	} else {
 		if authenticating != nil {
 			authenticating()
 		}
 		err = t.authenticate(opts, host, certificate)
+		if err != nil {
+			return nil, err
+		}
+		// CredSSP cryptographically bound the server's TLS certificate public
+		// key and channel bindings, so the server identity is authenticated.
+		err = opts.VerifyCertificate(fingerprint(certificate), true)
 		if err != nil {
 			return nil, err
 		}
@@ -138,6 +152,7 @@ func negotiateTransport(ctx context.Context, opts Options, authenticating func()
 // Returns: the server's certificate; ErrUnsupportedSecurity when the server refuses them all or
 // selects one not requested (Kyokai).
 func (t *transport) negotiate(host string, requested uint32) (*x509.Certificate, error) {
+	t.requested = requested
 	err := t.write(connectionRequest(requested))
 	if err != nil {
 		return nil, err

@@ -1,22 +1,16 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/rfb.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/rfb.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: package doc, Options.Conn added, media and virtual display options removed.
-
-// Package rfb is an RFB (VNC) client for standard servers and Apple's Screen Sharing dialect:
-// None, VNC password and Apple account security, the framebuffer encodings, input and clipboard.
-// It runs over a stream Kyokai supplies or dials. It is vendored code; see third_party/upstream.json.
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
-	"strconv"
 	"time"
-
-	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
 
 type Dialect int
@@ -67,15 +61,6 @@ func (q Quality) String() string {
 	}
 }
 
-func ParseQuality(name string) (Quality, error) {
-	for quality := QualityAdaptive; quality <= QualityLow; quality++ {
-		if quality.String() == name {
-			return quality, nil
-		}
-	}
-	return 0, E.New("rfb: unknown quality ", strconv.Quote(name))
-}
-
 type Mode int
 
 const (
@@ -98,39 +83,36 @@ func (m Mode) String() string {
 }
 
 type Options struct {
-	// Address is the server host:port to dial; unused when Conn is set.
 	Address string
-	// Conn, when set, is the established stream to the server; the client uses it instead of
-	// dialing Address and closes it when the session ends.
-	Conn     net.Conn
-	Username string
-	Password string
+	// Conn, when set, is a pre-opened stream to the server (e.g. a Kyokai
+	// tunnel). The client uses it instead of dialing Address directly.
+	Conn net.Conn
+	// DialConn, when set, opens a fresh stream when a security-type fallback
+	// requires reconnecting (never bypassing a Kyokai tunnel).
+	DialConn func(ctx context.Context) (net.Conn, error)
+	// PacketDialer, when set, opens tunnel-relayed UDP legs (0 = video,
+	// 1 = audio) for Apple High Performance Screen Sharing.
+	PacketDialer func(leg uint8, port uint16) (net.PacketConn, error)
+	Username     string
+	Password     string
 
-	Dialect              Dialect
-	MaximumVersion       ProtocolVersion
-	SecurityTypes        []SecurityType
+	Methods              []Method
 	ClientName           string
 	AllowUnverifiedLogin bool
-	VerifyServerKey      func(fingerprint string) error
+	VerifyServerKey      func(fingerprint string, authenticated bool) error
 
-	Quality   Quality
-	Mode      Mode
-	Clipboard bool
-	DisplayID uint32
+	Quality             Quality
+	Mode                Mode
+	Clipboard           bool
+	DecoderMaxPixelRate int64
+	MaximumFrameRate    int
 
 	AutomaticUpdates bool
 	UpdateInterval   time.Duration
-	Encodings        []Encoding
 
 	Logger *slog.Logger
 
-	RectangleObserver func(RawRectangle)
-}
-
-type RawRectangle struct {
-	Sequence uint64
-	Rectangle
-	Payload []byte
+	Prepare func(*Client) error
 }
 
 type Rectangle struct {
@@ -143,6 +125,10 @@ type Rectangle struct {
 
 func (r Rectangle) Empty() bool {
 	return r.Width <= 0 || r.Height <= 0
+}
+
+func (r Rectangle) contains(x, y int) bool {
+	return x >= r.X && y >= r.Y && x < r.X+r.Width && y < r.Y+r.Height
 }
 
 func (r Rectangle) Union(other Rectangle) Rectangle {

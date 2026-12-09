@@ -1675,6 +1675,8 @@
   "ViewerDirectLater": "Not now",
   "ViewerDirectOffer": "This device is on your network, but the connection goes through the server.",
   "ViewerDisplay": "Display",
+  "ViewerDynamicResize": "Dynamic resize",
+  "ViewerDebugHUD": "Connection overlay",
   "ViewerDisplayN": "Display {number}",
   "@ViewerDisplayN": {
     "placeholders": {

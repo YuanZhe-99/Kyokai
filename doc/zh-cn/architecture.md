@@ -52,7 +52,8 @@
 
 | 导出 | 作用 |
 |---|---|
-| `kyokai_abi_version() -> u32` | ABI 版本（8）；不一致时宿主拒绝加载 |
+| `kyokai_abi_version() -> u32` | ABI 版本（9）；不一致时宿主拒绝加载 |
+| `kyokai_decoder_available(codec, len) -> i32` | 本平台是否存在可用的 `"h264"`、`"hevc"` 等解码器（`1` / `0`） |
 | `kyokai_start(json, len, *out, *out_len) -> i32` | 以 `{version, state_dir, profile}` 启动核心 |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | 应答 `{method, params}`；调用可并发进行（Go 绑定为每个调用提供自己的响应槽；`kyokai_stop` 会等待它们）。耗时的工作——各网络的视图（每 2 秒在后台刷新；超过 10 秒的视图显示为正在连接）、导出及其密钥派生、固定密码、`protect.set`、`keys.sign`、macOS 助手的权限、钥匙串提示——都不持有核心的锁，只在读取与替换时才取锁；重建核心仍持有它 |
 | `kyokai_free(ptr, len)` | 释放响应缓冲区 |

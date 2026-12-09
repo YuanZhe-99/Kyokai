@@ -56,7 +56,8 @@ integers and pointers only:
 
 | Export | Does |
 |---|---|
-| `kyokai_abi_version() -> u32` | ABI version (8); hosts refuse a mismatch |
+| `kyokai_abi_version() -> u32` | ABI version (9); hosts refuse a mismatch |
+| `kyokai_decoder_available(codec, len) -> i32` | Whether this platform has a working decoder for `"h264"`, `"hevc"`, etc. (`1` / `0`) |
 | `kyokai_start(json, len, *out, *out_len) -> i32` | Starts the core with `{version, state_dir, profile}` |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | Answers `{method, params}`; calls run concurrently (the Go binding gives each its own response slot; `kyokai_stop` waits for them). What takes time — the networks' views (refreshed in the background every 2 s; one older than 10 s shows as connecting), exports and their key derivation, the permanent password, `protect.set`, `keys.sign`, the macOS helper's permissions, the Keychain prompt — runs without the core's lock, which is taken only to read and swap; rebuilding the core still holds it |
 | `kyokai_free(ptr, len)` | Frees a response buffer |

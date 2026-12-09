@@ -77,6 +77,7 @@ func (t *transport) authenticate(opts Options, host string, cert *x509.Certifica
 	if challenge.Version < 5 {
 		return E.New("rdp: insecure CredSSP version ", challenge.Version)
 	}
+	version := min(credSSPVersion, challenge.Version)
 	if len(challenge.NegoTokens) != 1 {
 		return E.New("rdp: expected one NTLM challenge token, got ", len(challenge.NegoTokens))
 	}
@@ -90,7 +91,7 @@ func (t *transport) authenticate(opts Options, host string, cert *x509.Certifica
 	}
 	nonce := make([]byte, 32)
 	_, _ = rand.Read(nonce)
-	err = t.writeAuth(tsRequest{Version: credSSPVersion, NegoTokens: []negoToken{{Token: authenticate}}, PubKeyAuth: client.Seal(credSSPBinding(true, nonce, publicKey)), ClientNonce: nonce})
+	err = t.writeAuth(tsRequest{Version: version, NegoTokens: []negoToken{{Token: authenticate}}, PubKeyAuth: client.Seal(credSSPBinding(true, nonce, publicKey)), ClientNonce: nonce})
 	if err != nil {
 		return err
 	}
@@ -123,7 +124,7 @@ func (t *transport) authenticate(opts Options, host string, cert *x509.Certifica
 		return err
 	}
 	defer clear(credentials)
-	err = t.writeAuth(tsRequest{Version: credSSPVersion, AuthInfo: client.Seal(credentials)})
+	err = t.writeAuth(tsRequest{Version: version, AuthInfo: client.Seal(credentials)})
 	if err != nil || t.protocol != protocolHybridEx {
 		return err
 	}

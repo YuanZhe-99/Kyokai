@@ -17,7 +17,7 @@ import (
 
 // ABIVersion is the C ABI this package speaks; the library must report the
 // same one.
-const ABIVersion = 8
+const ABIVersion = 9
 
 // LibraryName is the file name of the core library on this platform.
 func LibraryName() string {
@@ -48,11 +48,11 @@ func LibraryPath(dir string) string {
 
 // Lib is a loaded core library.
 type Lib struct {
-	abiVersion, start, call, stop, free   uintptr
-	mediaRead, mediaWrite                 uintptr
-	decOpen, decDecode, decClose, decInfo uintptr
-	audOpen, audDecode, audClose          uintptr
-	kbGrab, kbRead, kbState, privacy      uintptr
+	abiVersion, start, call, stop, free             uintptr
+	mediaRead, mediaWrite                           uintptr
+	decOpen, decDecode, decClose, decInfo, decAvail uintptr
+	audOpen, audDecode, audClose                    uintptr
+	kbGrab, kbRead, kbState, privacy                uintptr
 	// mu lets calls run together (each takes it for reading: the core
 	// guards its own state, and a slow call such as tunnel.wait or
 	// session.identify holds none of the core's locks meanwhile) and lets
@@ -188,8 +188,8 @@ func Load(path string) (*Lib, error) {
 		"kyokai_stop": &l.stop, "kyokai_free": &l.free,
 		"kyokai_media_read": &l.mediaRead, "kyokai_media_write": &l.mediaWrite,
 		"kyokai_decoder_open": &l.decOpen, "kyokai_decoder_decode": &l.decDecode, "kyokai_decoder_close": &l.decClose,
-		"kyokai_decoder_info": &l.decInfo,
-		"kyokai_audio_open":   &l.audOpen, "kyokai_audio_decode": &l.audDecode, "kyokai_audio_close": &l.audClose,
+		"kyokai_decoder_info": &l.decInfo, "kyokai_decoder_available": &l.decAvail,
+		"kyokai_audio_open": &l.audOpen, "kyokai_audio_decode": &l.audDecode, "kyokai_audio_close": &l.audClose,
 		"kyokai_keyboard_grab": &l.kbGrab, "kyokai_keyboard_read": &l.kbRead, "kyokai_keyboard_state": &l.kbState,
 		"kyokai_privacy_request": &l.privacy,
 	} {
@@ -362,7 +362,66 @@ const (
 	Half
 	// Skip: decoded but not converted, as when a newer frame waits.
 	Skip
+	// WantNV12: tightly packed NV12 planes (luma w×h, then interleaved UV).
+	WantNV12
+	// WantBGRA: BGRA at the picture's size (w×h×4).
+	WantBGRA
 )
+
+// DecoderAvailable reports whether this platform has a working decoder for
+// codec ("h264", "hevc", "vp9", "av1", "raw-rgba").
+func (l *Lib) DecoderAvailable(codec string) bool {
+	if l == nil || codec == "" {
+		return false
+	}
+	b := []byte(codec)
+	rc := int32(syscallN(l.decAvail, uintptr(unsafe.Pointer(unsafe.SliceData(b))), uintptr(len(b))))
+	runtime.KeepAlive(b)
+	return rc == 1
+}
+
+var (
+	sharedMu      sync.Mutex
+	sharedLib     *Lib
+	sharedAttempt bool
+)
+
+// SetShared registers the process-wide core library used by decoders that
+// do not hold a direct *Lib reference (RDP AVC and Apple Screen Sharing).
+func SetShared(l *Lib) {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	sharedLib = l
+	if l != nil {
+		sharedAttempt = true
+	}
+}
+
+// Shared returns the process-wide core library if registered, or lazily loads
+// it from KYOKAI_CORE_LIB or beside the executable on first call.
+// Returns: nil when the library is not present on this machine.
+func Shared() *Lib {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	if sharedLib != nil || sharedAttempt {
+		return sharedLib
+	}
+	sharedAttempt = true
+	candidates := []string{}
+	if env := os.Getenv("KYOKAI_CORE_LIB"); env != "" {
+		candidates = append(candidates, env)
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, LibraryPath(filepath.Dir(exe)))
+	}
+	for _, p := range candidates {
+		if l, err := Load(p); err == nil {
+			sharedLib = l
+			return l
+		}
+	}
+	return nil
+}
 
 // Decode decodes one frame and converts the picture straight into out as
 // want says (RGBA, at least the picture's size as wanted; nothing is

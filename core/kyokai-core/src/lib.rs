@@ -71,7 +71,7 @@ use std::sync::{Arc, Mutex};
 
 /// Version of the C ABI. Hosts compare it with their own before any other
 /// call; changing an export's signature or meaning bumps it.
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// The running core: what `kyokai_start` set up, until `kyokai_stop`.
 struct Core {
@@ -371,6 +371,10 @@ pub unsafe extern "C" fn kyokai_media_write(session: u64, ptr: *const u8, len: u
         if let Some((&media::packet::TUNNEL, bytes)) = packet.split_first() {
             return tunnel_write(session, bytes);
         }
+        // A VNC tunnel's loopback UDP datagram (packet 18), unreliable.
+        if let Some((&media::packet::TUNNEL_UDP, bytes)) = packet.split_first() {
+            return tunnel_udp_write(session, bytes);
+        }
         let Some((&media::packet::CONTROL, json)) = packet.split_first() else {
             return -1;
         };
@@ -425,7 +429,9 @@ pub unsafe extern "C" fn kyokai_decoder_open(start: *const u8, len: usize) -> u6
 
 /// Decodes one frame; a finished picture is converted straight into `out`,
 /// as `want` asks: 0 RGBA at its size, 1 RGBA at half its size (each side
-/// rounded up), 2 not at all (a newer frame waits; nothing is written).
+/// rounded up), 2 not at all (a newer frame waits; nothing is written),
+/// 3 tightly packed NV12 planes (luma w×h then interleaved UV), or
+/// 4 BGRA at its size (w×h×4).
 /// Inputs: `frame`/`len` — the encoded frame, borrowed; `out`/`cap` —
 /// memory the caller owns, written from its start.
 /// Returns: 1 with the picture's full size in `*width`/`*height`; 0 when
@@ -454,6 +460,8 @@ pub unsafe extern "C" fn kyokai_decoder_decode(
         0 => convert::Want::Full,
         1 => convert::Want::Half,
         2 => convert::Want::Skip,
+        3 => convert::Want::Nv12,
+        4 => convert::Want::Bgra,
         _ => return -1,
     };
     // SAFETY: the caller guarantees `len` readable bytes at `frame`, and
@@ -512,6 +520,26 @@ pub unsafe extern "C" fn kyokai_privacy_request(name: *const u8, len: usize) -> 
         Ok(Ok(granted)) => i32::from(granted),
         _ => -1,
     }
+}
+
+/// Reports whether this platform has a working decoder for `codec`
+/// (`"h264"`, `"hevc"`, `"vp9"`, `"av1"`, `"raw-rgba"`). Needs no started core.
+/// Inputs: `codec`/`len` — UTF-8 codec name, borrowed for the call.
+/// Returns: 1 if available, 0 if unavailable, -1 on invalid arguments.
+///
+/// # Safety
+/// `codec` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kyokai_decoder_available(codec: *const u8, len: usize) -> i32 {
+    if codec.is_null() || len == 0 {
+        return -1;
+    }
+    // SAFETY: the caller guarantees `len` readable bytes at `codec`.
+    let bytes = unsafe { std::slice::from_raw_parts(codec, len) };
+    let Ok(name) = std::str::from_utf8(bytes) else {
+        return -1;
+    };
+    catch_unwind(|| i32::from(decode::available(name))).unwrap_or(-1)
 }
 
 /// Describes a viewer decoder as `{"decoder": name, "hardware": bool}`
@@ -1894,27 +1922,60 @@ fn call(input: &[u8]) -> Result<Value, String> {
     }
 }
 
-/// A controller tunnel's next bytes for the GUI, as packet 14, for
-/// `kyokai_media_read`.
+/// A controller tunnel's next bytes (packet 14) or VNC loopback UDP datagram
+/// (packet 18) for the GUI, for `kyokai_media_read`.
 /// Returns: None when `session` is no tunnel; else the packet, or why there
 /// is none (the wait ran out, or the tunnel ended).
 fn tunnel_read(session: u64, wait: std::time::Duration) -> Option<Result<Vec<u8>, media::Empty>> {
     // Never the core's lock (MEDIA).
     let Media { sessions, rt } = media()?;
     let ends = sessions.tunnel(session)?;
+    enum Next {
+        Tcp(Option<Vec<u8>>),
+        Udp(tunnel::UdpDatagram),
+    }
     let next = rt.block_on(async {
-        tokio::time::timeout(wait, async { ends.down.lock().await.recv().await }).await
+        let mut down = ends.down.lock().await;
+        let mut udp = ends.udp_down.lock().await;
+        tokio::time::timeout(wait, async {
+            tokio::select! {
+                tcp = down.recv() => Next::Tcp(tcp),
+                Some(dgram) = udp.recv() => Next::Udp(dgram),
+            }
+        })
+        .await
     });
     Some(match next {
-        Ok(Some(bytes)) => {
+        Ok(Next::Tcp(Some(bytes))) => {
             let mut packet = Vec::with_capacity(1 + bytes.len());
             packet.push(media::packet::TUNNEL);
             packet.extend_from_slice(&bytes);
             Ok(packet)
         }
-        Ok(None) => Err(media::Empty::Closed),
+        Ok(Next::Tcp(None)) => Err(media::Empty::Closed),
+        Ok(Next::Udp(dgram)) => {
+            let mut packet = Vec::with_capacity(4 + dgram.payload.len());
+            dgram.encode_into(media::packet::TUNNEL_UDP, &mut packet);
+            Ok(packet)
+        }
         Err(_) => Err(media::Empty::Timeout),
     })
+}
+
+/// Passes a controller's VNC loopback UDP datagram (`[leg][port_be][payload]`)
+/// to a tunnel, dropping when the bounded queue is full.
+/// Returns: 0, -1 for a malformed datagram, or -2 when the tunnel ended.
+fn tunnel_udp_write(session: u64, bytes: &[u8]) -> i32 {
+    let Some(dgram) = tunnel::UdpDatagram::decode(bytes) else {
+        return -1;
+    };
+    let Some(ends) = media().and_then(|m| m.sessions.tunnel(session)) else {
+        return -2;
+    };
+    match ends.udp_up.try_send(dgram) {
+        Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => 0,
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => -2,
+    }
 }
 
 /// Passes the GUI's bytes to a controller tunnel, waiting for room, for

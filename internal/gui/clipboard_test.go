@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
@@ -159,6 +160,9 @@ func (f *fakeRemoteDesk) scroll(int, int, float64, float64) error { return nil }
 func (f *fakeRemoteDesk) key(remoteKey, bool) error               { return nil }
 func (f *fakeRemoteDesk) text(string) error                       { return nil }
 func (f *fakeRemoteDesk) setDisplay(int, int, int) error          { return nil }
+func (f *fakeRemoteDesk) selectDisplay(int) error                 { return nil }
+func (f *fakeRemoteDesk) displays() []remotedesk.DisplayInfo      { return nil }
+func (f *fakeRemoteDesk) stats() remotedesk.Stats                 { return remotedesk.Stats{} }
 func (f *fakeRemoteDesk) close()                                  {}
 func (f *fakeRemoteDesk) clipboard(text string) error {
 	f.mu.Lock()

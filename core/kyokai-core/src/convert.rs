@@ -26,15 +26,21 @@ pub enum Want {
     /// Nothing: the picture is decoded but not converted (a newer frame
     /// waits behind it).
     Skip,
+    /// Tightly packed NV12 planes: luma (w×h, stride w) followed by
+    /// interleaved UV (w.div_ceil(2)*2 × h.div_ceil(2)).
+    Nv12,
+    /// BGRA at the picture's size (w×h×4).
+    Bgra,
 }
 
 impl Want {
     /// The bytes a w×h picture takes as wanted.
     pub fn bytes(self, w: usize, h: usize) -> usize {
         match self {
-            Want::Full => w * h * 4,
+            Want::Full | Want::Bgra => w * h * 4,
             Want::Half => w.div_ceil(2) * h.div_ceil(2) * 4,
             Want::Skip => 0,
+            Want::Nv12 => w * h + w.div_ceil(2) * 2 * h.div_ceil(2),
         }
     }
 }
@@ -151,12 +157,15 @@ impl<'a> Sink<'a> {
             }
         };
         match want {
-            Want::Full => {
+            Want::Full | Want::Bgra => {
                 for (r, lines) in out.chunks_mut(w * 8).enumerate() {
                     apart(r, cu, cv);
                     for (i, line) in lines.chunks_exact_mut(w * 4).enumerate() {
                         full_420(&y[(2 * r + i) * ys..][..w], cu, cv, line);
                     }
+                }
+                if want == Want::Bgra {
+                    swap_rb(out);
                 }
             }
             Want::Half => {
@@ -164,6 +173,16 @@ impl<'a> Sink<'a> {
                     let (l0, l1) = luma_pair(y, ys, w, h, r);
                     apart(r, cu, cv);
                     half_420(l0, l1, cu, cv, w, line);
+                }
+            }
+            Want::Nv12 => {
+                let (out_y, out_uv) = out.split_at_mut(w * h);
+                for (r, dst) in out_y.chunks_exact_mut(w).enumerate() {
+                    dst.copy_from_slice(&y[r * ys..][..w]);
+                }
+                let uv_row = cw * 2;
+                for (r, dst) in out_uv.chunks_exact_mut(uv_row).enumerate() {
+                    dst.copy_from_slice(&uv[r * uvs..][..uv_row]);
                 }
             }
             Want::Skip => {}
@@ -193,16 +212,22 @@ impl<'a> Sink<'a> {
         let [ys, us, vs] = strides;
         let cw = if i444 { w } else { w.div_ceil(2) };
         match (want, i444) {
-            (Want::Full, false) => {
+            (Want::Full | Want::Bgra, false) => {
                 for (r, line) in out.chunks_exact_mut(w * 4).enumerate() {
                     let (cu, cv) = (row_of(pu, us, r / 2, cw), row_of(pv, vs, r / 2, cw));
                     full_420(row_of(py, ys, r, w), cu, cv, line);
                 }
+                if want == Want::Bgra {
+                    swap_rb(out);
+                }
             }
-            (Want::Full, true) => {
+            (Want::Full | Want::Bgra, true) => {
                 for (r, line) in out.chunks_exact_mut(w * 4).enumerate() {
                     let (cu, cv) = (row_of(pu, us, r, cw), row_of(pv, vs, r, cw));
                     full_444(row_of(py, ys, r, w), cu, cv, line);
+                }
+                if want == Want::Bgra {
+                    swap_rb(out);
                 }
             }
             (Want::Half, false) => {
@@ -220,6 +245,41 @@ impl<'a> Sink<'a> {
                     half_444([l0, l1], [rows(pu, us), rows(pv, vs)], w, line);
                 }
             }
+            (Want::Nv12, false) => {
+                let (out_y, out_uv) = out.split_at_mut(w * h);
+                for (r, dst) in out_y.chunks_exact_mut(w).enumerate() {
+                    dst.copy_from_slice(row_of(py, ys, r, w));
+                }
+                for (r, dst) in out_uv.chunks_exact_mut(cw * 2).enumerate() {
+                    let (cu, cv) = (row_of(pu, us, r, cw), row_of(pv, vs, r, cw));
+                    for (pair, (&u, &v)) in dst
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(cu.iter().zip(cv.iter()))
+                    {
+                        pair[0] = u;
+                        pair[1] = v;
+                    }
+                }
+            }
+            (Want::Nv12, true) => {
+                let (out_y, out_uv) = out.split_at_mut(w * h);
+                for (r, dst) in out_y.chunks_exact_mut(w).enumerate() {
+                    dst.copy_from_slice(row_of(py, ys, r, w));
+                }
+                let ow = w.div_ceil(2);
+                for (r, dst) in out_uv.chunks_exact_mut(ow * 2).enumerate() {
+                    let (r0, r1) = (2 * r, (2 * r + 1).min(h - 1));
+                    let (u0, u1) = (row_of(pu, us, r0, w), row_of(pu, us, r1, w));
+                    let (v0, v1) = (row_of(pv, vs, r0, w), row_of(pv, vs, r1, w));
+                    for (x, pair) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let (c0, c1) = (2 * x, (2 * x + 1).min(w - 1));
+                        pair[0] = avg4(u0[c0], u0[c1], u1[c0], u1[c1]);
+                        pair[1] = avg4(v0[c0], v0[c1], v1[c0], v1[c1]);
+                    }
+                }
+            }
             (Want::Skip, _) => {}
         }
         Ok(())
@@ -235,6 +295,10 @@ impl<'a> Sink<'a> {
         };
         match want {
             Want::Full => out.copy_from_slice(&src[..w * h * 4]),
+            Want::Bgra => {
+                out.copy_from_slice(&src[..w * h * 4]);
+                swap_rb(out);
+            }
             Want::Half if w > 0 && h > 0 => {
                 let ow = w.div_ceil(2);
                 for (r, line) in out.chunks_exact_mut(ow * 4).enumerate() {
@@ -248,9 +312,19 @@ impl<'a> Sink<'a> {
                     }
                 }
             }
+            Want::Nv12 => return Err("cannot convert RGBA to NV12".into()),
             Want::Half | Want::Skip => {}
         }
         Ok(())
+    }
+}
+
+/// Swaps the red and blue channels in place across packed 4-byte pixels
+/// (RGBA ↔ BGRA).
+#[inline(always)]
+fn swap_rb(buf: &mut [u8]) {
+    for px in buf.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
     }
 }
 
@@ -606,6 +680,51 @@ mod tests {
         let mut none = [7u8; 0];
         let mut sink = Sink::new(Want::Skip, &mut none);
         assert!(sink.rgba(&src, 3, 1).is_ok() && !sink.short());
+    }
+
+    #[test]
+    fn nv12_and_bgra_outputs_pack_correctly() {
+        let (w, h) = (4, 2);
+        // Source NV12 with padded stride 6.
+        let y = [
+            10, 20, 30, 40, 99, 99, // row 0 + pad
+            50, 60, 70, 80, 99, 99, // row 1 + pad
+        ];
+        let uv = [100, 200, 110, 210, 99, 99];
+        let mut packed = vec![0u8; Want::Nv12.bytes(w, h)];
+        Sink::new(Want::Nv12, &mut packed)
+            .nv12(&y, 6, &uv, 6, w, h)
+            .unwrap();
+        assert_eq!(&packed[..8], &[10, 20, 30, 40, 50, 60, 70, 80]);
+        assert_eq!(&packed[8..], &[100, 200, 110, 210]);
+
+        // I420 -> packed NV12.
+        let py = [10, 20, 30, 40, 50, 60, 70, 80];
+        let pu = [100, 110];
+        let pv = [200, 210];
+        let mut from_i420 = vec![0u8; Want::Nv12.bytes(w, h)];
+        Sink::new(Want::Nv12, &mut from_i420)
+            .planar([&py, &pu, &pv], [4, 2, 2], w, h, false)
+            .unwrap();
+        assert_eq!(from_i420, packed);
+
+        // BGRA swaps R and B relative to RGBA Full.
+        let mut rgba = vec![0u8; Want::Full.bytes(w, h)];
+        let mut bgra = vec![0u8; Want::Bgra.bytes(w, h)];
+        Sink::new(Want::Full, &mut rgba)
+            .nv12(&y, 6, &uv, 6, w, h)
+            .unwrap();
+        Sink::new(Want::Bgra, &mut bgra)
+            .nv12(&y, 6, &uv, 6, w, h)
+            .unwrap();
+        for (r, b) in rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(bgra.as_chunks::<4>().0.iter())
+        {
+            assert_eq!([r[2], r[1], r[0], r[3]], *b);
+        }
     }
 
     /// How long a 1080p picture takes, the scalar conversion against this

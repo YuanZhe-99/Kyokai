@@ -12,16 +12,15 @@ both sides (let others in, and reach your other machines); on Android it acts as
 [User guide](doc/en-us/user-guide.md) · [Documentation](doc/en-us/README.md) ·
 [中文文档](doc/zh-cn/README.md)
 
-> **0.8.2** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
+> **0.9.0** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
 > and Wayland) and Android 8.0+ (`arm64-v8a`, controller only; merged from the archived
-> [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). Windows is
-> the most complete and the most tested. On macOS a few checks remain; on Linux, GNOME and KDE
-> Wayland desktops, the keyboard grab in a real session and parts of the privileged helper still
-> wait for a run. On Android, `0.8.0` is verified on the Android 17 emulator and a Galaxy Z Fold 8
-> (including in-place upgrade over `Kyokai-Mobile` `0.1.3`), while `0.8.1`'s Material 3 UI overhaul
-> and foldable laptop deck await live on-device checks alongside remaining service and battery
-> runs. What was verified where, and how, is in the [platform notes](doc/en-us/platform-notes.md);
-> what is left is in [PLAN.md](PLAN.md).
+> [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). `0.9.0`
+> upgrades Kyokai's built-in Remote Desktop (RDP), Apple Screen Sharing, and VNC engines with
+> unified session management (`internal/remotedesk`), zero-cgo hardware H.264/HEVC decoding via
+> `kyokai_core` ABI v9, encrypted VNC tunnel UDP relay for Apple High Performance Screen Sharing,
+> `RSA-AES`, `VeNCrypt 0.2`, `Tight`/`Tight-JPEG`, dynamic resolution, remote cursor compositing,
+> 48 kHz audio playback, Debug HUD, and zero-friction `v0.8.x` → `v0.9.0` migration. What was
+> verified where, and how, is in the [platform notes](doc/en-us/platform-notes.md).
 
 ## What it does
 
@@ -184,6 +183,12 @@ posture through `internal/androidhost`. See [architecture.md](doc/en-us/architec
 
 ## Acknowledgements
 
+- **[Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing)** (by `nekohasekai`
+  and contributors): Kyokai's Remote Desktop (RDP), Apple High Performance Screen Sharing
+  (`RFB 003.889`, SRTP/SRTCP media, virtual displays, MVS), and VNC (`RSA-AES`, `VeNCrypt`)
+  protocol engines are vendored from and informed by Open Screen Sharing (commit `5137abb`,
+  `GPL-3.0-or-later`, with modifications for Kyokai's encrypted session tunnels and zero-cgo
+  `kyokai_core` decoders).
 - **[RustDesk](https://github.com/rustdesk/rustdesk)**: its mature open-source desktop capture,
   input control, video processing and cross-platform desktop technologies.
 - **[EasyTier](https://github.com/EasyTier/EasyTier)**: its open-source peer-to-peer networking,

@@ -18,8 +18,10 @@
 | `internal/helper` | 安装、移除与查看特权助手（Windows 服务；macOS 的 LaunchDaemon 与 LaunchAgent；Linux 的 systemd 系统服务与用户服务） | `Install`、`Uninstall`、`Installed`、`Inspect`、`ReadSettings`、`GroupSID`、`GroupGID`、`SocketPath`、`AgentSocket`、`SelfUpdate`、`Retire`、`Settings.AppGone` |
 | `internal/fsutil` | 原子写入与 JSON 文档 | `WriteFileAtomic`、`WriteJSON`、`ReadJSON` |
 | `internal/cores` | 官方 EasyTier 核心：发布列表、经摘要校验的下载、核心文件夹 | `Releases`、`Install`、`Installed`、`AssetName` |
-| `internal/rdp` | 远程桌面客户端，复用代码（只有客户端，使用给定的 `Conn`） | `Dial`、`Options`、`Events`、`Client.Run`、`Client.SendScancode`、`Client.SendPointer` |
-| `internal/rfb` | VNC（RFB）客户端，复用代码（只有客户端，含 Apple 的登录方式） | `Dial`、`Options`、`Handler`、`Client.Run`、`Client.SendKey`、`Client.SendPointer` |
+| `internal/remotedesk` | 统一远程桌面会话层，封装 RDP、Apple 屏幕共享与 VNC（生命周期、光标、48 kHz 音频重采样、显示控制、统计） | `Dial`、`Config`、`Session`、`Handler`、`Stats`、`AudioResampler`、`Error` |
+| `internal/rdp` | 远程桌面客户端，复用代码（TLS/NLA/CredSSP、RDPGFX、零 cgo `kyokai_core` H.264/AVC420/AVC444、DisplayControl、音频、触控） | `Dial`、`Probe`、`Options`、`Events`、`Client.Run`、`Client.SendScancode`、`Client.SendPointer`、`Client.SetDisplay` |
+| `internal/rfb` | VNC 与 Apple 屏幕共享（RFB 003.889）客户端，复用代码（`RSA-AES`、`VeNCrypt 0.2`、`Tight`/`Tight-JPEG`、`SetDesktopSize`、Apple MVS 与高性能模式） | `Dial`、`Probe`、`Options`、`Handler`、`Client.Run`、`Client.StartMediaStream`、`Client.SetVirtualDisplay`、`Client.SetDesktopSize` |
+| `internal/rfb/media` | Apple 高性能屏幕共享 SRTP/SRTCP 媒体流及基于 `kyokai_core` / VNC 隧道 UDP 的多分带 HEVC/H.264 解码器 | `Stream`、`Offer`、`Sink`、`BandDecoder`、`VideoDecoderAvailable` |
 | `internal/bgra` | 复用客户端的 BGRA 帧缓冲与指针 | `Image`、`New`、`Cursor` |
 | `internal/outbox` | 复用客户端按序、合并的写入器 | `Outbox`、`Writer` |
 | `internal/exceptions` | 复用客户端调用的错误辅助函数，基于标准库 | `New`、`Cause`、`Extend`、`Errors` |

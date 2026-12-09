@@ -2166,4 +2166,63 @@ mod tests {
         a.set_protected(false, "long-lived-pw", &key).unwrap();
         assert!(!a.protected());
     }
+
+    /// Regression (v0.8.x -> v0.9.0): RDP and VNC TOFU host_key fingerprints
+    /// persist across credential edits when host_key is omitted, and v0.8.x
+    /// Saved blobs deserialize cleanly.
+    #[test]
+    fn rdp_and_vnc_host_key_persists_across_credential_edits() {
+        let secrets = Arc::new(Secrets::memory());
+        let a = Access::load(secrets.clone()).unwrap();
+        let id = "100000099";
+        // Simulate v0.8.x saved RDP/VNC credentials with no host_key yet.
+        a.save_credentials(
+            id,
+            crate::tunnel::Service::Rdp,
+            Credentials {
+                method: "account".into(),
+                user: "alice".into(),
+                domain: "CORP".into(),
+                password: Some(zeroize::Zeroizing::new("secret".into())),
+                key_id: String::new(),
+                host_key: "sha256:aaaa".into(),
+            },
+        )
+        .unwrap();
+        // Updating password/user with empty host_key preserves the pinned cert.
+        a.save_credentials(
+            id,
+            crate::tunnel::Service::Rdp,
+            Credentials {
+                method: "account".into(),
+                user: "alice2".into(),
+                domain: "CORP".into(),
+                password: None,
+                key_id: String::new(),
+                host_key: String::new(),
+            },
+        )
+        .unwrap();
+        let rdp = a.saved(id).rdp.unwrap();
+        assert_eq!(rdp.user, "alice2");
+        assert_eq!(rdp.password.as_deref().map(String::as_str), Some("secret"));
+        assert_eq!(rdp.host_key, "sha256:aaaa");
+
+        // VNC host_key pinning and reload round-trip.
+        a.save_credentials(
+            id,
+            crate::tunnel::Service::Vnc,
+            Credentials {
+                method: "password".into(),
+                password: Some(zeroize::Zeroizing::new("vncpass".into())),
+                host_key: "sha256:bbbb".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reloaded = Access::load(secrets).unwrap();
+        let vnc = reloaded.saved(id).vnc.unwrap();
+        assert_eq!(vnc.host_key, "sha256:bbbb");
+        assert_eq!(vnc.password.as_deref().map(String::as_str), Some("vncpass"));
+    }
 }

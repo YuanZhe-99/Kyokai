@@ -19,8 +19,10 @@ returns, side effects and notes where non-trivial).
 | `internal/helper` | Installs, removes and inspects the privileged helper (Windows service; macOS LaunchDaemon and LaunchAgent; Linux systemd system and user services) | `Install`, `Uninstall`, `Installed`, `Inspect`, `ReadSettings`, `GroupSID`, `GroupGID`, `SocketPath`, `AgentSocket`, `SelfUpdate`, `Retire`, `Settings.AppGone` |
 | `internal/fsutil` | Atomic writes and JSON documents | `WriteFileAtomic`, `WriteJSON`, `ReadJSON` |
 | `internal/cores` | Official EasyTier cores: releases, digest-checked downloads, the cores folder | `Releases`, `Install`, `Installed`, `AssetName` |
-| `internal/rdp` | Remote Desktop client, vendored (client side, over a given `Conn`) | `Dial`, `Options`, `Events`, `Client.Run`, `Client.SendScancode`, `Client.SendPointer` |
-| `internal/rfb` | VNC (RFB) client, vendored (client side, Apple's sign-ins) | `Dial`, `Options`, `Handler`, `Client.Run`, `Client.SendKey`, `Client.SendPointer` |
+| `internal/remotedesk` | Unified remote desktop session layer over RDP, Apple Screen Sharing, and VNC (lifecycle, cursor, 48 kHz audio resampling, display control, stats) | `Dial`, `Config`, `Session`, `Handler`, `Stats`, `AudioResampler`, `Error` |
+| `internal/rdp` | Remote Desktop client, vendored (TLS/NLA/CredSSP, RDPGFX, zero-cgo `kyokai_core` H.264/AVC420/AVC444, DisplayControl, audio, touch) | `Dial`, `Probe`, `Options`, `Events`, `Client.Run`, `Client.SendScancode`, `Client.SendPointer`, `Client.SetDisplay` |
+| `internal/rfb` | VNC and Apple Screen Sharing (RFB 003.889) client, vendored (`RSA-AES`, `VeNCrypt 0.2`, `Tight`/`Tight-JPEG`, `SetDesktopSize`, Apple MVS & High Performance) | `Dial`, `Probe`, `Options`, `Handler`, `Client.Run`, `Client.StartMediaStream`, `Client.SetVirtualDisplay`, `Client.SetDesktopSize` |
+| `internal/rfb/media` | Apple High Performance Screen Sharing SRTP/SRTCP media stream and multi-band HEVC/H.264 decoder over `kyokai_core` / VNC tunnel UDP | `Stream`, `Offer`, `Sink`, `BandDecoder`, `VideoDecoderAvailable` |
 | `internal/bgra` | The vendored clients' BGRA framebuffer and cursor | `Image`, `New`, `Cursor` |
 | `internal/outbox` | The vendored clients' ordered, coalescing writer | `Outbox`, `Writer` |
 | `internal/exceptions` | Error helpers the vendored clients call, on the standard library | `New`, `Cause`, `Extend`, `Errors` |

@@ -56,10 +56,13 @@ fn find(id: u64) -> Option<Arc<Kept>> {
 
 /// Opens a decoder for a stream (`media::VideoStart` JSON).
 /// Returns: its handle, or why it cannot be opened.
+/// Notes: `width` and `height` may be 0 for H.264/HEVC streams whose size
+/// comes from in-band parameter sets (e.g. RDPGFX and Apple Screen Sharing).
 pub fn open(start: &[u8]) -> Result<u64, String> {
     let s: crate::media::VideoStart =
         serde_json::from_slice(start).map_err(|e| format!("bad stream: {e}"))?;
-    if s.width == 0 || s.height == 0 || s.width > 16384 || s.height > 16384 {
+    let dynamic_size = matches!(s.codec.as_str(), "h264" | "hevc");
+    if s.width > 16384 || s.height > 16384 || (!dynamic_size && (s.width == 0 || s.height == 0)) {
         return Err("bad picture size".into());
     }
     let d = match s.codec.as_str() {
@@ -188,6 +191,39 @@ pub fn audio_close(id: u64) {
     {
         m.remove(&id);
     }
+}
+
+/// Reports whether this platform can decode `codec` (`"h264"`, `"hevc"`,
+/// `"vp9"`, `"av1"`, `"raw-rgba"`).
+/// Notes: probes each codec at most once per process and caches the result.
+pub fn available(codec: &str) -> bool {
+    static CACHE: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+    if let Ok(guard) = CACHE.lock()
+        && let Some(map) = guard.as_ref()
+        && let Some(&ok) = map.get(codec)
+    {
+        return ok;
+    }
+    let ok = match codec {
+        "raw-rgba" => true,
+        name if crate::soft::Codec::from_name(name).is_some() => true,
+        #[cfg(windows)]
+        name if crate::mf::Codec::from_name(name).is_some() => {
+            let c = crate::mf::Codec::from_name(name).expect("checked");
+            crate::mf::decodable().contains(&c)
+        }
+        #[cfg(target_os = "macos")]
+        name if crate::vt::Codec::from_name(name).is_some() => true,
+        #[cfg(target_os = "linux")]
+        name @ ("h264" | "hevc") => crate::ff::Decoder::new(name).is_ok(),
+        _ => false,
+    };
+    if let Ok(mut guard) = CACHE.lock() {
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(codec.to_owned(), ok);
+    }
+    ok
 }
 
 /// Closes a decoder.

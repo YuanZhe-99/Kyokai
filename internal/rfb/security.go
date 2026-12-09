@@ -1,14 +1,13 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/security.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/security.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: Kerberos removed, default security type order added, standard-library helpers,
-// type 33 without 36 counted as unverified, the VNC password key cleared after use.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
 	"crypto/des"
+	"iter"
 	"math/bits"
 	"slices"
 	"strconv"
@@ -17,30 +16,54 @@ import (
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
 
-type SecurityType uint8
+type SecurityType uint32
 
 const (
-	SecurityNone        SecurityType = 1
-	SecurityVNCPassword SecurityType = 2
-	SecurityAppleDH     SecurityType = 30
-	SecurityAskObserve  SecurityType = 31
-	SecurityAskControl  SecurityType = 32
-	SecurityAppleRSA    SecurityType = 33
-	SecurityApplePSK    SecurityType = 34
-	SecurityKerberos    SecurityType = 35
-	SecurityAppleSRP    SecurityType = 36
+	SecurityNone                 SecurityType = 1
+	SecurityVNCPassword          SecurityType = 2
+	SecurityRSAAES               SecurityType = 5
+	SecurityRSAAESUnencrypted    SecurityType = 6
+	SecurityVeNCrypt             SecurityType = 19
+	SecurityAppleDH              SecurityType = 30
+	SecurityAskObserve           SecurityType = 31
+	SecurityAskControl           SecurityType = 32
+	SecurityAppleRSA             SecurityType = 33
+	SecurityApplePSK             SecurityType = 34
+	SecurityKerberos             SecurityType = 35
+	SecurityAppleSRP             SecurityType = 36
+	SecurityRSAAES256            SecurityType = 129
+	SecurityRSAAES256Unencrypted SecurityType = 130
+	SecurityPlain                SecurityType = 256
+	SecurityTLSNone              SecurityType = 257
+	SecurityTLSVNC               SecurityType = 258
+	SecurityTLSPlain             SecurityType = 259
+	SecurityX509None             SecurityType = 260
+	SecurityX509VNC              SecurityType = 261
+	SecurityX509Plain            SecurityType = 262
 )
 
 var securityNames = map[SecurityType]string{
-	SecurityNone:        "none",
-	SecurityVNCPassword: "vnc-password",
-	SecurityAppleDH:     "apple-dh",
-	SecurityAskObserve:  "ask-observe",
-	SecurityAskControl:  "ask-control",
-	SecurityAppleRSA:    "apple-rsa-srp",
-	SecurityApplePSK:    "apple-psk",
-	SecurityKerberos:    "kerberos",
-	SecurityAppleSRP:    "apple-srp",
+	SecurityNone:                 "none",
+	SecurityVNCPassword:          "vnc-password",
+	SecurityRSAAES:               "rsa-aes",
+	SecurityRSAAESUnencrypted:    "rsa-aes-unencrypted",
+	SecurityVeNCrypt:             "vencrypt",
+	SecurityAppleDH:              "apple-dh",
+	SecurityAskObserve:           "ask-observe",
+	SecurityAskControl:           "ask-control",
+	SecurityAppleRSA:             "apple-rsa-srp",
+	SecurityApplePSK:             "apple-psk",
+	SecurityKerberos:             "kerberos",
+	SecurityAppleSRP:             "apple-srp",
+	SecurityRSAAES256:            "rsa-aes-256",
+	SecurityRSAAES256Unencrypted: "rsa-aes-256-unencrypted",
+	SecurityPlain:                "plain",
+	SecurityTLSNone:              "tls-none",
+	SecurityTLSVNC:               "tls-vnc",
+	SecurityTLSPlain:             "tls-plain",
+	SecurityX509None:             "x509-none",
+	SecurityX509VNC:              "x509-vnc",
+	SecurityX509Plain:            "x509-plain",
 }
 
 func (t SecurityType) String() string {
@@ -51,35 +74,74 @@ func (t SecurityType) String() string {
 	return "security(" + strconv.Itoa(int(t)) + ")"
 }
 
-func ParseSecurityType(value string) (SecurityType, error) {
-	number, err := strconv.Atoi(value)
-	if err == nil && number > 0 && number < 256 {
-		return SecurityType(number), nil
-	}
-	for securityType, name := range securityNames {
-		if strings.EqualFold(name, value) {
-			return securityType, nil
+type Method struct {
+	Type          SecurityType
+	RSAAESSubtype uint8
+}
+
+func (m Method) String() string {
+	return m.Type.String()
+}
+
+var rsaAESTypes = []SecurityType{SecurityRSAAES256, SecurityRSAAES, SecurityRSAAES256Unencrypted, SecurityRSAAESUnencrypted}
+
+func methodsOf(rsaAESSubtype uint8, securityTypes ...SecurityType) []Method {
+	out := make([]Method, len(securityTypes))
+	for i, securityType := range securityTypes {
+		if slices.Contains(rsaAESTypes, securityType) {
+			out[i] = Method{Type: securityType, RSAAESSubtype: rsaAESSubtype}
+		} else {
+			out[i] = Method{Type: securityType}
 		}
 	}
-	return 0, E.New("rfb: unknown security type ", strconv.Quote(value))
+	return out
 }
 
 var (
-	SecurityAccount        = []SecurityType{SecurityAppleRSA, SecurityAppleSRP, SecurityAppleDH}
-	SecurityAskPermission  = []SecurityType{SecurityAskControl, SecurityAskObserve}
-	SecurityObserveRequest = []SecurityType{SecurityAskObserve, SecurityAskControl}
+	AskPermissionMethods  = methodsOf(0, SecurityAskControl, SecurityAskObserve)
+	ObserveRequestMethods = methodsOf(0, SecurityAskObserve, SecurityAskControl)
+	PasswordMethods       = methodsOf(RSAAESPassword, SecurityX509VNC, SecurityRSAAES256, SecurityRSAAES, SecurityRSAAES256Unencrypted, SecurityRSAAESUnencrypted, SecurityVNCPassword)
+	NoPasswordMethods     = methodsOf(0, SecurityX509None, SecurityNone)
 )
+
+// AccountMethods orders account logins the way ScreenSharing does: it
+// tries Kerberos first only for .local host names (ScreenSharing 776.27,
+// macOS 27.0.1 26A434, UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50,
+// -[SSSessionView shouldPreferKerberosWithAuthTypes:wasBTMM:] 0x1cc0894bc,
+// -[SSSessionView orderedArrayOfAuthTypesForMethod:preferKerberos:serverAllowedTypes:] 0x1cc089768).
+func AccountMethods(host string) []Method {
+	if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), ".local") {
+		return methodsOf(RSAAESUserPassword,
+			SecurityKerberos, SecurityAppleRSA, SecurityAppleSRP,
+			SecurityX509Plain, SecurityRSAAES256, SecurityRSAAES, SecurityRSAAES256Unencrypted, SecurityRSAAESUnencrypted,
+			SecurityAppleDH, SecurityPlain,
+		)
+	}
+	return methodsOf(RSAAESUserPassword,
+		SecurityAppleRSA, SecurityAppleSRP,
+		SecurityX509Plain, SecurityRSAAES256, SecurityRSAAES, SecurityRSAAES256Unencrypted, SecurityRSAAESUnencrypted,
+		SecurityAppleDH, SecurityKerberos, SecurityPlain,
+	)
+}
 
 type authenticator func(h *handshake) ([]byte, error)
 
 var authenticators = map[SecurityType]authenticator{
-	SecurityNone:        authenticateNone,
-	SecurityVNCPassword: authenticateVNCPassword,
-	SecurityAppleDH:     authenticateAppleDH,
-	SecurityAskObserve:  authenticateAppleDH,
-	SecurityAskControl:  authenticateAppleDH,
-	SecurityAppleRSA:    authenticateAppleRSA,
-	SecurityAppleSRP:    authenticateAppleSRP,
+	SecurityNone:                 authenticateNone,
+	SecurityVNCPassword:          authenticateVNCPassword,
+	SecurityRSAAES:               authenticateRSAAES,
+	SecurityRSAAESUnencrypted:    authenticateRSAAES,
+	SecurityAppleDH:              authenticateAppleDH,
+	SecurityAskObserve:           authenticateAppleDH,
+	SecurityAskControl:           authenticateAppleDH,
+	SecurityAppleRSA:             authenticateAppleRSA,
+	SecurityAppleSRP:             authenticateAppleSRP,
+	SecurityRSAAES256:            authenticateRSAAES,
+	SecurityRSAAES256Unencrypted: authenticateRSAAES,
+	SecurityPlain:                authenticatePlain,
+	SecurityX509None:             overTLS(authenticateNone),
+	SecurityX509VNC:              overTLS(authenticateVNCPassword),
+	SecurityX509Plain:            overTLS(authenticatePlain),
 }
 
 var ErrUnsupportedServer = E.New("rfb: unsupported server")
@@ -88,41 +150,70 @@ var ErrUnverifiedServer = E.New("rfb: the server offers only account logins that
 
 var ErrServerKeyChanged = E.New("rfb: the server key changed")
 
-func (h *handshake) chooseSecurityType(preferred []SecurityType) (SecurityType, error) {
+var errSecurityFallback = E.New("rfb: retry with another security type")
+
+type securityFallback struct {
+	excluded   []Method
+	unverified bool
+}
+
+func (h *handshake) permitted(candidate Method) bool {
+	if h.options.AllowUnverifiedLogin || candidate.Type != SecurityAppleDH && candidate.Type != SecurityPlain {
+		return true
+	}
+	h.fallback.unverified = true
+	return false
+}
+
+func (h *handshake) offeredMethods() iter.Seq[Method] {
+	return func(yield func(Method) bool) {
+		for _, candidate := range h.preferred {
+			if !slices.Contains(h.info.SecurityTypes, carrier(candidate.Type)) || !h.permitted(candidate) {
+				continue
+			}
+			if !yield(candidate) {
+				return
+			}
+		}
+	}
+}
+
+func (h *handshake) fallBack(excluded func(Method) bool, cause error) error {
+	h.fallback.excluded = append(h.fallback.excluded, filterSlice(h.preferred, excluded)...)
+	h.preferred = filterSlice(h.preferred, func(method Method) bool {
+		return !excluded(method)
+	})
+	for range h.offeredMethods() {
+		return E.Cause1(errSecurityFallback, cause)
+	}
+	if h.fallback.unverified {
+		return E.Extend(ErrUnverifiedServer, cause)
+	}
+	return cause
+}
+
+func (h *handshake) chooseSecurityType() (Method, error) {
 	offered := h.info.SecurityTypes
-	var unverified bool
-	for _, candidate := range preferred {
-		_, implemented := authenticators[candidate]
-		if !implemented || !slices.Contains(offered, candidate) {
+	for candidate := range h.offeredMethods() {
+		_, implemented := authenticators[candidate.Type]
+		if !implemented {
 			continue
 		}
-		switch candidate {
-		case SecurityAppleRSA:
+		if candidate.Type == SecurityAppleRSA {
 			// ScreenSharing drops type 33 from an Apple server that offers
 			// neither 35 nor 36 (ScreenSharing 776.27, macOS 27.0.1 26A434,
 			// UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50, 0x1cc08a038..0x1cc08a09c).
 			if h.info.Dialect == DialectApple && !slices.Contains(offered, SecurityAppleSRP) && !slices.Contains(offered, SecurityKerberos) {
 				continue
 			}
-			// Kyokai: without 36, type 33 sends the password under an RSA key nothing
-			// verifies, unless VerifyServerKey checks it.
-			if !slices.Contains(offered, SecurityAppleSRP) && h.options.VerifyServerKey == nil && !h.options.AllowUnverifiedLogin {
-				unverified = true
-				continue
-			}
-		case SecurityAppleDH:
-			if !h.options.AllowUnverifiedLogin {
-				unverified = true
-				continue
-			}
 		}
 		return candidate, nil
 	}
-	offeredNames := securityList(offered)
-	if unverified {
-		return 0, E.Extend(ErrUnverifiedServer, "it offers security types ", offeredNames)
+	offeredNames := strings.Join(mapToString(offered), ", ")
+	if h.fallback.unverified {
+		return Method{}, E.Extend(ErrUnverifiedServer, "it offers security types ", offeredNames)
 	}
-	return 0, E.Extend(ErrUnsupportedServer, "it offers security types ", offeredNames, "; none of ", securityList(preferred))
+	return Method{}, E.Extend(ErrUnsupportedServer, "it offers security types ", offeredNames, "; none of ", strings.Join(mapToString(h.preferred), ", "))
 }
 
 func authenticateNone(*handshake) ([]byte, error) {
@@ -135,7 +226,6 @@ func authenticateVNCPassword(h *handshake) ([]byte, error) {
 		return nil, err
 	}
 	var key [8]byte
-	defer clear(key[:])
 	copy(key[:], h.options.Password)
 	for i := range key {
 		key[i] = bits.Reverse8(key[i])
@@ -147,8 +237,7 @@ func authenticateVNCPassword(h *handshake) ([]byte, error) {
 	response := make([]byte, 16)
 	block.Encrypt(response[:8], challenge[:8])
 	block.Encrypt(response[8:], challenge[8:])
-	_, err = h.conn.Write(response)
-	return nil, err
+	return nil, h.writer.Write([][]byte{response})
 }
 
 func credentialBlock(username, password string) ([]byte, error) {
@@ -171,29 +260,4 @@ func credentialBlock(username, password string) ([]byte, error) {
 	copy(block[64:], password)
 	block[64+len(password)] = 0
 	return block, nil
-}
-
-// securityList names security types for an error message, separated by commas.
-func securityList(types []SecurityType) string {
-	names := make([]string, len(types))
-	for i, securityType := range types {
-		names[i] = securityType.String()
-	}
-	return strings.Join(names, ", ")
-}
-
-// defaultSecurityTypes orders the security types tried when Options.SecurityTypes is empty: only
-// the Apple account logins when a user name is set, only the VNC password when a password alone
-// is, else none, then the VNC password. Added by Kyokai.
-// Notes: a sign-in never falls to a weaker kind: a user name's password never goes to type 2's
-// crackable DES response, and a password never to type 1, which skips it.
-func defaultSecurityTypes(options *Options) []SecurityType {
-	switch {
-	case options.Username != "":
-		return slices.Clone(SecurityAccount)
-	case options.Password != "":
-		return []SecurityType{SecurityVNCPassword}
-	default:
-		return []SecurityType{SecurityNone, SecurityVNCPassword}
-	}
 }

@@ -1,10 +1,8 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/client.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/client.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: media stream, file copy, virtual displays and the Prepare hook removed, import paths, the
-// password forgotten after setup, desktop sizes capped.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
@@ -73,6 +71,7 @@ type Handler interface {
 	RemoteDragChanged(drag *RemoteDrag)
 	DropDestinationReceived(id uint32, path string)
 	SystemCommandsChanged(commands []SystemCommand)
+	Accessibility(feature, message, replyTo uint32, data []byte)
 	ChooseSession(request SessionRequest) (SessionChoice, error)
 }
 
@@ -96,8 +95,6 @@ type Client struct {
 
 	decoders     decoders
 	cursors      map[uint32]*Cursor
-	updates      atomic.Uint64
-	rectangles   atomic.Uint64
 	pendingRekey bool
 	rekeyKeys    recordKeys
 	running      bool
@@ -108,28 +105,42 @@ type Client struct {
 	height            int
 	size              atomic.Uint64
 
-	access                sync.Mutex
-	mode                  Mode
-	quality               Quality
-	sharedClipboard       bool
-	pushing               bool
-	updateInterval        time.Duration
-	scale                 float64
-	buttons               uint8
-	heldKeys              map[uint32]bool
-	scrollRemainderX      float64
-	scrollRemainderY      float64
-	layout                *DisplayLayout
-	clipboardEcho         uint32
-	accessibilitySettings uint32
-	gestures              gestureState
-	keyboard              keyboardState
+	mediaLifecycle   sync.Mutex
+	access           sync.Mutex
+	mode             Mode
+	quality          Quality
+	mediaStream      bool
+	mediaStopping    bool
+	preparing        bool
+	sharedClipboard  bool
+	media            *mediaSession
+	pushing          bool
+	downloading      bool
+	updateInterval   time.Duration
+	scale            float64
+	buttons          uint8
+	heldKeys         map[uint32]bool
+	scrollRemainderX float64
+	scrollRemainderY float64
+	layout           *DisplayLayout
+	clipboardEcho    uint32
+	virtualDisplay   *virtualDisplayRequest
+	heldDisplay      []heldDisplayChange
+	hdr              bool
+	mediaStarted     bool
+	gestures         gestureState
+	touch            touchState
+	keyboard         keyboardState
+	keepsAwake       bool
 
-	lastUpdate     atomic.Int64
-	pixelsReceived atomic.Bool
-	inputReady     bool
-	heldInput      [][]byte
-	heldMotion     bool
+	lastUpdate          atomic.Int64
+	lastInput           atomic.Int64
+	pixelsReceived      atomic.Bool
+	extendedDesktopSize atomic.Bool
+	extendedScreens     []extendedScreen
+	inputReady          bool
+	heldInput           [][]byte
+	heldMotion          bool
 
 	closeOnce   sync.Once
 	closed      atomic.Bool
@@ -161,36 +172,36 @@ func Dial(ctx context.Context, options Options, handler Handler) (*Client, error
 		writerDone:      make(chan struct{}),
 	}
 	handler.StateChanged(StateConnecting)
-	conn, err := dial(ctx, options)
-	if err != nil {
-		cancelLifetime(err)
-		return nil, err
-	}
-	client.conn = conn
-	stop := context.AfterFunc(ctx, func() {
-		conn.Close()
+	err := connect(ctx, &client.options, logger, func(h *handshake) error {
+		client.conn = h.conn
+		return client.setup(h)
 	})
-	err = client.setup(ctx)
-	if !stop() {
-		err = E.Errors(ctx.Err(), err)
-	}
+	client.options.Password = ""
 	if err != nil {
 		cancelLifetime(err)
 		if client.outbox != nil {
 			client.outbox.Abort(err)
 		}
-		conn.Close()
+		client.abandonMedia()
 		return nil, err
 	}
 	return client, nil
 }
 
-// setup runs the handshake, the sign-in, ServerInit and Apple's session selection on c.conn.
-// Side effects: forgets the password as it returns (Kyokai), so the session never holds it.
-func (c *Client) setup(ctx context.Context) error {
-	defer func() { c.options.Password = "" }()
-	c.stream = newStream(c.conn)
-	h := &handshake{ctx: ctx, conn: c.conn, stream: c.stream, options: &c.options, logger: c.logger}
+func (c *Client) abandonMedia() {
+	closedAt := time.Now()
+	c.access.Lock()
+	session := c.media
+	c.media = nil
+	c.access.Unlock()
+	if session != nil {
+		session.suppressStopped.Store(true)
+		session.stream.Drain(closedAt)
+		_ = session.stream.Close()
+	}
+}
+
+func (c *Client) setup(h *handshake) error {
 	err := h.negotiateVersion()
 	if err != nil {
 		return err
@@ -210,6 +221,8 @@ func (c *Client) setup(ctx context.Context) error {
 		return err
 	}
 	c.info = h.info
+	c.stream = h.stream
+	c.writer = h.writer
 	copy(c.wrapKey[:], h.wrapKey)
 	_, err = c.resizeLocked(c.info.Width, c.info.Height)
 	if err != nil {
@@ -222,7 +235,6 @@ func (c *Client) setup(ctx context.Context) error {
 		}
 	}
 	c.outbox = outbox.New()
-	c.writer = outbox.NewWriter(c.conn)
 	if c.info.Dialect == DialectApple {
 		err = c.startApple()
 	} else {
@@ -246,6 +258,15 @@ func (c *Client) Info() ServerInfo {
 	return c.info
 }
 
+// Framebuffer runs fn with the current desktop BGRA image under the framebuffer lock.
+func (c *Client) Framebuffer(fn func(*bgra.Image)) {
+	c.framebufferAccess.Lock()
+	defer c.framebufferAccess.Unlock()
+	if c.framebuffer != nil {
+		fn(c.framebuffer)
+	}
+}
+
 func (c *Client) Logger() *slog.Logger {
 	return c.logger
 }
@@ -254,6 +275,10 @@ func (c *Client) startApple() error {
 	if c.wrapKey == [16]byte{} {
 		return E.New("rfb: security type ", c.info.SecurityType, " left no key for the record layer")
 	}
+	displayChanges, err := c.prepare()
+	if err != nil {
+		return err
+	}
 	var prelude []byte
 	prelude = append(prelude, viewerInfoMessage()...)
 	prelude = append(prelude, setModeMessage(c.mode)...)
@@ -261,8 +286,14 @@ func (c *Client) startApple() error {
 		prelude = append(prelude, autoPasteboardMessage(true)...)
 	}
 	prelude = append(prelude, 0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1)
-	prelude = append(prelude, 0x12, 0, 0, 2, 0, 1, 0, 0)
-	_, err := c.conn.Write(prelude)
+	// ScreenSharing configures the session in plain text after the first
+	// SetEncryption and sends the second only after the server's keys arrive.
+	// screensharingd holds those keys while its displays sleep, and its
+	// SetEncodings handler declares user activity to wake them
+	// (ScreenSharing 776.27, macOS 27.0.1 26A434, UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50,
+	// -[SSSession stConfigureSession] 0x1cc05fc10..0x1cc060590, _HandleFramebufferUpdate 0x1cc1511c4..0x1cc151e60;
+	// screensharingd 756.36.5.2, SendFrameBuffer 0x100021a5c..0x100021ae8, HandleSetEncodingsMessage 0x1000386b0).
+	err = c.writer.Write(append([][]byte{prelude}, c.firstMessages(displayChanges)...))
 	if err != nil {
 		return err
 	}
@@ -273,6 +304,10 @@ func (c *Client) startApple() error {
 			return E.Cause(err, "wait for the record layer")
 		}
 	}
+	err = c.writer.Write([][]byte{{0x12, 0, 0, 2, 0, 1, 0, 0}})
+	if err != nil {
+		return err
+	}
 	encoder := &recordEncoder{}
 	err = encoder.rekey(c.rekeyKeys)
 	if err != nil {
@@ -280,18 +315,43 @@ func (c *Client) startApple() error {
 	}
 	c.writer.SetEncoder(encoder.encode)
 	c.logger.Debug("record layer active")
-	return c.writer.Write(c.firstMessages())
+	return nil
 }
 
-func (c *Client) firstMessages() [][]byte {
+func (c *Client) firstMessages(displayChanges [][]byte) [][]byte {
 	var messages [][]byte
 	messages = append(messages, setPixelFormatMessage(pixelFormatBGRA))
+	// ScreenSharing sends the virtual display configuration before SetEncodings
+	// (ScreenSharing 776.27, macOS 27.0.1 26A434, UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50,
+	// -[SSSession stConfigureSession] 0x1cc060514..0x1cc060590,
+	// -[SSSession stConfigureVirtualDisplaysWithDimensions:] 0x1cc0da478).
+	messages = append(messages, displayChanges...)
 	messages = append(messages, setEncodingsMessage(c.encodings()))
-	if c.options.DisplayID != 0 {
-		messages = append(messages, setDisplayMessage(c.options.DisplayID))
-	}
 	c.pushing = c.options.AutomaticUpdates && c.info.Accepts(0x09)
 	return append(messages, c.updateRequests(c.info.Width, c.info.Height)...)
+}
+
+func (c *Client) prepare() ([][]byte, error) {
+	if c.options.Prepare == nil {
+		return nil, nil
+	}
+	c.access.Lock()
+	c.preparing = true
+	c.access.Unlock()
+	err := c.options.Prepare(c)
+	c.access.Lock()
+	c.preparing = false
+	held := c.heldDisplay
+	c.heldDisplay = nil
+	c.access.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]byte, len(held))
+	for i, change := range held {
+		out[i] = change.message
+	}
+	return out, nil
 }
 
 func (c *Client) startStandard() error {
@@ -306,19 +366,17 @@ func (c *Client) startStandard() error {
 
 func (c *Client) encodings() []Encoding {
 	c.access.Lock()
-	quality := c.quality
+	quality, mediaStream := c.quality, c.mediaStream
 	c.access.Unlock()
-	picture := c.options.Encodings
 	if c.info.Dialect != DialectApple {
-		if len(picture) == 0 {
-			picture = standardPictureEncodings
-		}
-		return append(slices.Clone(picture), standardMetadataEncodings...)
+		return append(slices.Clone(standardPictureEncodings), standardMetadataEncodings...)
 	}
-	if len(picture) == 0 {
-		picture = applePictureEncodings(quality)
+	var encodings []Encoding
+	if mediaStream {
+		encodings = append(encodings, EncodingMediaStream)
 	}
-	return append(slices.Clone(picture), appleMetadataEncodings...)
+	encodings = append(encodings, applePictureEncodings(quality)...)
+	return append(encodings, appleMetadataEncodings...)
 }
 
 func (c *Client) armMessage(width, height int) []byte {
@@ -326,7 +384,7 @@ func (c *Client) armMessage(width, height int) []byte {
 		return nil
 	}
 	c.access.Lock()
-	pushing, interval := c.pushing, c.updateInterval
+	pushing, interval := c.pushing && !c.downloading, c.updateInterval
 	c.access.Unlock()
 	microseconds := uint32(math.MaxUint32)
 	if pushing {
@@ -337,7 +395,7 @@ func (c *Client) armMessage(width, height int) []byte {
 
 func (c *Client) SetUpdateInterval(interval time.Duration) error {
 	c.access.Lock()
-	rearm := interval != c.updateInterval && c.pushing
+	rearm := interval != c.updateInterval && c.pushing && !c.downloading && !c.mediaStream
 	c.updateInterval = interval
 	c.access.Unlock()
 	if !rearm {
@@ -362,11 +420,20 @@ func (c *Client) watch(done <-chan struct{}) {
 		}
 		pixels := c.pixelsReceived.Load()
 		c.access.Lock()
-		pushing := c.pushing
+		mediaStream := c.mediaStream
+		video := c.media != nil && c.media.videoArrived.Load()
+		quiet := mediaStream && (pixels || video)
+		pushing := c.pushing && !c.downloading
 		c.access.Unlock()
+		c.keepAwake()
+		if quiet {
+			continue
+		}
 		width, height := c.FramebufferSize()
 		idle := time.Since(time.Unix(0, c.lastUpdate.Load()))
 		switch {
+		case !pixels && mediaStream:
+			c.send(framebufferUpdateRequestMessage(false, 1, 1))
 		case !pixels:
 			c.send(framebufferUpdateRequestMessage(false, width, height))
 		case !pushing && idle > 3*time.Second:
@@ -391,6 +458,18 @@ func (c *Client) Run() error {
 		c.abort(err)
 	}
 	c.Close()
+	closedAt := time.Now()
+	c.mediaLifecycle.Lock()
+	c.access.Lock()
+	session := c.media
+	c.media = nil
+	c.access.Unlock()
+	c.mediaLifecycle.Unlock()
+	if session != nil {
+		session.stream.Drain(closedAt)
+		session.stream.Close()
+		session.notifyStopped(nil)
+	}
 	if closing && E.IsClosed(err) {
 		err = nil
 	}
@@ -402,9 +481,21 @@ func (c *Client) Run() error {
 }
 
 func (c *Client) Close() error {
+	return c.CloseWith(nil)
+}
+
+func (c *Client) CloseWith(last []byte) error {
 	c.closeOnce.Do(func() {
 		c.finishPaste()
+		if err := c.SetMediaStream(false); err != nil {
+			c.logger.Debug("stop media stream while closing", "error", err)
+		}
+		if last != nil {
+			_ = c.send(last)
+		}
+		c.mediaLifecycle.Lock()
 		c.closed.Store(true)
+		c.mediaLifecycle.Unlock()
 		c.outbox.Close(net.ErrClosed)
 		<-c.writerDone
 		c.conn.Close()
@@ -433,17 +524,9 @@ func (c *Client) SendMessage(message []byte) error {
 	return c.outbox.PushWait(message)
 }
 
-func (c *Client) QueueMessage(message []byte) error {
-	return c.outbox.Push(message, false)
-}
-
-// resizeLocked makes the framebuffer width by height, for ServerInit, DesktopSize,
-// ExtendedDesktopSize and DisplayLayout.
-// Returns: whether the size changed; an error for a size outside validDesktopSize (Kyokai: a
-// server could otherwise have the client allocate gigabytes).
 func (c *Client) resizeLocked(width, height int) (bool, error) {
 	if !validDesktopSize(width, height, false) {
-		return false, E.New("rfb: framebuffer size ", width, "x", height, " is outside ", maximumDesktopSide, " a side and ", maximumDesktopPixels, " pixels")
+		return false, E.New("rfb: framebuffer size ", width, "x", height)
 	}
 	if c.framebuffer != nil && c.width == width && c.height == height {
 		return false, nil
@@ -491,31 +574,9 @@ func (c *Client) SetFramebuffer(framebuffer *bgra.Image) error {
 	return c.RequestRefresh()
 }
 
-func (c *Client) Framebuffer(fn func(*bgra.Image)) {
-	c.framebufferAccess.Lock()
-	defer c.framebufferAccess.Unlock()
-	fn(c.framebuffer)
-}
-
 func (c *Client) FramebufferSize() (int, int) {
 	size := c.size.Load()
 	return int(size >> 32), int(uint32(size))
-}
-
-func (c *Client) Statistics() Statistics {
-	statistics := Statistics{Updates: c.updates.Load(), Rectangles: c.rectangles.Load()}
-	if c.stream.records != nil {
-		statistics.Records = c.stream.records.records.Load()
-		statistics.WireBytes = c.stream.records.wireBytes.Load()
-	}
-	return statistics
-}
-
-type Statistics struct {
-	Updates    uint64
-	Rectangles uint64
-	Records    uint64
-	WireBytes  uint64
 }
 
 func (c *Client) receiveMessage() error {
@@ -567,7 +628,6 @@ func (c *Client) receiveFramebufferUpdate() error {
 	if err != nil {
 		return err
 	}
-	c.updates.Add(1)
 	c.lastUpdate.Store(time.Now().UnixNano())
 	if !update.Dirty.Empty() {
 		if !c.pixelsReceived.Swap(true) {
@@ -586,9 +646,9 @@ func (c *Client) afterUpdate() error {
 		return nil
 	}
 	c.access.Lock()
-	pushing := c.pushing
+	pushing, mediaStream := c.pushing && !c.downloading, c.mediaStream
 	c.access.Unlock()
-	if pushing {
+	if pushing || mediaStream {
 		return nil
 	}
 	return c.send(framebufferUpdateRequestMessage(true, c.width, c.height))
@@ -612,16 +672,7 @@ func (c *Client) receiveRectangles(count int) (Update, error) {
 		if rectangle.Encoding == EncodingLastRect {
 			break
 		}
-		sequence := c.rectangles.Add(1)
-		observe := c.options.RectangleObserver != nil
-		if observe {
-			c.stream.startCapture()
-		}
 		err = c.receiveRectangle(rectangle)
-		if observe {
-			payload := c.stream.stopCapture()
-			c.options.RectangleObserver(RawRectangle{Sequence: sequence, Rectangle: rectangle, Payload: payload})
-		}
 		if err != nil {
 			return update, E.Cause(err, "read ", rectangle.Encoding, " rectangle ", rectangle)
 		}
@@ -637,7 +688,7 @@ func (c *Client) receiveRectangles(count int) (Update, error) {
 
 func (c *Client) receiveRectangle(rectangle Rectangle) error {
 	switch rectangle.Encoding {
-	case EncodingRaw, EncodingCopyRect, EncodingHextile, EncodingZlib, EncodingZRLE,
+	case EncodingRaw, EncodingCopyRect, EncodingHextile, EncodingZlib, EncodingTight, EncodingZRLE,
 		EncodingAppleHalftone, EncodingAppleGray, EncodingAppleThousands, EncodingMVS:
 		return c.decoders.decode(c.stream, c.framebuffer, rectangle)
 	case EncodingDesktopSize:
@@ -685,6 +736,8 @@ func (c *Client) receiveRectangle(rectangle Rectangle) error {
 			return err
 		}
 		return c.stream.discard(int(length))
+	case EncodingMediaStream:
+		return c.receiveMediaStream()
 	default:
 		return E.New("rfb: unsupported encoding")
 	}
@@ -721,15 +774,86 @@ func (c *Client) resizeAndRefresh(width, height int) error {
 	return c.send(framebufferUpdateRequestMessage(false, c.width, c.height))
 }
 
+type extendedScreen struct {
+	id    uint32
+	x     uint16
+	y     uint16
+	w     uint16
+	h     uint16
+	flags uint32
+}
+
+// SupportsExtendedDesktopSize reports whether the standard RFB server supports
+// client-initiated SetDesktopSize (RFC 6143 / TigerVNC / wayvnc).
+func (c *Client) SupportsExtendedDesktopSize() bool {
+	return c.extendedDesktopSize.Load()
+}
+
+// SetDesktopSize asks a standard RFB server that advertised ExtendedDesktopSize
+// to resize its framebuffer to width x height using client message 251.
+func (c *Client) SetDesktopSize(width, height int) error {
+	if !c.extendedDesktopSize.Load() {
+		return E.New("rfb: the server does not support SetDesktopSize")
+	}
+	if !validDesktopSize(width, height, false) {
+		return E.New("rfb: invalid desktop size ", width, "x", height)
+	}
+	c.access.Lock()
+	screens := slices.Clone(c.extendedScreens)
+	c.access.Unlock()
+	if len(screens) == 0 {
+		screens = []extendedScreen{{id: 1, w: uint16(width), h: uint16(height)}}
+	} else {
+		screens[0].x = 0
+		screens[0].y = 0
+		screens[0].w = uint16(width)
+		screens[0].h = uint16(height)
+	}
+	msg := make([]byte, 8+len(screens)*16)
+	msg[0] = 251 // SetDesktopSize
+	binary.BigEndian.PutUint16(msg[2:4], uint16(width))
+	binary.BigEndian.PutUint16(msg[4:6], uint16(height))
+	msg[6] = byte(len(screens))
+	off := 8
+	for _, s := range screens {
+		binary.BigEndian.PutUint32(msg[off:off+4], s.id)
+		binary.BigEndian.PutUint16(msg[off+4:off+6], s.x)
+		binary.BigEndian.PutUint16(msg[off+6:off+8], s.y)
+		binary.BigEndian.PutUint16(msg[off+8:off+10], s.w)
+		binary.BigEndian.PutUint16(msg[off+10:off+12], s.h)
+		binary.BigEndian.PutUint32(msg[off+12:off+16], s.flags)
+		off += 16
+	}
+	return c.send(msg)
+}
+
 func (c *Client) receiveExtendedDesktopSize(rectangle Rectangle) error {
 	count, err := c.stream.u8()
 	if err != nil {
 		return err
 	}
-	err = c.stream.discard(3 + int(count)*16)
-	if err != nil {
+	if err := c.stream.discard(3); err != nil {
 		return err
 	}
+	screens := make([]extendedScreen, count)
+	for i := range int(count) {
+		raw, err := c.stream.bytes(16)
+		if err != nil {
+			return err
+		}
+		screens[i] = extendedScreen{
+			id:    binary.BigEndian.Uint32(raw[0:4]),
+			x:     binary.BigEndian.Uint16(raw[4:6]),
+			y:     binary.BigEndian.Uint16(raw[6:8]),
+			w:     binary.BigEndian.Uint16(raw[8:10]),
+			h:     binary.BigEndian.Uint16(raw[10:12]),
+			flags: binary.BigEndian.Uint32(raw[12:16]),
+		}
+	}
+	c.extendedDesktopSize.Store(true)
+	c.access.Lock()
+	c.extendedScreens = screens
+	c.access.Unlock()
 	if rectangle.Y != 0 {
 		c.logger.Debug("desktop size change refused", "reason", rectangle.X, "status", rectangle.Y)
 		return nil
@@ -745,12 +869,32 @@ func (c *Client) RequestRefresh() error {
 func (c *Client) SetQuality(quality Quality) error {
 	c.access.Lock()
 	c.quality = quality
+	preparing := c.preparing
 	c.access.Unlock()
+	if preparing {
+		return nil
+	}
 	err := c.send(setEncodingsMessage(c.encodings()))
 	if err != nil {
 		return err
 	}
 	return c.RequestRefresh()
+}
+
+func (c *Client) SetMediaStream(enabled bool) error {
+	c.access.Lock()
+	c.mediaStream = enabled
+	preparing := c.preparing
+	c.access.Unlock()
+	if preparing {
+		return nil
+	}
+	err := c.send(setEncodingsMessage(c.encodings()))
+	if err != nil {
+		return err
+	}
+	width, height := c.FramebufferSize()
+	return c.rearm(width, height)
 }
 
 func (c *Client) SetMode(mode Mode) error {
@@ -772,17 +916,7 @@ func (c *Client) Mode() Mode {
 func (c *Client) SelectDisplay(id uint32) error {
 	c.access.Lock()
 	defer c.access.Unlock()
-	return c.send(setDisplayMessage(id))
-}
-
-func (c *Client) SetScale(factor float64) error {
-	if !(factor > 0 && factor <= 1) {
-		return E.New("rfb: scale ", factor, " is outside (0, 1]")
-	}
-	message := make([]byte, 10)
-	message[0] = 0x08
-	binary.BigEndian.PutUint64(message[2:], math.Float64bits(factor))
-	return c.send(message)
+	return c.sendDisplayChangeLocked(setDisplayMessage(id), true)
 }
 
 func (c *Client) rearm(width, height int) error {
@@ -796,6 +930,16 @@ func (c *Client) rearm(width, height int) error {
 }
 
 func (c *Client) updateRequests(width, height int) [][]byte {
+	c.access.Lock()
+	mediaStream := c.mediaStream
+	c.access.Unlock()
+	if mediaStream {
+		messages := [][]byte{framebufferUpdateRequestMessage(false, 1, 1)}
+		if c.info.Accepts(0x09) {
+			messages = append(messages, autoFramebufferUpdateMessage(uint32(time.Second/time.Microsecond), 1, 1))
+		}
+		return messages
+	}
 	messages := [][]byte{framebufferUpdateRequestMessage(false, width, height)}
 	if arm := c.armMessage(width, height); arm != nil {
 		messages = append(messages, arm)

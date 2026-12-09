@@ -18,6 +18,17 @@ use tokio::sync::{Notify, mpsc};
 
 /// First plaintext byte of a tunnel's bytes (the rest of it).
 pub const TAG: u8 = 0x05;
+/// First plaintext byte of a VNC tunnel's loopback UDP datagram:
+/// `[TAG_UDP][leg: u8][port_be: u16][payload...]` (`use-vnc` only).
+pub const TAG_UDP: u8 = 0x07;
+/// Most UDP legs a single VNC tunnel may open (video and audio).
+pub const MAX_UDP_LEGS: usize = 2;
+/// Lowest loopback UDP port a VNC tunnel may address (unprivileged ports only).
+pub const MIN_UDP_PORT: u16 = 1024;
+/// Largest UDP datagram payload carried inside a VNC tunnel.
+pub const MAX_UDP_PAYLOAD: usize = 1500;
+/// Bounded queue depth for unreliable UDP datagrams each way.
+const UDP_QUEUE: usize = 64;
 /// Pieces waiting each way between the service (or the GUI) and the
 /// session.
 const PIECES: usize = 16;
@@ -69,21 +80,68 @@ impl Service {
     }
 }
 
+/// One loopback UDP datagram carried inside a `use-vnc` tunnel (Apple High
+/// Performance Screen Sharing SRTP/SRTCP media).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UdpDatagram {
+    /// Logical media leg (`0` = video, `1` = audio; `< MAX_UDP_LEGS`).
+    pub leg: u8,
+    /// Loopback destination/source port on the host (`>= MIN_UDP_PORT`).
+    pub port: u16,
+    /// Raw datagram payload (`<= MAX_UDP_PAYLOAD`).
+    pub payload: Vec<u8>,
+}
+
+impl UdpDatagram {
+    /// Decodes a datagram from `[leg: u8][port_be: u16][payload...]`.
+    /// Returns: None when the leg, port or payload size violates tunnel policy.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 3 || bytes.len() - 3 > MAX_UDP_PAYLOAD {
+            return None;
+        }
+        let leg = bytes[0];
+        let port = u16::from_be_bytes([bytes[1], bytes[2]]);
+        if usize::from(leg) >= MAX_UDP_LEGS || port < MIN_UDP_PORT {
+            return None;
+        }
+        Some(UdpDatagram {
+            leg,
+            port,
+            payload: bytes[3..].to_vec(),
+        })
+    }
+
+    /// Encodes the datagram into `out` as `[prefix][leg][port_be][payload...]`.
+    pub fn encode_into(&self, prefix: u8, out: &mut Vec<u8>) {
+        out.clear();
+        out.push(prefix);
+        out.push(self.leg);
+        out.extend_from_slice(&self.port.to_be_bytes());
+        out.extend_from_slice(&self.payload);
+    }
+}
+
 /// The GUI's ends of a controller's tunnel: bytes for the host, and the
-/// host's bytes (`kyokai_media_write` and `kyokai_media_read`, packet 14).
+/// host's bytes (`kyokai_media_write` and `kyokai_media_read`, packet 14 and
+/// packet 18 for VNC loopback UDP).
 #[derive(Clone)]
 pub struct Ends {
     pub up: mpsc::Sender<Vec<u8>>,
     pub down: Arc<tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>>,
+    pub udp_up: mpsc::Sender<UdpDatagram>,
+    pub udp_down: Arc<tokio::sync::Mutex<mpsc::Receiver<UdpDatagram>>>,
 }
 
 /// A tunnel's ends on one side, across its connections: the GUI's or the
 /// service's bytes to send (`up`) and where the peer's go (`down`); with
 /// resumption, the bytes sent and received in all and those sent and not
-/// yet confirmed (`relay`).
+/// yet confirmed (`relay`). Optional `udp_up`/`udp_down` carry unreliable
+/// loopback UDP datagrams on `use-vnc` tunnels.
 pub struct Wire {
     pub up: mpsc::Receiver<Vec<u8>>,
     pub down: mpsc::Sender<Vec<u8>>,
+    pub udp_up: Option<mpsc::Receiver<UdpDatagram>>,
+    pub udp_down: Option<mpsc::Sender<UdpDatagram>>,
     sent: u64,
     got: Arc<AtomicU64>,
     kept: VecDeque<Vec<u8>>,
@@ -92,16 +150,22 @@ pub struct Wire {
     synced: bool,
 }
 
-/// A controller tunnel's two bounded pipes.
+/// A controller tunnel's two bounded pipes (TCP bytes and optional VNC UDP).
 pub fn pipe() -> (Ends, Wire) {
     let (up_tx, up_rx) = mpsc::channel(PIECES);
     let (down_tx, down_rx) = mpsc::channel(PIECES);
+    let (udp_up_tx, udp_up_rx) = mpsc::channel(UDP_QUEUE);
+    let (udp_down_tx, udp_down_rx) = mpsc::channel(UDP_QUEUE);
+    let mut wire = Wire::new(up_rx, down_tx);
+    wire.attach_udp(udp_up_rx, udp_down_tx);
     (
         Ends {
             up: up_tx,
             down: Arc::new(tokio::sync::Mutex::new(down_rx)),
+            udp_up: udp_up_tx,
+            udp_down: Arc::new(tokio::sync::Mutex::new(udp_down_rx)),
         },
-        Wire::new(up_rx, down_tx),
+        wire,
     )
 }
 
@@ -210,6 +274,87 @@ pub fn bridge(
     (in_rx, out_tx, reading)
 }
 
+/// Bridges loopback UDP legs (`0..MAX_UDP_LEGS`, `127.0.0.1`, ports
+/// `>= MIN_UDP_PORT`) for a host's `use-vnc` tunnel.
+/// Returns: datagrams received from local services (`in_rx`), sender for
+/// datagrams from the controller (`out_tx`), and the manager task handle
+/// (aborting it closes every bound UDP socket).
+/// Notes: sockets are created lazily on first outbound datagram per leg and
+/// connected strictly to `127.0.0.1:<port>`.
+pub fn bridge_udp() -> (
+    mpsc::Receiver<UdpDatagram>,
+    mpsc::Sender<UdpDatagram>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (in_tx, in_rx) = mpsc::channel::<UdpDatagram>(UDP_QUEUE);
+    let (out_tx, mut out_rx) = mpsc::channel::<UdpDatagram>(UDP_QUEUE);
+    let task = tokio::spawn(async move {
+        struct Leg {
+            port: u16,
+            sock: Arc<tokio::net::UdpSocket>,
+            reader: tokio::task::JoinHandle<()>,
+        }
+        let mut legs: [Option<Leg>; MAX_UDP_LEGS] = [None, None];
+        while let Some(dgram) = out_rx.recv().await {
+            let idx = usize::from(dgram.leg);
+            if idx >= MAX_UDP_LEGS
+                || dgram.port < MIN_UDP_PORT
+                || dgram.payload.len() > MAX_UDP_PAYLOAD
+            {
+                continue;
+            }
+            let need_open = legs[idx].as_ref().is_none_or(|l| l.port != dgram.port);
+            if need_open {
+                if let Some(old) = legs[idx].take() {
+                    old.reader.abort();
+                }
+                let Ok(sock) =
+                    tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await
+                else {
+                    continue;
+                };
+                if sock
+                    .connect((std::net::Ipv4Addr::LOCALHOST, dgram.port))
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
+                let sock = Arc::new(sock);
+                let rsock = sock.clone();
+                let tx = in_tx.clone();
+                let leg = dgram.leg;
+                let port = dgram.port;
+                let reader = tokio::spawn(async move {
+                    let mut buf = vec![0u8; MAX_UDP_PAYLOAD];
+                    while let Ok(n) = rsock.recv(&mut buf).await {
+                        if n == 0 || n > MAX_UDP_PAYLOAD {
+                            continue;
+                        }
+                        let _ = tx.try_send(UdpDatagram {
+                            leg,
+                            port,
+                            payload: buf[..n].to_vec(),
+                        });
+                    }
+                });
+                legs[idx] = Some(Leg {
+                    port: dgram.port,
+                    sock,
+                    reader,
+                });
+            }
+            if let Some(leg) = &legs[idx] {
+                let _ = leg.sock.send(&dgram.payload).await;
+            }
+        }
+        for leg in legs.into_iter().flatten() {
+            leg.reader.abort();
+        }
+    });
+    (in_rx, out_tx, task)
+}
+
 /// A tunnel's control messages: the session messages it uses, and with
 /// resumption the count of bytes received (`got`).
 #[derive(Serialize, Deserialize)]
@@ -260,12 +405,24 @@ impl Wire {
         Wire {
             up,
             down,
+            udp_up: None,
+            udp_down: None,
             sent: 0,
             got: Arc::new(AtomicU64::new(0)),
             kept: VecDeque::new(),
             kept_bytes: 0,
             synced: false,
         }
+    }
+
+    /// Attaches unreliable loopback UDP channels to this tunnel (`use-vnc`).
+    pub fn attach_udp(
+        &mut self,
+        udp_up: mpsc::Receiver<UdpDatagram>,
+        udp_down: mpsc::Sender<UdpDatagram>,
+    ) {
+        self.udp_up = Some(udp_up);
+        self.udp_down = Some(udp_down);
     }
 
     /// Whether the last connection got as far as the peer's count: a
@@ -341,6 +498,7 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let (control_tx, mut control) = mpsc::channel::<Control>(4);
     let reader_noise = noise.clone();
     let local_out = wire.down.clone();
+    let local_udp_out = wire.udp_down.clone();
     let got = wire.got.clone();
     let started = std::time::Instant::now();
     // When the peer was last heard (milliseconds after `started`), whether
@@ -380,6 +538,13 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         return Ok(Read::Local);
                     }
                     got.fetch_add(len, Ordering::Relaxed);
+                }
+                Some((&TAG_UDP, bytes)) => {
+                    if let Some(ref tx) = local_udp_out
+                        && let Some(dgram) = UdpDatagram::decode(bytes)
+                    {
+                        let _ = tx.try_send(dgram);
+                    }
                 }
                 _ => match serde_json::from_slice::<Control>(&plain[..n]) {
                     // The peer's ping, to answer.
@@ -495,6 +660,15 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                 }
                 Some(Control::Ping) = control.recv() => send!(&pong),
+                Some(dgram) = async {
+                    match wire.udp_up.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if synced => {
+                    dgram.encode_into(TAG_UDP, &mut plain);
+                    send!(&plain);
+                }
                 piece = wire.up.recv(), if synced && wire.kept_bytes < KEEP => match piece {
                     Some(piece) => {
                         for part in piece.chunks(PIECE) {
@@ -825,5 +999,88 @@ pub(crate) mod tests {
         assert_eq!(got.len(), TOTAL, "nothing repeated");
         assert!(got == data, "every byte once, in order");
         drop(b_up_tx);
+    }
+
+    #[test]
+    fn udp_datagram_policy_enforces_leg_port_and_size() {
+        assert!(UdpDatagram::decode(&[0, 0x04, 0x00, 1, 2]).is_some()); // leg 0, port 1024
+        assert!(UdpDatagram::decode(&[1, 0xff, 0xff]).is_some()); // leg 1, port 65535
+        assert!(UdpDatagram::decode(&[2, 0x10, 0x00, 1]).is_none()); // leg >= 2 rejected
+        assert!(UdpDatagram::decode(&[0, 0x03, 0xff, 1]).is_none()); // port 1023 rejected
+        assert!(UdpDatagram::decode(&[0, 0x00, 0x35, 1]).is_none()); // port 53 rejected
+        let mut oversized = vec![0u8; 3 + MAX_UDP_PAYLOAD + 1];
+        oversized[1] = 0x10;
+        assert!(UdpDatagram::decode(&oversized).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vnc_tunnel_relays_loopback_udp_and_cleans_up() {
+        // Local loopback UDP echo server simulating Apple Screen Sharing media port.
+        let echo = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = echo.local_addr().unwrap().port();
+        let echo_task = tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            if let Ok((n, from)) = echo.recv_from(&mut buf).await {
+                let _ = echo.send_to(&buf[..n], from).await;
+            }
+        });
+
+        let ((a, na), (b, nb)) = noise_pair();
+        let (ends, mut client_wire) = pipe();
+        let (h_up_tx, h_up_rx) = mpsc::channel(PIECES);
+        let (h_down_tx, _h_down_rx) = mpsc::channel(PIECES);
+        let mut host_wire = Wire::new(h_up_rx, h_down_tx);
+        let (udp_in, udp_out, udp_task) = bridge_udp();
+        host_wire.attach_udp(udp_in, udp_out);
+
+        let stop_c = Arc::new(Notify::new());
+        let stop_h = Arc::new(Notify::new());
+        let sc = stop_c.clone();
+        let sh = stop_h.clone();
+        let c_task = tokio::spawn(async move {
+            let how = Relay {
+                stop: &sc,
+                cut: None,
+                resumable: false,
+                watches: false,
+            };
+            relay(a, na, how, &mut client_wire).await
+        });
+        let h_task = tokio::spawn(async move {
+            let how = Relay {
+                stop: &sh,
+                cut: None,
+                resumable: false,
+                watches: false,
+            };
+            relay(b, nb, how, &mut host_wire).await
+        });
+
+        ends.udp_up
+            .send(UdpDatagram {
+                leg: 0,
+                port,
+                payload: b"srtp-hello".to_vec(),
+            })
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), async {
+            ends.udp_down.lock().await.recv().await
+        })
+        .await
+        .expect("udp echo arrives")
+        .expect("udp channel open");
+        assert_eq!(reply.leg, 0);
+        assert_eq!(reply.port, port);
+        assert_eq!(reply.payload, b"srtp-hello");
+
+        stop_c.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(5), c_task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), h_task).await;
+        udp_task.abort();
+        echo_task.abort();
+        drop(h_up_tx);
     }
 }

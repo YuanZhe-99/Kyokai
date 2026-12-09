@@ -1,9 +1,8 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/gesture.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/gesture.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: import paths.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
@@ -11,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"time"
 
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
@@ -38,15 +36,6 @@ const (
 	momentumEnd      uint32 = 3
 )
 
-type SwipeDirection int
-
-const (
-	SwipeBack SwipeDirection = iota
-	SwipeForward
-	SwipeUp
-	SwipeDown
-)
-
 type SystemCommand uint32
 
 const (
@@ -71,26 +60,24 @@ func (s SystemCommand) String() string {
 	}
 }
 
-func ParseSystemCommand(name string) (SystemCommand, error) {
-	for command := SystemCommandLaunchpad; command <= SystemCommandAppWindows; command++ {
-		if command.String() == name {
-			return command, nil
-		}
-	}
-	return 0, E.New("rfb: unknown system command ", strconv.Quote(name))
-}
-
 const (
-	eventGestureStart        = 1
-	eventGestureEnd          = 2
-	eventGestureMagnify      = 3
-	eventGestureSmartMagnify = 4
-	eventGestureRotate       = 5
-	eventGestureSwipe        = 6
-	eventGestureLookup       = 7
-	eventGestureScroll       = 8
-	eventScrollWheel         = 11
+	eventGestureStart   = 1
+	eventGestureEnd     = 2
+	eventGestureMagnify = 3
+	eventGestureRotate  = 5
+	eventGestureScroll  = 8
+	eventScrollWheel    = 11
+	// screensharingd declares user activity for every V2 event from a controlling viewer
+	// before dispatching its subtype and forwards subtype 10 to ScreensharingAgent, whose
+	// gesture handler frees it without posting an event (screensharingd 756.36.5.2,
+	// macOS 27.0.1 26A434, UUID 44908B06-F788-3822-ABC4-2285001F6A8D, sub_100036680
+	// 0x10003c104..0x10003c174 and 0x10003fce0; ScreensharingAgent 756.36.5.2,
+	// UUID DA1CD9BA-97A1-3758-B425-00FA34B428A3, agent_SSAgent_PostGestureEvent_rpc
+	// 0x1000146ac..0x1000146b8, jump table 0x100015d40 entry 9 to 0x100015d0c).
+	eventKeepAwake = 10
 )
+
+const keepAwakeInterval = 30 * time.Second
 
 const maskMagnify uint64 = 4
 
@@ -136,27 +123,6 @@ func amountMessage(subtype uint16, amount float64, x, y int, phase GesturePhase,
 	body = binary.BigEndian.AppendUint64(body, uint64(phase))
 	body = binary.BigEndian.AppendUint64(body, mask)
 	return eventMessage(2, subtype, body)
-}
-
-func swipeMessage(direction SwipeDirection, x, y int) []byte {
-	motion, progress := uint32(1), float32(1)
-	switch direction {
-	case SwipeForward:
-		progress = -1
-	case SwipeUp:
-		motion, progress = 2, -1
-	case SwipeDown:
-		motion = 2
-	}
-	body := binary.BigEndian.AppendUint32(nil, motion)
-	body = binary.BigEndian.AppendUint32(body, 0)
-	body = binary.BigEndian.AppendUint32(body, math.Float32bits(progress))
-	for range 5 {
-		body = binary.BigEndian.AppendUint32(body, 0)
-	}
-	body = binary.BigEndian.AppendUint32(body, 0)
-	body = binary.BigEndian.AppendUint32(body, 0)
-	return eventMessage(1, eventGestureSwipe, appendPosition(body, x, y))
 }
 
 func gestureScrollMessage(deltaX, deltaY float64, phase GesturePhase, x, y int) []byte {
@@ -214,40 +180,28 @@ func (c *Client) sendSeriesGesture(kind uint8, subtype uint16, amount float64, x
 	return c.sendInput(messages, false)
 }
 
+func (c *Client) SetKeepsAwake(enabled bool) {
+	c.access.Lock()
+	c.keepsAwake = enabled
+	c.access.Unlock()
+}
+
+func (c *Client) keepAwake() {
+	c.access.Lock()
+	send := c.keepsAwake && c.inputReady && c.mode != ModeObserve
+	c.access.Unlock()
+	if !send || !c.info.Accepts(0x17) || time.Since(time.Unix(0, c.lastInput.Load())) < keepAwakeInterval {
+		return
+	}
+	_ = c.sendInput(eventMessage(1, eventKeepAwake, nil), false)
+}
+
 func (c *Client) SendMagnify(x, y int, magnification float64, phase GesturePhase) error {
 	return c.sendSeriesGesture(gestureMagnify, eventGestureMagnify, magnification, x, y, phase, maskMagnify)
 }
 
 func (c *Client) SendRotate(x, y int, degrees float64, phase GesturePhase) error {
 	return c.sendSeriesGesture(gestureRotate, eventGestureRotate, degrees, x, y, phase, 0)
-}
-
-func (c *Client) sendPointGesture(subtype uint16, x, y int) error {
-	c.access.Lock()
-	wireX, wireY, err := c.gestureTargetLocked(x, y)
-	c.access.Unlock()
-	if err != nil {
-		return err
-	}
-	return c.sendInput(eventMessage(1, subtype, appendPosition(nil, wireX, wireY)), false)
-}
-
-func (c *Client) SendSmartMagnify(x, y int) error {
-	return c.sendPointGesture(eventGestureSmartMagnify, x, y)
-}
-
-func (c *Client) SendLookup(x, y int) error {
-	return c.sendPointGesture(eventGestureLookup, x, y)
-}
-
-func (c *Client) SendSwipe(x, y int, direction SwipeDirection) error {
-	c.access.Lock()
-	wireX, wireY, err := c.gestureTargetLocked(x, y)
-	c.access.Unlock()
-	if err != nil {
-		return err
-	}
-	return c.sendInput(swipeMessage(direction, wireX, wireY), false)
 }
 
 func (c *Client) SendScrollPhase(x, y int, deltaX, deltaY float64, phase GesturePhase) error {
@@ -377,6 +331,12 @@ func (c *Client) receiveVendorKeysyms() error {
 		c.handler.SystemCommandsChanged(slices.Clone(commands))
 	}
 	return nil
+}
+
+func (c *Client) SystemCommands() []SystemCommand {
+	c.access.Lock()
+	defer c.access.Unlock()
+	return slices.Clone(c.gestures.systemCommands)
 }
 
 func (c *Client) SendSystemCommand(command SystemCommand) error {

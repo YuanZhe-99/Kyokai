@@ -77,6 +77,9 @@ pub mod packet {
     /// engine → GUI (`multi-display`): stream_id (u8), flags (u8),
     /// presentation time (u64 µs), frame bytes.
     pub const STREAM_FRAME: u8 = 17;
+    /// Either way, for a VNC tunnel's loopback UDP datagrams (Apple High
+    /// Performance Screen Sharing): leg (u8), port (u16 big-endian), payload.
+    pub const TUNNEL_UDP: u8 = 18;
 }
 
 /// What a video stream carries, sent before its first frame.

@@ -341,8 +341,11 @@ func (m *mcsLayer) parseConnectResponse(packet []byte, channels []*staticChannel
 		switch kind {
 		case userDataServerCore:
 			data.u32()
-			if requested := data.u32(); data.err == nil && requested != requestedProtocols {
-				return E.New("rdp: the security negotiation was altered: the server received protocols 0x", strconv.FormatUint(uint64(requested), 16), " instead of 0x", strconv.FormatUint(requestedProtocols, 16))
+			if data.remaining() >= 4 {
+				requested := data.u32()
+				if data.err == nil && requested != m.transport.requested {
+					return E.New("rdp: the security negotiation was altered: the server received protocols 0x", strconv.FormatUint(uint64(requested), 16), " instead of 0x", strconv.FormatUint(uint64(m.transport.requested), 16))
+				}
 			}
 		case userDataServerSecurity:
 			method, level := data.u32(), data.u32()
@@ -352,15 +355,15 @@ func (m *mcsLayer) parseConnectResponse(packet []byte, channels []*staticChannel
 		case userDataServerNetwork:
 			m.global = data.u16()
 			count := int(data.u16())
-			if count != len(channels) {
+			if count > len(channels) {
 				return E.New("rdp: server assigned ", count, " channels, requested ", len(channels))
 			}
-			for _, channel := range channels {
+			for i := range count {
 				id := data.u16()
 				if id == 0 || id == m.global || slices.Contains(m.joined, id) {
 					return E.New("rdp: invalid static channel ID ", id)
 				}
-				channel.id = id
+				channels[i].id = id
 				m.joined = append(m.joined, id)
 			}
 			foundNetwork = true

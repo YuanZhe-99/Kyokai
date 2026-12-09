@@ -128,21 +128,30 @@ type codecImpl struct {
 // decoders: next to kyokai-svc, SONAME on Android, or KYOKAI_CORE_LIB in
 // development.
 var coreLib = sync.OnceValues(func() (*core.Lib, error) {
-	if p := os.Getenv("KYOKAI_CORE_LIB"); p != "" {
-		return core.Load(p)
+	var (
+		lib *core.Lib
+		err error
+	)
+	switch {
+	case os.Getenv("KYOKAI_CORE_LIB") != "":
+		lib, err = core.Load(os.Getenv("KYOKAI_CORE_LIB"))
+	case runtime.GOOS == "android":
+		lib, err = core.Load(core.LibraryName())
+	default:
+		svc, findErr := engineBinary()
+		if findErr != nil {
+			return nil, findErr
+		}
+		abs, absErr := filepath.Abs(core.LibraryPath(filepath.Dir(svc)))
+		if absErr != nil {
+			return nil, absErr
+		}
+		lib, err = core.Load(abs)
 	}
-	if runtime.GOOS == "android" {
-		return core.Load(core.LibraryName())
+	if err == nil && lib != nil {
+		core.SetShared(lib)
 	}
-	svc, err := engineBinary()
-	if err != nil {
-		return nil, err
-	}
-	abs, err := filepath.Abs(core.LibraryPath(filepath.Dir(svc)))
-	if err != nil {
-		return nil, err
-	}
-	return core.Load(abs)
+	return lib, err
 })
 
 // viewer is the connection to one device, shown as a tab of a viewer

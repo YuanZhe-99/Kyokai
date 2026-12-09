@@ -1,9 +1,8 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/display.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/display.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: import paths.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
@@ -34,6 +33,16 @@ type Display struct {
 	Logical Rectangle
 	Backing Rectangle
 	Flags   uint32
+}
+
+const sessionStateOnConsole uint32 = 0x04
+
+// ScreenSharing reads bit 2 of the session state as being on the console, and trusts it only
+// from layout version 3 (ScreenSharing 786.5, macOS 27.3 26C5035r, UUID 66328DDB-F81D-37BC-8D31-6BF1A28A3E87,
+// -[SSSessionView serverSessionIsOnConsole] 0x22f2575a8, -[SSSession hasReliableVirtualDisplayInfo] 0x22f296bbc,
+// -[SSSession handleDisplayInfo2b:screenFlags:screenConfiguration:newSelectedScreen:displayCountChanged:] 0x22f2a584c).
+func (l *DisplayLayout) onConsole() bool {
+	return l.Version <= 2 || l.SessionState&sessionStateOnConsole != 0
 }
 
 const (

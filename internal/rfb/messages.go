@@ -1,14 +1,15 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/messages.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/messages.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: virtual display message removed, import paths.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
 	"encoding/binary"
 	"math"
+
+	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
 
 func setPixelFormatMessage(format PixelFormat) []byte {
@@ -97,6 +98,84 @@ func autoPasteboardMessage(enabled bool) []byte {
 func setDisplayMessage(id uint32) []byte {
 	message := []byte{0x0d, boolByte(id == 0), 0, 0}
 	return binary.BigEndian.AppendUint32(message, id)
+}
+
+// SkyLight refuses an SLVirtualDisplayConfiguration whose maximumSizeInPixels is above
+// IOSurfaceGetPropertyMaximum for kIOSurfaceWidth or kIOSurfaceHeight (SkyLight 953.5.5,
+// macOS 27.0.1 26A434, UUID 8A3B348E-4637-3685-92D0-6CBC2F36A234,
+// supports_size_in_pixels(SLVirtualDisplaySize) 0x187367650..0x1873676b8,
+// -[SLVirtualDisplayConfiguration initWithName:vendorID:productID:serialNumber:sizeInMillimeters:maximumSizeInPixels:chromaticities:error:]
+// 0x187367280..0x187367284; SkyLight 957.7.4, macOS 27.2 26B5101f,
+// UUID 357EAA23-454A-3633-8728-1DFBC79D9E92,
+// supports_size_in_pixels(SLVirtualDisplaySize) 0x182969858..0x1829698c0,
+// -[SLVirtualDisplayConfiguration initWithName:vendorID:productID:serialNumber:sizeInMillimeters:maximumSizeInPixels:chromaticities:error:]
+// 0x182969488..0x18296948c). That maximum was 16384×16384 (observed on Mac14,3, macOS 27.0.1
+// 26A434, and on Mac16,8, macOS 27.2 26B5101f).
+const VirtualDisplayLargestSide = 16384
+
+func CheckVirtualDisplay(width, height int, density float64) error {
+	if density != 1 && density != 2 {
+		return E.New("rfb: virtual display density ", density, "; the Mac takes 1 or 2")
+	}
+	if width <= 0 || height <= 0 {
+		return E.New("rfb: virtual display of ", width, "x", height, " points")
+	}
+	return nil
+}
+
+// Apple's message 0x1d uses a 0x9c-byte display header and 0x1c-byte modes.
+// The viewer sets descriptor flag bit 0 for dynamic resolution and mode flag bit 0
+// for HDR. The wire builder takes the per-axis maximum pixel dimensions across modes
+// (ScreenSharing 776.27, macOS 27.0.1 26A434, UUID EC0B2C20-F816-3FCE-822D-F9403C09EB50,
+// _RFBSetDisplayConfiguration 0x1cc148bd8..0x1cc148bf0, 0x1cc148d48..0x1cc148f24,
+// 0x1cc149000..0x1cc1490d4, -[SSSession stConfigureVirtualDisplaysWithDimensions:]
+// 0x1cc0d9410..0x1cc0d9420, 0x1cc0d9664..0x1cc0d998c).
+// ScreensharingAgent forwards the received maximum to SLVirtualDisplayConfiguration as
+// maximumSizeInPixels (ScreensharingAgent 756.36.5.2, macOS 27.0.1 26A434,
+// UUID DA1CD9BA-97A1-3758-B425-00FA34B428A3,
+// -[SSAgentVirtualDisplay initVirtualDisplay:displayInfo:blankScreen:dynamicResolution:]
+// 0x1000025b0..0x1000025b4, 0x1000026f8..0x10000274c).
+func virtualDisplayMessage(width, height int, density float64, maximumWidth, maximumHeight int, refreshRate float64, hdr bool) ([]byte, error) {
+	err := CheckVirtualDisplay(width, height, density)
+	if err != nil {
+		return nil, err
+	}
+	pixelWidth := int(float64(width) * density)
+	pixelHeight := int(float64(height) * density)
+	maximumWidth = max(min(maximumWidth, VirtualDisplayLargestSide), pixelWidth)
+	maximumHeight = max(min(maximumHeight, VirtualDisplayLargestSide), pixelHeight)
+	const (
+		descriptorHead = 0x9c
+		modeSize       = 0x1c
+	)
+	body := binary.BigEndian.AppendUint16(nil, 1)
+	body = binary.BigEndian.AppendUint16(body, 1)
+	body = binary.BigEndian.AppendUint32(body, 0)
+	descriptor := binary.BigEndian.AppendUint16(nil, descriptorHead+modeSize)
+	descriptor = append(descriptor, make([]byte, 0x7a-2)...)
+	descriptor = binary.BigEndian.AppendUint32(descriptor, 1)
+	descriptor = binary.BigEndian.AppendUint32(descriptor, 4)
+	millimetres := func(points int) uint32 {
+		return math.Float32bits(float32(points) / 132 * 25.4)
+	}
+	descriptor = binary.BigEndian.AppendUint32(descriptor, millimetres(width))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, millimetres(height))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(maximumWidth))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(maximumHeight))
+	descriptor = binary.BigEndian.AppendUint16(descriptor, 0)
+	descriptor = binary.BigEndian.AppendUint16(descriptor, 0)
+	descriptor = binary.BigEndian.AppendUint32(descriptor, 7)
+	descriptor = binary.BigEndian.AppendUint16(descriptor, 1)
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(pixelWidth))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(pixelHeight))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(width))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(height))
+	descriptor = binary.BigEndian.AppendUint64(descriptor, math.Float64bits(refreshRate))
+	descriptor = binary.BigEndian.AppendUint32(descriptor, uint32(boolByte(hdr)))
+	body = append(body, descriptor...)
+	message := []byte{0x1d, 0}
+	message = binary.BigEndian.AppendUint16(message, uint16(len(body)))
+	return append(message, body...), nil
 }
 
 func clampUint16(value int) uint16 {

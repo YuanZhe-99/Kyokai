@@ -73,6 +73,9 @@ pub mod feature {
     /// Multi-display input targeting (`pointer.display`), multiplexed multi-display
     /// streams (`displays-watch`, `0x06` chunks), and multi-display cursor metadata.
     pub const MULTI_DISPLAY: &str = "multi-display";
+    /// Loopback UDP datagram multiplexing inside `use-vnc` tunnels (`TAG_UDP = 0x07`,
+    /// Apple High Performance Screen Sharing SRTP/SRTCP media).
+    pub const TUNNEL_UDP: &str = "tunnel-udp";
 }
 
 /// The features this build announces.
@@ -91,6 +94,7 @@ pub const FEATURES: &[&str] = &[
     feature::PQ_KEM,
     feature::PQ_IDENTITY,
     feature::MULTI_DISPLAY,
+    feature::TUNNEL_UDP,
     #[cfg(windows)]
     feature::LOCK_AFTER,
 ];
@@ -2300,6 +2304,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             service: Some(service),
             ..
         }) => {
+            let is_vnc = granted.contains(&Permission::UseVnc);
             ctx.sessions.update(id, |e| {
                 e.peer = peer;
                 e.state = State::Connected;
@@ -2308,6 +2313,15 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let _awake = crate::power::keep_awake();
             let (from_service, to_service, reading) = crate::tunnel::bridge(service);
             let mut wire = crate::tunnel::Wire::new(from_service, to_service);
+            // Loopback UDP relay is strictly limited to `use-vnc` tunnels
+            // (Apple High Performance Screen Sharing SRTP/SRTCP media).
+            let udp_task = if is_vnc {
+                let (udp_in, udp_out, task) = crate::tunnel::bridge_udp();
+                wire.attach_udp(udp_in, udp_out);
+                Some(task)
+            } else {
+                None
+            };
             // With `move` the tunnel outlives its connection: it waits for
             // the controller to resume it, the service connection open.
             let resumable = client.features.iter().any(|f| f == feature::MOVE);
@@ -2345,6 +2359,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 ctx.access.drop_resumes(id);
             }
             reading.abort();
+            if let Some(task) = udp_task {
+                task.abort();
+            }
             ctx.sessions.end(id, failure);
         }
         // A watcher gets the host's status until either side ends; it

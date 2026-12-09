@@ -1,5 +1,51 @@
 # Version history
 
+## 0.9.0 (2026-12-09)
+
+Comprehensive Remote Desktop (RDP), Apple Screen Sharing, and VNC engine upgrade referencing
+[Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing) (`5137abb`), with
+unified session management, zero-cgo hardware video decoding, encrypted VNC tunnel UDP relay,
+and zero-friction `v0.8.x` → `v0.9.0` migration.
+
+- **RDP engine root-cause fixes & upgrades (`internal/rdp`, `internal/rdp/codec/h264`, `internal/rdp/ntlm`)**:
+  - Fixed the fatal MCS Connect-Response `clientRequestedProtocols` check (`mcs.go` / `negotiation.go`)
+    that previously compared echoed `0x0a` (NLA) or `0x01` (TLS-only) against hardcoded `0x0b`,
+    and guarded 4-byte `TS_UD_SC_CORE` and partial/zero static virtual channel allocation
+    (`count <= len(channels)` for `xrdp`).
+  - Replaced the desktop `!cgo` H.264 stub with a zero-cgo `kyokai_core` NV12 decoder worker
+    (`core_decoder.go`), unlocking hardware `AVC420` / `AVC444` / `AVC444v2` across Windows
+    (Media Foundation), macOS (VideoToolbox), and Linux (FFmpeg/VA-API) alongside Android
+    `AMediaCodec`.
+  - Fixed CredSSP version negotiation (`min(6, serverVersion)`), relaxed Linux FreeRDP / GNOME
+    Remote Desktop / Samba NTLMv2 `TargetInfo` validation, added TOFU `VerifyCertificate(fp, authenticated)`
+    (auto-updating rotated self-signed certs after authenticated NLA while prompting on TLS-only
+    mismatch), made `rdp.Probe` tunnel-safe, and enabled `KeepAlive`, audio, and `DisableAVC` fallback.
+- **Apple Screen Sharing & VNC engine upgrades (`internal/rfb`, `internal/rfb/media`)**:
+  - Synced `open-screen-sharing` (`5137abb`): Apple High Performance Screen Sharing (`RFB 003.889`,
+    SRTP/SRTCP HEVC & H.264 multi-band `BandDecoder` over `kyokai_core`, virtual Retina/HiDPI
+    displays, display sleep/wake fixes, peer disconnect handling, and seamless automatic fallback
+    to `Apple MVS` / standard VNC if High Performance mode is unavailable).
+  - Added `RSA-AES` (`5`/`6`/`129`/`130` with 4096-byte EAX chunking for `wayvnc`/`neatvnc`),
+    `VeNCrypt 0.2` (`X509None`/`X509VNC`/`X509Plain` with TOFU pinning and tunnel `DialConn`
+    fallback), `Tight` / `Tight-JPEG` (`EncodingTight = 7`), and client-initiated `SetDesktopSize`
+    (`251`, `ExtendedDesktopSize = -308`).
+- **Rust core ABI v9 & VNC loopback UDP tunnel (`core/kyokai-core`, `internal/core`, `internal/localapi`)**:
+  - Bumped `kyokai_abi_version` from `8` to `9`: added `Want::Nv12` (`3`), `Want::Bgra` (`4`),
+    `kyokai_decoder_available`, and Media Foundation dynamic `MF_MT_MINIMUM_DISPLAY_APERTURE`.
+  - Added encrypted loopback UDP datagram multiplexing (`TAG_UDP = 0x07`, `PACKET_TUNNEL_UDP = 18`,
+    feature `"tunnel-udp"`) strictly scoped to `use-vnc` tunnels (`127.0.0.1`, ports `>= 1024`,
+    max 2 legs) so Apple High Performance Screen Sharing never bypasses Kyokai's session tunnel.
+- **Unified engine, GUI & zero-friction migration (`internal/remotedesk`, `internal/gui`)**:
+  - Added `internal/remotedesk` unifying RDP, Apple Screen Sharing, and VNC with remote cursor
+    compositing, 48 kHz PCM audio resampling (`liveSound` + mute toggle), debounced Dynamic Resize,
+    Hardware Codec toggle, Apple Multi-Display selector, and Connection Overlay (Debug HUD).
+  - Added atomic, idempotent, rollback-safe `gui.json` migration (`SchemaVersion = 2`,
+    `gui.json.v0.8.bak`, corrupt-file preservation) and `v0.8.x` → `v0.9.0` regression tests.
+- **Upstreams & dependencies**: MyGo `v1.0.0-beta.7` → `v1.0.0-beta.8`, `open-screen-sharing`
+  `ce6408d` → `5137abb`; checked, unchanged: EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.4
+  (`244a2dc`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun 1.4.5, Pi 1.8.0 (checked
+  2026-12-09).
+
 ## 0.8.6 (2026-12-08)
 
 Hotfix superseding the retracted `0.8.5` release: restores desktop controller video rendering under

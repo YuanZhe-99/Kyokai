@@ -1,9 +1,8 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/security_apple.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/security_apple.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: SRP hash and envelope helpers moved in from the dropped server file, import paths.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
@@ -29,6 +28,11 @@ import (
 
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
+
+func fingerprint(data []byte) string {
+	sum := sha256.Sum256(data)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
 
 func randomBytes(length int) []byte {
 	data := make([]byte, length)
@@ -84,7 +88,7 @@ func authenticateAppleDH(h *handshake) ([]byte, error) {
 	key := md5.Sum(shared.FillBytes(make([]byte, keyLength)))
 
 	username, password := h.options.Username, h.options.Password
-	if h.securityType != SecurityAppleDH {
+	if h.method.Type != SecurityAppleDH {
 		username, password = h.options.ClientName, ""
 	}
 	credentials, err := credentialBlock(username, password)
@@ -96,7 +100,7 @@ func authenticateAppleDH(h *handshake) ([]byte, error) {
 		return nil, err
 	}
 	response := append(credentials, clientPublic.FillBytes(make([]byte, keyLength))...)
-	_, err = h.conn.Write(response)
+	err = h.writer.Write([][]byte{response})
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +130,7 @@ func readSizedMessage(h *handshake, limit int) ([]byte, error) {
 }
 
 func requestRSAKey(h *handshake) (*rsa.PublicKey, []byte, error) {
-	_, err := h.conn.Write(append([]byte{byte(SecurityAppleRSA)}, rsaEnvelope(0, []byte{0, 0})...))
+	err := h.writer.Write([][]byte{append([]byte{byte(SecurityAppleRSA)}, rsaEnvelope(0, []byte{0, 0})...)})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,17 +166,19 @@ func authenticateAppleRSA(h *handshake) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(der)
-	fingerprint := strings.ToUpper(hex.EncodeToString(sum[:]))
-	h.logger.Debug("server RSA key", "bits", publicKey.N.BitLen(), "fingerprint", fingerprint)
+	serverFingerprint := fingerprint(der)
+	h.logger.Debug("server RSA key", "bits", publicKey.N.BitLen(), "fingerprint", serverFingerprint)
 	if !slices.Contains(h.info.SecurityTypes, SecurityAppleSRP) {
 		if h.options.VerifyServerKey != nil {
-			err = h.options.VerifyServerKey(fingerprint)
+			err = h.options.VerifyServerKey(serverFingerprint, false)
 			if err != nil {
 				return nil, err
 			}
 		}
 		return authenticateAppleRSAPlain(h, publicKey)
+	}
+	if h.options.VerifyServerKey != nil {
+		_ = h.options.VerifyServerKey(serverFingerprint, true)
 	}
 	identity := srpIdentityMessage(h.options.Username)
 	encrypted, err := rsa.EncryptPKCS1v15(rand.Reader, publicKey, identity)
@@ -182,7 +188,7 @@ func authenticateAppleRSA(h *handshake) ([]byte, error) {
 	body := binary.BigEndian.AppendUint16(nil, uint16(len(encrypted)))
 	body = append(body, encrypted...)
 	body = append(body, make([]byte, 384)...)
-	_, err = h.conn.Write(rsaEnvelope(2, body))
+	err = h.writer.Write([][]byte{rsaEnvelope(2, body)})
 	if err != nil {
 		return nil, err
 	}
@@ -208,8 +214,7 @@ func authenticateAppleRSA(h *handshake) ([]byte, error) {
 		if len(envelope) < 1076-8 {
 			envelope = append(envelope, make([]byte, 1076-8-len(envelope))...)
 		}
-		_, writeErr := h.conn.Write(rsaEnvelope(2, envelope))
-		return writeErr
+		return h.writer.Write([][]byte{rsaEnvelope(2, envelope)})
 	})
 }
 
@@ -244,7 +249,7 @@ func authenticateAppleRSAPlain(h *handshake, publicKey *rsa.PublicKey) ([]byte, 
 	body := append(credentials, 0, 0)
 	binary.LittleEndian.PutUint16(body[len(credentials):], uint16(len(encryptedKey)))
 	body = append(body, encryptedKey...)
-	_, err = h.conn.Write(rsaEnvelope(1, body))
+	err = h.writer.Write([][]byte{rsaEnvelope(1, body)})
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +267,7 @@ func authenticateAppleSRP(h *handshake) ([]byte, error) {
 	// _RFBAuthenticateCore 0x1cc13f8c0..0x1cc13f8f4).
 	identity := srpIdentityMessage(h.options.Username)
 	message := append([]byte{byte(SecurityAppleSRP)}, binary.BigEndian.AppendUint32(nil, uint32(len(identity)))...)
-	_, err := h.conn.Write(append(message, identity...))
+	err := h.writer.Write([][]byte{append(message, identity...)})
 	if err != nil {
 		return nil, err
 	}
@@ -286,8 +291,7 @@ func authenticateAppleSRP(h *handshake) ([]byte, error) {
 		h.logger.Debug("type 36 reply", "bytes", len(reply), "head", fmt.Sprintf("%x", reply[:min(len(reply), 16)]))
 		return reply[4:], nil
 	}, func(fields []byte) error {
-		_, writeErr := h.conn.Write(srpEnvelope(fields))
-		return writeErr
+		return h.writer.Write([][]byte{srpEnvelope(fields)})
 	})
 }
 
@@ -299,6 +303,20 @@ func srpIdentityMessage(username string) []byte {
 	body = binary.BigEndian.AppendUint16(body, 0)
 	body = append(body, 0)
 	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)
+}
+
+func srpEnvelope(fields []byte) []byte {
+	message := binary.BigEndian.AppendUint32(nil, uint32(4+len(fields)))
+	message = binary.BigEndian.AppendUint32(message, uint32(len(fields)))
+	return append(message, fields...)
+}
+
+func srpHash(parts ...[]byte) []byte {
+	digest := sha512.New()
+	for _, part := range parts {
+		digest.Write(part)
+	}
+	return digest.Sum(nil)
 }
 
 type fieldReader struct {
@@ -451,20 +469,4 @@ func passwordKey(password string, salt []byte, iterations int) []byte {
 	}
 	wait.Wait()
 	return key
-}
-
-// srpHash is SHA-512 over the concatenated parts, the hash of Apple's SRP exchange.
-func srpHash(parts ...[]byte) []byte {
-	digest := sha512.New()
-	for _, part := range parts {
-		digest.Write(part)
-	}
-	return digest.Sum(nil)
-}
-
-// srpEnvelope frames SRP fields with Apple's two big-endian length prefixes.
-func srpEnvelope(fields []byte) []byte {
-	message := binary.BigEndian.AppendUint32(nil, uint32(4+len(fields)))
-	message = binary.BigEndian.AppendUint32(message, uint32(len(fields)))
-	return append(message, fields...)
 }

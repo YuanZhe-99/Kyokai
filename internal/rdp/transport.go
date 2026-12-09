@@ -45,6 +45,7 @@ type transport struct {
 	tcp         net.Conn
 	conn        net.Conn
 	certificate *x509.Certificate
+	requested   uint32
 	protocol    uint32
 	reader      *bufio.Reader
 	receiver    *receiver

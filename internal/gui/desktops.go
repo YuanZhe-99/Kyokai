@@ -4,13 +4,27 @@ import (
 	"context"
 	"errors"
 	"image"
+	"net"
 	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
-	"github.com/YuanZhe-99/Kyokai/internal/rdp"
+	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	"github.com/YuanZhe-99/Kyokai/internal/rfb"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
+
+// vncSignInError maps RFB sign-in errors to serviceTab sentinel errors.
+func vncSignInError(err error, none bool) error {
+	switch {
+	case none && (errors.Is(err, rfb.ErrUnsupportedServer) || errors.Is(err, rfb.ErrAuthenticationFailed)):
+		return errSignInRequired
+	case errors.Is(err, rfb.ErrAuthenticationFailed), errors.Is(err, rfb.ErrPermissionDenied),
+		errors.Is(err, rfb.ErrSignInDropped):
+		return errSignInFailed
+	}
+	return err
+}
 
 func init() {
 	serviceDials[serviceRDP] = dialRDP
@@ -24,53 +38,124 @@ const (
 	remoteTimeout       = 30 * time.Second
 )
 
-// dialRDP is the Remote Desktop tab's serviceDial, with the method chosen
-// or remembered: Network Level Authentication with a user name and
-// password, or no sign-in (TLS alone: the Windows sign-in screen asks).
-// Returns: errNoSecureSignIn when a server met with a password offers no
-// Network Level Authentication (the password is never sent over TLS alone).
-// Notes: the server's certificate is not pinned: the tunnel reaches the
-// device's own port inside an authenticated Kyokai session; NLA's CredSSP
-// is what proves the server before a password reaches it.
+// dialRDP is the Remote Desktop tab's serviceDial using the unified
+// internal/remotedesk engine: NLA (CredSSP) with account credentials or TLS
+// alone for the remote sign-in screen, zero-cgo hardware H.264/AVC420/AVC444
+// via kyokai_core, dynamic resolution, remote cursor, audio, and TOFU cert
+// verification.
 func dialRDP(ctx context.Context, s *serviceTab, typed *credForm) (serviceClient, error) {
-	plan, ok := s.ask(typed, s.savedCredential(ctx))
+	return dialRemoteDesktop(ctx, s, typed, remotedesk.ProtocolRDP)
+}
+
+// dialVNC is the VNC / Apple Screen Sharing tab's serviceDial using the
+// unified internal/remotedesk engine: Apple High Performance Screen Sharing
+// (SRTP HEVC/H.264 over Kyokai's encrypted VNC UDP tunnel with automatic
+// fallback to Apple MVS), RSA-AES, VeNCrypt X.509, Tight/Tight-JPEG,
+// ExtendedDesktopSize dynamic resize, and TOFU host-key verification.
+func dialVNC(ctx context.Context, s *serviceTab, typed *credForm) (serviceClient, error) {
+	return dialRemoteDesktop(ctx, s, typed, remotedesk.ProtocolVNC)
+}
+
+// dialRemoteDesktop connects either RDP or VNC/Apple Screen Sharing through
+// Kyokai's encrypted session tunnel using internal/remotedesk.
+func dialRemoteDesktop(ctx context.Context, s *serviceTab, typed *credForm, proto remotedesk.Protocol) (serviceClient, error) {
+	// Load kyokai_core eagerly so h264/hevc hardware decoders are available during negotiation.
+	_, _ = coreLib()
+
+	saved := s.savedCredential(ctx)
+	plan, ok := s.ask(typed, saved)
 	if !ok {
 		return nil, errNeedSignIn
 	}
-	opts := rdp.Options{Width: rdpWidth, Height: rdpHeight, Clipboard: true, DialTimeout: remoteTimeout,
-		VerifyCertificate: func(string) error { return nil }}
-	if plan.method == methodAccount {
-		opts.Username, opts.Domain, opts.Password = plan.user, plan.domain, plan.password
+	svcPrefs := s.app.serviceViewerPrefs(s.device, s.service)
+
+	var auth remotedesk.AuthMethod
+	switch plan.method {
+	case methodNone:
+		auth = remotedesk.AuthNone
+	case methodPassword:
+		auth = remotedesk.AuthPassword
+	default:
+		auth = remotedesk.AuthAccount
 	}
-	conn, err := s.app.link.Open(ctx, s.device, s.address, serviceRDP)
+
+	openTunnel := func(dctx context.Context) (net.Conn, error) {
+		return s.app.link.Open(dctx, s.device, s.address, s.service)
+	}
+	conn, err := openTunnel(ctx)
 	if err != nil {
 		return nil, err
 	}
-	opts.Conn = conn
-	sc := newScreen(s)
-	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
-	defer cancel()
-	c, err := rdp.Dial(ctx, opts, rdpEvents{sc})
-	switch {
-	case errors.Is(err, rdp.ErrNLAUnavailable):
-		return nil, errNoSecureSignIn
-	case errors.Is(err, rdp.ErrUnsupportedSecurity) && plan.method == methodNone:
-		// The server allows only Network Level Authentication.
-		return nil, errSignInRequired
-	case errors.Is(err, rdp.ErrAuthenticationFailed), errors.Is(err, rdp.ErrRemoteLogonDenied):
-		return nil, errSignInFailed
-	case err != nil:
-		return nil, err
+
+	var pinnedKey string
+	if saved != nil {
+		pinnedKey = saved.HostKey
 	}
-	sc.desk = rdpDesk{c}
-	s.keep(ctx, plan, typed != nil)
+	s.mu.Lock()
+	trust := s.hostKey
+	s.mu.Unlock()
+
+	var seenKey string
+	verifyHostKey := func(fp string, authenticated bool) error {
+		if fp == "" {
+			return nil
+		}
+		if fp != trust && pinnedKey != "" && fp != pinnedKey && !(proto == remotedesk.ProtocolRDP && authenticated) {
+			s.mu.Lock()
+			s.changed = fp
+			s.mu.Unlock()
+			return errHostKeyChanged
+		}
+		seenKey = fp
+		return nil
+	}
+
+	sc := newScreen(s)
+	sc.applyServicePrefs(svcPrefs)
+	cfg := remotedesk.Config{
+		Protocol:      proto,
+		Address:       s.address,
+		Conn:          conn,
+		DialConn:      openTunnel,
+		AuthMethod:    auth,
+		Username:      plan.user,
+		Domain:        plan.domain,
+		Password:      plan.password,
+		ClientName:    "Kyokai",
+		Width:         rdpWidth,
+		Height:        rdpHeight,
+		Scale:         100,
+		Clipboard:     true,
+		Audio:         proto == remotedesk.ProtocolRDP,
+		HardwareCodec: !svcPrefs.DisableHardwareCodec,
+		VerifyHostKey: verifyHostKey,
+		DialTimeout:   remoteTimeout,
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, remoteTimeout)
+	defer cancel()
+	sess, err := remotedesk.Dial(dialCtx, cfg, unifiedEvents{sc: sc})
+	if err != nil {
+		return nil, mapRemoteDeskError(err)
+	}
+	sc.desk = unifiedDesk{sess: sess}
+	cr := kept(plan, typed != nil)
+	if cr == nil && seenKey != "" && seenKey != pinnedKey {
+		cr = &localapi.Credentials{User: plan.user, Domain: plan.domain, Method: plan.method}
+	}
+	if cr != nil {
+		if seenKey != "" {
+			cr.HostKey = seenKey
+		}
+		_ = s.app.link.SaveCredential(ctx, s.device, s.service, *cr)
+	}
 	go func() {
-		err := guard(c.Run)
+		err := guard(sess.Run)
 		note := L.ServiceEnded()
 		switch {
 		case errors.Is(err, errUnreadable):
 			note = L.ServiceUnreadable()
-		case errors.Is(err, rdp.ErrSessionReplaced):
+		case remotedesk.IsKind(err, remotedesk.ErrPeerReplaced):
 			note = L.ServiceReplaced()
 		}
 		s.ended(sc, note)
@@ -78,156 +163,50 @@ func dialRDP(ctx context.Context, s *serviceTab, typed *credForm) (serviceClient
 	return sc, nil
 }
 
-// rdpDesk is a Remote Desktop connection as its tab drives it.
-type rdpDesk struct{ c *rdp.Client }
-
-func (d rdpDesk) pointer(x, y int, buttons uint8) error { return d.c.SendPointer(x, y, buttons) }
-func (d rdpDesk) scroll(x, y int, dx, dy float64) error { return d.c.SendScroll(x, y, dx, dy) }
-func (d rdpDesk) key(k remoteKey, down bool) error {
-	return d.c.SendScancode(uint8(k.scan), k.scan&0xE000 != 0, down)
-}
-func (d rdpDesk) text(s string) error              { return d.c.SendText(s) }
-func (d rdpDesk) clipboard(text string) error      { return d.c.SetClipboard(text) }
-func (d rdpDesk) setDisplay(w, h, scale int) error { return d.c.SetDisplay(w, h, scale) }
-func (d rdpDesk) close()                           { _ = d.c.Close() }
-
-// rdpEvents are the Remote Desktop client's events for a picture tab.
-type rdpEvents struct{ sc *screenClient }
-
-func (rdpEvents) StateChanged(rdp.State) {}
-func (rdpEvents) InfoChanged(rdp.Info)   {}
-func (e rdpEvents) ResizeFramebuffer(w, h int) (*bgra.Image, error) {
-	return e.sc.resize(w, h), nil
-}
-func (e rdpEvents) FramebufferUpdated(u rdp.Update)  { e.sc.updated(u.Rectangle) }
-func (rdpEvents) CursorChanged(*bgra.Cursor)         {}
-func (rdpEvents) CursorMoved(int, int)               {}
-func (e rdpEvents) ClipboardReceived(text string)    { e.sc.remoteClipboard(text) }
-func (rdpEvents) Bell()                              {}
-func (rdpEvents) AudioFormatChanged(rdp.AudioFormat) {}
-func (rdpEvents) AudioPacketReceived([]byte, uint64) {}
-func (rdpEvents) MicrophoneOpened(rdp.AudioFormat)   {}
-func (rdpEvents) MicrophoneClosed()                  {}
-
-// vncAccountTypes are the only VNC security types a user name and password
-// go to: Apple's SRP (36), alone or behind its RSA envelope (33 with 36,
-// which rfb accepts only alongside 36). Never Apple's anonymous
-// Diffie-Hellman (30), the VNC password's DES response (2) or none (1).
-var vncAccountTypes = []rfb.SecurityType{rfb.SecurityAppleRSA, rfb.SecurityAppleSRP}
-
-// dialVNC is the VNC tab's serviceDial, with the method chosen or
-// remembered: a VNC password alone, a Mac's user name and password (Apple's
-// SRP sign-ins alone), or no sign-in.
-// Returns: errNoSecureSignIn when a user name and password meet a server
-// without Apple's SRP; nothing is sent to it.
-func dialVNC(ctx context.Context, s *serviceTab, typed *credForm) (serviceClient, error) {
-	plan, ok := s.ask(typed, s.savedCredential(ctx))
-	if !ok {
-		return nil, errNeedSignIn
-	}
-	opts := rfb.Options{Mode: rfb.ModeControl, Clipboard: true, AutomaticUpdates: true}
-	switch plan.method {
-	case methodNone:
-		opts.SecurityTypes = []rfb.SecurityType{rfb.SecurityNone}
-	case methodPassword:
-		opts.Password = plan.password
-		opts.SecurityTypes = []rfb.SecurityType{rfb.SecurityVNCPassword}
-	default:
-		opts.Username, opts.Password = plan.user, plan.password
-		opts.SecurityTypes = vncAccountTypes
-	}
-	conn, err := s.app.link.Open(ctx, s.device, s.address, serviceVNC)
-	if err != nil {
-		return nil, err
-	}
-	opts.Conn = conn
-	sc := newScreen(s)
-	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
-	defer cancel()
-	c, err := rfb.Dial(ctx, opts, vncEvents{sc})
+// mapRemoteDeskError translates unified remotedesk errors into serviceTab's
+// sentinel errors so the sign-in form and error banner show exact guidance.
+func mapRemoteDeskError(err error) error {
 	switch {
-	case plan.method == methodAccount && (errors.Is(err, rfb.ErrUnverifiedServer) || errors.Is(err, rfb.ErrUnsupportedServer)):
-		return nil, errNoSecureSignIn
-	case err != nil:
-		return nil, vncSignInError(err, plan.method == methodNone)
-	}
-	sc.desk = vncDesk{c}
-	s.keep(ctx, plan, typed != nil)
-	go func() {
-		note := L.ServiceEnded()
-		if errors.Is(guard(c.Run), errUnreadable) {
-			note = L.ServiceUnreadable()
-		}
-		s.ended(sc, note)
-	}()
-	return sc, nil
-}
-
-// vncSignInError is what a VNC dial's error means to its tab.
-// Inputs: none, the method was "no sign-in".
-// Returns: errSignInRequired when a server that needs a sign-in got none;
-// errSignInFailed when the server refused the sign-in, or closed the
-// connection during it (a Mac drops repeated failures instead of
-// answering); else err (a server offering no sign-in Kyokai has stays
-// rfb.ErrUnsupportedServer).
-func vncSignInError(err error, none bool) error {
-	switch {
-	case none && (errors.Is(err, rfb.ErrUnsupportedServer) || errors.Is(err, rfb.ErrAuthenticationFailed)):
+	case errors.Is(err, errHostKeyChanged), remotedesk.IsKind(err, remotedesk.ErrHostKeyChanged):
+		return errHostKeyChanged
+	case remotedesk.IsKind(err, remotedesk.ErrNoSecureAuth):
+		return errNoSecureSignIn
+	case remotedesk.IsKind(err, remotedesk.ErrAuthRequired):
 		return errSignInRequired
-	case errors.Is(err, rfb.ErrAuthenticationFailed), errors.Is(err, rfb.ErrPermissionDenied),
-		errors.Is(err, rfb.ErrSignInDropped):
+	case remotedesk.IsKind(err, remotedesk.ErrAuthFailed), remotedesk.IsKind(err, remotedesk.ErrPermissionDenied):
 		return errSignInFailed
+	default:
+		return err
 	}
-	return err
 }
 
-// vncDesk is a VNC connection as its tab drives it.
-type vncDesk struct{ c *rfb.Client }
+// unifiedDesk adapts remotedesk.Session to screenClient's remoteDesk interface.
+type unifiedDesk struct{ sess remotedesk.Session }
 
-func (d vncDesk) pointer(x, y int, buttons uint8) error { return d.c.SendPointer(x, y, buttons, 0) }
-func (d vncDesk) scroll(x, y int, dx, dy float64) error { return d.c.SendScroll(x, y, dx, dy) }
-func (d vncDesk) key(k remoteKey, down bool) error {
-	if k.sym == 0 {
-		return nil
-	}
-	return d.c.SendKey(k.sym, down)
+func (d unifiedDesk) pointer(x, y int, buttons uint8) error { return d.sess.SendPointer(x, y, buttons) }
+func (d unifiedDesk) scroll(x, y int, dx, dy float64) error { return d.sess.SendScroll(x, y, dx, dy) }
+func (d unifiedDesk) key(k remoteKey, down bool) error {
+	return d.sess.SendKey(remotedesk.KeyEvent{ScanCode: uint16(k.scan), Keysym: k.sym, Down: down})
 }
-func (d vncDesk) text(s string) error { return d.c.SendText(s) }
-func (d vncDesk) clipboard(text string) error {
-	return d.c.SetClipboard(rfb.NewTextClipboard(text))
+func (d unifiedDesk) text(s string) error              { return d.sess.SendText(s) }
+func (d unifiedDesk) clipboard(text string) error      { return d.sess.SetClipboard(text) }
+func (d unifiedDesk) setDisplay(w, h, scale int) error { return d.sess.SetDisplay(w, h, scale) }
+func (d unifiedDesk) selectDisplay(index int) error    { return d.sess.SelectDisplay(index) }
+func (d unifiedDesk) displays() []remotedesk.DisplayInfo {
+	return d.sess.Displays()
 }
-func (d vncDesk) setDisplay(int, int, int) error { return nil }
-func (d vncDesk) close()                         { _ = d.c.Close() }
+func (d unifiedDesk) stats() remotedesk.Stats { return d.sess.Stats() }
+func (d unifiedDesk) close()                  { _ = d.sess.Close() }
 
-// vncEvents are the VNC client's events for a picture tab.
-type vncEvents struct{ sc *screenClient }
+// unifiedEvents forwards remotedesk.Handler callbacks into screenClient.
+type unifiedEvents struct{ sc *screenClient }
 
-func (vncEvents) StateChanged(rfb.State) {}
-func (e vncEvents) ResizeFramebuffer(w, h int) (*bgra.Image, error) {
+func (e unifiedEvents) ResizeFramebuffer(w, h int) (*bgra.Image, error) {
 	return e.sc.resize(w, h), nil
 }
-func (e vncEvents) FramebufferUpdated(u rfb.Update) {
-	d := u.Dirty
-	e.sc.updated(image.Rect(d.X, d.Y, d.X+d.Width, d.Y+d.Height))
-}
-func (vncEvents) CursorChanged(*rfb.Cursor)          {}
-func (vncEvents) CursorMoved(int, int)               {}
-func (vncEvents) DisplaysChanged(*rfb.DisplayLayout) {}
-func (e vncEvents) ClipboardReceived(cb *rfb.Clipboard) {
-	if text, ok := cb.Text(); ok {
-		e.sc.remoteClipboard(text)
-	}
-}
-func (vncEvents) ClipboardFailed(rfb.ClipboardProblem, error) {}
-func (vncEvents) Bell()                                       {}
-func (vncEvents) KeyboardSourceChanged(rfb.KeyboardSource)    {}
-func (vncEvents) StatusReceived(rfb.Status)                   {}
-func (vncEvents) DeviceInfoReceived(rfb.DeviceInfo)           {}
-func (vncEvents) RemoteDragChanged(*rfb.RemoteDrag)           {}
-func (vncEvents) DropDestinationReceived(uint32, string)      {}
-func (vncEvents) SystemCommandsChanged([]rfb.SystemCommand)   {}
-func (vncEvents) ChooseSession(rfb.SessionRequest) (rfb.SessionChoice, error) {
-	// A Mac signed in by someone else: share its screen rather than open
-	// a session of one's own, as Screen Sharing offers first.
-	return rfb.SessionShareConsole, nil
-}
+func (e unifiedEvents) FramebufferUpdated(r image.Rectangle)       { e.sc.updated(r) }
+func (e unifiedEvents) CursorChanged(c *bgra.Cursor)               { e.sc.cursorChanged(c) }
+func (e unifiedEvents) CursorMoved(x, y int)                       { e.sc.cursorMoved(x, y) }
+func (e unifiedEvents) DisplaysChanged(d []remotedesk.DisplayInfo) { e.sc.displaysChanged(d) }
+func (e unifiedEvents) ClipboardReceived(text string)              { e.sc.remoteClipboard(text) }
+func (e unifiedEvents) AudioReceived(pcm []float32)                { e.sc.audioReceived(pcm) }

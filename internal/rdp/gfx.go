@@ -101,6 +101,7 @@ func (b *gfxBudget) release(bytes int) {
 
 type rdpgfx struct {
 	g             *graphics
+	disableAVC    bool
 	send          func([]byte) error
 	zgfx          *zgfx.Decompressor
 	surfaces      map[uint16]*gfxSurface
@@ -122,15 +123,15 @@ func (p *rdpgfx) OnOpen(send func([]byte) error) error {
 	p.cache = make(map[uint16]*gfxCacheEntry)
 	p.memory = gfxBudget{limit: gfxMemoryLimit(int(p.g.width.Load()), int(p.g.height.Load()))}
 	p.cacheMemory = gfxBudget{limit: gfxMaxCacheBytes}
-	return p.send(gfxPacket(gfxCapsAdvertise, gfxCapabilities()))
+	return p.send(gfxPacket(gfxCapsAdvertise, gfxCapabilities(!p.disableAVC)))
 }
 
 func gfxMemoryLimit(width, height int) int {
 	return width*height*gfxMemoryPerDesktopPixel + gfxMemoryOverhead
 }
 
-func gfxCapabilities() []byte {
-	avc := h264.Available()
+func gfxCapabilities(allowAVC bool) []byte {
+	avc := allowAVC && h264.Available()
 	b := binary.LittleEndian.AppendUint16(nil, uint16(len(gfxCapsVersions)))
 	for _, version := range gfxCapsVersions {
 		var flags uint32
@@ -159,7 +160,7 @@ func (p *rdpgfx) OnClose() {
 	if p.inFrame {
 		p.g.endFrame()
 	}
-	*p = rdpgfx{g: p.g}
+	*p = rdpgfx{g: p.g, disableAVC: p.disableAVC}
 }
 
 func gfxPacket(command uint16, body []byte) []byte {

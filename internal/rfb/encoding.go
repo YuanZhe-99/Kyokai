@@ -20,10 +20,12 @@ const (
 	EncodingCopyRect            Encoding = 1
 	EncodingHextile             Encoding = 5
 	EncodingZlib                Encoding = 6
+	EncodingTight               Encoding = 7
 	EncodingZRLE                Encoding = 16
 	EncodingAppleHalftone       Encoding = 1000
 	EncodingAppleGray           Encoding = 1001
 	EncodingAppleThousands      Encoding = 1002
+	EncodingMediaStream         Encoding = 1010
 	EncodingMVS                 Encoding = 1011
 	EncodingCursorPosition      Encoding = 1100
 	EncodingDisplayInfo         Encoding = 1101
@@ -34,6 +36,11 @@ const (
 	EncodingVendorKeysyms       Encoding = 1107
 	EncodingKeyboardSource      Encoding = 1109
 	EncodingDeviceInfo          Encoding = 1110
+	EncodingCompressLevel0      Encoding = -256
+	EncodingCompressLevel6      Encoding = -250
+	EncodingQualityLevel0       Encoding = -32
+	EncodingQualityLevel6       Encoding = -26
+	EncodingQualityLevel8       Encoding = -24
 	EncodingRichCursor          Encoding = -239
 	EncodingPointerPosition     Encoding = -232
 	EncodingLastRect            Encoding = -224
@@ -47,10 +54,12 @@ var encodingNames = map[Encoding]string{
 	EncodingCopyRect:            "copyrect",
 	EncodingHextile:             "hextile",
 	EncodingZlib:                "zlib",
+	EncodingTight:               "tight",
 	EncodingZRLE:                "zrle",
 	EncodingAppleHalftone:       "apple-halftone",
 	EncodingAppleGray:           "apple-gray",
 	EncodingAppleThousands:      "apple-thousands",
+	EncodingMediaStream:         "media-stream",
 	EncodingMVS:                 "mvs",
 	EncodingCursorPosition:      "cursor-position",
 	EncodingDisplayInfo:         "display-info",
@@ -79,7 +88,7 @@ func (e Encoding) String() string {
 
 func (e Encoding) carriesPixels() bool {
 	switch e {
-	case EncodingRaw, EncodingCopyRect, EncodingHextile, EncodingZlib, EncodingZRLE,
+	case EncodingRaw, EncodingCopyRect, EncodingHextile, EncodingZlib, EncodingTight, EncodingZRLE,
 		EncodingAppleHalftone, EncodingAppleGray, EncodingAppleThousands, EncodingMVS:
 		return true
 	default:
@@ -108,6 +117,8 @@ var appleMetadataEncodings = []Encoding{
 }
 
 var standardMetadataEncodings = []Encoding{
+	EncodingCompressLevel6,
+	EncodingQualityLevel6,
 	EncodingRichCursor,
 	EncodingPointerPosition,
 	EncodingDesktopSize,
@@ -134,6 +145,7 @@ func applePictureEncodings(quality Quality) []Encoding {
 }
 
 var standardPictureEncodings = []Encoding{
+	EncodingTight,
 	EncodingZRLE,
 	EncodingHextile,
 	EncodingZlib,

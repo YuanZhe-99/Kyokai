@@ -931,6 +931,8 @@
   "ViewerDirectLater": "暂不",
   "ViewerDirectOffer": "这台设备在你的网络中，但连接经由服务器中转。",
   "ViewerDisplay": "显示器",
+  "ViewerDynamicResize": "动态分辨率",
+  "ViewerDebugHUD": "连接统计叠加层",
   "ViewerDisplayN": "显示器 {number}",
   "@ViewerDisplayN": {
     "placeholders": {

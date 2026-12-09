@@ -175,3 +175,18 @@ Studio 2026 without its Clang component):
 - Windows packages are not code signed; SmartScreen warns on first launch.
 - vcpkg builds aom for Windows ARM64 without its SIMD code, so AV1 encoding is slow there; the host
   tries software VP9 before AV1.
+
+## Remote Desktop & VNC compatibility (0.9.0)
+
+Verified on Windows 11 ARM64 (`kyokai_core.dll` ABI v9, Media Foundation `h264=true`, `hevc=true`)
+and WSL 2 Debian 13 (`aarch64`):
+
+| Target | Mode & security | Result |
+|---|---|---|
+| Windows 11 native RDP (`TermService`, `127.0.0.1:3389`) | TLS + NLA (CredSSP) | Verified (`rdp.Probe` + TLS/NLA/CredSSP handshake, 0.02s) |
+| `xrdp` 0.10.1 (WSL 2 Debian) | TLS + Planar; also `tools/netdelay` (230 ms RTT, 3 mbit, 20 ms jitter) | Verified (1280×720, first frame 67 ms direct / 3815 ms weak-net, 0 drops) |
+| `weston` 14.0.2 FreeRDP3 (`--backend=rdp`) | TLS + RemoteFX | Verified (1280×720, first frame 54 ms, 0 drops) |
+| `TigerVNC` 1.15.0 | `VeNCrypt 0.2` (`X509Vnc`) + `Tight`/`ZRLE` + `SetDesktopSize` (`251`); also `tools/netdelay` | Verified (first frame 36 ms direct / 2703 ms weak-net, live resize 1280×720 → 1024×640, 0 drops) |
+| `TightVNC` 1.3.10 | `VncAuth` + `Tight` | Verified (1024×768, first frame 9 ms, 0 drops) |
+| `wayvnc` 0.9.1 on headless `sway` 1.10.1 | `VeNCrypt` / `RSA-AES` + `SetDesktopSize` (`251`) | Verified (first frame 88 ms, live resize 1280×720 → 1024×640, 0 drops) |
+| macOS Apple High Performance Screen Sharing (`RFB 003.889`) | SRTP/SRTCP HEVC & H.264 over `use-vnc` loopback UDP tunnel + `Apple MVS` fallback | Unit/protocol/tunnel-UDP verified; live end-to-end run against a physical macOS host remains to be run |

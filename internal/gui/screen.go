@@ -1,16 +1,21 @@
 package gui
 
 import (
+	"fmt"
 	"image"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
 	"github.com/YuanZhe-99/Kyokai/internal/core"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
@@ -26,7 +31,43 @@ type remoteDesk interface {
 	text(s string) error
 	clipboard(text string) error
 	setDisplay(w, h, scale int) error
+	selectDisplay(index int) error
+	displays() []remotedesk.DisplayInfo
+	stats() remotedesk.Stats
 	close()
+}
+
+// pcmSound plays resampled 48 kHz stereo float32 PCM from RDP / Apple audio
+// through MyGo's audio player without needing an Opus decoder.
+type pcmSound struct {
+	live   *liveSound
+	player *audio.Player
+}
+
+// openPCMSound starts a live 48 kHz stereo PCM audio player.
+func openPCMSound() *pcmSound {
+	s := &pcmSound{}
+	var player *audio.Player
+	s.live = newLiveSound(func() int64 {
+		return int64(player.Position().Seconds() * soundRate)
+	}, time.Now)
+	player = audio.NewPlayer(s.live)
+	s.player = player
+	player.Play()
+	return s
+}
+
+func (s *pcmSound) feed(pcm []float32) {
+	if s != nil && len(pcm) > 0 {
+		s.live.feed(pcm)
+	}
+}
+
+func (s *pcmSound) close() {
+	if s != nil {
+		s.live.close()
+		s.player.Stop()
+	}
 }
 
 // screenClient is a running Remote Desktop or VNC tab: the other desktop's
@@ -58,13 +99,25 @@ type screenClient struct {
 	// (viewer.show): pics[shown] is the bitmap's, never written; pics[ready]
 	// the newest waiting for the main thread (-1: none); the third is
 	// copied into from work on the protocol's goroutine.
-	pics         [3]*image.RGBA
-	shown, ready int
-	bm           *ui.Bitmap
-	box          ui.Rect
-	buttons      uint8
-	original     bool
-	front        bool
+	pics          [3]*image.RGBA
+	shown, ready  int
+	bm            *ui.Bitmap
+	box           ui.Rect
+	buttons       uint8
+	original      bool
+	dynamicResize bool
+	showHUD       bool
+	soundMuted    bool
+	sound         *pcmSound
+	cursor        *bgra.Cursor
+	cursorX       int
+	cursorY       int
+	cursorKnown   bool
+	displays      []remotedesk.DisplayInfo
+	resizeTimer   *time.Timer
+	lastReqW      int
+	lastReqH      int
+	front         bool
 	// held are the keys sent down in Legacy mode, so each release goes
 	// exactly when its press did.
 	held map[ui.Key]remoteKey
@@ -110,6 +163,169 @@ func (sc *screenClient) resize(w, h int) *bgra.Image {
 	return fb
 }
 
+// applyServicePrefs initializes display mode, mute, and HUD state from gui.json.
+func (sc *screenClient) applyServicePrefs(p ServiceViewerPrefs) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.soundMuted = p.SoundMuted
+	sc.showHUD = p.ShowHUD
+	switch p.DisplayMode {
+	case "original":
+		sc.original = true
+		sc.dynamicResize = false
+	case "fit":
+		sc.original = false
+		sc.dynamicResize = false
+	case "dynamic":
+		sc.original = false
+		sc.dynamicResize = true
+	default:
+		sc.original = false
+		sc.dynamicResize = sc.s != nil && sc.s.service == serviceRDP
+	}
+}
+
+// saveServicePrefs persists the current display mode, mute, and HUD flags.
+func (sc *screenClient) saveServicePrefs() {
+	if sc.s == nil || sc.s.app == nil {
+		return
+	}
+	cur := sc.s.app.serviceViewerPrefs(sc.s.device, sc.s.service)
+	sc.mu.Lock()
+	switch {
+	case sc.original:
+		cur.DisplayMode = "original"
+	case sc.dynamicResize:
+		cur.DisplayMode = "dynamic"
+	default:
+		cur.DisplayMode = "fit"
+	}
+	cur.SoundMuted = sc.soundMuted
+	cur.ShowHUD = sc.showHUD
+	sc.mu.Unlock()
+	sc.s.app.setServiceViewerPrefs(sc.s.device, sc.s.service, cur)
+}
+
+// cursorChanged updates the remote cursor shape and triggers a redraw.
+func (sc *screenClient) cursorChanged(c *bgra.Cursor) {
+	sc.mu.Lock()
+	sc.cursor = c
+	sc.mu.Unlock()
+	sc.publishFrame()
+}
+
+// cursorMoved updates the remote cursor position and triggers a redraw.
+func (sc *screenClient) cursorMoved(x, y int) {
+	sc.mu.Lock()
+	sc.cursorX, sc.cursorY, sc.cursorKnown = x, y, true
+	sc.mu.Unlock()
+	sc.publishFrame()
+}
+
+// displaysChanged records the remote host's multi-display layout.
+func (sc *screenClient) displaysChanged(list []remotedesk.DisplayInfo) {
+	sc.mu.Lock()
+	sc.displays = list
+	sc.mu.Unlock()
+	if sc.s != nil {
+		sc.s.update(sc.bump)
+	}
+}
+
+// audioReceived feeds 48 kHz stereo float32 PCM into the local player when unmuted.
+func (sc *screenClient) audioReceived(pcm []float32) {
+	if len(pcm) == 0 {
+		return
+	}
+	sc.mu.Lock()
+	muted := sc.soundMuted
+	snd := sc.sound
+	if !muted && snd == nil {
+		snd = openPCMSound()
+		sc.sound = snd
+	}
+	sc.mu.Unlock()
+	if !muted && snd != nil {
+		snd.feed(pcm)
+	}
+}
+
+// publishFrame copies work into the next free presentation buffer, composites
+// any active remote cursor, and schedules a main-thread present.
+func (sc *screenClient) publishFrame() {
+	sc.mu.Lock()
+	free := 0
+	for free == sc.shown || free == sc.ready {
+		free++
+	}
+	pic := sc.pics[free]
+	cur := sc.cursor
+	cx, cy, cKnown := sc.cursorX, sc.cursorY, sc.cursorKnown
+	sc.mu.Unlock()
+	work := sc.work
+	if work == nil || pic == nil {
+		return
+	}
+	copy(pic.Pix, work.Pix)
+	if cur != nil && cKnown && cur.Width > 0 && cur.Height > 0 {
+		compositeCursor(pic, cur, cx-cur.HotspotX, cy-cur.HotspotY)
+	}
+	sc.mu.Lock()
+	if sc.pics[free] == pic {
+		sc.ready = free
+	}
+	sc.mu.Unlock()
+	if !sc.pending.Swap(true) && sc.s != nil {
+		sc.s.update(sc.present)
+	}
+}
+
+// compositeCursor alpha-blends (and XOR-inverts where masked) a remote BGRA
+// cursor onto dst RGBA at (ox, oy).
+func compositeCursor(dst *image.RGBA, cur *bgra.Cursor, ox, oy int) {
+	b := dst.Bounds()
+	for y := range cur.Height {
+		dy := oy + y
+		if dy < b.Min.Y || dy >= b.Max.Y {
+			continue
+		}
+		for x := range cur.Width {
+			dx := ox + x
+			if dx < b.Min.X || dx >= b.Max.X {
+				continue
+			}
+			si := (y*cur.Width + x) * 4
+			if si+3 >= len(cur.Pixels) {
+				continue
+			}
+			sb, sg, sr, sa := cur.Pixels[si], cur.Pixels[si+1], cur.Pixels[si+2], cur.Pixels[si+3]
+			di := (dy-b.Min.Y)*dst.Stride + (dx-b.Min.X)*4
+			if len(cur.Invert) > y*cur.Width+x && cur.Invert[y*cur.Width+x] != 0 {
+				dst.Pix[di+0] ^= 0xff
+				dst.Pix[di+1] ^= 0xff
+				dst.Pix[di+2] ^= 0xff
+				dst.Pix[di+3] = 0xff
+				continue
+			}
+			switch sa {
+			case 0:
+			case 255:
+				dst.Pix[di+0] = sr
+				dst.Pix[di+1] = sg
+				dst.Pix[di+2] = sb
+				dst.Pix[di+3] = 0xff
+			default:
+				inv := uint32(255 - sa)
+				a := uint32(sa)
+				dst.Pix[di+0] = byte((uint32(sr)*a + uint32(dst.Pix[di+0])*inv) / 255)
+				dst.Pix[di+1] = byte((uint32(sg)*a + uint32(dst.Pix[di+1])*inv) / 255)
+				dst.Pix[di+2] = byte((uint32(sb)*a + uint32(dst.Pix[di+2])*inv) / 255)
+				dst.Pix[di+3] = 0xff
+			}
+		}
+	}
+}
+
 // updated converts a changed rectangle of the framebuffer into work, copies
 // work into the picture neither shown nor waiting, which becomes the one
 // waiting, and asks for a redraw: the main thread only hands the bitmap the
@@ -118,26 +334,13 @@ func (sc *screenClient) resize(w, h int) *bgra.Image {
 func (sc *screenClient) updated(r image.Rectangle) {
 	sc.mu.Lock()
 	fb := sc.fb
-	free := 0
-	for free == sc.shown || free == sc.ready {
-		free++
-	}
-	pic := sc.pics[free]
 	sc.mu.Unlock()
 	work := sc.work
-	if fb == nil || work == nil || pic == nil {
+	if fb == nil || work == nil {
 		return
 	}
 	convertBGRA(work, fb, r)
-	copy(pic.Pix, work.Pix)
-	sc.mu.Lock()
-	if sc.pics[free] == pic { // else a resize replaced the pictures
-		sc.ready = free
-	}
-	sc.mu.Unlock()
-	if !sc.pending.Swap(true) {
-		sc.s.update(sc.present)
-	}
+	sc.publishFrame()
 }
 
 // convertBGRA copies rectangle r of fb into dst, the same size, as opaque
@@ -228,7 +431,20 @@ func (sc *screenClient) scan(ev core.KeyEvent) {
 
 func (sc *screenClient) close() {
 	sc.serveAI(nil)
-	sc.desk.close()
+	sc.mu.Lock()
+	if sc.resizeTimer != nil {
+		sc.resizeTimer.Stop()
+		sc.resizeTimer = nil
+	}
+	snd := sc.sound
+	sc.sound = nil
+	sc.mu.Unlock()
+	if snd != nil {
+		snd.close()
+	}
+	if sc.desk != nil {
+		sc.desk.close()
+	}
 }
 
 // serveAI lets this computer's AI work in the pane as s names it, or stops
@@ -473,15 +689,99 @@ func (sc *screenClient) view(s *serviceTab) {
 				}
 			})
 			sc.toolbar(s)
+			sc.hudOverlay(s)
 		})
 	})
 }
 
-// setBox keeps where the picture is, for input.
+// hudOverlay shows the live protocol/codec/FPS/RTT/decode Debug HUD pill when
+// enabled in Display settings.
+func (sc *screenClient) hudOverlay(s *serviceTab) {
+	tick := ui.NewSignal(uint64(0))
+	stop := make(chan struct{})
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				sc.mu.Lock()
+				on := sc.showHUD
+				sc.mu.Unlock()
+				if on && s != nil {
+					s.update(func() { bumpSignal(tick) })
+				}
+			}
+		}
+	}()
+	ui.OnCleanup(func() { close(stop) })
+	ui.DynamicOn(func() string {
+		sc.rev.Get()
+		tick.Get()
+		sc.mu.Lock()
+		on := sc.showHUD
+		sc.mu.Unlock()
+		if !on {
+			return ""
+		}
+		return sc.hudText()
+	}, func(line string) {
+		if line == "" {
+			return
+		}
+		ui.Row().Key("screen-hud").Style(
+			style.Position(style.Absolute),
+			style.Top(barTop+36),
+			style.Left(12),
+			style.Padding(4, 8),
+			style.Radius(6),
+			style.Background(style.RGBA(0, 0, 0, 0.72)),
+		).PassThrough(true).Children(func() {
+			ui.Text(line).Style(style.FontSize(sizeSmall), style.TextColor(style.Hex("#ffffff")))
+		})
+	})
+}
+
+// setBox keeps where the picture is, for input, and schedules a debounced
+// dynamic display resize when Dynamic resize mode is active.
 func (sc *screenClient) setBox(box ui.Rect) {
 	sc.mu.Lock()
 	sc.box = box
+	dyn := sc.dynamicResize && !sc.original
+	w := int(box.W) &^ 1
+	h := int(box.H) &^ 1
+	need := dyn && sc.desk != nil && w >= 320 && h >= 240 && (w != sc.lastReqW || h != sc.lastReqH)
+	if need {
+		sc.lastReqW, sc.lastReqH = w, h
+		if sc.resizeTimer != nil {
+			sc.resizeTimer.Stop()
+		}
+		desk := sc.desk
+		sc.resizeTimer = time.AfterFunc(250*time.Millisecond, func() {
+			_ = desk.setDisplay(w, h, 100)
+		})
+	}
 	sc.mu.Unlock()
+}
+
+// hudText formats one concise diagnostic line for the Debug HUD overlay.
+func (sc *screenClient) hudText() string {
+	if sc.desk == nil {
+		return ""
+	}
+	st := sc.desk.stats()
+	hw := "SW"
+	if st.HardwareAccelerated {
+		hw = "HW"
+	}
+	rtt := "--"
+	if st.RTTKnown {
+		rtt = fmt.Sprintf("%dms", st.RTT.Milliseconds())
+	}
+	return fmt.Sprintf("%s · %s (%s) · %dx%d · %.1f fps · %.0f kbps · RTT %s · dec %.1fms · drop %d",
+		st.Protocol, st.Codec, hw, st.Width, st.Height, st.FPS, st.BitrateKbps, rtt, st.DecodeMS, st.FramesDropped)
 }
 
 // toolbar is the tab's controls over the picture's top edge, as the
@@ -500,17 +800,77 @@ func (sc *screenClient) toolbar(s *serviceTab) {
 			Border), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)})).Children(func() {
 			barMenu(s.app, "screen-display", barDisplay, L.ViewerDisplay(), func(m *ui.Menu) {
 				sc.mu.Lock()
-				original := sc.original
+				original, dynamic, showHUD, muted := sc.original, sc.dynamicResize, sc.showHUD, sc.soundMuted
+				displays := sc.displays
 				sc.mu.Unlock()
-				for i, label := range []string{L.ViewerFit(), L.ViewerOriginal()} {
-					m.Item(label).Checked(original == (i == 1)).OnClick(func() {
+				m.Item(L.ViewerFit()).Checked(!original && !dynamic).OnClick(func() {
+					sc.mu.Lock()
+					sc.original, sc.dynamicResize = false, false
+					sc.mu.Unlock()
+					sc.saveServicePrefs()
+					sc.bump()
+					back()
+				})
+				m.Item(L.ViewerOriginal()).Checked(original).OnClick(func() {
+					sc.mu.Lock()
+					sc.original, sc.dynamicResize = true, false
+					sc.mu.Unlock()
+					sc.saveServicePrefs()
+					sc.bump()
+					back()
+				})
+				m.Item(L.ViewerDynamicResize()).Checked(!original && dynamic).OnClick(func() {
+					sc.mu.Lock()
+					sc.original, sc.dynamicResize = false, true
+					box := sc.box
+					sc.mu.Unlock()
+					sc.saveServicePrefs()
+					sc.setBox(box)
+					sc.bump()
+					back()
+				})
+				if len(displays) > 1 {
+					m.Separator()
+					for i, d := range displays {
+						idx := i
+						m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(d.Active).OnClick(func() {
+							if sc.desk != nil {
+								go func() { _ = sc.desk.selectDisplay(idx) }()
+							}
+							back()
+						})
+					}
+				}
+				m.Separator()
+				sv := s.app.serviceViewerPrefs(s.device, s.service)
+				m.Item(L.ViewerHardwareCodec()).Checked(!sv.DisableHardwareCodec).OnClick(func() {
+					sv.DisableHardwareCodec = !sv.DisableHardwareCodec
+					s.app.setServiceViewerPrefs(s.device, s.service, sv)
+					back()
+				})
+				if s.service == serviceRDP {
+					m.Item(L.ViewerSound()).Checked(!muted).OnClick(func() {
 						sc.mu.Lock()
-						sc.original = i == 1
+						sc.soundMuted = !sc.soundMuted
+						if sc.soundMuted && sc.sound != nil {
+							snd := sc.sound
+							sc.sound = nil
+							go snd.close()
+						}
 						sc.mu.Unlock()
+						sc.saveServicePrefs()
 						sc.bump()
 						back()
 					})
 				}
+				m.Item(L.ViewerDebugHUD()).Checked(showHUD).OnClick(func() {
+					sc.mu.Lock()
+					sc.showHUD = !sc.showHUD
+					sc.mu.Unlock()
+					sc.saveServicePrefs()
+					sc.bump()
+					back()
+				})
 			})
 			if grabsKeyboard {
 				barMenu(s.app, "screen-keyboard", barKeyboard, L.ViewerKeyboard(), func(m *ui.Menu) {

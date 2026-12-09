@@ -1,5 +1,24 @@
 # 版本历史
 
+## 0.9.0（2026-12-09）
+
+参考 [Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing)（`5137abb`）全面升级远程桌面（RDP）、Apple 屏幕共享与 VNC 引擎，引入统一会话层、零 cgo 硬件视频解码、VNC 加密隧道 UDP 中继及 `v0.8.x` → `v0.9.0` 无感平滑迁移。
+
+- **RDP 引擎根因修复与升级（`internal/rdp`、`internal/rdp/codec/h264`、`internal/rdp/ntlm`）**：
+  - 修复 MCS Connect-Response 中 `clientRequestedProtocols` 校验写死 `0x0b` 导致 NLA（`0x0a`）与仅 TLS（`0x01`）握手必败的致命故障，并兼容 4 字节短 `TS_UD_SC_CORE` 及 `xrdp` 等服务端分配部分或零个静态虚拟通道（`count <= len(channels)`）。
+  - 将桌面端 `!cgo` H.264 占位实现替换为基于 `kyokai_core` 的零 cgo NV12 解码工作线程（`core_decoder.go`），在 Windows（Media Foundation）、macOS（VideoToolbox）和 Linux（FFmpeg/VA-API）上解锁硬件 `AVC420` / `AVC444` / `AVC444v2`（Android 保持 `AMediaCodec`）。
+  - 修复 CredSSP 版本协商（`min(6, serverVersion)`），放宽 Linux FreeRDP / GNOME Remote Desktop / Samba 的 NTLMv2 `TargetInfo` 校验，加入 TOFU 证书校验 `VerifyCertificate(fp, authenticated)`（NLA 认证通过后自动更新轮换的自签证书，仅 TLS 时严格提示变更），使 `rdp.Probe` 兼容隧道连接，并启用 `KeepAlive`、音频及 `DisableAVC` 回退。
+- **Apple 屏幕共享与 VNC 引擎升级（`internal/rfb`、`internal/rfb/media`）**：
+  - 同步 `open-screen-sharing`（`5137abb`）：支持 Apple 高性能屏幕共享（`RFB 003.889`、基于 `kyokai_core` 的 SRTP/SRTCP HEVC 与 H.264 多分带 `BandDecoder`、虚拟 Retina/HiDPI 显示器、休眠唤醒与分辨率切换防冻结、对端接管断连处理，以及高性能模式不可用时自动无缝回退至 `Apple MVS` / 标准 VNC）。
+  - 新增 `RSA-AES`（`5`/`6`/`129`/`130`，含面向 `wayvnc`/`neatvnc` 的 4096 字节 EAX 分块）、`VeNCrypt 0.2`（`X509None`/`X509VNC`/`X509Plain`、TOFU 主机密钥固定与隧道 `DialConn` 回退重连）、`Tight` / `Tight-JPEG`（`EncodingTight = 7`）及客户端主动发起的 `SetDesktopSize`（`251`，`ExtendedDesktopSize = -308`）。
+- **Rust 核心 ABI v9 与 VNC 环回 UDP 隧道（`core/kyokai-core`、`internal/core`、`internal/localapi`）**：
+  - 将 `kyokai_abi_version` 从 `8` 升至 `9`：新增 `Want::Nv12`（`3`）、`Want::Bgra`（`4`）、`kyokai_decoder_available` 与 Media Foundation 动态 `MF_MT_MINIMUM_DISPLAY_APERTURE`。
+  - 在 `use-vnc` 隧道内新增受限加密环回 UDP 数据报复用（`TAG_UDP = 0x07`、`PACKET_TUNNEL_UDP = 18`、特性 `"tunnel-udp"`，严格限定 `127.0.0.1`、端口 `>= 1024`、最多 2 路），确保 Apple 高性能屏幕共享绝不绕过 Kyokai 会话隧道。
+- **统一引擎、界面集成与无感迁移（`internal/remotedesk`、`internal/gui`）**：
+  - 新增 `internal/remotedesk` 统一封装 RDP、Apple 屏幕共享与 VNC，支持远端光标合成、48 kHz PCM 音频重采样播放（`liveSound` + 静音开关）、防抖动态分辨率、硬件编解码开关、Apple 多显示器切换及连接统计叠加层（Debug HUD）。
+  - 实现原子化、幂等且可回滚的 `gui.json` 迁移机制（`SchemaVersion = 2`、`gui.json.v0.8.bak`、损坏文件保留与自动恢复）并补充 `v0.8.x` → `v0.9.0` 回归测试。
+- **上游与依赖**：MyGo `v1.0.0-beta.7` → `v1.0.0-beta.8`，`open-screen-sharing` `ce6408d` → `5137abb`；已检查、未变化：EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.4（`244a2dc`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 0.8.6（2026-12-08）
 
 紧急修复版本，替代已撤回的 `0.8.5`：恢复 MyGo 1.0 下桌面端控制端视频画面渲染，并加固测试与 CI。

@@ -931,6 +931,8 @@
   "ViewerDirectLater": "後で",
   "ViewerDirectOffer": "このデバイスは同じネットワーク上にありますが、接続はサーバーを経由しています。",
   "ViewerDisplay": "ディスプレイ",
+  "ViewerDynamicResize": "動的解像度",
+  "ViewerDebugHUD": "接続統計オーバーレイ",
   "ViewerDisplayN": "ディスプレイ {number}",
   "@ViewerDisplayN": {
     "placeholders": {

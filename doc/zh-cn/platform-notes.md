@@ -172,3 +172,17 @@ Studio 2026）：
   但不会加入 `PATH`。
 - Windows 安装包没有代码签名；首次启动时 SmartScreen 会警告。
 - vcpkg 为 Windows ARM64 构建的 aom 不含其 SIMD 代码，因此那里的 AV1 编码较慢；被控端先尝试软件 VP9，再尝试 AV1。
+
+## 远程桌面与 VNC 兼容性（0.9.0）
+
+已在 Windows 11 ARM64（`kyokai_core.dll` ABI v9，Media Foundation `h264=true`、`hevc=true`）与 WSL 2 Debian 13（`aarch64`）实测验证：
+
+| 目标服务端 | 模式与安全 | 结果 |
+|---|---|---|
+| Windows 11 原生 RDP（`TermService`，`127.0.0.1:3389`） | TLS + NLA（CredSSP） | 已验证（`rdp.Probe` + TLS/NLA/CredSSP 握手，0.02s） |
+| `xrdp` 0.10.1（WSL 2 Debian） | TLS + Planar；另含 `tools/netdelay`（230 ms RTT、3 mbit、20 ms 抖动） | 已验证（1280×720，直连首帧 67 ms / 弱网 3815 ms，0 丢帧） |
+| `weston` 14.0.2 FreeRDP3（`--backend=rdp`） | TLS + RemoteFX | 已验证（1280×720，首帧 54 ms，0 丢帧） |
+| `TigerVNC` 1.15.0 | `VeNCrypt 0.2`（`X509Vnc`）+ `Tight`/`ZRLE` + `SetDesktopSize`（`251`）；另含 `tools/netdelay` | 已验证（直连首帧 36 ms / 弱网 2703 ms，实时缩放 1280×720 → 1024×640，0 丢帧） |
+| `TightVNC` 1.3.10 | `VncAuth` + `Tight` | 已验证（1024×768，首帧 9 ms，0 丢帧） |
+| `wayvnc` 0.9.1（无头 `sway` 1.10.1） | `VeNCrypt` / `RSA-AES` + `SetDesktopSize`（`251`） | 已验证（首帧 88 ms，实时缩放 1280×720 → 1024×640，0 丢帧） |
+| macOS Apple 高性能屏幕共享（`RFB 003.889`） | 经 `use-vnc` 环回 UDP 隧道的 SRTP/SRTCP HEVC & H.264 + `Apple MVS` 回退 | 单元/协议/隧道 UDP 已验证；连接物理 macOS 主机的实机端到端测试待运行 |

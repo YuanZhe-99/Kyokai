@@ -49,6 +49,8 @@ const (
 	avEOL             = 0
 	avNbComputerName  = 1
 	avNbDomainName    = 2
+	avDnsComputerName = 3
+	avDnsDomainName   = 4
 	avFlags           = 6
 	avTimestamp       = 7
 	avTargetName      = 9
@@ -117,9 +119,9 @@ func (c *Client) Authenticate(challenge []byte) ([]byte, error) {
 	}
 	info := challenge[infoOffset : infoOffset+infoLength]
 	var (
-		pairs, timestamp         []byte
-		pairFlags                uint32
-		computerName, domainName bool
+		pairs, timestamp                  []byte
+		pairFlags                         uint32
+		computerName, domainName, dnsName bool
 	)
 	for {
 		if len(info) < 4 {
@@ -137,6 +139,8 @@ func (c *Client) Authenticate(challenge []byte) ([]byte, error) {
 			computerName = true
 		case avNbDomainName:
 			domainName = true
+		case avDnsComputerName, avDnsDomainName:
+			dnsName = true
 		case avFlags:
 			if size != 4 {
 				return nil, E.New("ntlm: invalid target info flags length ", size)
@@ -153,8 +157,8 @@ func (c *Client) Authenticate(challenge []byte) ([]byte, error) {
 		}
 		info = info[4+size:]
 	}
-	if !computerName || !domainName {
-		return nil, E.New("ntlm: challenge target info lacks the NetBIOS computer or domain name")
+	if !computerName && !domainName && !dnsName {
+		return nil, E.New("ntlm: challenge target info lacks any server or domain name")
 	}
 	withMIC := timestamp != nil
 	if withMIC {

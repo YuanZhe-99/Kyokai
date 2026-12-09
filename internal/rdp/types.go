@@ -40,10 +40,13 @@ type Options struct {
 	Clipboard          bool
 	Audio              bool
 	Microphone         bool
-	VerifyCertificate  func(fingerprint string) error
-	KeepAlive          bool
-	DialTimeout        time.Duration
-	Logger             *slog.Logger
+	// DisableAVC disables H.264/AVC420/AVC444 negotiation in RDPGFX so the
+	// server falls back to Progressive RFX / ClearCodec / NSCodec / Bitmap.
+	DisableAVC        bool
+	VerifyCertificate func(fingerprint string, authenticated bool) error
+	KeepAlive         bool
+	DialTimeout       time.Duration
+	Logger            *slog.Logger
 }
 
 type AudioFormat struct {
@@ -101,11 +104,15 @@ type Touch struct {
 }
 
 type Statistics struct {
-	BytesRead    uint64
-	BytesWritten uint64
-	Frames       uint64
-	Encoding     string
-	RoundTrip    time.Duration
+	BytesRead           uint64
+	BytesWritten        uint64
+	Frames              uint64
+	FramesDropped       uint64
+	Encoding            string
+	HardwareAccelerated bool
+	DecodeDuration      time.Duration
+	RoundTrip           time.Duration
+	RoundTripKnown      bool
 }
 
 const (

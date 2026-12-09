@@ -121,12 +121,15 @@ var encodingNames = [...]string{
 }
 
 type graphics struct {
-	events   Events
-	logger   *slog.Logger
-	width    atomic.Int32
-	height   atomic.Int32
-	frames   atomic.Uint64
-	encoding atomic.Uint32
+	events        Events
+	logger        *slog.Logger
+	width         atomic.Int32
+	height        atomic.Int32
+	frames        atomic.Uint64
+	framesDropped atomic.Uint64
+	encoding      atomic.Uint32
+	hardware      atomic.Bool
+	decodeNanos   atomic.Int64
 
 	framebufferAccess sync.RWMutex
 	framebuffer       *bgra.Image
@@ -235,6 +238,7 @@ func (g *graphics) close() {
 }
 
 func (g *graphics) dropUpdate(err error) {
+	g.framesDropped.Add(1)
 	g.logger.Debug("drop graphics update", "error", err)
 	g.client.scheduleRefresh()
 }

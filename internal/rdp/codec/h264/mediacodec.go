@@ -296,6 +296,12 @@ func Available() bool {
 	return available()
 }
 
+// Hardware reports whether the active Android MediaCodec decoder uses hardware
+// acceleration.
+func (d *Decoder) Hardware() bool {
+	return true
+}
+
 func (s *videoSession) decode(units [][]byte, width, height int) (picture, bool, error) {
 	var sequenceSets, pictureSets [][]byte
 	hasSlice, hasIDR := false, false

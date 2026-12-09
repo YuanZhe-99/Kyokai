@@ -1,54 +1,110 @@
 // Vendored from open-screen-sharing (https://github.com/nekohasekai/open-screen-sharing),
-// internal/rfb/probe.go, commit ce6408d4fcb27a68974b7f374b1f55283aa75ac9.
+// internal/rfb/probe.go, commit 5137abbc8f84eca12850de2a86dc0f6d5635c6eb.
 // Copyright (C) 2026 nekohasekai. License: GPL-3.0-or-later, with the additional term that no
 // derivative work may use the name of that application or imply association with it without
-// prior consent. Modified by Kyokai: Options.Conn used instead of dialing, import paths.
-
+// prior consent. Modified by Kyokai: import paths, Options.Conn/DialConn/PacketDialer, Kerberos and filecopy removed.
 package rfb
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
-	"net"
+	"slices"
 	"time"
-
-	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
 )
 
-// dial returns Options.Conn when set, otherwise a TCP connection to Options.Address.
-func dial(ctx context.Context, options Options) (net.Conn, error) {
-	if options.Conn != nil {
-		return options.Conn, nil
-	}
-	dialer := net.Dialer{
-		KeepAliveConfig: net.KeepAliveConfig{
-			Enable:   true,
-			Idle:     5 * time.Second,
-			Interval: 5 * time.Second,
-			Count:    3,
-		},
-	}
-	return dialer.DialContext(ctx, "tcp", options.Address)
-}
-
-func Probe(ctx context.Context, options Options) (ServerInfo, error) {
-	return exchange(ctx, options, func(h *handshake) error {
-		err := h.negotiateVersion()
-		if err != nil {
-			return err
+func Probe(ctx context.Context, options Options) ([]Method, string, error) {
+	rsaAESIn := func(securityTypes []SecurityType) SecurityType {
+		for _, st := range rsaAESTypes {
+			if slices.Contains(securityTypes, st) {
+				return st
+			}
 		}
-		err = h.readSecurityTypes()
-		if err != nil {
-			return err
+		return 0
+	}
+	var subtypes []SecurityType
+	var rsaAESSubtype uint8
+	var serverFingerprint string
+	extend := func(h *handshake, direct bool) error {
+		var variant SecurityType
+		if !direct && slices.Contains(h.info.SecurityTypes, SecurityVeNCrypt) {
+			err := h.writer.Write([][]byte{{byte(SecurityVeNCrypt)}})
+			if err != nil {
+				return err
+			}
+			subtypes, err = h.negotiateVeNCrypt()
+			if err != nil {
+				return err
+			}
+			variant = rsaAESIn(subtypes)
+			if variant == 0 {
+				return nil
+			}
+			err = h.writer.Write([][]byte{binary.BigEndian.AppendUint32(nil, uint32(variant))})
+			if err != nil {
+				return err
+			}
+		} else {
+			variant = rsaAESIn(h.info.SecurityTypes)
+			if variant == 0 {
+				if slices.Contains(h.info.SecurityTypes, SecurityAppleRSA) {
+					_, der, err := requestRSAKey(h)
+					if err != nil {
+						return err
+					}
+					serverFingerprint = fingerprint(der)
+				}
+				return nil
+			}
+			err := h.writer.Write([][]byte{{byte(variant)}})
+			if err != nil {
+				return err
+			}
 		}
-		h.logger.Debug("probe", "version", h.info.Version.String(), "offered", fmt.Sprint(h.info.SecurityTypes))
-		return nil
+		var err error
+		rsaAESSubtype, serverFingerprint, err = h.startRSAAES(variant)
+		return err
+	}
+	steps := func(direct bool) func(h *handshake) error {
+		return func(h *handshake) error {
+			err := h.negotiateVersion()
+			if err != nil {
+				return err
+			}
+			err = h.readSecurityTypes()
+			if err != nil {
+				return err
+			}
+			h.logger.Debug("probe", "version", h.info.Version.String(), "offered", fmt.Sprint(h.info.SecurityTypes))
+			if h.info.Version.Minor == 3 {
+				return nil
+			}
+			err = extend(h, direct)
+			if err != nil {
+				h.logger.Debug("probe security types", "error", err)
+			}
+			return nil
+		}
+	}
+	info, err := exchange(ctx, options, steps(false))
+	if err != nil {
+		return nil, "", err
+	}
+	if slices.Contains(info.SecurityTypes, SecurityVeNCrypt) && rsaAESIn(info.SecurityTypes) != 0 && rsaAESIn(subtypes) == 0 {
+		_, err = exchange(ctx, options, steps(true))
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	offered := filterSlice(info.SecurityTypes, func(securityType SecurityType) bool {
+		return securityType != SecurityVeNCrypt
 	})
+	return methodsOf(rsaAESSubtype, append(offered, subtypes...)...), serverFingerprint, nil
 }
 
 func CheckLogin(ctx context.Context, options Options) (ServerInfo, error) {
-	return exchange(ctx, options, func(h *handshake) error {
+	info, err := exchange(ctx, options, func(h *handshake) error {
 		err := h.negotiateVersion()
 		if err != nil {
 			return err
@@ -59,6 +115,10 @@ func CheckLogin(ctx context.Context, options Options) (ServerInfo, error) {
 		}
 		return h.initialize()
 	})
+	if info.Dialect == DialectApple {
+		loginCheckClosed.Store(time.Now().UnixNano())
+	}
+	return info, err
 }
 
 func exchange(ctx context.Context, options Options, steps func(h *handshake) error) (ServerInfo, error) {
@@ -66,21 +126,15 @@ func exchange(ctx context.Context, options Options, steps func(h *handshake) err
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	conn, err := dial(ctx, options)
-	if err != nil {
-		return ServerInfo{}, err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() {
-		conn.Close()
+	var info ServerInfo
+	err := connect(ctx, &options, logger, func(h *handshake) error {
+		err := steps(h)
+		h.conn.Close()
+		info = h.info
+		return err
 	})
-	h := &handshake{ctx: ctx, conn: conn, stream: newStream(conn), options: &options, logger: logger}
-	err = steps(h)
-	if !stop() {
-		err = E.Errors(ctx.Err(), err)
-	}
 	if err != nil {
 		return ServerInfo{}, err
 	}
-	return h.info, nil
+	return info, nil
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	"github.com/YuanZhe-99/Kyokai/internal/rfb"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
@@ -397,6 +398,22 @@ func (s *serviceTab) settle(client serviceClient, err error, typed *credForm) {
 
 // serviceFailure words why a service could not be reached.
 func serviceFailure(err error) string {
+	// Unified remote desktop (RDP / Apple Screen Sharing / VNC) errors.
+	var rdErr *remotedesk.Error
+	if errors.As(err, &rdErr) {
+		switch rdErr.Kind {
+		case remotedesk.ErrClosedBeforeGreeting:
+			return L.ServiceVNCLoopback()
+		case remotedesk.ErrServerRefused:
+			return L.ServiceVNCRefused(rdErr.Reason)
+		case remotedesk.ErrUnsupportedServer:
+			return L.ServiceVNCUnsupported()
+		case remotedesk.ErrHostKeyChanged:
+			return L.ServiceHostKeyChanged()
+		case remotedesk.ErrPeerReplaced:
+			return L.ServiceReplaced()
+		}
+	}
 	// What a VNC server said or did (internal/rfb).
 	var said *rfb.RefusedError
 	switch {

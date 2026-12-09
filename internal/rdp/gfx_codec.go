@@ -9,6 +9,7 @@ package rdp
 import (
 	"image"
 	"strconv"
+	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
 	"github.com/YuanZhe-99/Kyokai/internal/rdp/codec/alpha"
@@ -93,6 +94,7 @@ func (p *rdpgfx) wireToSurface(command uint16, r *reader) error {
 		opaque bool
 	)
 	opaqueSource := format == gfxXRGB || s.format == gfxXRGB
+	decodeStart := time.Now()
 	switch codecID {
 	case gfxCodecUncompressed:
 		codec, opaque = encodingUncompressed, opaqueSource
@@ -159,6 +161,9 @@ func (p *rdpgfx) wireToSurface(command uint16, r *reader) error {
 			codec = encodingAVC444v2
 			updates, err = s.h264.DecodeAVC444(data, true, s.image)
 		}
+		if err == nil {
+			p.g.hardware.Store(s.h264.Hardware())
+		}
 	case gfxCodecAlpha:
 		codec, opaque = encodingAlpha, s.format == gfxXRGB
 		err = alpha.Decode(data, rect.Dx(), rect.Dy(), target)
@@ -168,6 +173,10 @@ func (p *rdpgfx) wireToSurface(command uint16, r *reader) error {
 	if err != nil {
 		p.g.dropUpdate(E.Cause(err, "decode ", encodingNames[codec]))
 		return nil
+	}
+	p.g.decodeNanos.Store(time.Since(decodeStart).Nanoseconds())
+	if !avc {
+		p.g.hardware.Store(false)
 	}
 	p.g.encoding.Store(uint32(codec))
 	for _, update := range updates {

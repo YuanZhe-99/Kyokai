@@ -23,6 +23,7 @@ const (
 type decoders struct {
 	zlib      zlibStream
 	zrle      zlibStream
+	tight     [4]zlibStream
 	halftone  zlibStream
 	gray      zlibStream
 	thousands zlibStream
@@ -71,6 +72,8 @@ func (d *decoders) decode(input *stream, framebuffer *bgra.Image, rectangle Rect
 		return nil
 	case EncodingHextile:
 		return d.decodeHextile(input, framebuffer, x, y, width, height)
+	case EncodingTight:
+		return d.decodeTight(input, framebuffer, x, y, width, height)
 	case EncodingZlib, EncodingAppleHalftone, EncodingAppleGray, EncodingAppleThousands:
 		payload, err := d.readPayload(input)
 		if err != nil {

@@ -3,6 +3,7 @@ package gui
 import (
 	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -11,8 +12,27 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 )
 
+// currentPrefsSchema is the current gui.json schema version (v0.9.0 = 2).
+const currentPrefsSchema = 2
+
+// ServiceViewerPrefs stores per-(device, service) display, hardware codec,
+// audio mute, and Debug HUD preferences for RDP and VNC / Apple Screen Sharing.
+type ServiceViewerPrefs struct {
+	// DisplayMode is "fit", "original", or "dynamic" (empty defaults to
+	// "dynamic" for RDP and "fit" for VNC).
+	DisplayMode string `json:"display_mode,omitempty"`
+	// DisableHardwareCodec forces software / fallback codecs when true.
+	DisableHardwareCodec bool `json:"disable_hardware_codec,omitempty"`
+	// SoundMuted mutes remote desktop audio playback when true.
+	SoundMuted bool `json:"sound_muted,omitempty"`
+	// ShowHUD shows the live protocol / FPS / RTT / decode Debug HUD overlay.
+	ShowHUD bool `json:"show_hud,omitempty"`
+}
+
 // Prefs are the GUI's own settings, kept in the state directory.
 type Prefs struct {
+	// SchemaVersion records the gui.json migration level (0/1 = v0.8.x, 2 = v0.9.0+).
+	SchemaVersion int `json:"schema_version,omitempty"`
 	// Theme is "system", "light" or "dark".
 	Theme string `json:"theme,omitempty"`
 	// Language is the chosen interface language ("" follows the system).
@@ -73,6 +93,9 @@ type Prefs struct {
 	AskedPermissions string `json:"asked_permissions,omitempty"`
 	// Viewers are the viewer settings chosen for each device, by Device ID.
 	Viewers map[string]ViewerPrefs `json:"viewers,omitempty"`
+	// ServiceViewers are the per-service remote desktop settings keyed by
+	// "<device_id>:<service>" ("rdp" or "vnc").
+	ServiceViewers map[string]ServiceViewerPrefs `json:"service_viewers,omitempty"`
 	// NoLogs keeps no logs, crash traces or connection history on this
 	// computer, in the GUI and its engine (Security, No logs).
 	NoLogs bool `json:"no_logs,omitempty"`
@@ -247,20 +270,99 @@ func defaultPrefs() Prefs {
 
 func prefsPath(stateDir string) string { return filepath.Join(stateDir, "gui.json") }
 
+func prefsBackupPath(stateDir string) string { return filepath.Join(stateDir, "gui.json.v0.8.bak") }
+
+// loadPrefs reads gui.json from stateDir, performing an atomic, idempotent,
+// rollback-safe v0.8.x -> v0.9.0 schema migration when an older file exists.
+// Side effects: writes gui.json.v0.8.bak before migrating; on corrupt JSON,
+// preserves the unreadable file as gui.json.corrupt and restores from backup
+// when available instead of silently discarding data.
 func loadPrefs(stateDir string) Prefs {
-	p := defaultPrefs()
-	_, _ = fsutil.ReadJSON(prefsPath(stateDir), &p)
+	p, _ := loadPrefsWithStatus(stateDir)
 	return p
+}
+
+// loadPrefsWithStatus loads and migrates gui.json, returning whether a corrupt
+// file had to be preserved/recovered.
+func loadPrefsWithStatus(stateDir string) (Prefs, bool) {
+	p := defaultPrefs()
+	path := prefsPath(stateDir)
+	ok, err := fsutil.ReadJSON(path, &p)
+	if err != nil {
+		// Never silently discard unreadable preferences: preserve the corrupt
+		// copy and attempt rollback from the pre-migration backup.
+		corruptPath := filepath.Join(stateDir, "gui.json.corrupt")
+		if raw, rerr := os.ReadFile(path); rerr == nil {
+			_ = os.WriteFile(corruptPath, raw, 0o600)
+		}
+		recovered := defaultPrefs()
+		if bok, berr := fsutil.ReadJSON(prefsBackupPath(stateDir), &recovered); berr == nil && bok {
+			recovered.SchemaVersion = currentPrefsSchema
+			_ = savePrefs(stateDir, recovered)
+			log.Printf("gui: recovered gui.json from %s (corrupt copy kept at %s)", prefsBackupPath(stateDir), corruptPath)
+			return recovered, true
+		}
+		log.Printf("gui: gui.json unreadable (%v); kept corrupt copy at %s", err, corruptPath)
+		return defaultPrefs(), true
+	}
+	if !ok {
+		p.SchemaVersion = currentPrefsSchema
+		return p, false
+	}
+	if p.SchemaVersion < currentPrefsSchema {
+		bak := prefsBackupPath(stateDir)
+		if _, statErr := os.Stat(bak); os.IsNotExist(statErr) {
+			if raw, rerr := os.ReadFile(path); rerr == nil {
+				_ = os.WriteFile(bak, raw, 0o600)
+			}
+		}
+		p.SchemaVersion = currentPrefsSchema
+		_ = savePrefs(stateDir, p)
+	}
+	return p, false
 }
 
 // savePrefs writes the preferences; with No logs on, the AI sessions stay
 // out of the file (in memory only).
 func savePrefs(stateDir string, p Prefs) error {
+	if p.SchemaVersion < currentPrefsSchema {
+		p.SchemaVersion = currentPrefsSchema
+	}
 	if p.NoLogs {
 		p.AISessions = nil
 		p.MobileAIHistory = nil
 	}
 	return fsutil.WriteJSON(prefsPath(stateDir), p)
+}
+
+// serviceViewerPrefs returns saved per-(device, service) viewer preferences.
+func (a *App) serviceViewerPrefs(device, service string) ServiceViewerPrefs {
+	if a == nil {
+		return ServiceViewerPrefs{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.prefs.ServiceViewers == nil {
+		return ServiceViewerPrefs{}
+	}
+	return a.prefs.ServiceViewers[device+":"+service]
+}
+
+// setServiceViewerPrefs persists per-(device, service) viewer preferences.
+// Side effects: writes gui.json.
+func (a *App) setServiceViewerPrefs(device, service string, sv ServiceViewerPrefs) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	p := a.prefs
+	next := make(map[string]ServiceViewerPrefs, len(p.ServiceViewers)+1)
+	maps.Copy(next, p.ServiceViewers)
+	next[device+":"+service] = sv
+	a.prefs.ServiceViewers = next
+	p = a.prefs
+	a.mu.Unlock()
+	_ = prefsSaver(a.stateDir, p)
 }
 
 // prefsSaver writes gui.json for writePrefs; tests replace it.

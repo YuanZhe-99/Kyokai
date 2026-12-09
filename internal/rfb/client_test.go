@@ -29,19 +29,20 @@ func (h *testHandler) FramebufferUpdated(update Update) {
 		h.updates <- update
 	}
 }
-func (h *testHandler) CursorChanged(*Cursor)                               {}
-func (h *testHandler) CursorMoved(x, y int)                                {}
-func (h *testHandler) DisplaysChanged(*DisplayLayout)                      {}
-func (h *testHandler) ClipboardReceived(*Clipboard)                        {}
-func (h *testHandler) ClipboardFailed(ClipboardProblem, error)             {}
-func (h *testHandler) Bell()                                               {}
-func (h *testHandler) KeyboardSourceChanged(KeyboardSource)                {}
-func (h *testHandler) StatusReceived(Status)                               {}
-func (h *testHandler) DeviceInfoReceived(DeviceInfo)                       {}
-func (h *testHandler) RemoteDragChanged(*RemoteDrag)                       {}
-func (h *testHandler) DropDestinationReceived(id uint32, path string)      {}
-func (h *testHandler) SystemCommandsChanged([]SystemCommand)               {}
-func (h *testHandler) ChooseSession(SessionRequest) (SessionChoice, error) { return 0, nil }
+func (h *testHandler) CursorChanged(*Cursor)                                    {}
+func (h *testHandler) CursorMoved(x, y int)                                     {}
+func (h *testHandler) DisplaysChanged(*DisplayLayout)                           {}
+func (h *testHandler) ClipboardReceived(*Clipboard)                             {}
+func (h *testHandler) ClipboardFailed(ClipboardProblem, error)                  {}
+func (h *testHandler) Bell()                                                    {}
+func (h *testHandler) KeyboardSourceChanged(KeyboardSource)                     {}
+func (h *testHandler) StatusReceived(Status)                                    {}
+func (h *testHandler) DeviceInfoReceived(DeviceInfo)                            {}
+func (h *testHandler) RemoteDragChanged(*RemoteDrag)                            {}
+func (h *testHandler) DropDestinationReceived(id uint32, path string)           {}
+func (h *testHandler) SystemCommandsChanged([]SystemCommand)                    {}
+func (h *testHandler) Accessibility(feature, message, replyTo uint32, _ []byte) {}
+func (h *testHandler) ChooseSession(SessionRequest) (SessionChoice, error)      { return 0, nil }
 
 // testPixels is a 2x2 BGRX frame the test server sends as one Raw rectangle.
 var testPixels = []byte{
@@ -250,7 +251,7 @@ func TestClientOnlyNoneSendsNoPassword(t *testing.T) {
 		_, err := io.ReadFull(serverConn, make([]byte, 1))
 		chose <- err == nil
 	}()
-	_, err := Dial(context.Background(), Options{Conn: clientConn, SecurityTypes: []SecurityType{SecurityNone}}, &testHandler{})
+	_, err := Dial(context.Background(), Options{Conn: clientConn, Methods: methodsOf(0, SecurityNone)}, &testHandler{})
 	if !errors.Is(err, ErrUnsupportedServer) {
 		t.Fatalf("Dial error %v, want ErrUnsupportedServer", err)
 	}
@@ -277,22 +278,27 @@ func TestSecurityNoDowngrade(t *testing.T) {
 		{"SRP behind RSA", account, DialectApple, []SecurityType{30, 33, 36}, SecurityAppleRSA, nil},
 		{"SRP alone", account, DialectApple, []SecurityType{36, 2}, SecurityAppleSRP, nil},
 		{"Diffie-Hellman only", account, DialectApple, []SecurityType{30, 2, 1}, 0, ErrUnverifiedServer},
-		{"RSA without SRP", account, DialectStandard, []SecurityType{33}, 0, ErrUnverifiedServer},
+		{"RSA without SRP on Apple", account, DialectApple, []SecurityType{33}, 0, ErrUnsupportedServer},
 		{"VNC password or none", account, DialectStandard, []SecurityType{2, 1}, 0, ErrUnsupportedServer},
 		{"password, VNC password offered", Options{Password: "secret"}, DialectStandard, []SecurityType{1, 2}, SecurityVNCPassword, nil},
 		{"password, none offered", Options{Password: "secret"}, DialectStandard, []SecurityType{1}, 0, ErrUnsupportedServer},
 		{"no sign-in", Options{}, DialectStandard, []SecurityType{2, 1}, SecurityNone, nil},
 	}
 	for _, test := range tests {
-		h := &handshake{options: &test.options, info: ServerInfo{Dialect: test.dialect, SecurityTypes: test.offered}}
-		got, err := h.chooseSecurityType(defaultSecurityTypes(&test.options))
+		h := &handshake{
+			options:   &test.options,
+			info:      ServerInfo{Dialect: test.dialect, SecurityTypes: test.offered},
+			preferred: defaultMethods(&test.options),
+			fallback:  &securityFallback{},
+		}
+		got, err := h.chooseSecurityType()
 		if test.err != nil {
 			if !errors.Is(err, test.err) {
 				t.Errorf("%s: error %v, want %v", test.name, err, test.err)
 			}
 			continue
 		}
-		if err != nil || got != test.want {
+		if err != nil || got.Type != test.want {
 			t.Errorf("%s: chose %v (%v), want %v", test.name, got, err, test.want)
 		}
 	}
