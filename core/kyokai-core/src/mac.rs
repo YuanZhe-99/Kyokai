@@ -2322,8 +2322,8 @@ mod tests {
         assert_eq!(pick_display(&list, want, Some(7)), Some(7));
         // Without knowing the virtual one: the display that mirrors none.
         assert_eq!(pick_display(&list, want, None), Some(7));
-        let shown: Vec<_> = shown(&list).map(|s| s.id).collect();
-        assert_eq!(shown, [7]);
+        let listed: Vec<_> = shown(&list).map(|s| s.id).collect();
+        assert_eq!(listed, [7]);
         // The virtual display before the same size (a stale place of the
         // physical display), then the same size, then the first there.
         let list = [at(1, 0, 1920, 1080, 0), at(7, 0, 1512, 982, 0)];
