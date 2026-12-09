@@ -2056,8 +2056,9 @@ func TestKeysRemoveBackgroundThreadSafe(t *testing.T) {
 
 // TestMacOSTrafficLightAlignment verifies TitleBarOptions uses AppKit's native
 // TitleBarHiddenInset without a hardcoded TrafficLightPosition override, and
-// that topTabsView, sidebarView, and detached viewer headers align vertically
-// and clear the macOS 27 traffic lights.
+// that topTabsView, sidebarView, and railView align controls to the macOS 27
+// traffic lights' centerline without inheriting contentLayoutRect's extra
+// toolbar safe-area height (Height = 67).
 func TestMacOSTrafficLightAlignment(t *testing.T) {
 	opts := TitleBarOptions(mygo.WindowOptions{Title: "Kyokai"})
 	if opts.TitleBarStyle != mygo.TitleBarHiddenInset {
@@ -2071,27 +2072,34 @@ func TestMacOSTrafficLightAlignment(t *testing.T) {
 	ownWindowButtons = false
 	defer func() { ownWindowButtons = prevOwn }()
 
+	wantMidY := float32(macTitleBarBottom) - macTrafficLightDia/2 // 26pt
+	macTB := ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom}
+
 	a := aiDemoApp(t)
 	a.prefs.NavLayout = "top"
 	tt := ui.NewTester(a.main.view, 1200, 760)
-	tt.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
+	tt.SetTitleBar(macTB)
 	tt.Frame()
 	tt.Frame()
 	if r, ok := tt.Find(L.NavHome()); !ok {
 		t.Fatal("topTabsView: Home pill not found")
 	} else {
 		midY := r.Y + r.H/2
-		if r.X < macTitleBarLeft+8 {
+		if r.X < macTitleBarLeft+6 {
 			t.Errorf("topTabsView: Home pill X=%v overlaps traffic lights (Left=%v)", r.X, macTitleBarLeft)
 		}
-		if midY < macTitleBarH/2-2 || midY > macTitleBarH/2+2 {
-			t.Errorf("topTabsView: Home pill vertical midpoint=%v, want ~%v", midY, macTitleBarH/2)
+		if midY < wantMidY-1.5 || midY > wantMidY+1.5 {
+			t.Errorf("topTabsView: Home pill vertical midpoint=%v, want ~%v (not bloated by Height=%v)", midY, wantMidY, macTitleBarH)
+		}
+		if r.Y+r.H > 46 {
+			t.Errorf("topTabsView: Home pill bottom=%v exceeds compact 46pt bar (bloated whitespace)", r.Y+r.H)
 		}
 	}
 
 	a.prefs.NavLayout = "sidebar"
+	a.prefs.SidebarRail = false
 	ttSide := ui.NewTester(a.main.view, 1200, 760)
-	ttSide.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
+	ttSide.SetTitleBar(macTB)
 	ttSide.Frame()
 	ttSide.Frame()
 	if r, ok := ttSide.Find(L.SidebarHide()); !ok {
@@ -2101,9 +2109,207 @@ func TestMacOSTrafficLightAlignment(t *testing.T) {
 		if r.X < macTitleBarLeft+6 {
 			t.Errorf("sidebarView: Hide sidebar X=%v overlaps traffic lights (Left=%v)", r.X, macTitleBarLeft)
 		}
-		if midY < macTitleBarH/2-2 || midY > macTitleBarH/2+2 {
-			t.Errorf("sidebarView: Hide sidebar vertical midpoint=%v, want ~%v", midY, macTitleBarH/2)
+		if midY < wantMidY-1.5 || midY > wantMidY+1.5 {
+			t.Errorf("sidebarView: Hide sidebar vertical midpoint=%v, want ~%v", midY, wantMidY)
 		}
+	}
+
+	a.prefs.SidebarRail = true
+	ttRail := ui.NewTester(a.main.view, 1200, 760)
+	ttRail.SetTitleBar(macTB)
+	ttRail.Frame()
+	ttRail.Frame()
+	if r, ok := ttRail.Find(L.SidebarShow()); !ok {
+		t.Fatal("railView: Show sidebar button not found")
+	} else {
+		if r.Y > 46 {
+			t.Errorf("railView: Show sidebar Y=%v has excessive top whitespace (want <= 46)", r.Y)
+		}
+		if r.X+r.W > 86 {
+			t.Errorf("railView: Show sidebar right=%v implies overly wide macOS rail (want <= 86)", r.X+r.W)
+		}
+	}
+}
+
+// TestTopTabsBarWindowDragRegions verifies that every non-control area of
+// topTabsView (empty space right of tabs, macOS left inset around traffic
+// lights, and bar padding) drags the window across Windows/Linux and macOS,
+// while clicking tab pills and their close buttons activates or closes tabs
+// without dragging the window.
+func TestTopTabsBarWindowDragRegions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mac   bool
+		tb    ui.TitleBar
+		dragY float32
+	}{
+		{"windows-linux", false, ui.TitleBar{}, 20},
+		{"macos", true, ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom}, 26},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prevOwn := ownWindowButtons
+			ownWindowButtons = !tc.mac
+			defer func() { ownWindowButtons = prevOwn }()
+
+			a := aiDemoApp(t)
+			a.window = &mygo.Window{}
+			a.prefs.NavLayout = "top"
+			dev1 := a.newViewer("111222333", localapi.About{Name: "Studio Mac"}, desktopWant, false, 0)
+			a.main.add(dev1)
+			a.main.showHome()
+
+			tt := ui.NewTester(a.main.view, 1200, 760)
+			if tc.mac {
+				tt.SetTitleBar(tc.tb)
+			}
+			tt.Frame()
+			tt.Frame()
+
+			// Empty space to the right of the open tab pills must be a drag region.
+			emptyPt := ui.Point{X: 700, Y: tc.dragY}
+			if !tt.DragRegionAt(emptyPt) {
+				t.Fatalf("empty top-bar space %v is not a DragWindow region", emptyPt)
+			}
+			if tc.mac {
+				leftPt := ui.Point{X: 40, Y: tc.dragY}
+				if !tt.DragRegionAt(leftPt) {
+					t.Fatalf("macOS left inset %v is not a DragWindow region", leftPt)
+				}
+			}
+
+			// Clicking empty top-bar space starts a window drag.
+			tt.ClickAt(emptyPt)
+			if tt.WindowDrags() != 1 {
+				t.Fatalf("WindowDrags = %d after clicking empty top bar, want 1", tt.WindowDrags())
+			}
+
+			// Tab pill itself is clickable (not a window drag handle) and switches tabs.
+			tabBox, ok := tt.Find("Studio Mac")
+			if !ok {
+				t.Fatal("Studio Mac tab pill not found")
+			}
+			if tt.DragRegionAt(tabBox.Center()) {
+				t.Fatal("tab pill center reported as DragWindow region")
+			}
+			tt.ClickAt(tabBox.Center())
+			if tt.WindowDrags() != 1 {
+				t.Fatalf("clicking tab pill incremented WindowDrags to %d", tt.WindowDrags())
+			}
+			a.main.mu.Lock()
+			shown := a.main.shown()
+			a.main.mu.Unlock()
+			if shown != dev1 {
+				t.Fatalf("clicking tab pill showed %v, want Studio Mac", shown)
+			}
+
+			// Clicking the close button inside the tab pill closes the tab rather than
+			// being swallowed by the pill's OnClick.
+			closeBox, ok := tt.Find(L.PaneClose())
+			if !ok {
+				t.Fatal("tab close button not found")
+			}
+			tt.ClickAt(closeBox.Center())
+			a.main.mu.Lock()
+			remaining := len(a.main.tabs)
+			a.main.mu.Unlock()
+			if remaining != 1 { // only Home remains
+				t.Fatalf("after clicking tab close button, %d tabs remain, want 1 (Home)", remaining)
+			}
+		})
+	}
+}
+
+// TestTopTabsDragReorderAndTearOff verifies reordering tabs and multi-pane
+// split groups via dropTabOnBar, extracting a tab from a split group into its
+// own ordered slot, and docking a detached viewerWindow tab back into a chosen
+// position in the main window.
+func TestTopTabsDragReorderAndTearOff(t *testing.T) {
+	a := aiDemoApp(t)
+	a.window = &mygo.Window{}
+	a.prefs.NavLayout = "top"
+	v1 := a.newViewer("100000001", localapi.About{Name: "Alpha"}, desktopWant, false, 0)
+	v2 := a.newViewer("100000002", localapi.About{Name: "Beta"}, desktopWant, false, 0)
+	v3 := a.newViewer("100000003", localapi.About{Name: "Gamma"}, desktopWant, false, 0)
+	a.mu.Lock()
+	a.viewers[v1.tabKey()] = v1
+	a.viewers[v2.tabKey()] = v2
+	a.viewers[v3.tabKey()] = v3
+	a.mu.Unlock()
+	a.main.add(v1)
+	a.main.add(v2)
+	a.main.add(v3)
+
+	order := func() []string {
+		var out []string
+		for _, e := range a.main.entries() {
+			if e.homeAlone() {
+				continue
+			}
+			if len(e.tabs) == 1 {
+				out = append(out, e.tabs[0].tabKey())
+			} else {
+				var ks []string
+				for _, tb := range e.tabs {
+					ks = append(ks, tb.tabKey())
+				}
+				out = append(out, strings.Join(ks, "+"))
+			}
+		}
+		return out
+	}
+
+	if got, want := order(), []string{"100000001", "100000002", "100000003"}; !slices.Equal(got, want) {
+		t.Fatalf("initial order = %v, want %v", got, want)
+	}
+
+	// Reorder Gamma before Alpha.
+	a.main.mu.Lock()
+	g1 := a.main.groupOf(v1)
+	a.main.mu.Unlock()
+	a.dropTabOnBar(tabDrag{key: v3.tabKey()}, a.main, g1, false)
+	if got, want := order(), []string{"100000003", "100000001", "100000002"}; !slices.Equal(got, want) {
+		t.Fatalf("after moving Gamma before Alpha: %v, want %v", got, want)
+	}
+
+	// Reorder Gamma to the end (dropped on empty tab bar space).
+	a.dropTabOnBar(tabDrag{key: v3.tabKey()}, a.main, nil, true)
+	if got, want := order(), []string{"100000001", "100000002", "100000003"}; !slices.Equal(got, want) {
+		t.Fatalf("after moving Gamma to end: %v, want %v", got, want)
+	}
+
+	// Split Alpha + Beta into one group, then reorder that split group after Gamma.
+	a.dropTab(v2.tabKey(), a.main, v1, zoneRight)
+	a.main.mu.Lock()
+	splitGroup := a.main.groupOf(v1)
+	g3 := a.main.groupOf(v3)
+	a.main.mu.Unlock()
+	a.dropTabOnBar(tabDrag{group: splitGroup}, a.main, g3, true)
+	if got, want := order(), []string{"100000003", "100000001+100000002"}; !slices.Equal(got, want) {
+		t.Fatalf("after reordering split group after Gamma: %v, want %v", got, want)
+	}
+
+	// Extract Beta out of the split group and place it before Gamma.
+	a.dropTabOnBar(tabDrag{key: v2.tabKey()}, a.main, g3, false)
+	if got, want := order(), []string{"100000002", "100000003", "100000001"}; !slices.Equal(got, want) {
+		t.Fatalf("after extracting Beta before Gamma: %v, want %v", got, want)
+	}
+
+	// Move Gamma into a simulated detached window, then dock it back after Alpha.
+	detached := &viewerWindow{app: a}
+	a.main.remove(v3)
+	detached.add(v3)
+	if v3.tabWindow() != detached {
+		t.Fatal("Gamma did not move to detached window")
+	}
+	a.main.mu.Lock()
+	g1 = a.main.groupOf(v1)
+	a.main.mu.Unlock()
+	a.dropTabOnBar(tabDrag{key: v3.tabKey()}, a.main, g1, true)
+	if v3.tabWindow() != a.main {
+		t.Fatal("Gamma did not dock back into main window")
+	}
+	if got, want := order(), []string{"100000002", "100000001", "100000003"}; !slices.Equal(got, want) {
+		t.Fatalf("after docking Gamma after Alpha: %v, want %v", got, want)
 	}
 }
 

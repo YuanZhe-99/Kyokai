@@ -1,5 +1,27 @@
 # Version history
 
+## 1.0.2 (2026-12-09)
+
+- **macOS 26/27 title-bar & folded rail whitespace fix (`internal/gui`)**:
+  - Added `titleBarMetrics`, `railMacWidth` (`railMacW = 82`), and `railTopSpacerH` to align top-bar
+    pills, sidebar top controls, detached `paneHeader` controls, and folded rail top spacing to the
+    traffic lights' vertical centre line derived from `TitleBar.Bottom`, eliminating the extra vertical
+    and horizontal blank whitespace caused by macOS 26/27 `contentLayoutRect`'s toolbar safe-area
+    height (`~67pt`).
+- **Cross-platform top-bar window dragging & tab drag reorder / tear-off (`internal/gui`)**:
+  - Enabled `.DragWindow()` across all non-control regions of `topTabsView` (moving `top-drag` outside
+    the horizontal `ScrollView` and changing `top-tabs-scroll` to `Shrink(1)`), plus `sb-top`,
+    `railView`, and `paneHeader`, so empty bar areas drag and double-click to zoom/maximize on
+    Windows, macOS, and Linux (`TestTopTabsBarWindowDragRegions`).
+  - Added tab drag-to-reorder (with a `2pt` accent insertion indicator, split-group extraction, and
+    multi-pane group pill reordering via `dropTabOnBar`), docking detached windows back into a chosen
+    tab slot, and tearing tabs off outside Kyokai's windows into an independent window positioned at
+    the screen drop point (`tearOffTab`, `TestTopTabsDragReorderAndTearOff`).
+- **Android**: `versionCode = 10002`.
+- **Upstreams & dependencies**: Checked, unchanged: MyGo `v1.0.0-beta.10`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.8.0 (checked 2026-12-09).
+
 ## 1.0.1 (2026-12-09)
 
 - **macOS 27 standard traffic lights & chrome alignment (`internal/gui`)**:

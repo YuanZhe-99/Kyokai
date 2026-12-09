@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"image"
 	"runtime"
 	"slices"
 	"strconv"
@@ -89,7 +90,7 @@ func (a *App) shellView(vw *viewerWindow) {
 				// they stay where the main window has them.
 				ui.Show(func() bool { return c.TitleBar().Get().Left > 0 }, func() {
 					ui.Box().Key("protected-lights").Style(s.Width(func() float32 {
-						return max(railWidth(), c.TitleBar().Get().Left+14)
+						return railMacWidth(c.TitleBar().Get())
 					}), s.NoShrink(true), s.Height(s.Fill)).DragWindow()
 				})
 				ui.Column().Key("protected").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(func() s.Edges {
@@ -292,24 +293,34 @@ func (a *App) setNavLayout(layout string) {
 }
 
 // topTabsView renders the horizontal top tab bar navigation alternative to
-// sidebarView: Home pill, + connect picker, scrollable open session tabs,
-// drag region, search, theme, settings, network status chip, and window buttons.
+// sidebarView: Home pill, + connect picker, scrollable open session tabs with
+// drag-to-reorder and tear-off, full-bar window dragging, search, theme,
+// settings, network status chip, and window buttons.
 func (a *App) topTabsView(vw *viewerWindow) {
 	c := ui.Current()
 	a.ensureSigs()
 	vw.ensureSigs()
 	const topBarH = 40
-	ui.Row().Key("top-tabs-bar").Style(
-		s.Height(func() float32 { return max(topBarH, c.TitleBar().Get().Height) }), s.NoShrink(true), s.Width(s.Fill),
+	bar := ui.Row().Key("top-tabs-bar").Style(
+		s.Height(func() float32 {
+			h, _, _ := titleBarMetrics(c.TitleBar().Get(), topBarH, paneButton)
+			return h
+		}), s.NoShrink(true), s.Width(s.Fill),
 		s.Align(s.Center), s.Gap(4),
 		s.Padding(func() s.Edges {
+			tb := c.TitleBar().Get()
+			_, topP, botP := titleBarMetrics(tb, topBarH, paneButton)
 			left := float32(10)
-			if tb := c.TitleBar().Get().Left; tb > 0 {
-				left = tb + 10
+			if tb.Left > 0 {
+				left = tb.Left + 8
 			}
-			return s.Edges{Top: 4, Right: 8, Bottom: 4, Left: left}
+			return s.Edges{Top: topP, Right: 8, Bottom: botP, Left: left}
 		}),
-	).Children(func() {
+	).DragWindow().OnDrop(func(d tabDrag, _ ui.Point) {
+		vw.clearDragged(d.key)
+		a.dropTabOnBar(d, vw, nil, true)
+	})
+	bar.Children(func() {
 		ui.Dynamic(func() {
 			vw.rev.Get()
 			vw.focusRev.Get()
@@ -318,7 +329,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 			homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
 			topTabPill("top-home", appMark, L.NavHome(), homeShown, nil, func() {
 				vw.showHome()
-			})
+			}, nil)
 		})
 		plus := iconButtonBase("top-new", shellPlus, L.SidebarNew())
 		plus.OnClick(func() {
@@ -326,7 +337,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 		})
 		a.pickerView("top-tabs", plus)
 		ui.ScrollView().Key("top-tabs-scroll").Style(
-			s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+			s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(s.Fill),
 		).Children(func() {
 			ui.Row().Key("top-tabs-list").Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 				ui.Dynamic(func() {
@@ -342,31 +353,41 @@ func (a *App) topTabsView(vw *viewerWindow) {
 						if len(ent.tabs) == 1 {
 							v := ent.tabs[0]
 							h := v.head()
-							topTabPill("top-tab-"+v.tabKey(), h.icon, h.title, ent.shown, func() {
+							tk := v.tabKey()
+							topTabPill("top-tab-"+tk, h.icon, h.title, ent.shown, func() {
 								vw.closeTab(v)
 							}, func() {
 								vw.showGroup(ent.g, nil)
+							}, func(pill ui.Element, dropSide *ui.Signal[int]) {
+								attachTabDrag(pill, a, tk, v.tabTitle(), true)
+								wireTabBarDrop(pill, dropSide, a, vw, ent.g, tk)
 							})
 						} else {
 							topTabPill("top-group-"+strconv.Itoa(i), paneSplitRight, groupName(ent.tabs), ent.shown, nil, func() {
 								vw.showGroup(ent.g, nil)
+							}, func(pill ui.Element, dropSide *ui.Signal[int]) {
+								pill.Drag(tabDrag{group: ent.g})
+								wireTabBarDrop(pill, dropSide, a, vw, ent.g, "")
 							})
 						}
 					}
 					for _, w := range a.ownWindows() {
 						ownWin := w
 						h := ownWin.tab.head()
-						topTabPill("top-own-"+ownWin.tab.tabKey(), h.icon, h.title, false, nil, func() {
+						tk := ownWin.tab.tabKey()
+						topTabPill("top-own-"+tk, h.icon, h.title, false, nil, func() {
 							if ownWin.win.win != nil {
 								ownWin.win.win.Show()
 								ownWin.win.win.Focus()
 							}
+						}, func(pill ui.Element, _ *ui.Signal[int]) {
+							attachTabDrag(pill, a, tk, ownWin.tab.tabTitle(), false)
 						})
 					}
 				})
-				ui.Box().Key("top-drag").Style(s.Grow(1), s.MinWidth(24), s.Height(s.Fill)).DragWindow()
 			})
 		})
+		ui.Box().Key("top-drag").Style(s.Grow(1), s.MinWidth(24), s.Height(s.Fill)).DragWindow()
 		iconButton("top-search", shellSearch, L.SidebarSearch(shortcutName("K")), func() {
 			a.openPalette()
 		})
@@ -390,8 +411,44 @@ func (a *App) topTabsView(vw *viewerWindow) {
 	})
 }
 
-// topTabPill renders one compact horizontal tab pill in topTabsView.
-func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, onClick func()) {
+// wireTabBarDrop attaches horizontal drag-reorder drop handling and insertion
+// side tracking (-1 left, +1 right, 0 none) to a top tab pill.
+func wireTabBarDrop(pill ui.Element, dropSide *ui.Signal[int], a *App, vw *viewerWindow, targetGroup *group, targetKey string) {
+	isSelf := func(d tabDrag) bool {
+		return (d.key != "" && d.key == targetKey) || (d.group != nil && d.group == targetGroup)
+	}
+	pill.OnDragOver(func(_ tabDrag, over bool) {
+		if !over {
+			dropSide.Set(0)
+		}
+	}).OnDragMove(func(d tabDrag, at ui.Point) {
+		if isSelf(d) {
+			dropSide.Set(0)
+			return
+		}
+		b := pill.Bounds()
+		if b.W > 0 && at.X > b.X+b.W/2 {
+			dropSide.Set(1)
+		} else {
+			dropSide.Set(-1)
+		}
+	}).OnDrop(func(d tabDrag, at ui.Point) {
+		side := dropSide.Peek()
+		dropSide.Set(0)
+		vw.clearDragged(d.key)
+		if isSelf(d) {
+			return
+		}
+		b := pill.Bounds()
+		after := side > 0 || (side == 0 && b.W > 0 && at.X > b.X+b.W/2)
+		a.dropTabOnBar(d, vw, targetGroup, after)
+	})
+}
+
+// topTabPill renders one compact horizontal tab pill in topTabsView, with an
+// optional accent insertion indicator on its left or right edge while another
+// tab is dragged over it.
+func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, onClick func(), wire func(pill ui.Element, dropSide *ui.Signal[int])) {
 	bg := s.Transparent
 	fg := s.Palette.TextMuted
 	weight := s.Regular
@@ -400,15 +457,25 @@ func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, 
 		fg = s.Palette.Text
 		weight = s.Bold
 	}
-	pill := ui.Row().Key(key).Style(
-		s.Height(28), s.NoShrink(true), s.Radius(8), s.Padding(0, 6), s.Gap(4), s.Align(s.Center),
+	dropSide := ui.NewSignal(0)
+	pill := ui.Row().Key(key).Label(title).Style(
+		s.Height(paneButton), s.NoShrink(true), s.Radius(8), s.Padding(0, 6), s.Gap(4), s.Align(s.Center),
 		s.Background(bg),
-	)
+	).OnClick(onClick)
 	if selected {
 		pill.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 	}
+	if wire != nil {
+		wire(pill, dropSide)
+	}
 	pill.Children(func() {
-		ui.Row().Key(key+"-hit").Style(s.Height(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).OnClick(onClick).Children(func() {
+		ui.Show(func() bool { return dropSide.Get() < 0 }, func() {
+			ui.Box().Key(key+"-ins-l").Style(
+				s.Position(s.Absolute), s.Left(0), s.Top(5), s.Width(2), s.Height(18), s.Radius(1),
+				s.Background(s.Palette.Accent),
+			)
+		})
+		ui.Row().Key(key+"-hit").Style(s.Height(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if icon != nil {
 				ui.Icon(icon).Style(s.FontSize(13), s.TextColor(fg), s.NoShrink(true))
 			}
@@ -417,6 +484,12 @@ func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, 
 		if onClose != nil {
 			iconButton(key+"-x", paneClose, L.PaneClose(), onClose)
 		}
+		ui.Show(func() bool { return dropSide.Get() > 0 }, func() {
+			ui.Box().Key(key+"-ins-r").Style(
+				s.Position(s.Absolute), s.Right(0), s.Top(5), s.Width(2), s.Height(18), s.Radius(1),
+				s.Background(s.Palette.Accent),
+			)
+		})
 	})
 }
 
@@ -455,21 +528,27 @@ func (a *App) sidebarView(vw *viewerWindow) {
 		}
 		ui.Column().Key("sidebar").Style(s.Width(shellSidebarW), s.NoShrink(true), s.Height(s.Fill), s.Padding(func() s.Edges {
 			top := float32(10)
-			if c.TitleBar().Get().Height > 0 {
+			if c.TitleBar().Get().Bottom > 0 || c.TitleBar().Get().Height > 0 {
 				top = 0
 			}
 			return s.Edges{Top: top, Right: 10, Bottom: 10, Left: 12}
 		}), s.Gap(2)).Children(func() {
 			ui.Row().Key("sb-top").Style(
-				s.Height(func() float32 { return max(sbTopH, c.TitleBar().Get().Height) }),
+				s.Height(func() float32 {
+					h, _, _ := titleBarMetrics(c.TitleBar().Get(), sbTopH, paneButton)
+					return h
+				}),
 				s.NoShrink(true), s.Gap(2), s.Align(s.Center),
 				s.Padding(func() s.Edges {
-					if tb := c.TitleBar().Get().Left; tb > 0 {
-						return s.Edges{Left: max(tb+10-12, 0)}
+					tb := c.TitleBar().Get()
+					_, topP, botP := titleBarMetrics(tb, sbTopH, paneButton)
+					left := float32(0)
+					if tb.Left > 0 {
+						left = max(tb.Left+8-12, 0)
 					}
-					return s.Edges{}
+					return s.Edges{Top: topP, Bottom: botP, Left: left}
 				}),
-			).Children(func() {
+			).DragWindow().Children(func() {
 				a.sidebarButton("sb-hide", L.SidebarHide(), true)
 				plus := iconButtonBase("sb-new", shellPlus, L.SidebarNew())
 				plus.OnClick(func() {
@@ -478,7 +557,12 @@ func (a *App) sidebarView(vw *viewerWindow) {
 				a.pickerView("sidebar", plus)
 				ui.Box().Key("sb-drag").Style(s.Grow(1), s.Height(s.Fill)).DragWindow()
 			})
-			ui.Box().Style(s.Height(8), s.NoShrink(true))
+			ui.Box().Style(s.Height(func() float32 {
+				if c.TitleBar().Get().Bottom > 0 {
+					return 4
+				}
+				return 8
+			}), s.NoShrink(true))
 			listOver := ui.NewSignal(false)
 			ui.Dynamic(func() {
 				vw.rev.Get()
@@ -519,7 +603,7 @@ func (a *App) sidebarView(vw *viewerWindow) {
 			}).OnDrop(func(d tabDrag, _ ui.Point) {
 				listOver.Set(false)
 				vw.clearDragged(d.key)
-				a.moveTab(d.key, vw)
+				a.dropTabOnBar(d, vw, nil, true)
 			})
 			list.Children(func() {
 				ui.Dynamic(func() {
@@ -535,12 +619,15 @@ func (a *App) sidebarView(vw *viewerWindow) {
 						a.sbEntryView(vw, e, strconv.Itoa(i))
 					}
 					for _, w := range own {
-						h := w.tab.head()
-						row := sbRow("sb-own-"+w.tab.tabKey(), h.icon, h.title, h.kind, false, false, false).Tooltip(L.SidebarOwnWindow())
+						ownWin := w
+						h := ownWin.tab.head()
+						tk := ownWin.tab.tabKey()
+						row := sbRow("sb-own-"+tk, h.icon, h.title, h.kind, false, false, false).Tooltip(L.SidebarOwnWindow())
+						attachTabDrag(row, a, tk, ownWin.tab.tabTitle(), false)
 						row.OnClick(func() {
-							if w.win.win != nil {
-								w.win.win.Show()
-								w.win.win.Focus()
+							if ownWin.win.win != nil {
+								ownWin.win.win.Show()
+								ownWin.win.win.Focus()
 							}
 						})
 					}
@@ -562,44 +649,98 @@ func (a *App) sidebarView(vw *viewerWindow) {
 }
 
 // sbEntryView is one sidebar entry: a pane's row, or a group's card with
-// its panes' rows under its name. A row drags its pane like its header.
+// its panes' rows under its name. A row drags its pane like its header
+// (reordering entries, splitting/swapping panes, or tearing off into its own
+// window).
 func (a *App) sbEntryView(vw *viewerWindow, e sbEntry, key string) {
-	onDrag := func(tabKey string) func(bool) {
-		return func(on bool) {
-			if on {
-				vw.setDragged(tabKey)
-			} else {
-				vw.clearDragged(tabKey)
+	c := ui.Current()
+	tearOffOnMiss := func(tk string) func(ui.Point) {
+		return func(at ui.Point) {
+			sz := c.Size().Peek()
+			if sz.Width > 0 && sz.Height > 0 && (at.X < 0 || at.Y < 0 || at.X > sz.Width || at.Y > sz.Height) {
+				a.tearOffTab(tk, image.Point{})
 			}
 		}
+	}
+	wireSidebarDrop := func(el ui.Element, dropSide *ui.Signal[int], targetKey string) {
+		isSelf := func(d tabDrag) bool {
+			return (d.key != "" && d.key == targetKey) || (d.group != nil && d.group == e.g)
+		}
+		el.OnDragOver(func(_ tabDrag, over bool) {
+			if !over {
+				dropSide.Set(0)
+			}
+		}).OnDragMove(func(d tabDrag, at ui.Point) {
+			if isSelf(d) {
+				dropSide.Set(0)
+				return
+			}
+			b := el.Bounds()
+			if b.H > 0 && at.Y > b.Y+b.H/2 {
+				dropSide.Set(1)
+			} else {
+				dropSide.Set(-1)
+			}
+		}).OnDrop(func(d tabDrag, at ui.Point) {
+			side := dropSide.Peek()
+			dropSide.Set(0)
+			vw.clearDragged(d.key)
+			if isSelf(d) {
+				return
+			}
+			b := el.Bounds()
+			after := side > 0 || (side == 0 && b.H > 0 && at.Y > b.Y+b.H/2)
+			a.dropTabOnBar(d, vw, e.g, after)
+		})
 	}
 	if len(e.tabs) == 1 {
 		v := e.tabs[0]
 		h := v.head()
 		tk := v.tabKey()
-		row := sbRow("sb-"+tk, h.icon, h.title, h.kind, e.shown, false, e.shown).Drag(tabDrag{tk}).OnDragging(onDrag(tk))
-		row.OnClick(func() {
-			vw.showGroup(e.g, nil)
+		dropSide := ui.NewSignal(0)
+		wrap := ui.Column().Key("sb-wrap-" + tk).Style(s.Width(s.Fill))
+		wireSidebarDrop(wrap, dropSide, tk)
+		wrap.Children(func() {
+			ui.Show(func() bool { return dropSide.Get() < 0 }, func() {
+				ui.Box().Key("sb-ins-t-"+tk).Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(s.Palette.Accent))
+			})
+			row := sbRow("sb-"+tk, h.icon, h.title, h.kind, e.shown, false, e.shown)
+			attachTabDrag(row, a, tk, v.tabTitle(), false).OnDragMissed(tearOffOnMiss(tk))
+			row.OnClick(func() {
+				vw.showGroup(e.g, nil)
+			})
+			ui.Show(func() bool { return dropSide.Get() > 0 }, func() {
+				ui.Box().Key("sb-ins-b-"+tk).Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(s.Palette.Accent))
+			})
 		})
 		return
 	}
+	dropSide := ui.NewSignal(0)
 	card := ui.Column().Key("sb-group-"+key).Style(s.Width(s.Fill), s.Radius(10), s.Padding(2, 0), s.Gap(0))
 	if e.shown {
 		card.Style(s.Background(s.Palette.Background), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 6, Spread: 0, Color: paneShadow}), s.Padding(4, 4))
 	}
+	wireSidebarDrop(card, dropSide, "")
 	card.Children(func() {
-		sbRow("sb-group-head-"+key, paneSplitRight, groupName(e.tabs), "", false, false, e.shown).OnClick(func() {
+		ui.Show(func() bool { return dropSide.Get() < 0 }, func() {
+			ui.Box().Key("sb-ins-gt-"+key).Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(s.Palette.Accent))
+		})
+		sbRow("sb-group-head-"+key, paneSplitRight, groupName(e.tabs), "", false, false, e.shown).Drag(tabDrag{group: e.g}).OnClick(func() {
 			vw.showGroup(e.g, nil)
 		})
 		for _, v := range e.tabs {
 			h := v.head()
 			tk := v.tabKey()
 			sel := e.shown && v == e.focus
-			row := sbRow("sb-"+key+"-"+tk, h.icon, h.title, h.kind, sel, true, sel).Drag(tabDrag{tk}).OnDragging(onDrag(tk))
+			row := sbRow("sb-"+key+"-"+tk, h.icon, h.title, h.kind, sel, true, sel)
+			attachTabDrag(row, a, tk, v.tabTitle(), false).OnDragMissed(tearOffOnMiss(tk))
 			row.OnClick(func() {
 				vw.showGroup(e.g, v)
 			})
 		}
+		ui.Show(func() bool { return dropSide.Get() > 0 }, func() {
+			ui.Box().Key("sb-ins-gb-"+key).Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(s.Palette.Accent))
+		})
 	})
 }
 
@@ -670,23 +811,20 @@ func (a *App) railView(vw *viewerWindow) {
 	c := ui.Current()
 	ui.Column().Key("rail").Style(
 		s.Width(func() float32 {
-			if tb := c.TitleBar().Get().Left; tb > 0 {
-				return max(railWidth(), tb+14)
-			}
-			return railWidth()
+			return railMacWidth(c.TitleBar().Get())
 		}),
 		s.NoShrink(true), s.Height(s.Fill),
 		s.Padding(func() s.Edges {
 			top := float32(10)
-			if c.TitleBar().Get().Height > 0 {
+			if c.TitleBar().Get().Bottom > 0 || c.TitleBar().Get().Height > 0 {
 				top = 0
 			}
 			return s.Edges{Top: top, Bottom: 10}
 		}),
 		s.Gap(4), s.Align(s.Center),
-	).Children(func() {
+	).DragWindow().Children(func() {
 		ui.Show(func() bool { return c.TitleBar().Get().Left > 0 }, func() {
-			ui.Box().Style(s.Height(func() float32 { return max(sbTopH, c.TitleBar().Get().Height) }), s.NoShrink(true), s.Width(s.Fill)).DragWindow()
+			ui.Box().Style(s.Height(func() float32 { return railTopSpacerH(c.TitleBar().Get()) }), s.NoShrink(true), s.Width(s.Fill)).DragWindow()
 		})
 		a.sidebarButton("rail-show", L.SidebarShow(), false)
 		plus := iconButtonBase("rail-new", shellPlus, L.SidebarNew())

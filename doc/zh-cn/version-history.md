@@ -1,5 +1,15 @@
 # 版本历史
 
+## 1.0.2（2026-12-09）
+
+- **macOS 26/27 顶栏与折叠图标栏留白修复（`internal/gui`）**：
+  - 新增 `titleBarMetrics`、`railMacWidth`（`railMacW = 82`）与 `railTopSpacerH`，改为直接依据 `TitleBar.Bottom` 对齐红绿灯垂直中心线，消除 macOS 26/27 `contentLayoutRect` 额外工具栏安全区高度（约 `67pt`）造成的顶栏、侧边栏顶行、独立窗口标题栏与折叠图标栏大片留白。
+- **三平台顶栏窗口拖动与选项卡拖动换位 / 独立窗口（`internal/gui`）**：
+  - 在 `topTabsView`（将 `top-drag` 移出横向 `ScrollView` 并将 `top-tabs-scroll` 设为 `Shrink(1)`）、`sb-top`、`railView` 与 `paneHeader` 的全部非控件空白区域启用 `.DragWindow()`，修复 Windows、macOS、Linux 上顶栏空白区域无法拖动窗口的问题（`TestTopTabsBarWindowDragRegions`）。
+  - 支持在顶栏与侧边栏拖动选项卡（含分屏组合标签）调整顺序并显示 `2pt` 强调色插入指示线、从分屏组拆出为独立标签、将独立窗口标签拖回指定位置（`dropTabOnBar`），以及拖出 Kyokai 窗口在鼠标释放位置创建独立窗口（`tearOffTab`、`TestTopTabsDragReorderAndTearOff`）。
+- **Android**：`versionCode = 10002`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 1.0.1（2026-12-09）
 
 - **macOS 27 标准红绿灯位置与顶栏/侧边栏对齐（`internal/gui`）**：

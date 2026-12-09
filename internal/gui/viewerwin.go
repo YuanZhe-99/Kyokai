@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"image"
 	"runtime"
 	"slices"
 	"strconv"
@@ -186,8 +187,13 @@ func (vw *viewerWindow) activeGen() uint64 {
 	return vw.focusGen
 }
 
-// tabDrag is what a dragged pane carries: its tabKey.
-type tabDrag struct{ key string }
+// tabDrag is what a dragged tab or split-group pill carries: key identifies
+// a single pane (for reordering, splitting, or tearing off), while group
+// identifies a multi-pane split group reordered along the tab bar or sidebar.
+type tabDrag struct {
+	key   string
+	group *group
+}
 
 // TitleBarOptions hides a window's title bar: on macOS TitleBarHiddenInset
 // attaches an empty unified toolbar so AppKit places the traffic lights at
@@ -860,6 +866,170 @@ func (a *App) moveTab(key string, to *viewerWindow) {
 	to.add(v)
 }
 
+// tearOffTab moves a tab out of the main window into a new independent window
+// positioned near screenPt (when non-zero), clamped to that display's work
+// area.
+// Inputs: key is the pane's tabKey; screenPt is the drop location in screen
+// coordinates (zero uses the default centered placement).
+// Side effects: opens a new viewerWindow when key is a non-Home main-window
+// pane and moves it to screenPt.
+// Notes: call on the main thread.
+func (a *App) tearOffTab(key string, screenPt image.Point) {
+	v := a.tabFor(key)
+	if v == nil || v == tab(a.home) {
+		return
+	}
+	if from := v.tabWindow(); from != nil && !from.main {
+		return
+	}
+	a.moveTab(key, nil)
+	to := v.tabWindow()
+	if to == nil || to.win == nil || (screenPt == image.Point{}) {
+		return
+	}
+	work := mygo.Screen.DisplayMatching(mygo.Rectangle{X: screenPt.X, Y: screenPt.Y, Width: 1, Height: 1}).WorkArea
+	if work.Width <= 0 || work.Height <= 0 {
+		return
+	}
+	b := to.win.Bounds()
+	b.X = max(work.X, min(screenPt.X-b.Width/2, work.X+work.Width-b.Width))
+	b.Y = max(work.Y, min(screenPt.Y-22, work.Y+work.Height-b.Height))
+	to.win.SetBounds(b)
+}
+
+// insertGroupLocked moves or inserts g in vw.groups relative to target: before
+// target when after is false, after target when after is true, or at the end
+// when target is nil or absent.
+// Notes: the caller holds vw.mu.
+func (vw *viewerWindow) insertGroupLocked(g, target *group, after bool) {
+	if i := slices.Index(vw.groups, g); i >= 0 {
+		vw.groups = slices.Delete(vw.groups, i, i+1)
+	}
+	if target == nil {
+		vw.groups = append(vw.groups, g)
+		return
+	}
+	idx := slices.Index(vw.groups, target)
+	if idx < 0 {
+		vw.groups = append(vw.groups, g)
+		return
+	}
+	if after {
+		idx++
+	}
+	vw.groups = slices.Insert(vw.groups, idx, g)
+}
+
+// dropTabOnBar handles a tab or split-group pill dropped onto the main
+// window's top tab bar or sidebar list: it reorders single-tab and multi-pane
+// groups, extracts a tab from a split group into its own slot, or docks a
+// detached window's tab back at the chosen position.
+// Inputs: d is the dragged payload; to must be the main window; targetGroup is
+// the hovered group (or nil for the end of the bar); after places the item
+// after targetGroup rather than before it.
+// Notes: call on the main thread.
+func (a *App) dropTabOnBar(d tabDrag, to *viewerWindow, targetGroup *group, after bool) {
+	if to == nil || !to.main {
+		return
+	}
+	if d.key == "" && d.group != nil {
+		to.mu.Lock()
+		prev := to.shown()
+		if !slices.Contains(to.groups, d.group) || d.group == targetGroup {
+			to.mu.Unlock()
+			return
+		}
+		to.insertGroupLocked(d.group, targetGroup, after)
+		to.cur = d.group
+		to.mu.Unlock()
+		to.bump()
+		to.shownChanged(prev)
+		return
+	}
+	v := a.tabFor(d.key)
+	if v == nil {
+		return
+	}
+	if v == tab(a.home) {
+		a.moveTab(homeKey, to)
+		return
+	}
+	from := v.tabWindow()
+	if from != to {
+		if from != nil {
+			from.remove(v)
+		}
+		to.add(v)
+		if targetGroup != nil {
+			to.mu.Lock()
+			if g := to.groupOf(v); g != nil && g != targetGroup {
+				to.insertGroupLocked(g, targetGroup, after)
+			}
+			to.mu.Unlock()
+			to.bump()
+		}
+		return
+	}
+	to.mu.Lock()
+	prev := to.shown()
+	g := to.groupOf(v)
+	if g == nil {
+		to.mu.Unlock()
+		return
+	}
+	if g.split.root != nil && g.split.root.first != nil {
+		to.leaveGroupLocked(g, v)
+		ng := &group{}
+		ng.split.single(v)
+		if targetGroup == g && !slices.Contains(to.groups, g) {
+			targetGroup = nil
+		}
+		to.insertGroupLocked(ng, targetGroup, after)
+		to.cur = ng
+	} else {
+		if g == targetGroup {
+			to.mu.Unlock()
+			return
+		}
+		to.insertGroupLocked(g, targetGroup, after)
+		to.cur = g
+	}
+	to.mu.Unlock()
+	to.bump()
+	to.shownChanged(prev)
+}
+
+// attachTabDrag wires el as a drag source for tab key tk: dragging within
+// Kyokai reorders tabs or splits/swaps panes, and when tearOff is true and tk
+// is not Home, releasing outside Kyokai's drop targets opens a window of its
+// own (tearOffTab).
+func attachTabDrag(el ui.Element, a *App, tk, title string, tearOff bool) ui.Element {
+	onDrag := func(on bool) {
+		if a.main == nil {
+			return
+		}
+		if on {
+			a.main.setDragged(tk)
+		} else {
+			a.main.clearDragged(tk)
+		}
+	}
+	el.Drag(tabDrag{key: tk}).OnDragging(onDrag)
+	if tearOff && tk != homeKey {
+		el.DragData(transfer.TextData(title), transfer.DragOptions{
+			// Dropped where no Kyokai window took it: a window of its own;
+			// a drag given up with Escape leaves the pane where it is.
+			Done: func(r transfer.Result) {
+				onDrag(false)
+				if r.Err == nil && r.Operation == transfer.None && !r.Escaped {
+					a.tearOffTab(tk, r.Point)
+				}
+			},
+		})
+	}
+	return el
+}
+
 // closeTab closes a tab, which disconnects it.
 func (vw *viewerWindow) closeTab(v tab) {
 	if vw.remove(v) {
@@ -1176,12 +1346,18 @@ func (vw *viewerWindow) panesView() {
 		vw.areaSig.Set(ar)
 	})
 	area.OnDragOver(func(dr tabDrag, over bool) {
+		if dr.key == "" {
+			return
+		}
 		if over {
 			vw.setDragged(dr.key)
 		} else {
 			vw.clearDragged(dr.key)
 		}
 	}).OnDrop(func(dr tabDrag, _ ui.Point) {
+		if dr.key == "" {
+			return
+		}
 		vw.clearDragged(dr.key)
 	})
 
@@ -1417,12 +1593,18 @@ func (vw *viewerWindow) paneBox(d paneDraw, v tab, box ui.Element, several bool)
 					style.BorderColor(style.Palette.Accent),
 				)
 				zone.OnDragOver(func(dr tabDrag, on bool) {
+					if dr.key == "" {
+						return
+					}
 					over.Set(on)
 					if on {
 						vw.setDragged(dr.key)
 					}
 				}).OnDrop(func(dr tabDrag, _ ui.Point) {
 					over.Set(false)
+					if dr.key == "" {
+						return
+					}
 					vw.clearDragged(dr.key)
 					vw.app.dropTab(dr.key, vw, v, z.zone)
 				})
@@ -1562,23 +1744,26 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 	head := ui.Row().Key("head-"+key).Style(
 		style.Height(func() float32 {
 			if !vw.main {
-				return max(paneHeaderH, c.TitleBar().Get().Height)
+				h, _, _ := titleBarMetrics(c.TitleBar().Get(), paneHeaderH, paneButton)
+				return h
 			}
 			return paneHeaderH
 		}), style.NoShrink(true),
 		style.Padding(func() style.Edges {
 			bar := c.TitleBar().Get()
 			left := float32(14)
+			var topP, botP float32
 			switch {
 			case !vw.main && bar.Left > 0:
 				left = bar.Left + 10
+				_, topP, botP = titleBarMetrics(bar, paneHeaderH, paneButton)
 			case sidebarOn():
 				left = max(bar.Left-paneMargin+10, 8)
 			}
-			return style.Edges{Right: 8, Left: left}
+			return style.Edges{Top: topP, Right: 8, Bottom: botP, Left: left}
 		}),
 		style.Gap(4), style.Align(style.Center),
-	)
+	).DragWindow()
 	// A narrow pane folds split right, split down and maximize into ⋯.
 	headSize := head.Size()
 	narrow := ui.NewMemo(func() bool {
@@ -1603,31 +1788,8 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		title := ui.Row().Key("head-title-"+key).Style(style.Height(style.Fill), style.Gap(8), style.Align(style.Center), style.MinWidth(0), style.Shrink(1), style.Overflow(style.Clip)).Label(func() string {
 			a.uiRev.Get()
 			return v.head().title
-		})
-		onDrag := func(on bool) {
-			if a.main == nil {
-				return
-			}
-			if on {
-				a.main.setDragged(key)
-			} else {
-				a.main.clearDragged(key)
-			}
-		}
-		if v == tab(a.home) {
-			title.Drag(tabDrag{key}).OnDragging(onDrag)
-		} else {
-			title.Drag(tabDrag{key}).OnDragging(onDrag).DragData(transfer.TextData(v.tabTitle()), transfer.DragOptions{
-				// Dropped where no Kyokai window took it: a window of its own;
-				// a drag given up with Escape leaves the pane where it is.
-				Done: func(r transfer.Result) {
-					onDrag(false)
-					if r.Operation == transfer.None && !r.Escaped {
-						a.moveTab(key, nil)
-					}
-				},
-			})
-		}
+		}).OnClick(func() {})
+		attachTabDrag(title, a, key, v.tabTitle(), v != tab(a.home))
 		title.Children(func() {
 			iconCol := style.Palette.TextMuted
 			if ai != nil {

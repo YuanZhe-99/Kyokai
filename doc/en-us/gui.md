@@ -120,11 +120,15 @@ when `SCREENSHOT_DIR` is set.
 - **The window's controls:** on macOS `TitleBarOptions` uses `TitleBarHiddenInset` (with no
   hardcoded `TrafficLightPosition`), attaching an empty unified toolbar so AppKit places the
   traffic lights at macOS 27's standard inset position and rounds the window accordingly; the top
-  tab bar (`topTabsView`), the sidebar's top row (`sidebarView`), the folded rail (`railView`, at
-  least 92 points wide on macOS, `railWidth`), protected mode's strip and a detached viewer
-  window's header (`paneHeader`) follow `c.TitleBar()`'s height and left inset so their controls
-  share the traffic lights' vertical centre line and stay clear of them. With the sidebar hidden
-  they sit over the top-left pane's header, which keeps their room. On Windows the system's
+  tab bar (`topTabsView`), the sidebar's top row (`sidebarView`), the folded rail (`railView`,
+  width `railMacW = 82` on macOS, `railMacWidth`), protected mode's strip and a detached viewer
+  window's header (`paneHeader`) align controls to the traffic lights' vertical centre line from
+  `c.TitleBar().Bottom` (`titleBarMetrics`, avoiding macOS 27 `contentLayoutRect`'s extra toolbar
+  safe-area height) and stay clear of `c.TitleBar().Left`. Every non-control area of `topTabsView`
+  moves the window (a double click zooms or maximizes it), and tab pills drag to reorder along the
+  bar (or sidebar, `dropTabOnBar`), split or swap onto panes, or tear off outside Kyokai's windows
+  into a window of their own (`tearOffTab`). With the sidebar hidden the traffic lights sit over
+  the top-left pane's header, which keeps their room. On Windows the system's
   buttons would sit on the window's corner, half outside the pane, and on Linux GTK draws them
   over the pane's own controls, so on both the window hides them
   (`HideWindowButtons`) and the view draws minimize, maximize or restore, and close after a

@@ -486,7 +486,7 @@ const (
 	findBarW        float32 = 340 // the terminal's find bar
 	shellSidebarW   float32 = 248 // the sidebar beside the panes
 	railW           float32 = 56  // the sidebar folded to its icons (railWidth)
-	railMacW        float32 = 92  // on macOS: AppKit's inset traffic lights with balanced side room
+	railMacW        float32 = 82  // on macOS: AppKit's inset traffic lights plus margin before the pane border
 	sbRowH          float32 = 32  // a row of the sidebar
 	sbNameMaxW      float32 = 140 // its name, before the kind beside it gives way
 	sbTopH          float32 = 40  // its top row: hide the sidebar and +
@@ -572,12 +572,58 @@ const (
 )
 
 // macOS TitleBarHiddenInset geometry used by headless UI tests when simulating
-// AppKit's unified toolbar traffic-light inset on macOS 26/27.
+// AppKit's unified toolbar traffic-light inset on macOS 26/27, where
+// contentLayoutRect reserves extra toolbar safe-area height (Height = 67)
+// below the 14pt traffic lights (Bottom = 33, centerline = 26pt).
 const (
-	macTitleBarH      = 52
-	macTitleBarLeft   = 78
-	macTitleBarBottom = 33
+	macTitleBarH       = 67
+	macTitleBarLeft    = 80
+	macTitleBarBottom  = 33
+	macTrafficLightDia = 14
 )
+
+// titleBarMetrics computes the bar height and vertical padding for a top bar
+// holding controls of height controlH alongside macOS traffic lights.
+// Inputs: tb is c.TitleBar().Get(); baseH is the minimum bar height; controlH
+// is the height of pills or icon buttons aligned to the traffic lights.
+// Returns: the bar height, top padding, and bottom padding in DIPs.
+// Notes: on macOS 26/27 with TitleBarHiddenInset, tb.Height includes extra
+// contentLayoutRect toolbar margin (~67pt) below the traffic lights; deriving
+// the centerline from tb.Bottom aligns controls dead-on with the traffic
+// lights without dead vertical whitespace.
+func titleBarMetrics(tb ui.TitleBar, baseH, controlH float32) (height, topPad, bottomPad float32) {
+	if tb.Bottom <= 0 {
+		pad := max((baseH-controlH)/2, 0)
+		return baseH, pad, pad
+	}
+	centerY := tb.Bottom - macTrafficLightDia/2
+	topPad = max(centerY-controlH/2, 4)
+	bottomPad = 4
+	height = max(baseH, topPad+controlH+bottomPad)
+	return height, topPad, bottomPad
+}
+
+// railMacWidth returns the folded rail width clearing macOS traffic lights
+// without adding excessive horizontal whitespace.
+func railMacWidth(tb ui.TitleBar) float32 {
+	if tb.Left > 0 {
+		return max(railWidth(), tb.Left+4)
+	}
+	return railWidth()
+}
+
+// railTopSpacerH returns the top clearance above the folded rail's first
+// control (or the tour illustration) so macOS traffic lights never overlap it
+// without inheriting contentLayoutRect's extra toolbar safe-area height.
+func railTopSpacerH(tb ui.TitleBar) float32 {
+	if tb.Bottom > 0 {
+		return tb.Bottom + 6
+	}
+	if tb.Height > 0 {
+		return tb.Height
+	}
+	return 0
+}
 
 // paneCorner is the radius of every corner of a pane, a card above the
 // panes and protected mode's and the tour's pane (doc/en-us/gui.md,

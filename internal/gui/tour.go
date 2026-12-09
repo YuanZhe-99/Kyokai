@@ -203,7 +203,7 @@ func (a *App) tourShell(vw *viewerWindow) {
 	ui.Row().Key("tour-shell").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
 		ui.Column().Key("tour-art-col").Style(
 			style.Width(tourArtW), style.NoShrink(true), style.Height(style.Fill),
-			style.Padding(func() style.Edges { return style.Edges{Top: tb.Get().Height} }),
+			style.Padding(func() style.Edges { return style.Edges{Top: railTopSpacerH(tb.Get())} }),
 		).DragWindow().Children(func() {
 			a.tourArt()
 		})
