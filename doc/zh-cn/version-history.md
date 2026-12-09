@@ -1,5 +1,32 @@
 # 版本历史
 
+## 0.9.1（2026-12-09）
+
+优化远程桌面（RDP）、Apple 屏幕共享与 VNC 在 Retina / HiDPI 控制端上的清晰度与显示选项，修复移除密钥导致界面闪退的线程安全问题，加固后量子认证并升级至 RFC 9881 标准 ML-DSA-65 密钥格式，补齐 RDP/VNC 标题栏与悬浮工具栏体验，修复 RDP 与 Apple 屏幕共享音频，修正 macOS VNC 鼠标/触控板滚动逻辑并支持滚动方向切换，以及修复剪贴板同步并新增剪贴板更新方向气泡。
+
+- **Retina / HiDPI 动态分辨率与缩放（`internal/remotedesk`、`internal/gui`）**：
+  - 在 `viewerWindow` 与 `screenClient` 中实时跟踪控制端显示器的物理 DPI 缩放系数（`p.Scale()`），使首次连接与防抖动态分辨率均按控制端物理 Retina/HiDPI 像素请求，而非 1× 逻辑点，并在窗口跨不同 DPI 显示器拖动时自动适配。
+  - 新增 `remotedesk.DisplayConfig`（`SetDisplayConfig`）并按协议分别处理 HiDPI：RDP 发送物理像素与标准档位 `DesktopScaleFactor`（`100%–500%`）；Apple 屏幕共享虚拟显示器（`0x1d`）按 `2×` Retina 密度请求逻辑点、执行 `2×` 光标合成并保持在 `8192` / `32 MP` 帧缓冲上限内；标准 VNC（`ExtendedDesktopSize`）在“自动”缩放下保持 1:1 物理 Retina 像素，在手动选择缩放比例时按 `100 / 缩放比例` 缩放桌面尺寸，并在服务端首次宣告 `ExtendedDesktopSize` 前排队暂存首帧 `SetDesktopSize` 请求。
+  - 修复 Retina 屏幕上“原始大小”按 1:1 物理像素（`fb / dipScale`）显示及指针坐标映射，并修复移动端 RDP 动态分辨率写入控制端 DPI 缩放比例而非固定 `100%`。
+- **扩展“显示”菜单与 RDP/VNC 工具栏对齐（`internal/gui`、`locales/*`）**：
+  - 新增 **高清渲染 (Retina / HiDPI)** 开关（默认开启）、**缩放比例**子菜单（`自动（匹配当前屏幕）`、`100%`–`300%`）、**分辨率**子菜单（`动态分辨率`、`默认` 及 `1280×720` 至 `3840×2160`）以及 **滚动方向**子菜单（`标准` / `反向（自然滚动）`），按 `(设备, 服务)` 持久化至 `gui.json`（`service_viewers`），并在连接统计叠加层（Debug HUD）中显示当前 `@ scale%`。
+  - 使 RDP 与 VNC 工具栏与 Kyokai 桌面查看器保持一致：宽度允许时自动停靠到窗格标题栏中间（`headToolbarTab`），浮动时支持沿顶部横向拖动（共享 `Prefs.ToolbarAt`）、溢出菜单、折叠/展开（`ServiceViewerPrefs.Folded`）以及进入全屏时自动恢复浮动。
+- **界面移除密钥闪退修复（`internal/gui`）**：
+  - 修复在确认弹窗后移除密钥时因后台 goroutine 直接修改 MyGo 信号导致 `mygo/ui.pop` 越界闪退的问题（以及 `keys.go`、`network.go`、`sessions.go`、`views.go` 中 4 处同类后台/重入信号竞态），全部改为经 `a.update` / `a.later` 调度回主线程。
+- **后量子密码加固与 RFC 9881 ML-DSA-65 密钥格式（`core/kyokai-core`、`internal/gui`）**：
+  - 在 `session.rs` 中将 `require_pq` 加固为同时要求混合 `pq-kem`（ML-KEM-1024）与 `pq-identity`（ML-DSA-65）身份签名，防止首次未固定连接时被剥离后量子身份认证。
+  - 将未加密 ML-DSA-65 私钥导出升级为标准 IETF RFC 9881 PKCS#8 `PRIVATE KEY`（`OID 2.16.840.1.101.3.4.3.18`，`both` 编码，移除旧版 `Comment:` 头），同时完整向后兼容导入 RFC 9881 `seed [0]` / `both`（恒定时间校验种子与展开私钥一致性）及旧版 `KYOKAI [ENCRYPTED] ML-DSA-65 PRIVATE KEY`；清零临时密钥缓冲区，在一次性密钥卡片中同时显示公钥、指纹与 **复制公钥**，并在保存私钥时自动写入同路径 `.pub` 公钥文件。
+- **RDP 与 Apple 屏幕共享音频及 ABI v10（`core/kyokai-core`、`internal/core`、`internal/remotedesk`、`internal/gui`）**：
+  - 通过新增突发块安全缓冲（`newBurstLiveSound`，500 ms 裕量且填充阶段不截断到来的 200–250 ms `rdpsnd` 音频块）修复 RDP 音频被截断与卡顿问题。
+  - 将 `kyokai_abi_version` 从 `9` 升至 `10`，新增 `kyokai_audio_open_codec` 并在 `kyokai_decoder_available` 中支持 `"opus"` 与 `"aac-eld"`；实现 AAC-ELD（48 kHz 立体声，480 帧/包）解码（macOS 使用 AudioToolbox，Linux 使用系统 FFmpeg `AV_CODEC_ID_AAC_LATM`，Windows 按需探测 Media Foundation），并打通 Apple 高性能屏幕共享系统音频与 VNC/RDP **声音**开关。
+- **macOS VNC 与远程桌面鼠标/触控板滚动修复（`internal/rfb`、`internal/remotedesk`、`internal/gui`）**：
+  - 统一 `remotedesk` 滚动符号约定（`dx > 0` 向右、`dy > 0` 向下）并在 RFB/Apple 侧取反，修复 VNC / Apple 屏幕共享滚动反向问题；为 Apple `0x17` 保留触控板 `precise` 连续滚动模式（`flags = 2`），消除逐帧强制取整为整行的跳动；修正 Apple 非 `0x17` 按钮 4/5 滚轮步进（每格 3 次脉冲而非 10 次）；新增按服务保存的 **滚动方向**（`标准` / `反向`）选项。
+- **剪贴板同步修复与方向更新气泡（`internal/rfb`、`internal/gui`、`locales/*`）**：
+  - 修复 macOS VNC 收到延迟承诺剪贴板（`0x1f` 且 `promise = 1`）时自动发送 `RequestClipboard`（`0x0b`）拉取完整内容；为 `rfb.Clipboard.Text` 增加 `public.utf16-plain-text` 回退；为标准 VNC `ClientCutText` / `ServerCutText` 支持 UTF-8，修复中文/Emoji 复制失败与乱码。
+  - 为 RDP/VNC 窗格新增前台定期本地剪贴板轮询、后台到达的远端剪贴板暂存、`isMineClip` 机密过滤（防止 Kyokai 密码/密钥泄露至 RDP/VNC），并在 Kyokai 原生查看器与 RDP/VNC 窗格底部中央新增自动消失的剪贴板更新气泡，明确提示同步方向（`控制端 → 受控端` / `受控端 → 控制端`）与简短内容摘要。
+- **Android**：`versionCode = 901`。
+- **上游与依赖**：RustDesk `1.5.4` → `1.5.5`（`c8fcee5`，已审阅差异：复用文件无改动）；已检查、未变化：MyGo v1.0.0-beta.8、EasyTier v2.7.1（`0d9c52b`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 0.9.0（2026-12-09）
 
 参考 [Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing)（`5137abb`）全面升级远程桌面（RDP）、Apple 屏幕共享与 VNC 引擎，引入统一会话层、零 cgo 硬件视频解码、VNC 加密隧道 UDP 中继及 `v0.8.x` → `v0.9.0` 无感平滑迁移。

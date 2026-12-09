@@ -151,6 +151,13 @@ const (
 )
 
 func (c *Client) SendScroll(x, y int, deltaX, deltaY float64) error {
+	return c.SendScrollWithPrecision(x, y, deltaX, deltaY, false)
+}
+
+// SendScrollWithPrecision sends scroll deltas at (x, y); when continuous is
+// true (trackpad / smooth scroll) and the server accepts Apple message 0x17,
+// pixel-level continuous scroll events are sent without discrete line rounding.
+func (c *Client) SendScrollWithPrecision(x, y int, deltaX, deltaY float64, continuous bool) error {
 	c.access.Lock()
 	if c.mode == ModeObserve {
 		c.access.Unlock()
@@ -162,7 +169,7 @@ func (c *Client) SendScroll(x, y int, deltaX, deltaY float64) error {
 	if c.info.Accepts(0x17) {
 		c.access.Unlock()
 		c.StopScrollMomentum()
-		return c.sendInput(scrollWheelMessage(wireX, wireY, deltaX, deltaY, scrollEvent{}), false)
+		return c.sendInput(scrollWheelMessage(wireX, wireY, deltaX, deltaY, scrollEvent{continuous: continuous}), false)
 	}
 	pointsPerPulse := float64(standardPointsPerPulse)
 	if apple {

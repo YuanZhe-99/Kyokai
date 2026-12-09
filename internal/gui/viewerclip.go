@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 
 	"image"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -31,7 +33,120 @@ const (
 	clipThumbH = 160
 	// clipPreview is how much of a text the panel shows.
 	clipPreview = 600
+	// clipBubbleTTL is how long a clipboard sync notification bubble stays visible.
+	clipBubbleTTL = 3500 * time.Millisecond
 )
+
+// clipBubble shows a brief, auto-dismissing bottom-center pill on a viewer or
+// RDP/VNC pane whenever clipboard text, images, or files sync in either
+// direction.
+type clipBubble struct {
+	mu      sync.Mutex
+	msg     string
+	at      time.Time
+	seq     uint64
+	sigOnce sync.Once
+	rev     *ui.Signal[uint64]
+}
+
+func (b *clipBubble) ensureSigs() {
+	b.sigOnce.Do(func() {
+		b.rev = ui.NewSignal[uint64](0)
+	})
+}
+
+func (b *clipBubble) bump() {
+	b.ensureSigs()
+	bumpSignal(b.rev)
+}
+
+// clipPreviewText collapses whitespace into single spaces and truncates to 48
+// runes so clipboard sync bubbles stay concise and single-line.
+func clipPreviewText(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
+	}
+	clean := strings.Join(fields, " ")
+	runes := []rune(clean)
+	if len(runes) > 48 {
+		return string(runes[:48]) + "…"
+	}
+	return clean
+}
+
+// show displays a directional clipboard update bubble for clipBubbleTTL and
+// schedules an automatic hide on the pane's UI thread via update.
+func (b *clipBubble) show(update func(func()), toRemote bool, summary string) {
+	summary = clipPreviewText(summary)
+	if summary == "" {
+		return
+	}
+	var msg string
+	if toRemote {
+		msg = L.ViewerClipSyncedToRemote(summary)
+	} else {
+		msg = L.ViewerClipSyncedToLocal(summary)
+	}
+	b.mu.Lock()
+	b.msg = msg
+	b.at = time.Now()
+	b.seq++
+	seq := b.seq
+	b.mu.Unlock()
+	if update != nil {
+		update(b.bump)
+		time.AfterFunc(clipBubbleTTL+80*time.Millisecond, func() {
+			b.mu.Lock()
+			expired := b.seq == seq && time.Since(b.at) >= clipBubbleTTL
+			if expired {
+				b.msg = ""
+			}
+			b.mu.Unlock()
+			if expired {
+				update(b.bump)
+			}
+		})
+	}
+}
+
+// text returns the active bubble text, or "" once expired.
+func (b *clipBubble) text() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.msg == "" || time.Since(b.at) >= clipBubbleTTL {
+		return ""
+	}
+	return b.msg
+}
+
+// view renders the floating pass-through clipboard update pill at the bottom
+// center of the viewer stage.
+func (b *clipBubble) view() {
+	b.ensureSigs()
+	ui.DynamicOn(func() string {
+		b.rev.Get()
+		return b.text()
+	}, func(msg string) {
+		if msg == "" {
+			return
+		}
+		ui.Row().Key("clip-bubble-lane").Style(
+			s.Position(s.Absolute), s.Bottom(18), s.Left(12), s.Right(12), s.Justify(s.Center),
+		).PassThrough(true).Children(func() {
+			ui.Row().Key("clip-bubble").Style(
+				s.Align(s.Center), s.Gap(6), s.Padding(6, 14), s.Radius(999),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: s.RGBA(0, 0, 0, 0.28)}),
+				s.MaxWidth(520),
+			).Children(func() {
+				ui.Icon(barClipboard).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+				ui.Text(msg).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			})
+		})
+	})
+}
 
 // viewerClip is the viewer's clipboard state (guarded by viewer.mu): whether
 // the session may share it, the person's switch, whether the tab is the one
@@ -104,7 +219,14 @@ func (v *viewer) clipPacketIn(body []byte) {
 			if runtime.GOOS == "android" && e.host {
 				e.paths = v.app.mobileHandleHostClipboard(p)
 			}
+			summary := e.text
+			if summary == "" && len(e.names) > 0 {
+				summary = strings.Join(e.names, ", ")
+			}
 			v.updateClip(func() { v.addClip(e) })
+			if summary != "" {
+				v.clipNote.show(v.update, !e.host, summary)
+			}
 			return
 		}
 		thumb, w, h, ok := thumbnail(p.PNG)
@@ -124,6 +246,7 @@ func (v *viewer) clipPacketIn(body []byte) {
 			e.thumb = ui.NewBitmap(thumb)
 			v.addClip(e)
 		})
+		v.clipNote.show(v.update, !e.host, fmt.Sprintf("%d×%d PNG", w, h))
 	}()
 }
 

@@ -179,12 +179,26 @@ is a pane like a desktop's ([gui.md](gui.md), "Connections").
   Mac counts as a failure, and a server that closes the connection during a sign-in (`rfb.ErrSignInDropped`, what a
   Mac does to repeated failures) is a refused sign-in.
 - **Both pictures** (`screenClient`): the framebuffer is converted to RGBA on the protocol's
-  goroutine and shown on the main thread, fitted or at its original size as the viewer's; the
-  pointer and its buttons go in the other desktop's pixels, the wheel at 20 pixels a notch (the notches as the desktop viewer counts them). In Map and Translate the
+  goroutine and shown on the main thread — fitted, at 1:1 physical pixels on Retina/HiDPI displays
+  in Original size (or 1:1 logical points with High-DPI off), or dynamically resized to the pane's
+  physical Retina/HiDPI pixels; Display also offers High-DPI (Retina), remote UI Scale (`Auto`
+  matching the controller display, or `100%`–`300%`), fixed resolution presets (`1280×720` to
+  `3840×2160`), Scroll direction (`Standard` or `Reversed (Natural)`), hardware codec, audio mute
+  (RDP and Apple High Performance Screen Sharing AAC-ELD where decoded by the platform),
+  multi-display switching, and the connection overlay, saved per `(device, service)` in `gui.json`
+  (`service_viewers`). The toolbar docks automatically into the middle of the pane header when
+  width allows, drags horizontally along the top edge (`ToolbarAt`), folds (`Folded`), and returns
+  to floating in full screen. Apple Screen Sharing virtual displays use 2× Retina density with 2×
+  cursor compositing, RDP sends physical pixels with `DesktopScaleFactor`, and standard VNC
+  (`ExtendedDesktopSize`) keeps 1:1 physical pixels under `Auto` or scales by `100 / Scale` under
+  explicit scale overrides. The pointer and its buttons go in the other desktop's pixels; discrete
+  wheel notches scroll 20 pixels a notch and precise trackpad events preserve pixel-level continuous
+  deltas (`flags = 2` on Apple `0x17`). In Map and Translate the
   keyboard grab takes keys as for a desktop (`App.takeKey`); in Legacy named keys go with their
   modifiers and text as text; in every mode the controller's input method is off in the picture,
-  as in a desktop's. The clipboard's text crosses while the pane is in front: this
-  computer's goes as the pane comes in front, the other desktop's comes back as it changes.
+  as in a desktop's. The clipboard's text crosses while the pane is in front (polled locally while
+  focused, skipping Kyokai secrets, resolving promised macOS pasteboards and supporting UTF-8 on
+  standard VNC, with a brief bottom-center update bubble naming the direction and preview).
   Actions has Type the clipboard (this computer's clipboard text typed as keys: Remote Desktop by
   scan codes and Unicode key events, VNC by keysyms) and Ctrl+Alt+Del.
 - **Sign-ins kept**: see the sign-in method above; SSH also saves the server's key pinned on first

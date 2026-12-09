@@ -133,8 +133,12 @@ one were broken.
 
 A session with a peer that has no post-quantum support still works, encrypted classically; the
 viewer then shows **Legacy encryption** and its tooltip says why. Security, **Require post-quantum
-encryption** (off by default, `require_pq` in the secrets store) refuses such sessions in both
-directions. Shared secrets and keys derived from ML-KEM are zeroized after use; the ML-DSA-65
+encryption** (off by default, `require_pq` in the secrets store) requires both hybrid ML-KEM-1024
+(`pq-kem`) and ML-DSA-65 (`pq-identity`) authentication and refuses classical-only sessions in both
+directions. Generated unencrypted ML-DSA-65 sign-in keys export in standard IETF RFC 9881 PKCS#8
+`PRIVATE KEY` form (`OID 2.16.840.1.101.3.4.3.18`, `both`), write a companion `.pub` file on save,
+and remain backward-compatible with legacy `KYOKAI [ENCRYPTED] ML-DSA-65 PRIVATE KEY` files.
+Shared secrets and keys derived from ML-KEM are zeroized after use; the ML-DSA-65
 seed never leaves the secrets store except inside an encrypted identity backup.
 
 ## Temporary password

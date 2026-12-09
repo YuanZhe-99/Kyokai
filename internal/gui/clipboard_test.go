@@ -2,10 +2,12 @@ package gui
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"image"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -155,15 +157,15 @@ type fakeRemoteDesk struct {
 	ch   chan string
 }
 
-func (f *fakeRemoteDesk) pointer(int, int, uint8) error           { return nil }
-func (f *fakeRemoteDesk) scroll(int, int, float64, float64) error { return nil }
-func (f *fakeRemoteDesk) key(remoteKey, bool) error               { return nil }
-func (f *fakeRemoteDesk) text(string) error                       { return nil }
-func (f *fakeRemoteDesk) setDisplay(int, int, int) error          { return nil }
-func (f *fakeRemoteDesk) selectDisplay(int) error                 { return nil }
-func (f *fakeRemoteDesk) displays() []remotedesk.DisplayInfo      { return nil }
-func (f *fakeRemoteDesk) stats() remotedesk.Stats                 { return remotedesk.Stats{} }
-func (f *fakeRemoteDesk) close()                                  {}
+func (f *fakeRemoteDesk) pointer(int, int, uint8) error                 { return nil }
+func (f *fakeRemoteDesk) scroll(int, int, float64, float64, bool) error { return nil }
+func (f *fakeRemoteDesk) key(remoteKey, bool) error                     { return nil }
+func (f *fakeRemoteDesk) text(string) error                             { return nil }
+func (f *fakeRemoteDesk) setDisplay(remotedesk.DisplayConfig) error     { return nil }
+func (f *fakeRemoteDesk) selectDisplay(int) error                       { return nil }
+func (f *fakeRemoteDesk) displays() []remotedesk.DisplayInfo            { return nil }
+func (f *fakeRemoteDesk) stats() remotedesk.Stats                       { return remotedesk.Stats{} }
+func (f *fakeRemoteDesk) close()                                        {}
 func (f *fakeRemoteDesk) clipboard(text string) error {
 	f.mu.Lock()
 	f.sent = append(f.sent, text)
@@ -324,5 +326,87 @@ func TestClipboardHistoryCopySkipsMarkMineAndSendClipUseDeliversWhenBusy(t *test
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("sendClipUse dropped clipboard-use when v.out was momentarily full")
+	}
+}
+
+// TestClipboardBubbleAndPendingRemoteAndSecretGuard verifies:
+//  1. clipPreviewText collapses whitespace and truncates cleanly at 48 runes.
+//  2. remoteClipboard received while behind is held in pendingRemote and
+//     applied with a Remote->Local bubble once setFront(true) runs.
+//  3. Local->Remote sync sets the Local->Remote bubble and skips secrets
+//     recorded via recordMineClip.
+func TestClipboardBubbleAndPendingRemoteAndSecretGuard(t *testing.T) {
+	i18n.SetLocaleFunc(func() string { return "en" })
+	defer i18n.SetLocaleFunc(nil)
+
+	if got := clipPreviewText("  hello\r\n\tworld  "); got != "hello world" {
+		t.Fatalf("clipPreviewText = %q, want %q", got, "hello world")
+	}
+	long := strings.Repeat("镜", 60)
+	if got := clipPreviewText(long); len([]rune(got)) != 49 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("clipPreviewText(long) = %q (runes=%d)", got, len([]rune(got)))
+	}
+
+	prevRead, prevWrite := clipboardRead, clipboardWrite
+	t.Cleanup(func() { clipboardRead, clipboardWrite = prevRead, prevWrite })
+
+	var local atomic.Value
+	local.Store("")
+	clipboardRead = func() string { return local.Load().(string) }
+	written := make(chan string, 4)
+	clipboardWrite = func(s string) {
+		local.Store(s)
+		written <- s
+	}
+
+	desk := &fakeRemoteDesk{ch: make(chan string, 4)}
+	sc := &screenClient{desk: desk}
+
+	// Remote clipboard arrives while tab is behind: must NOT overwrite sc.clip
+	// or call clipboardWrite yet, and must apply when setFront(true) runs.
+	sc.remoteClipboard("from remote mac")
+	select {
+	case w := <-written:
+		t.Fatalf("unexpected write while behind: %q", w)
+	default:
+	}
+
+	sc.setFront(true)
+	select {
+	case w := <-written:
+		if w != "from remote mac" {
+			t.Fatalf("applied pending remote = %q, want %q", w, "from remote mac")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending remote clipboard was not applied on setFront(true)")
+	}
+	if msg := sc.clipNote.text(); !strings.Contains(msg, "Remote → Local") || !strings.Contains(msg, "from remote mac") {
+		t.Fatalf("remote->local bubble = %q", msg)
+	}
+
+	// Secrets marked mine must never be pushed to remote RDP/VNC.
+	secret := "kyokai-secret-password-987654"
+	recordMineClip(sha256.Sum256([]byte(secret)))
+	local.Store(secret)
+	sc.syncLocalClipboard()
+	select {
+	case leaked := <-desk.ch:
+		t.Fatalf("secret leaked to remote desktop: %q", leaked)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Normal local text pushes to remote and shows Local->Remote bubble.
+	local.Store("copied on windows")
+	sc.syncLocalClipboard()
+	select {
+	case sent := <-desk.ch:
+		if sent != "copied on windows" {
+			t.Fatalf("sent = %q, want %q", sent, "copied on windows")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("local clipboard was not sent to remote desktop")
+	}
+	if msg := sc.clipNote.text(); !strings.Contains(msg, "Local → Remote") || !strings.Contains(msg, "copied on windows") {
+		t.Fatalf("local->remote bubble = %q", msg)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
@@ -112,24 +114,34 @@ func dialRemoteDesktop(ctx context.Context, s *serviceTab, typed *credForm, prot
 
 	sc := newScreen(s)
 	sc.applyServicePrefs(svcPrefs)
+	paneW, paneH, dipScale := s.home.Load().paneStageSize(s)
+	sc.mu.Lock()
+	sc.dipScale = max(dipScale, 1)
+	if paneW > 0 && paneH > 0 {
+		sc.stageBox = ui.Rect{W: paneW, H: paneH}
+	}
+	sc.mu.Unlock()
+	initDisp, hasInitDisp := sc.initialDisplayConfig()
 	cfg := remotedesk.Config{
-		Protocol:      proto,
-		Address:       s.address,
-		Conn:          conn,
-		DialConn:      openTunnel,
-		AuthMethod:    auth,
-		Username:      plan.user,
-		Domain:        plan.domain,
-		Password:      plan.password,
-		ClientName:    "Kyokai",
-		Width:         rdpWidth,
-		Height:        rdpHeight,
-		Scale:         100,
-		Clipboard:     true,
-		Audio:         proto == remotedesk.ProtocolRDP,
-		HardwareCodec: !svcPrefs.DisableHardwareCodec,
-		VerifyHostKey: verifyHostKey,
-		DialTimeout:   remoteTimeout,
+		Protocol:       proto,
+		Address:        s.address,
+		Conn:           conn,
+		DialConn:       openTunnel,
+		AuthMethod:     auth,
+		Username:       plan.user,
+		Domain:         plan.domain,
+		Password:       plan.password,
+		ClientName:     "Kyokai",
+		Width:          initDisp.Width,
+		Height:         initDisp.Height,
+		Scale:          initDisp.Scale,
+		AutoScale:      initDisp.AutoScale,
+		DynamicDisplay: hasInitDisp,
+		Clipboard:      true,
+		Audio:          true,
+		HardwareCodec:  !svcPrefs.DisableHardwareCodec,
+		VerifyHostKey:  verifyHostKey,
+		DialTimeout:    remoteTimeout,
 	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, remoteTimeout)
@@ -139,6 +151,12 @@ func dialRemoteDesktop(ctx context.Context, s *serviceTab, typed *credForm, prot
 		return nil, mapRemoteDeskError(err)
 	}
 	sc.desk = unifiedDesk{sess: sess}
+	if hasInitDisp {
+		sc.mu.Lock()
+		sc.lastReq = initDisp
+		sc.mu.Unlock()
+	}
+	sc.scheduleDisplaySync(true)
 	cr := kept(plan, typed != nil)
 	if cr == nil && seenKey != "" && seenKey != pinnedKey {
 		cr = &localapi.Credentials{User: plan.user, Domain: plan.domain, Method: plan.method}
@@ -184,14 +202,18 @@ func mapRemoteDeskError(err error) error {
 type unifiedDesk struct{ sess remotedesk.Session }
 
 func (d unifiedDesk) pointer(x, y int, buttons uint8) error { return d.sess.SendPointer(x, y, buttons) }
-func (d unifiedDesk) scroll(x, y int, dx, dy float64) error { return d.sess.SendScroll(x, y, dx, dy) }
+func (d unifiedDesk) scroll(x, y int, dx, dy float64, precise bool) error {
+	return d.sess.SendScrollPrecise(x, y, dx, dy, precise)
+}
 func (d unifiedDesk) key(k remoteKey, down bool) error {
 	return d.sess.SendKey(remotedesk.KeyEvent{ScanCode: uint16(k.scan), Keysym: k.sym, Down: down})
 }
-func (d unifiedDesk) text(s string) error              { return d.sess.SendText(s) }
-func (d unifiedDesk) clipboard(text string) error      { return d.sess.SetClipboard(text) }
-func (d unifiedDesk) setDisplay(w, h, scale int) error { return d.sess.SetDisplay(w, h, scale) }
-func (d unifiedDesk) selectDisplay(index int) error    { return d.sess.SelectDisplay(index) }
+func (d unifiedDesk) text(s string) error         { return d.sess.SendText(s) }
+func (d unifiedDesk) clipboard(text string) error { return d.sess.SetClipboard(text) }
+func (d unifiedDesk) setDisplay(cfg remotedesk.DisplayConfig) error {
+	return d.sess.SetDisplayConfig(cfg)
+}
+func (d unifiedDesk) selectDisplay(index int) error { return d.sess.SelectDisplay(index) }
 func (d unifiedDesk) displays() []remotedesk.DisplayInfo {
 	return d.sess.Displays()
 }

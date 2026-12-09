@@ -15,18 +15,33 @@ import (
 // currentPrefsSchema is the current gui.json schema version (v0.9.0 = 2).
 const currentPrefsSchema = 2
 
-// ServiceViewerPrefs stores per-(device, service) display, hardware codec,
-// audio mute, and Debug HUD preferences for RDP and VNC / Apple Screen Sharing.
+// ServiceViewerPrefs stores per-(device, service) display, scaling, hardware
+// codec, audio mute, and Debug HUD preferences for RDP and VNC / Apple Screen
+// Sharing.
 type ServiceViewerPrefs struct {
 	// DisplayMode is "fit", "original", or "dynamic" (empty defaults to
 	// "dynamic" for RDP and "fit" for VNC).
 	DisplayMode string `json:"display_mode,omitempty"`
+	// Resolution is a fixed target pixel resolution ("3840x2160", "2560x1600",
+	// "2560x1440", "1920x1200", "1920x1080", "1600x900", "1280x720") or ""
+	// for dynamic / server default.
+	Resolution string `json:"resolution,omitempty"`
+	// Scale is the remote UI scale percentage override (100, 125, 150, 175,
+	// 200, 250, 300), or 0 for Auto (match this display's Retina/HiDPI scale).
+	Scale int `json:"scale,omitempty"`
+	// DisableHiDPI uses 1x logical points instead of physical Retina/HiDPI
+	// pixels when true (false by default = High-DPI / Retina enabled).
+	DisableHiDPI bool `json:"disable_hidpi,omitempty"`
 	// DisableHardwareCodec forces software / fallback codecs when true.
 	DisableHardwareCodec bool `json:"disable_hardware_codec,omitempty"`
 	// SoundMuted mutes remote desktop audio playback when true.
 	SoundMuted bool `json:"sound_muted,omitempty"`
 	// ShowHUD shows the live protocol / FPS / RTT / decode Debug HUD overlay.
 	ShowHUD bool `json:"show_hud,omitempty"`
+	// Folded keeps the floating remote desktop toolbar folded to its handle.
+	Folded bool `json:"folded,omitempty"`
+	// ReverseScroll inverts mouse/trackpad scroll direction for this service.
+	ReverseScroll bool `json:"reverse_scroll,omitempty"`
 }
 
 // Prefs are the GUI's own settings, kept in the state directory.

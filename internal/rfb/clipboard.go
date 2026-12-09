@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"io"
 	"strconv"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	E "github.com/YuanZhe-99/Kyokai/internal/exceptions"
@@ -66,6 +67,17 @@ func (c *Clipboard) Text() (string, bool) {
 		for _, flavor := range item.Flavors {
 			if flavor.Type == TypeUTF8PlainText && !flavor.Promise {
 				return string(flavor.Data), true
+			}
+		}
+	}
+	for _, item := range c.Items {
+		for _, flavor := range item.Flavors {
+			if flavor.Type == typeUTF16PlainText && !flavor.Promise && len(flavor.Data) >= 2 && len(flavor.Data)%2 == 0 {
+				units := make([]uint16, len(flavor.Data)/2)
+				for i := range units {
+					units[i] = binary.NativeEndian.Uint16(flavor.Data[i*2:])
+				}
+				return string(utf16.Decode(units)), true
 			}
 		}
 	}
@@ -244,6 +256,21 @@ func (c *Client) receivePasteboard() error {
 	}
 	clipboard.Promise = promise
 	c.pasteboardReceived(clipboard)
+	if promise {
+		c.access.Lock()
+		shouldResolve := c.sharedClipboard && c.running && !c.resolvingPromise && !c.takeOwnPasteboardEchoLocked()
+		if shouldResolve {
+			c.resolvingPromise = true
+		}
+		c.access.Unlock()
+		if shouldResolve {
+			_ = c.RequestClipboard()
+		}
+	} else {
+		c.access.Lock()
+		c.resolvingPromise = false
+		c.access.Unlock()
+	}
 	c.handler.ClipboardReceived(clipboard)
 	return c.afterUpdate()
 }
@@ -287,7 +314,9 @@ func (c *Client) SetClipboard(clipboard *Clipboard) error {
 		}
 		encoded, err := encodeLatin1(text)
 		if err != nil {
-			return err
+			// Modern VNC servers (TigerVNC, wayvnc, x11vnc, TightVNC) accept
+			// UTF-8 in ClientCutText when non-Latin-1 runes (CJK/emoji) appear.
+			encoded = []byte(text)
 		}
 		return c.send(clientCutTextMessage(encoded))
 	}
@@ -328,7 +357,11 @@ func (c *Client) receiveCutText() error {
 	if err != nil {
 		return err
 	}
-	c.handler.ClipboardReceived(NewTextClipboard(decodeLatin1(text)))
+	if utf8.Valid(text) {
+		c.handler.ClipboardReceived(NewTextClipboard(string(text)))
+	} else {
+		c.handler.ClipboardReceived(NewTextClipboard(decodeLatin1(text)))
+	}
 	return nil
 }
 

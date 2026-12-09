@@ -231,7 +231,7 @@ func (sc *screenClient) paneInput(e inputEvent) error {
 		return sc.desk.pointer(at.X, at.Y, buttons)
 	case "scroll":
 		// Lines, about 40 pixels each, as a person's wheel on the pane.
-		return sc.desk.scroll(at.X, at.Y, float64(e.DX)*40, float64(e.DY)*40)
+		return sc.desk.scroll(at.X, at.Y, float64(e.DX)*40, float64(e.DY)*40, false)
 	case "text":
 		return sc.desk.text(e.Text)
 	case "key":

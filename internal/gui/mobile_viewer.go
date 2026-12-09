@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/YuanZhe-99/Kyokai/internal/androidhost"
+	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
@@ -1180,7 +1181,7 @@ func (s *deskTouchpadSink) Scroll(dx, dy float32) {
 	if s.sc.desk != nil && s.fbW > 0 && s.fbH > 0 {
 		px := int(s.ui.curX * float32(s.fbW-1))
 		py := int(s.ui.curY * float32(s.fbH-1))
-		_ = s.sc.desk.scroll(px, py, float64(dx*20), float64(dy*20))
+		_ = s.sc.desk.scroll(px, py, float64(dx*20), float64(dy*20), true)
 	}
 }
 
@@ -1379,7 +1380,12 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 							wantW := (int(bounds.W*scFactor) / 2) * 2
 							wantH := (int(bounds.H*scFactor) / 2) * 2
 							if wantW > 0 && wantH > 0 && (absInt(wantW-fbW) > 64 || absInt(wantH-fbH) > 64) {
-								_ = sc.desk.setDisplay(min(wantW, 3840), min(wantH, 2160), 100)
+								_ = sc.desk.setDisplay(remotedesk.DisplayConfig{
+									Width:     min(wantW, 3840),
+									Height:    min(wantH, 2160),
+									Scale:     remotedesk.SnapScaleFromFactor(float64(scFactor)),
+									AutoScale: true,
+								})
 							}
 						}
 

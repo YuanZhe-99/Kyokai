@@ -29,6 +29,7 @@ type rdpSession struct {
 	lastBitrate float64
 	width       atomic.Int32
 	height      atomic.Int32
+	scale       atomic.Int32
 }
 
 // dialRDP establishes an RDP session over cfg.Conn (or dials cfg.Address) and
@@ -38,10 +39,12 @@ func dialRDP(ctx context.Context, cfg Config, handler Handler) (Session, error) 
 	if w <= 0 || h <= 0 {
 		w, h = 1600, 900
 	}
-	scale := cfg.Scale
-	if scale < 100 {
-		scale = 100
-	}
+	w, h, scale := planRDPDisplay(DisplayConfig{
+		Width:     w,
+		Height:    h,
+		Scale:     cfg.Scale,
+		AutoScale: cfg.AutoScale,
+	})
 	s := &rdpSession{
 		handler:    handler,
 		auth:       cfg.AuthMethod,
@@ -49,6 +52,7 @@ func dialRDP(ctx context.Context, cfg Config, handler Handler) (Session, error) 
 	}
 	s.width.Store(int32(w))
 	s.height.Store(int32(h))
+	s.scale.Store(int32(scale))
 
 	opts := rdp.Options{
 		Address:            cfg.Address,
@@ -122,6 +126,10 @@ func (s *rdpSession) SendPointer(x, y int, buttons uint8) error {
 }
 
 func (s *rdpSession) SendScroll(x, y int, dx, dy float64) error {
+	return s.SendScrollPrecise(x, y, dx, dy, false)
+}
+
+func (s *rdpSession) SendScrollPrecise(x, y int, dx, dy float64, _ bool) error {
 	return s.c.SendScroll(x, y, dx, dy)
 }
 
@@ -154,10 +162,19 @@ func (s *rdpSession) SendTouch(touches []TouchEvent) error {
 }
 
 func (s *rdpSession) SetDisplay(width, height, scale int) error {
-	if scale < 100 {
-		scale = 100
+	return s.SetDisplayConfig(DisplayConfig{Width: width, Height: height, Scale: scale})
+}
+
+func (s *rdpSession) SetDisplayConfig(cfg DisplayConfig) error {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil
 	}
-	return s.c.SetDisplay(width, height, scale)
+	w, h, scale := planRDPDisplay(cfg)
+	err := s.c.SetDisplay(w, h, scale)
+	if err == nil {
+		s.scale.Store(int32(scale))
+	}
+	return err
 }
 
 func (s *rdpSession) Stats() Stats {
@@ -193,6 +210,8 @@ func (s *rdpSession) Stats() Stats {
 		HardwareAccelerated: st.HardwareAccelerated,
 		Width:               int(s.width.Load()),
 		Height:              int(s.height.Load()),
+		Scale:               int(s.scale.Load()),
+		CursorScale:         1,
 		FPS:                 fps,
 		BitrateKbps:         kbps,
 		RTT:                 st.RoundTrip,
@@ -207,7 +226,11 @@ func (s *rdpSession) Stats() Stats {
 type rdpAdapter struct{ s *rdpSession }
 
 func (*rdpAdapter) StateChanged(rdp.State) {}
-func (*rdpAdapter) InfoChanged(rdp.Info)   {}
+func (a *rdpAdapter) InfoChanged(info rdp.Info) {
+	if info.Scale >= 100 {
+		a.s.scale.Store(int32(info.Scale))
+	}
+}
 
 func (a *rdpAdapter) ResizeFramebuffer(w, h int) (*bgra.Image, error) {
 	a.s.width.Store(int32(w))

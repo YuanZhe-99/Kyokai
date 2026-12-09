@@ -53,13 +53,28 @@ type liveSound struct {
 	// target is the frames kept ahead; filling while they are gathered;
 	// last when sound last came; calm since when playing has not run dry.
 	target     int64
+	slack      int64
+	burst      bool
 	filling    bool
 	last, calm time.Time
 	closed     bool
 }
 
 func newLiveSound(played func() int64, now func() time.Time) *liveSound {
-	s := &liveSound{played: played, now: now, target: soundStart, filling: true}
+	s := &liveSound{played: played, now: now, target: soundStart, slack: soundSlack, filling: true}
+	s.cond.L = &s.mu
+	return s
+}
+
+// newBurstLiveSound creates a liveSound jitter buffer tuned for protocols
+// (such as RDP rdpsnd) that deliver large 100-250 ms PCM blocks: it keeps
+// up to slack frames ahead and never truncates an arriving block while
+// filling, only trimming when buffered audio exceeds target + slack.
+func newBurstLiveSound(played func() int64, now func() time.Time, slack int64) *liveSound {
+	if slack < soundSlack {
+		slack = soundSlack
+	}
+	s := &liveSound{played: played, now: now, target: soundStart, slack: slack, burst: true, filling: true}
 	s.cond.L = &s.mu
 	return s
 }
@@ -79,7 +94,7 @@ func (s *liveSound) feed(pcm []float32) {
 	switch {
 	case !s.filling && held <= soundDry && len(s.buf) == 0:
 		s.filling = true
-		if now.Sub(s.last) < soundGap {
+		if !s.burst && now.Sub(s.last) < soundGap {
 			s.target, s.calm = min(s.target+soundGrow, soundMax), now
 		}
 	case s.calm.IsZero():
@@ -90,7 +105,7 @@ func (s *liveSound) feed(pcm []float32) {
 	s.last = now
 	s.buf = append(s.buf, pcm...)
 	ahead := held + int64(len(s.buf)/soundChannels)
-	if over := ahead - s.target; s.filling && over > 0 || over > soundSlack {
+	if over := ahead - s.target; (!s.burst && s.filling && over > 0) || over > s.slack {
 		drop := int(min(over, int64(len(s.buf)/soundChannels))) * soundChannels
 		s.buf = append(s.buf[:0], s.buf[drop:]...)
 		ahead -= int64(drop / soundChannels)

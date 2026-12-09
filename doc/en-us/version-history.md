@@ -1,5 +1,80 @@
 # Version history
 
+## 0.9.1 (2026-12-09)
+
+Retina / HiDPI dynamic resolution and Display options, GUI remove-key crash fix, post-quantum
+hardening and RFC 9881 ML-DSA-65 key format, RDP/VNC toolbar parity, Apple Screen Sharing & RDP
+audio fixes, macOS VNC scroll direction & precision fixes, and clipboard sync fixes with
+directional update bubbles.
+
+- **Retina / HiDPI dynamic resolution & scaling (`internal/remotedesk`, `internal/gui`)**:
+  - Tracked the controller display's live physical DPI scale factor (`p.Scale()`) in
+    `viewerWindow` and `screenClient` so initial connections and debounced dynamic resizes send
+    physical Retina/HiDPI pixels instead of 1× logical points, and automatically adapt when moving
+    windows across monitors with different DPI scales.
+  - Added `remotedesk.DisplayConfig` (`SetDisplayConfig`) with protocol-appropriate HiDPI mapping:
+    RDP requests physical pixels with snapped `DesktopScaleFactor` (`100%–500%`); Apple Screen
+    Sharing virtual displays (`0x1d`) request logical points at `2×` Retina density with `2×`
+    nearest-neighbor cursor compositing and `8192` / `32 MP` clamping; standard VNC
+    (`ExtendedDesktopSize`) requests full 1:1 physical Retina pixels under `Auto` scale, scales by
+    `100 / Scale` under explicit scale overrides, and queues initial `SetDesktopSize` until the
+    server advertises `ExtendedDesktopSize`.
+  - Fixed `Original size` on Retina displays to render at 1:1 physical pixels (`fb / dipScale`) with
+    accurate pointer coordinate mapping, and updated mobile RDP dynamic resize to pass the
+    controller's snapped DPI scale instead of `100%`.
+- **Expanded Display menu & RDP/VNC toolbar parity (`internal/gui`, `locales/*`)**:
+  - Added **High-DPI (Retina)** toggle (on by default), **Scale** submenu (`Auto (match display)`,
+    `100%`–`300%`), **Resolution** submenu (`Dynamic resize`, `Default`, and `1280×720` through
+    `3840×2160`), and **Scroll direction** submenu (`Standard` / `Reversed (Natural)`), persisted
+    per `(device, service)` in `gui.json` (`service_viewers`), plus active `@ scale%` in the Debug HUD.
+  - Brought RDP and VNC toolbars to full parity with Kyokai's desktop viewer: automatic pane-header
+    docking (`headToolbarTab`) when width allows, horizontal dragging (`Prefs.ToolbarAt`), overflow
+    toolbar handling, fold/unfold toggle (`ServiceViewerPrefs.Folded`), and automatic float-back on
+    full screen.
+- **GUI thread-safety crash fix (`internal/gui`)**:
+  - Fixed the crash in `mygo/ui.pop` (`slice bounds out of range`) when removing a key after
+    confirmation (and four sibling off-thread/re-entrant `bumpUI` / `setPrefs` paths in `keys.go`,
+    `network.go`, `sessions.go`, and `views.go`) by marshalling all background and re-entrant signal
+    mutations onto the main UI thread via `a.update` / `a.later`.
+- **Post-quantum hardening & RFC 9881 ML-DSA-65 keys (`core/kyokai-core`, `internal/gui`)**:
+  - Hardened `require_pq` in `session.rs` to require both hybrid `pq-kem` (ML-KEM-1024) and
+    `pq-identity` (ML-DSA-65) signatures on both controller and host handshakes.
+  - Updated unencrypted ML-DSA-65 private key export to standard IETF RFC 9881 PKCS#8
+    `PRIVATE KEY` (`OID 2.16.840.1.101.3.4.3.18`, `both` encoding without legacy `Comment:`
+    headers) while maintaining full backward-compatible import for RFC 9881 `seed [0]` / `both`
+    (with constant-time seed/expanded-key consistency verification) and legacy
+    `KYOKAI [ENCRYPTED] ML-DSA-65 PRIVATE KEY`, zeroizing transient secret buffers, displaying the
+    public key + fingerprint + **Copy public key** inside the one-time key card, and writing
+    `<path>.pub` beside saved keys.
+- **RDP & Apple Screen Sharing audio + ABI v10 (`core/kyokai-core`, `internal/core`, `internal/remotedesk`, `internal/gui`)**:
+  - Fixed RDP audio truncation/stutter by adding burst-safe buffering (`newBurstLiveSound`, 500 ms
+    slack without truncating arriving 200–250 ms `rdpsnd` blocks during fill).
+  - Bumped `kyokai_abi_version` from `9` to `10` with `kyokai_audio_open_codec` and `"opus"` /
+    `"aac-eld"` support in `kyokai_decoder_available`; implemented AAC-ELD (48 kHz stereo, 480
+    frames/packet) decoding via AudioToolbox on macOS, system FFmpeg (`AV_CODEC_ID_AAC_LATM`) on
+    Linux, and Media Foundation probing on Windows, and wired Apple High Performance Screen Sharing
+    system audio + the **Sound** toggle for both RDP and VNC.
+- **macOS VNC & remote desktop scroll fixes (`internal/rfb`, `internal/remotedesk`, `internal/gui`)**:
+  - Fixed inverted VNC / Apple Screen Sharing scroll sign by normalizing `remotedesk` to viewport
+    deltas (`dx > 0` right, `dy > 0` down) and negating for RFB/AppKit; preserved trackpad
+    `precise` continuous mode (`flags = 2`) for Apple `0x17` scroll events without discrete 1-line
+    rounding; fixed Apple non-`0x17` button-4/5 wheel scaling (`3` pulses instead of `10` per
+    notch); and added the per-service **Scroll direction** (`Standard` / `Reversed`) option.
+- **Clipboard sync fixes & directional update bubble (`internal/rfb`, `internal/gui`, `locales/*`)**:
+  - Fixed macOS VNC promised pasteboards (`0x1f` with `promise = 1`) to automatically trigger
+    `RequestClipboard` (`0x0b`), added `public.utf16-plain-text` fallback in `rfb.Clipboard.Text`,
+    and enabled UTF-8 text in standard VNC `ClientCutText` / `ServerCutText` (fixing CJK/emoji
+    drops and mojibake).
+  - Added periodic local clipboard polling while an RDP/VNC tab is in front, pending remote
+    clipboard queuing while behind, `isMineClip` secret filtering so Kyokai passwords/keys never
+    leak to RDP/VNC, and an auto-dismissing bottom-center clipboard update bubble showing sync
+    direction (`Local → Remote` / `Remote → Local`) and a concise content preview in both Kyokai
+    desktop viewers and RDP/VNC panes.
+- **Android**: `versionCode = 901`.
+- **Upstreams & dependencies**: RustDesk `1.5.4` → `1.5.5` (`c8fcee5`, reviewed diff: no changes to
+  vendored files); checked, unchanged: MyGo v1.0.0-beta.8, EasyTier v2.7.1 (`0d9c52b`), Rust
+  1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun 1.4.5, Pi 1.8.0 (checked 2026-12-09).
+
 ## 0.9.0 (2026-12-09)
 
 Comprehensive Remote Desktop (RDP), Apple Screen Sharing, and VNC engine upgrade referencing

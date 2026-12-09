@@ -450,9 +450,13 @@ func networkLabel(p localapi.NetworkProfile) string {
 // loadNetworks fetches the networks kept (never a secret).
 func (a *App) loadNetworks() {
 	a.mu.Lock()
+	if a.busy["network"] {
+		a.mu.Unlock()
+		return
+	}
 	a.busy["network"] = true
 	a.mu.Unlock()
-	a.bumpUI()
+	a.later(a.bumpUI)
 	go func() {
 		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestNetworkProfiles})
 		a.update(func() {
@@ -473,10 +477,7 @@ func (a *App) loadNetworks() {
 // so that no switch shows what was only asked.
 // Notes: takes a.mu itself, so it is never called inside a.update.
 func (a *App) changeNetworks(req localapi.Request, done func()) {
-	a.mu.Lock()
-	a.busy["network"] = true
-	a.mu.Unlock()
-	a.bumpUI()
+	a.update(func() { a.busy["network"] = true })
 	go func() {
 		resp, err := a.requestWith(req)
 		a.update(func() {

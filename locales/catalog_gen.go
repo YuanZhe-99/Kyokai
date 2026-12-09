@@ -11497,6 +11497,78 @@ func (msgs Messages) ViewerHardwareCodec() string {
 	return Catalog.Format(msgs.locale, "ViewerHardwareCodec", nil)
 }
 
+// ViewerHiDPI says "High-DPI (Retina)"
+// in the language the app shows.
+func ViewerHiDPI() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerHiDPI() })
+}
+
+// ViewerHiDPI says "High-DPI (Retina)"
+// in the language of msgs.
+func (msgs Messages) ViewerHiDPI() string {
+	return Catalog.Format(msgs.locale, "ViewerHiDPI", nil)
+}
+
+// ViewerScrollDirection says "Scroll direction"
+// in the language the app shows.
+func ViewerScrollDirection() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScrollDirection() })
+}
+
+// ViewerScrollDirection says "Scroll direction"
+// in the language of msgs.
+func (msgs Messages) ViewerScrollDirection() string {
+	return Catalog.Format(msgs.locale, "ViewerScrollDirection", nil)
+}
+
+// ViewerScrollStandard says "Standard"
+// in the language the app shows.
+func ViewerScrollStandard() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScrollStandard() })
+}
+
+// ViewerScrollStandard says "Standard"
+// in the language of msgs.
+func (msgs Messages) ViewerScrollStandard() string {
+	return Catalog.Format(msgs.locale, "ViewerScrollStandard", nil)
+}
+
+// ViewerScrollReverse says "Reversed (Natural)"
+// in the language the app shows.
+func ViewerScrollReverse() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScrollReverse() })
+}
+
+// ViewerScrollReverse says "Reversed (Natural)"
+// in the language of msgs.
+func (msgs Messages) ViewerScrollReverse() string {
+	return Catalog.Format(msgs.locale, "ViewerScrollReverse", nil)
+}
+
+// ViewerClipSyncedToRemote says "Clipboard (Local → Remote): {summary}"
+// in the language the app shows.
+func ViewerClipSyncedToRemote(summary string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerClipSyncedToRemote(summary) })
+}
+
+// ViewerClipSyncedToRemote says "Clipboard (Local → Remote): {summary}"
+// in the language of msgs.
+func (msgs Messages) ViewerClipSyncedToRemote(summary string) string {
+	return Catalog.Format(msgs.locale, "ViewerClipSyncedToRemote", map[string]any{"summary": summary})
+}
+
+// ViewerClipSyncedToLocal says "Clipboard (Remote → Local): {summary}"
+// in the language the app shows.
+func ViewerClipSyncedToLocal(summary string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerClipSyncedToLocal(summary) })
+}
+
+// ViewerClipSyncedToLocal says "Clipboard (Remote → Local): {summary}"
+// in the language of msgs.
+func (msgs Messages) ViewerClipSyncedToLocal(summary string) string {
+	return Catalog.Format(msgs.locale, "ViewerClipSyncedToLocal", map[string]any{"summary": summary})
+}
+
 // ViewerKeyboard says "Keyboard"
 // in the language the app shows.
 func ViewerKeyboard() string {
@@ -11869,6 +11941,18 @@ func (msgs Messages) ViewerResolution() string {
 	return Catalog.Format(msgs.locale, "ViewerResolution", nil)
 }
 
+// ViewerResolutionDefault says "Default"
+// in the language the app shows.
+func ViewerResolutionDefault() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerResolutionDefault() })
+}
+
+// ViewerResolutionDefault says "Default"
+// in the language of msgs.
+func (msgs Messages) ViewerResolutionDefault() string {
+	return Catalog.Format(msgs.locale, "ViewerResolutionDefault", nil)
+}
+
 // ViewerResolutionNative says "Native"
 // in the language the app shows.
 func ViewerResolutionNative() string {
@@ -11879,6 +11963,30 @@ func ViewerResolutionNative() string {
 // in the language of msgs.
 func (msgs Messages) ViewerResolutionNative() string {
 	return Catalog.Format(msgs.locale, "ViewerResolutionNative", nil)
+}
+
+// ViewerScale says "Scale"
+// in the language the app shows.
+func ViewerScale() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScale() })
+}
+
+// ViewerScale says "Scale"
+// in the language of msgs.
+func (msgs Messages) ViewerScale() string {
+	return Catalog.Format(msgs.locale, "ViewerScale", nil)
+}
+
+// ViewerScaleAuto says "Auto (match display)"
+// in the language the app shows.
+func ViewerScaleAuto() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScaleAuto() })
+}
+
+// ViewerScaleAuto says "Auto (match display)"
+// in the language of msgs.
+func (msgs Messages) ViewerScaleAuto() string {
+	return Catalog.Format(msgs.locale, "ViewerScaleAuto", nil)
 }
 
 // ViewerShowBar says "Show controls"

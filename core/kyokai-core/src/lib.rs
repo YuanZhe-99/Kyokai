@@ -6,6 +6,7 @@
 //! response `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}` into a
 //! buffer the core allocates, which the caller hands back to `kyokai_free`.
 
+mod aac_eld;
 mod about;
 mod access;
 mod agent;
@@ -71,7 +72,7 @@ use std::sync::{Arc, Mutex};
 
 /// Version of the C ABI. Hosts compare it with their own before any other
 /// call; changing an export's signature or meaning bumps it.
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 
 /// The running core: what `kyokai_start` set up, until `kyokai_stop`.
 struct Core {
@@ -575,6 +576,26 @@ pub unsafe extern "C" fn kyokai_decoder_info(id: u64, out: *mut u8, cap: usize) 
 #[unsafe(no_mangle)]
 pub extern "C" fn kyokai_audio_open() -> u64 {
     catch_unwind(|| decode::audio_open().unwrap_or(0)).unwrap_or(0)
+}
+
+/// Opens a 48 kHz stereo sound decoder for `codec` (`"opus"` or `"aac-eld"`).
+/// Needs no started core.
+/// Inputs: `codec`/`len` — UTF-8 codec name, borrowed for the call.
+/// Returns: its handle, or 0 when the codec is unavailable or invalid.
+///
+/// # Safety
+/// `codec` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kyokai_audio_open_codec(codec: *const u8, len: usize) -> u64 {
+    if codec.is_null() || len == 0 {
+        return 0;
+    }
+    // SAFETY: the caller guarantees `len` readable bytes at `codec`.
+    let bytes = unsafe { std::slice::from_raw_parts(codec, len) };
+    let Ok(name) = std::str::from_utf8(bytes) else {
+        return 0;
+    };
+    catch_unwind(|| decode::audio_open_codec(name).unwrap_or(0)).unwrap_or(0)
 }
 
 thread_local! {

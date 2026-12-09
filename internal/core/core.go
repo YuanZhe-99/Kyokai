@@ -17,7 +17,7 @@ import (
 
 // ABIVersion is the C ABI this package speaks; the library must report the
 // same one.
-const ABIVersion = 9
+const ABIVersion = 10
 
 // LibraryName is the file name of the core library on this platform.
 func LibraryName() string {
@@ -51,7 +51,7 @@ type Lib struct {
 	abiVersion, start, call, stop, free             uintptr
 	mediaRead, mediaWrite                           uintptr
 	decOpen, decDecode, decClose, decInfo, decAvail uintptr
-	audOpen, audDecode, audClose                    uintptr
+	audOpen, audOpenCodec, audDecode, audClose      uintptr
 	kbGrab, kbRead, kbState, privacy                uintptr
 	// mu lets calls run together (each takes it for reading: the core
 	// guards its own state, and a slow call such as tunnel.wait or
@@ -189,7 +189,8 @@ func Load(path string) (*Lib, error) {
 		"kyokai_media_read": &l.mediaRead, "kyokai_media_write": &l.mediaWrite,
 		"kyokai_decoder_open": &l.decOpen, "kyokai_decoder_decode": &l.decDecode, "kyokai_decoder_close": &l.decClose,
 		"kyokai_decoder_info": &l.decInfo, "kyokai_decoder_available": &l.decAvail,
-		"kyokai_audio_open": &l.audOpen, "kyokai_audio_decode": &l.audDecode, "kyokai_audio_close": &l.audClose,
+		"kyokai_audio_open": &l.audOpen, "kyokai_audio_open_codec": &l.audOpenCodec,
+		"kyokai_audio_decode": &l.audDecode, "kyokai_audio_close": &l.audClose,
 		"kyokai_keyboard_grab": &l.kbGrab, "kyokai_keyboard_read": &l.kbRead, "kyokai_keyboard_state": &l.kbState,
 		"kyokai_privacy_request": &l.privacy,
 	} {
@@ -481,11 +482,26 @@ type AudioDecoder struct {
 	id uint64
 }
 
-// OpenAudio opens a decoder of the host's sound. It needs no started core.
+// OpenAudio opens a decoder of the host's sound (Opus). It needs no started core.
 func (l *Lib) OpenAudio() (*AudioDecoder, error) {
 	id := uint64(syscallN(l.audOpen))
 	if id == 0 {
 		return nil, errors.New("no sound decoder")
+	}
+	return &AudioDecoder{l: l, id: id}, nil
+}
+
+// OpenAudioCodec opens a 48 kHz stereo sound decoder for codec ("opus" or
+// "aac-eld"). It needs no started core.
+func (l *Lib) OpenAudioCodec(codec string) (*AudioDecoder, error) {
+	if codec == "" {
+		return nil, errors.New("empty audio codec")
+	}
+	b := []byte(codec)
+	id := uint64(syscallN(l.audOpenCodec, uintptr(unsafe.Pointer(unsafe.SliceData(b))), uintptr(len(b))))
+	runtime.KeepAlive(b)
+	if id == 0 {
+		return nil, fmt.Errorf("no %s sound decoder", codec)
 	}
 	return &AudioDecoder{l: l, id: id}, nil
 }

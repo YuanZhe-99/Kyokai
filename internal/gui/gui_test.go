@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1770,6 +1771,59 @@ func TestLiveSound(t *testing.T) {
 	}
 }
 
+// TestPCMSoundLargeRDPBlocks verifies that burst-mode liveSound (used by RDP
+// rdpsnd and Apple audio) preserves 100% of 200-250 ms PCM blocks without
+// truncating incoming blocks during initial fill or jitter recovery.
+func TestPCMSoundLargeRDPBlocks(t *testing.T) {
+	var played int64
+	clock := time.Unix(1_700_000_000, 0)
+	s := newBurstLiveSound(func() int64 { return played }, func() time.Time { return clock }, soundRate*500/1000)
+
+	makeBlock := func(frames int, tag float32) []float32 {
+		out := make([]float32, frames*soundChannels)
+		for i := range frames {
+			out[i*2] = tag + float32(i)
+			out[i*2+1] = -(tag + float32(i))
+		}
+		return out
+	}
+
+	readAll := func(wantFrames int) []float32 {
+		buf := make([]float32, wantFrames*soundChannels)
+		got := 0
+		for got < len(buf) {
+			n, err := s.Read(buf[got:])
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			got += n
+		}
+		return buf
+	}
+
+	// Simulate five 200 ms (9600-frame) RDP rdpsnd Wave2 blocks with ±25 ms jitter.
+	const blockFrames = soundRate * 200 / 1000
+	for i := range 5 {
+		tag := float32(i * 100_000)
+		s.feed(makeBlock(blockFrames, tag))
+		if s.filling {
+			t.Fatalf("block %d: burst liveSound stayed filling after 200 ms block", i)
+		}
+		got := readAll(blockFrames)
+		if got[0] != tag || got[len(got)-2] != tag+float32(blockFrames-1) {
+			t.Fatalf("block %d truncated or shifted: first=%v last=%v want=%v..%v",
+				i, got[0], got[len(got)-2], tag, tag+float32(blockFrames-1))
+		}
+		played = s.handed
+		jitter := 200 * time.Millisecond
+		if i%2 == 1 {
+			jitter = 225 * time.Millisecond
+		}
+		clock = clock.Add(jitter)
+	}
+	s.close()
+}
+
 // TestRemoveNetworkReturns: removing a network after the confirmation
 // (off the main thread) finishes and frees the page; clearing the network
 // settings once took the app lock twice and froze the window.
@@ -1958,4 +2012,47 @@ func TestGrabTurnLetsOnlyTheHolderEndAGrab(t *testing.T) {
 			t.Fatalf("step %d: %v asks %q of window %d: call %v, want %v", i, s.tab, s.mode, s.window, got, s.call)
 		}
 	}
+}
+
+// TestKeysRemoveBackgroundThreadSafe: calling keysCommand, changeNetworks, and
+// accessCommand from background goroutines (as Remove confirmation dialogs do)
+// never mutates MyGo signals synchronously on the background goroutine and
+// never races with concurrent UI frames.
+func TestKeysRemoveBackgroundThreadSafe(t *testing.T) {
+	a := &App{
+		busy:   map[string]bool{},
+		ctx:    context.Background(),
+		socket: filepath.Join(t.TempDir(), "none.sock"),
+		keys: keysState{
+			loaded: true,
+			authorized: []localapi.AuthorizedKey{
+				{ID: "k1", Name: "Default Kyokai Key", Public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+			},
+		},
+	}
+	a.ensureSigs()
+	tt := ui.NewTester(func() {
+		a.keysSettings()
+	}, 600, 400)
+	tt.Frame()
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedRemove, Authorized: &localapi.AuthorizedKey{ID: "k1"}}, "")
+	}()
+	go func() {
+		defer wg.Done()
+		a.changeNetworks(localapi.Request{Type: localapi.RequestNetworkProfiles}, nil)
+	}()
+	go func() {
+		defer wg.Done()
+		a.accessCommand(localapi.Request{Type: localapi.RequestProtect, Protect: &localapi.ProtectRequest{On: true}}, nil)
+	}()
+	for range 20 {
+		tt.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	wg.Wait()
 }

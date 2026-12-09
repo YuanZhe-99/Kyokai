@@ -103,6 +103,9 @@ type viewerWindow struct {
 	// area is the panes' room as the last frame laid it out; need is the
 	// main window's minimum for what it shows, as last applied (fitWindow).
 	area, need size
+	// dipScale is the display's backing pixel scale factor (e.g. 2.0 on Retina
+	// macOS, 1.5 on 150% Windows) as observed on the last paint.
+	dipScale float32
 	// pointerIn is the pane under the pointer as the frame being built
 	// found it (nil for none): a desktop's or a screen's keyboard grab
 	// holds while the pointer is anywhere in its pane.
@@ -1115,11 +1118,59 @@ func (vw *viewerWindow) splitsFor(v tab) (across, down bool) {
 	return fits(room, zoneRight), fits(room, zoneBottom)
 }
 
+// setDipScale records the window's current physical DPI scale factor.
+func (vw *viewerWindow) setDipScale(scale float32) {
+	if scale <= 0 {
+		return
+	}
+	vw.mu.Lock()
+	vw.dipScale = scale
+	vw.mu.Unlock()
+}
+
+// paneStageSize returns the logical width, logical height (excluding the pane
+// header when not full screen), and physical DPI scale factor for target's pane.
+func (vw *viewerWindow) paneStageSize(target tab) (w, h, scale float32) {
+	if vw == nil {
+		return 0, 0, 1
+	}
+	vw.mu.Lock()
+	area := vw.area
+	scale = vw.dipScale
+	full := vw.full
+	var g group
+	hasGroup := vw.cur != nil
+	if hasGroup {
+		g = *vw.cur
+	}
+	vw.mu.Unlock()
+	if scale <= 0 {
+		scale = 1
+	}
+	if area.w <= 0 || area.h <= 0 {
+		return 0, 0, scale
+	}
+	room := area
+	if hasGroup && target != nil {
+		if r, ok := g.split.roomOf(target, area); ok && r.w > 0 && r.h > 0 {
+			room = r
+		}
+	}
+	h = room.h
+	if !full && h > paneHeaderH {
+		h -= paneHeaderH
+	}
+	return room.w, h, scale
+}
+
 // panesView is the group shown: its panes with their dividers, or the one
 // maximized alone; while a pane is dragged over them, where it may go.
 func (vw *viewerWindow) panesView() {
 	vw.ensureSigs()
 	area := ui.Column().Key("panes").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+	area.Draw(func(p *ui.Painter, _ ui.Rect) {
+		vw.setDipScale(p.Scale())
+	})
 	areaSize := area.Size()
 	ui.Watch(areaSize.Get, func(sz ui.Size, _ ui.Size) {
 		ar := size{sz.Width, sz.Height}
@@ -1489,6 +1540,15 @@ func noRoomHint(z dropZone) string {
 // Windows and Linux (unseen while Settings covers it, which shows them in
 // their place); a header under the traffic lights on macOS keeps their
 // room.
+// headToolbarTab is a pane tab whose floating toolbar docks into the middle of
+// the pane header when width allows (desktop viewer, Remote Desktop, VNC).
+type headToolbarTab interface {
+	ensureBarSigs()
+	barSignals() (inHead *ui.Signal[bool], headW *ui.Signal[float32], rev *ui.Signal[uint64])
+	barInHead(empty float32) bool
+	headBar()
+}
+
 func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 	c := ui.Current()
 	a := vw.app
@@ -1524,7 +1584,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		w := headSize.Get().Width
 		return w > 0 && w < paneNarrowW
 	})
-	desk, _ := v.(*viewer)
+	hb, _ := v.(headToolbarTab)
 	ai, _ := v.(*aiTab)
 	head.Children(func() {
 		ui.Show(sidebarOn, func() {
@@ -1607,19 +1667,23 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 				ai.titleExtras()
 			}
 		})
-		// The empty part moves the window; a desktop's toolbar sits in its
+		// The empty part moves the window; a desktop/RDP/VNC toolbar sits in its
 		// middle while both sides keep barDragRoom (barInHead).
 		drag := ui.Box().Key("head-drag-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
-		if desk != nil {
-			desk.ensureSigs()
+		if hb != nil {
+			hb.ensureBarSigs()
+			inHeadSig, headWSig, barRev := hb.barSignals()
 			dragSize := drag.Size()
 			ui.Watch(func() [3]float32 {
-				return [3]float32{dragSize.Get().Width, desk.headWSig.Get(), float32(desk.rev.Get())}
+				return [3]float32{dragSize.Get().Width, headWSig.Get(), float32(barRev.Get())}
 			}, func(vals, _ [3]float32) {
-				desk.inHeadSig.Set(desk.barInHead(vals[0]))
+				inHeadSig.Set(hb.barInHead(vals[0]))
 			})
-			ui.Show(desk.inHeadSig.Get, func() {
-				desk.headBar()
+			ui.OnCleanup(func() {
+				inHeadSig.Set(false)
+			})
+			ui.Show(inHeadSig.Get, func() {
+				hb.headBar()
 				ui.Box().Key("head-drag-end-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
 			})
 		}

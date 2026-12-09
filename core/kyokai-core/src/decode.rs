@@ -158,30 +158,60 @@ pub fn info(id: u64) -> Option<(&'static str, bool)> {
     })
 }
 
-/// The viewer's sound decoders (Opus), by handle.
-static SOUNDS: Mutex<Option<HashMap<u64, crate::opus::Decoder>>> = Mutex::new(None);
+/// One sound stream's decoder (Opus or Apple Screen Sharing AAC-ELD).
+enum SoundDecoder {
+    Opus(crate::opus::Decoder),
+    AacEld(crate::aac_eld::Decoder),
+}
 
-/// Opens a decoder of the host's sound.
+impl SoundDecoder {
+    fn decode(&mut self, packet: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
+        match self {
+            SoundDecoder::Opus(d) => d.decode(packet, pcm),
+            SoundDecoder::AacEld(d) => d.decode(packet, pcm),
+        }
+    }
+}
+
+/// The viewer's sound decoders (Opus / AAC-ELD), each under its own lock so
+/// concurrent remote desktop streams never block each other.
+static SOUNDS: Mutex<Option<HashMap<u64, Arc<Mutex<SoundDecoder>>>>> = Mutex::new(None);
+
+/// Opens a decoder of the host's sound (Opus, 48 kHz stereo).
 /// Returns: its handle, or why libopus refused it.
 pub fn audio_open() -> Result<u64, String> {
-    let d = crate::opus::Decoder::new()?;
+    audio_open_codec("opus")
+}
+
+/// Opens a 48 kHz stereo sound decoder for `codec` (`"opus"` or `"aac-eld"`).
+/// Returns: its handle, or why the codec is unavailable.
+pub fn audio_open_codec(codec: &str) -> Result<u64, String> {
+    let d = match codec {
+        "opus" => SoundDecoder::Opus(crate::opus::Decoder::new()?),
+        "aac-eld" => SoundDecoder::AacEld(crate::aac_eld::Decoder::new()?),
+        other => return Err(format!("no audio decoder for {other}")),
+    };
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     SOUNDS
         .lock()
         .map_err(|_| "decoders poisoned")?
         .get_or_insert_with(HashMap::new)
-        .insert(id, d);
+        .insert(id, Arc::new(Mutex::new(d)));
     Ok(id)
 }
 
-/// Decodes one Opus packet into `pcm` (interleaved stereo at 48 kHz).
+/// Decodes one audio packet into `pcm` (interleaved stereo at 48 kHz).
 /// Returns: the frames decoded.
 pub fn audio_decode(id: u64, packet: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
-    let mut all = SOUNDS.lock().map_err(|_| "decoders poisoned")?;
-    all.as_mut()
-        .and_then(|m| m.get_mut(&id))
-        .ok_or("no such decoder")?
-        .decode(packet, pcm)
+    let dec = SOUNDS
+        .lock()
+        .map_err(|_| "decoders poisoned")?
+        .as_ref()
+        .and_then(|m| m.get(&id))
+        .cloned()
+        .ok_or("no such decoder")?;
+    let mut guard = dec.lock().map_err(|_| "audio decoder poisoned")?;
+    guard.decode(packet, pcm)
 }
 
 /// Closes a sound decoder.
@@ -194,7 +224,7 @@ pub fn audio_close(id: u64) {
 }
 
 /// Reports whether this platform can decode `codec` (`"h264"`, `"hevc"`,
-/// `"vp9"`, `"av1"`, `"raw-rgba"`).
+/// `"vp9"`, `"av1"`, `"raw-rgba"`, `"opus"`, `"aac-eld"`).
 /// Notes: probes each codec at most once per process and caches the result.
 pub fn available(codec: &str) -> bool {
     static CACHE: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
@@ -206,6 +236,8 @@ pub fn available(codec: &str) -> bool {
     }
     let ok = match codec {
         "raw-rgba" => true,
+        "opus" => crate::opus::Decoder::new().is_ok(),
+        "aac-eld" => crate::aac_eld::available(),
         name if crate::soft::Codec::from_name(name).is_some() => true,
         #[cfg(windows)]
         name if crate::mf::Codec::from_name(name).is_some() => {

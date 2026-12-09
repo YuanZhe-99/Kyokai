@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"strings"
@@ -122,6 +124,14 @@ func TestNewPQKeyPair(t *testing.T) {
 		if !strings.HasPrefix(fp, "SHA256:") || kind != "ML-DSA-65" {
 			t.Fatalf("fingerprint=%q kind=%q", fp, kind)
 		}
+		if pass == "" {
+			if !strings.HasPrefix(text, "-----BEGIN PRIVATE KEY-----\n") {
+				t.Fatalf("unencrypted ML-DSA-65 should use standard PKCS#8 PRIVATE KEY, got: %.60q", text)
+			}
+			if strings.Contains(text, "Comment:") {
+				t.Fatalf("PKCS#8 PEM should not include legacy Comment header")
+			}
+		}
 		if pass != "" {
 			if _, err := importKey([]byte(text), ""); !errors.Is(err, errKeyLocked) {
 				t.Fatalf("locked key err=%v, want errKeyLocked", err)
@@ -137,5 +147,45 @@ func TestNewPQKeyPair(t *testing.T) {
 		if back.Type != k.Type || back.Public != k.Public || string(back.Private) != string(k.Private) {
 			t.Fatalf("round-trip mismatch for pass=%q", pass)
 		}
+	}
+
+	// RFC 9881 `seed [0]` PKCS#8 import, inconsistent `both` rejection, and
+	// legacy KYOKAI ML-DSA-65 PRIVATE KEY backward compatibility.
+	k, pkcs8PEM, err := newPQKeyPair("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRaw, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: k.Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedDER, err := asn1.Marshal(pkcs8PrivateKeyInfo{
+		Version:    0,
+		Algorithm:  pkix.AlgorithmIdentifier{Algorithm: oidMLDSA65},
+		PrivateKey: seedRaw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPEM := pem.EncodeToMemory(&pem.Block{Type: pemPrivateKey, Bytes: seedDER})
+	if got, err := importKey(seedPEM, ""); err != nil || got.Public != k.Public || string(got.Private) != string(k.Private) {
+		t.Fatalf("RFC 9881 seed [0] import failed: %+v, %v", got, err)
+	}
+
+	// Legacy KYOKAI ML-DSA-65 PRIVATE KEY (32-byte raw seed) still imports.
+	legacyPEM := pem.EncodeToMemory(&pem.Block{Type: pemMLDSA65, Headers: map[string]string{"Comment": "legacy"}, Bytes: k.Private})
+	if got, err := importKey(legacyPEM, ""); err != nil || got.Public != k.Public || string(got.Private) != string(k.Private) {
+		t.Fatalf("legacy ML-DSA-65 import failed: %+v, %v", got, err)
+	}
+
+	// Corrupted expandedKey in RFC 9881 `both` must be rejected.
+	block, _ := pem.Decode([]byte(pkcs8PEM))
+	if block == nil {
+		t.Fatal("failed to decode generated PKCS#8 PEM")
+	}
+	block.Bytes[len(block.Bytes)-1] ^= 0xff
+	corruptPEM := pem.EncodeToMemory(block)
+	if _, err := importKey(corruptPEM, ""); err == nil {
+		t.Fatal("inconsistent RFC 9881 both key was accepted")
 	}
 }

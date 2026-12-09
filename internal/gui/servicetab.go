@@ -221,15 +221,56 @@ type serviceTab struct {
 	win     uintptr
 	front   bool
 
-	sigOnce sync.Once
-	rev     *ui.Signal[uint64]
+	sigOnce   sync.Once
+	rev       *ui.Signal[uint64]
+	inHeadSig *ui.Signal[bool]
+	headWSig  *ui.Signal[float32]
 }
 
 // ensureSigs initializes the service tab's reactive signals on first use.
 func (s *serviceTab) ensureSigs() {
 	s.sigOnce.Do(func() {
 		s.rev = ui.NewSignal[uint64](0)
+		s.inHeadSig = ui.NewSignal(false)
+		s.headWSig = ui.NewSignal(float32(0))
 	})
+}
+
+// ensureBarSigs satisfies headToolbarTab.
+func (s *serviceTab) ensureBarSigs() { s.ensureSigs() }
+
+// barSignals satisfies headToolbarTab.
+func (s *serviceTab) barSignals() (*ui.Signal[bool], *ui.Signal[float32], *ui.Signal[uint64]) {
+	s.ensureSigs()
+	return s.inHeadSig, s.headWSig, s.rev
+}
+
+// activeScreen returns the tab's running RDP/VNC screen client, or nil.
+func (s *serviceTab) activeScreen() *screenClient {
+	s.mu.Lock()
+	sc, _ := s.client.(*screenClient)
+	s.mu.Unlock()
+	return sc
+}
+
+// barInHead decides whether an active RDP/VNC screen's toolbar docks into the
+// pane header when width allows.
+func (s *serviceTab) barInHead(empty float32) bool {
+	if s.service != serviceRDP && s.service != serviceVNC {
+		return false
+	}
+	sc := s.activeScreen()
+	if sc == nil {
+		return false
+	}
+	return sc.barInHead(empty)
+}
+
+// headBar renders the active RDP/VNC screen's toolbar in the pane header.
+func (s *serviceTab) headBar() {
+	if sc := s.activeScreen(); sc != nil {
+		sc.headBar(s)
+	}
 }
 
 // bump marks a phase or client change on the service tab.

@@ -1730,6 +1730,26 @@
   "ViewerImplUnknown": "not known yet",
   "ViewerInputPaused": "Input paused — the connection is behind",
   "ViewerHardwareCodec": "Hardware codec",
+  "ViewerHiDPI": "High-DPI (Retina)",
+  "ViewerScrollDirection": "Scroll direction",
+  "ViewerScrollStandard": "Standard",
+  "ViewerScrollReverse": "Reversed (Natural)",
+  "ViewerClipSyncedToRemote": "Clipboard (Local → Remote): {summary}",
+  "@ViewerClipSyncedToRemote": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "ViewerClipSyncedToLocal": "Clipboard (Remote → Local): {summary}",
+  "@ViewerClipSyncedToLocal": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
   "ViewerKeyboard": "Keyboard",
   "ViewerKeyboardGrabBehind": "Keyboard: another window is in front of Kyokai's, so the keys stay there.",
   "ViewerKeyboardGrabMissed": "Keyboard: some keys got past Kyokai; it sent them itself and took the keyboard again.",
@@ -1775,7 +1795,10 @@
   "ViewerRecovering": "Recovering the picture…",
   "ViewerRelayedHint": "The connection goes through the server. For a faster path, turn on Try direct connections (Network) on both devices.",
   "ViewerResolution": "Resolution",
+  "ViewerResolutionDefault": "Default",
   "ViewerResolutionNative": "Native",
+  "ViewerScale": "Scale",
+  "ViewerScaleAuto": "Auto (match display)",
   "ViewerShowBar": "Show controls",
   "ViewerSound": "Sound",
   "ViewerSoundHint": "Plays what the other computer plays. Remembered for this device.",

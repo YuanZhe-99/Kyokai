@@ -80,23 +80,43 @@ func IsKind(err error, kind ErrKind) bool {
 	return errors.As(err, &re) && re.Kind == kind
 }
 
+// DisplayConfig describes a requested remote desktop pixel resolution and UI
+// scale factor.
+type DisplayConfig struct {
+	// Width and Height are the target framebuffer pixel dimensions.
+	Width  int
+	Height int
+	// Scale is the requested UI scale percentage (100..500). When AutoScale is
+	// true, Scale holds the controller display's physical DPI percentage (e.g.
+	// 200 on a 2x Retina display): DPI-aware protocols (RDP and Apple Virtual
+	// Display) apply Scale for native HiDPI rendering, while DPI-unaware
+	// standard VNC (ExtendedDesktopSize) keeps full 1:1 physical Width x Height
+	// pixels instead of downscaling. When AutoScale is false and Scale > 100,
+	// standard VNC scales Width x Height by 100/Scale so users can enlarge an
+	// unscaled X11/VNC desktop.
+	Scale     int
+	AutoScale bool
+}
+
 // Config describes how to open a unified remote desktop session over an
 // existing Kyokai tunnel (Conn) or dialer (DialConn).
 type Config struct {
-	Protocol   Protocol
-	Address    string
-	Conn       net.Conn
-	DialConn   func(ctx context.Context) (net.Conn, error)
-	AuthMethod AuthMethod
-	Username   string
-	Domain     string
-	Password   string
-	ClientName string
-	Width      int
-	Height     int
-	Scale      int
-	Clipboard  bool
-	Audio      bool
+	Protocol       Protocol
+	Address        string
+	Conn           net.Conn
+	DialConn       func(ctx context.Context) (net.Conn, error)
+	AuthMethod     AuthMethod
+	Username       string
+	Domain         string
+	Password       string
+	ClientName     string
+	Width          int
+	Height         int
+	Scale          int
+	AutoScale      bool
+	DynamicDisplay bool
+	Clipboard      bool
+	Audio          bool
 	// HardwareCodec enables hardware video decoding (RDP AVC420/AVC444 and
 	// Apple High Performance HEVC/H.264) when kyokai_core provides a decoder.
 	HardwareCodec bool
@@ -143,6 +163,8 @@ type Stats struct {
 	HardwareAccelerated bool
 	Width               int
 	Height              int
+	Scale               int
+	CursorScale         int
 	FPS                 float64
 	BitrateKbps         float64
 	RTT                 time.Duration
@@ -173,8 +195,13 @@ type Session interface {
 	Close() error
 	// SendPointer sends pointer coordinates and button mask (1=left, 2=middle, 4=right).
 	SendPointer(x, y int, buttons uint8) error
-	// SendScroll sends scroll deltas at (x, y).
+	// SendScroll sends discrete scroll deltas at (x, y), where dx > 0 scrolls
+	// right (viewport moves right) and dy > 0 scrolls down (viewport moves down).
 	SendScroll(x, y int, dx, dy float64) error
+	// SendScrollPrecise sends scroll deltas at (x, y) using the same viewport
+	// sign convention (dx > 0 right, dy > 0 down); precise is true for smooth
+	// trackpad deltas and false for discrete mouse-wheel notches.
+	SendScrollPrecise(x, y int, dx, dy float64, precise bool) error
 	// SendKey sends a key press or release.
 	SendKey(ev KeyEvent) error
 	// SendText sends Unicode text input.
@@ -185,6 +212,9 @@ type Session interface {
 	SetClipboard(text string) error
 	// SetDisplay requests a dynamic desktop resolution/scale change when supported.
 	SetDisplay(width, height, scale int) error
+	// SetDisplayConfig requests a dynamic desktop resolution/scale change with
+	// explicit vs controller-DPI AutoScale semantics.
+	SetDisplayConfig(cfg DisplayConfig) error
 	// SelectDisplay switches the active display on multi-display hosts.
 	SelectDisplay(index int) error
 	// Displays returns the currently known remote displays.

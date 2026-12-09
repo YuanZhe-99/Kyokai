@@ -10,7 +10,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
@@ -58,9 +61,10 @@ type keyForm struct {
 
 // shownKey is a private key shown once, to copy or save, never kept.
 type shownKey struct {
-	title string
-	pem   string
-	file  string // the file name Save suggests
+	title  string
+	pem    string
+	public string // public key line (<key> <name>) shown beside it and saved to <file>.pub
+	file   string // the file name Save suggests
 	// pair: a pair whose public key may connect here, shown on the
 	// Permissions page beside the keys that can connect.
 	pair bool
@@ -81,21 +85,41 @@ var (
 	errKeyType       = errors.New("the key is of a type Kyokai does not keep")
 )
 
-// PEM labels for Kyokai's post-quantum ML-DSA-65 sign-in keys.
+// PEM labels and ASN.1 OID for Kyokai's post-quantum ML-DSA-65 sign-in keys.
 const (
+	pemPrivateKey = "PRIVATE KEY"
 	pemMLDSA65    = "KYOKAI ML-DSA-65 PRIVATE KEY"
 	pemMLDSA65Enc = "KYOKAI ENCRYPTED ML-DSA-65 PRIVATE KEY"
 	pqKeyAlgoLine = "kyokai-mldsa65"
 	pqKdfIter     = 600_000
 )
 
-// importKey reads an OpenSSH, PEM, or Kyokai ML-DSA-65 private key (passphrase
-// "" for an unencrypted one): Ed25519, ML-DSA-65, RSA of 2048 bits or more,
-// ECDSA P-256 or P-384.
+// oidMLDSA65 is NIST / IETF RFC 9881 id-ml-dsa-65 (2.16.840.1.101.3.4.3.18).
+var oidMLDSA65 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
+
+type pkcs8PrivateKeyInfo struct {
+	Version    int
+	Algorithm  pkix.AlgorithmIdentifier
+	PrivateKey []byte
+}
+
+type mldsaBothPrivateKey struct {
+	Seed        []byte
+	ExpandedKey []byte
+}
+
+// importKey reads an OpenSSH, PEM, RFC 9881 PKCS#8 ML-DSA-65, or legacy Kyokai
+// ML-DSA-65 private key (passphrase "" for an unencrypted one): Ed25519,
+// ML-DSA-65, RSA of 2048 bits or more, ECDSA P-256 or P-384.
 // Returns: errKeyLocked, errKeyPassphrase or errKeyType, or the key.
 func importKey(data []byte, passphrase string) (importedKey, error) {
-	if block, _ := pem.Decode(data); block != nil && (block.Type == pemMLDSA65 || block.Type == pemMLDSA65Enc) {
-		return importPQKey(block, passphrase)
+	if block, _ := pem.Decode(data); block != nil {
+		if block.Type == pemMLDSA65 || block.Type == pemMLDSA65Enc {
+			return importPQKey(block, passphrase)
+		}
+		if block.Type == pemPrivateKey && isPKCS8MLDSA65(block.Bytes) {
+			return importPQKey(block, passphrase)
+		}
 	}
 	var raw any
 	var err error
@@ -166,11 +190,112 @@ func pqPublicLine(pub *mldsa65.PublicKey) (string, error) {
 	return pqKeyAlgoLine + " " + base64.StdEncoding.EncodeToString(blob), nil
 }
 
-// importPQKey decodes a plain or passphrase-encrypted Kyokai ML-DSA-65 private
-// key PEM block.
+// isPKCS8MLDSA65 reports whether der is a PKCS#8 PrivateKeyInfo carrying
+// RFC 9881 OID id-ml-dsa-65.
+func isPKCS8MLDSA65(der []byte) bool {
+	var info pkcs8PrivateKeyInfo
+	rest, err := asn1.Unmarshal(der, &info)
+	return err == nil && len(rest) == 0 && info.Algorithm.Algorithm.Equal(oidMLDSA65)
+}
+
+// marshalPKCS8MLDSA65 encodes an ML-DSA-65 private key in standard IETF
+// RFC 9881 PKCS#8 DER using the `both` choice (32-byte seed + 4032-byte
+// expanded private key, matching OpenSSL 3.5+ default PKCS#8 output).
+func marshalPKCS8MLDSA65(seed *[mldsa65.SeedSize]byte) ([]byte, error) {
+	_, sk := mldsa65.NewKeyFromSeed(seed)
+	expanded, err := sk.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	defer clear(expanded)
+	inner, err := asn1.Marshal(mldsaBothPrivateKey{
+		Seed:        seed[:],
+		ExpandedKey: expanded,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer clear(inner)
+	return asn1.Marshal(pkcs8PrivateKeyInfo{
+		Version:    0,
+		Algorithm:  pkix.AlgorithmIdentifier{Algorithm: oidMLDSA65},
+		PrivateKey: inner,
+	})
+}
+
+// parsePKCS8MLDSA65 extracts and verifies the 32-byte FIPS 204 seed from an
+// RFC 9881 PKCS#8 ML-DSA-65 PrivateKeyInfo DER encoding (`seed [0]`, `both`,
+// or raw 32-byte seed octet string).
+func parsePKCS8MLDSA65(der []byte) ([mldsa65.SeedSize]byte, error) {
+	var seed [mldsa65.SeedSize]byte
+	var info pkcs8PrivateKeyInfo
+	rest, err := asn1.Unmarshal(der, &info)
+	if err != nil || len(rest) != 0 || !info.Algorithm.Algorithm.Equal(oidMLDSA65) {
+		return seed, errors.New("malformed PKCS#8 ML-DSA-65 private key")
+	}
+	// Defensive raw 32-byte seed directly in PrivateKey OCTET STRING.
+	if len(info.PrivateKey) == mldsa65.SeedSize {
+		copy(seed[:], info.PrivateKey)
+		return seed, nil
+	}
+	var raw asn1.RawValue
+	rem, err := asn1.Unmarshal(info.PrivateKey, &raw)
+	if err != nil || len(rem) != 0 {
+		return seed, errors.New("malformed PKCS#8 ML-DSA-65 private key")
+	}
+	switch {
+	case raw.Class == asn1.ClassContextSpecific && raw.Tag == 0 && !raw.IsCompound:
+		// RFC 9881 `seed [0] IMPLICIT OCTET STRING (SIZE (32))`.
+		if len(raw.Bytes) != mldsa65.SeedSize {
+			return seed, errors.New("malformed ML-DSA-65 seed")
+		}
+		copy(seed[:], raw.Bytes)
+		return seed, nil
+	case raw.Class == asn1.ClassUniversal && raw.Tag == asn1.TagSequence && raw.IsCompound:
+		// RFC 9881 `both SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }`.
+		var both mldsaBothPrivateKey
+		r2, err := asn1.Unmarshal(info.PrivateKey, &both)
+		if err != nil || len(r2) != 0 || len(both.Seed) != mldsa65.SeedSize || len(both.ExpandedKey) != mldsa65.PrivateKeySize {
+			return seed, errors.New("malformed ML-DSA-65 private key")
+		}
+		defer clear(both.Seed)
+		defer clear(both.ExpandedKey)
+		copy(seed[:], both.Seed)
+		_, sk := mldsa65.NewKeyFromSeed(&seed)
+		expected, err := sk.MarshalBinary()
+		if err != nil {
+			clear(seed[:])
+			return seed, err
+		}
+		defer clear(expected)
+		if subtle.ConstantTimeCompare(expected, both.ExpandedKey) != 1 {
+			clear(seed[:])
+			return seed, errors.New("inconsistent ML-DSA-65 seed and expanded key")
+		}
+		return seed, nil
+	case raw.Class == asn1.ClassUniversal && raw.Tag == asn1.TagOctetString && !raw.IsCompound:
+		if len(raw.Bytes) == mldsa65.SeedSize {
+			copy(seed[:], raw.Bytes)
+			return seed, nil
+		}
+		return seed, errKeyType
+	default:
+		return seed, errKeyType
+	}
+}
+
+// importPQKey decodes a standard RFC 9881 PKCS#8 ML-DSA-65 private key or a
+// plain / passphrase-encrypted legacy Kyokai ML-DSA-65 PEM block.
 func importPQKey(block *pem.Block, passphrase string) (importedKey, error) {
 	var seed [mldsa65.SeedSize]byte
+	defer clear(seed[:])
 	switch block.Type {
+	case pemPrivateKey:
+		parsed, err := parsePKCS8MLDSA65(block.Bytes)
+		if err != nil {
+			return importedKey{}, err
+		}
+		seed = parsed
 	case pemMLDSA65:
 		if len(block.Bytes) != mldsa65.SeedSize {
 			return importedKey{}, errors.New("malformed ML-DSA-65 private key")
@@ -180,8 +305,8 @@ func importPQKey(block *pem.Block, passphrase string) (importedKey, error) {
 		if passphrase == "" {
 			return importedKey{}, errKeyLocked
 		}
-		// Layout: salt(16) || nonce(12) || aes256gcm(seed(32)) (48 bytes).
-		if len(block.Bytes) != 16+12+mldsa65.SeedSize+16 {
+		// Layout: salt(16) || nonce(12) || aes256gcm(payload) (at least 16+12+32+16).
+		if len(block.Bytes) < 16+12+mldsa65.SeedSize+16 {
 			return importedKey{}, errors.New("malformed encrypted ML-DSA-65 private key")
 		}
 		salt, nonce, ct := block.Bytes[:16], block.Bytes[16:28], block.Bytes[28:]
@@ -189,6 +314,7 @@ func importPQKey(block *pem.Block, passphrase string) (importedKey, error) {
 		if err != nil {
 			return importedKey{}, err
 		}
+		defer clear(key)
 		c, err := aes.NewCipher(key)
 		if err != nil {
 			return importedKey{}, err
@@ -201,10 +327,16 @@ func importPQKey(block *pem.Block, passphrase string) (importedKey, error) {
 		if err != nil {
 			return importedKey{}, errKeyPassphrase
 		}
-		if len(plain) != mldsa65.SeedSize {
-			return importedKey{}, errors.New("malformed ML-DSA-65 private key")
+		defer clear(plain)
+		if len(plain) == mldsa65.SeedSize {
+			copy(seed[:], plain)
+		} else {
+			parsed, err := parsePKCS8MLDSA65(plain)
+			if err != nil {
+				return importedKey{}, err
+			}
+			seed = parsed
 		}
-		copy(seed[:], plain)
 	default:
 		return importedKey{}, errKeyType
 	}
@@ -243,10 +375,11 @@ func newKeyPair(comment, passphrase string) (importedKey, string, error) {
 }
 
 // newPQKeyPair makes a post-quantum ML-DSA-65 (FIPS 204) key pair for Kyokai
-// sign-in: the seed as the engine keeps it and a PEM private key to take away,
-// encrypted with passphrase when one is given.
-func newPQKeyPair(comment, passphrase string) (importedKey, string, error) {
+// sign-in: the seed as the engine keeps it and a standard IETF RFC 9881 PKCS#8
+// PEM private key to take away, encrypted with passphrase when one is given.
+func newPQKeyPair(_ string, passphrase string) (importedKey, string, error) {
 	var seed [mldsa65.SeedSize]byte
+	defer clear(seed[:])
 	if _, err := rand.Read(seed[:]); err != nil {
 		return importedKey{}, "", err
 	}
@@ -255,9 +388,14 @@ func newPQKeyPair(comment, passphrase string) (importedKey, string, error) {
 	if err != nil {
 		return importedKey{}, "", err
 	}
+	der, err := marshalPKCS8MLDSA65(&seed)
+	if err != nil {
+		return importedKey{}, "", err
+	}
+	defer clear(der)
 	var block *pem.Block
 	if passphrase == "" {
-		block = &pem.Block{Type: pemMLDSA65, Bytes: seed[:]}
+		block = &pem.Block{Type: pemPrivateKey, Bytes: der}
 	} else {
 		var salt [16]byte
 		var nonce [12]byte
@@ -271,6 +409,7 @@ func newPQKeyPair(comment, passphrase string) (importedKey, string, error) {
 		if err != nil {
 			return importedKey{}, "", err
 		}
+		defer clear(key)
 		c, err := aes.NewCipher(key)
 		if err != nil {
 			return importedKey{}, "", err
@@ -279,14 +418,11 @@ func newPQKeyPair(comment, passphrase string) (importedKey, string, error) {
 		if err != nil {
 			return importedKey{}, "", err
 		}
-		body := make([]byte, 0, len(salt)+len(nonce)+len(seed)+16)
+		body := make([]byte, 0, len(salt)+len(nonce)+len(der)+16)
 		body = append(body, salt[:]...)
 		body = append(body, nonce[:]...)
-		body = gcm.Seal(body, nonce[:], seed[:], []byte(pemMLDSA65Enc))
+		body = gcm.Seal(body, nonce[:], der, []byte(pemMLDSA65Enc))
 		block = &pem.Block{Type: pemMLDSA65Enc, Bytes: body}
-	}
-	if comment != "" {
-		block.Headers = map[string]string{"Comment": comment}
 	}
 	priv := make([]byte, mldsa65.SeedSize)
 	copy(priv, seed[:])
@@ -306,6 +442,10 @@ func keyFingerprint(line string) (fp, kind string) {
 		}
 		off := 4 + len(pqKeyAlgoLine)
 		if n := binary.BigEndian.Uint32(blob[off : off+4]); int(n) != mldsa65.PublicKeySize {
+			return "", ""
+		}
+		var pk mldsa65.PublicKey
+		if err := pk.UnmarshalBinary(blob[off+4:]); err != nil {
 			return "", ""
 		}
 		sum := sha256.Sum256(blob)
@@ -347,9 +487,13 @@ func (a *App) keysSettings() {
 // loadKeys fetches this device's keys and the keys that can connect to it.
 func (a *App) loadKeys() {
 	a.mu.Lock()
+	if a.keys.busy {
+		a.mu.Unlock()
+		return
+	}
 	a.keys.busy = true
 	a.mu.Unlock()
-	a.bumpUI()
+	a.later(a.bumpUI)
 	go func() {
 		mine, err1 := a.requestWith(localapi.Request{Type: localapi.RequestKeysList})
 		auth, err2 := a.requestWith(localapi.Request{Type: localapi.RequestAuthorizedList})
@@ -675,13 +819,19 @@ func (a *App) submitKeyForm(f keyForm) {
 			fail(L.KeysFailed())
 			return
 		}
-		shown := &shownKey{title: L.KeysShownOnce(name), pem: privatePEM, file: file}
+		pubLine := key.Public
+		if name != "" {
+			pubLine = key.Public + " " + name
+		}
+		shown := &shownKey{title: L.KeysShownOnce(name), pem: privatePEM, public: pubLine, file: file}
 		if f.kind == "pair" {
+			clear(key.Private)
 			shown.pair = true
 			a.keysCommand(localapi.Request{Type: localapi.RequestAuthorizedAdd, Authorized: &localapi.AuthorizedKey{Name: name, Public: key.Public}}, "", shown)
 			return
 		}
 		seed := base64.StdEncoding.EncodeToString(key.Private)
+		clear(key.Private)
 		a.keysCommand(localapi.Request{Type: localapi.RequestKeysAdd, LoginKey: &localapi.LoginKey{Name: name, Type: key.Type, Public: key.Public, Private: &seed}}, "", shown)
 	case "import":
 		key, err := importKey([]byte(f.text), f.passphrase)
@@ -701,6 +851,7 @@ func (a *App) submitKeyForm(f keyForm) {
 			return
 		}
 		private := base64.StdEncoding.EncodeToString(key.Private)
+		clear(key.Private)
 		a.keysCommand(localapi.Request{Type: localapi.RequestKeysAdd, LoginKey: &localapi.LoginKey{Name: name, Type: key.Type, Public: key.Public, Private: &private}}, L.KeysImported())
 	case "authorize":
 		line := strings.TrimSpace(f.text)
@@ -722,10 +873,7 @@ func (a *App) submitKeyForm(f keyForm) {
 // keysCommand sends a key request, then fetches the lists again; done is a
 // toast for success, and shown a private key to show once after it.
 func (a *App) keysCommand(req localapi.Request, done string, shown ...*shownKey) {
-	a.mu.Lock()
-	a.keys.busy = true
-	a.mu.Unlock()
-	a.bumpUI()
+	a.update(func() { a.keys.busy = true })
 	go func() {
 		_, err := a.requestWith(req)
 		a.update(func() {
@@ -749,18 +897,31 @@ func (a *App) keysCommand(req localapi.Request, done string, shown ...*shownKey)
 	}()
 }
 
-// shownKey shows a private key once (in a block of its list), to copy or
-// save to a file, with Done, after which it is gone.
+// shownKey shows a private key once (in a block of its list), alongside its
+// public key and fingerprint, to copy or save to a file, with Done, after
+// which it is gone.
 func (a *App) shownKey(k shownKey) {
 	ui.Column().Key("shown-key-body").Style(style.Width(style.Fill), style.Gap(8), style.Padding(12), style.Radius(10), style.BorderWidth(2), style.BorderColor(style.Palette.Accent)).Children(func() {
 		ui.Text(k.title).Style(style.FontWeight(style.Bold))
 		ui.Text(L.KeysShownHint()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
+		if k.public != "" {
+			if fp, kind := keyFingerprint(k.public); fp != "" {
+				ui.Text(kind+" · "+fp).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum")).Selectable()
+			}
+			ui.Text(k.public).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum")).Selectable()
+		}
 		ui.Text(k.pem).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum")).Selectable()
-		ui.Row().Style(style.Gap(gap)).Children(func() {
+		ui.Row().Style(style.Gap(gap), style.Wrap(true)).Children(func() {
 			ui.Button(L.ActionCopy()).Key("shown-copy").OnClick(func() {
 				a.copyText(k.pem)
 				a.update(func() { a.setToast(L.Copied(), false) })
 			})
+			if k.public != "" {
+				ui.Button(L.KeysCopyPublic()).Key("shown-copy-pub").OnClick(func() {
+					a.copyText(k.public)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
+			}
 			ui.Button(L.KeysSave()).Key("shown-save").OnClick(func() {
 				go a.saveKeyFile(k)
 			})
@@ -776,13 +937,20 @@ func (a *App) shownKey(k shownKey) {
 }
 
 // saveKeyFile writes a private key shown once to a file the person chooses,
-// readable by them alone. Notes: a dialog: call off the main thread.
+// readable by them alone, and writes <path>.pub beside it when absent.
+// Notes: a dialog: call off the main thread.
 func (a *App) saveKeyFile(k shownKey) {
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Title: L.KeysSave(), DefaultPath: k.file})
 	if err != nil || path == "" {
 		return
 	}
 	err = os.WriteFile(path, []byte(k.pem), 0o600)
+	if err == nil && k.public != "" {
+		pubPath := path + ".pub"
+		if _, statErr := os.Stat(pubPath); errors.Is(statErr, os.ErrNotExist) {
+			_ = os.WriteFile(pubPath, []byte(k.public+"\n"), 0o644)
+		}
+	}
 	a.update(func() {
 		if err != nil {
 			a.setToast(L.KeysSaveFailed(), true)

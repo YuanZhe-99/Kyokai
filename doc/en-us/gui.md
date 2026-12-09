@@ -460,9 +460,10 @@ when `SCREENSHOT_DIR` is set.
   hint for Key and the no-sign-in ways, Remember, and Cancel and Sign in (until the fields are
   filled, Sign in is off), then the client: MyGo's terminal for SSH,
   in the device's [Terminal look](#terminal-look), or the other desktop's picture for Remote Desktop and VNC, with
-  a toolbar of Display (Fit or Original size), Keyboard (the keyboard mode), Actions
-  (Type the clipboard, Ctrl+Alt+Del) and Full screen. When it ends it says why, with Reconnect, and after an SSH
-  server's key changed, Trust the new key.
+  a toolbar of Display (Fit, Original size, Dynamic resize, High-DPI (Retina), Scale, Resolution
+  presets, multi-display, Hardware codec, Sound for RDP, Connection overlay), Keyboard (the keyboard
+  mode), Actions (Type the clipboard, Ctrl+Alt+Del) and Full screen. When it ends it says why, with
+  Reconnect, and after a server's key changed, Trust the new key.
 - **An SSH pane** has a Files button in its header, tinted while its files panel shows. The
   header's second line adds, after SSH, the title the program in the shell set (cleaned of
   control characters, at most 80 characters). ⌘F on macOS, Ctrl+Shift+F elsewhere (Ctrl+F stays

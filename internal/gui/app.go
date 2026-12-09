@@ -740,6 +740,37 @@ var (
 	copyMu sync.Mutex
 )
 
+// mineClips holds SHA-256 digests of the last 8 texts Kyokai itself placed on
+// the clipboard via copyText so RDP/VNC screenClient never leaks Kyokai
+// secrets (passwords, Device IDs, private keys) to remote desktops.
+var (
+	mineClipMu   sync.Mutex
+	mineClips    [8][32]byte
+	mineClipNext int
+)
+
+func recordMineClip(sum [32]byte) {
+	mineClipMu.Lock()
+	mineClips[mineClipNext%len(mineClips)] = sum
+	mineClipNext++
+	mineClipMu.Unlock()
+}
+
+func isMineClip(text string) bool {
+	if text == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(text))
+	mineClipMu.Lock()
+	defer mineClipMu.Unlock()
+	for _, d := range mineClips {
+		if d == sum {
+			return true
+		}
+	}
+	return false
+}
+
 // markMine tells the engine that the clipboard is about to hold text
 // Kyokai copied itself, by its SHA-256 (clipboard.mine), so that it is
 // not offered to the controllers of this device. Best effort: an engine
@@ -747,6 +778,7 @@ var (
 // Notes: call off the main thread, without a.mu, before clipboardWrite.
 func (a *App) markMine(text string) {
 	sum := sha256.Sum256([]byte(text))
+	recordMineClip(sum)
 	ctx, cancel := context.WithTimeout(context.Background(), clipboardMineWait)
 	defer cancel()
 	_, _ = localapi.NewClient(a.sock()).Do(ctx, localapi.Request{Type: localapi.RequestClipboardMine, Digest: hex.EncodeToString(sum[:])})

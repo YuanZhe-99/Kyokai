@@ -113,6 +113,7 @@ type Client struct {
 	mediaStopping    bool
 	preparing        bool
 	sharedClipboard  bool
+	resolvingPromise bool
 	media            *mediaSession
 	pushing          bool
 	downloading      bool

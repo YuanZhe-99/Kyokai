@@ -3,7 +3,9 @@ package gui
 import (
 	"fmt"
 	"image"
+	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,13 +26,13 @@ import (
 // reader; each sends at once.
 type remoteDesk interface {
 	pointer(x, y int, buttons uint8) error
-	scroll(x, y int, dx, dy float64) error
+	scroll(x, y int, dx, dy float64, precise bool) error
 	// key presses or releases a key: by scan code (Remote Desktop) or
 	// keysym (VNC).
 	key(k remoteKey, down bool) error
 	text(s string) error
 	clipboard(text string) error
-	setDisplay(w, h, scale int) error
+	setDisplay(cfg remotedesk.DisplayConfig) error
 	selectDisplay(index int) error
 	displays() []remotedesk.DisplayInfo
 	stats() remotedesk.Stats
@@ -44,13 +46,14 @@ type pcmSound struct {
 	player *audio.Player
 }
 
-// openPCMSound starts a live 48 kHz stereo PCM audio player.
+// openPCMSound starts a live 48 kHz stereo PCM audio player with burst-safe
+// slack (500 ms) so large 100-250 ms RDP rdpsnd blocks are never truncated.
 func openPCMSound() *pcmSound {
 	s := &pcmSound{}
 	var player *audio.Player
-	s.live = newLiveSound(func() int64 {
+	s.live = newBurstLiveSound(func() int64 {
 		return int64(player.Position().Seconds() * soundRate)
-	}, time.Now)
+	}, time.Now, soundRate*500/1000)
 	player = audio.NewPlayer(s.live)
 	s.player = player
 	player.Play()
@@ -89,8 +92,13 @@ type screenClient struct {
 	// into it.
 	work *image.RGBA
 
-	sigOnce sync.Once
-	rev     *ui.Signal[uint64]
+	sigOnce   sync.Once
+	rev       *ui.Signal[uint64]
+	barOffSig *ui.Signal[ui.Point]
+
+	// Main-thread toolbar geometry for floating drag and pane-header docking.
+	barW, headW float32
+	inHead      bool
 
 	mu sync.Mutex
 	// fb is the protocol's framebuffer, decoded into on its goroutine.
@@ -106,8 +114,15 @@ type screenClient struct {
 	buttons       uint8
 	original      bool
 	dynamicResize bool
+	resolution    string
+	scalePref     int
+	disableHiDPI  bool
+	dipScale      float32
+	stageBox      ui.Rect
 	showHUD       bool
 	soundMuted    bool
+	folded        bool
+	reverseScroll bool
 	sound         *pcmSound
 	cursor        *bgra.Cursor
 	cursorX       int
@@ -115,8 +130,7 @@ type screenClient struct {
 	cursorKnown   bool
 	displays      []remotedesk.DisplayInfo
 	resizeTimer   *time.Timer
-	lastReqW      int
-	lastReqH      int
+	lastReq       remotedesk.DisplayConfig
 	front         bool
 	// held are the keys sent down in Legacy mode, so each release goes
 	// exactly when its press did.
@@ -126,20 +140,70 @@ type screenClient struct {
 	aiAt      image.Point
 	aiButtons uint8
 	ai        *paneServe
-	// clip is the text last exchanged with the other desktop's clipboard.
-	clip string
+	// clip is the text last exchanged with the other desktop's clipboard;
+	// pendingRemote holds remote text that arrived while the tab was behind.
+	clip          string
+	pendingRemote string
+	closed        bool
+	stopClip      chan struct{}
+	clipWatchOnce sync.Once
+	clipNote      clipBubble
 }
 
 // newScreen is a picture client for a service tab.
 func newScreen(s *serviceTab) *screenClient {
-	return &screenClient{s: s, held: map[ui.Key]remoteKey{}, shown: -1, ready: -1}
+	return &screenClient{
+		s:        s,
+		held:     map[ui.Key]remoteKey{},
+		shown:    -1,
+		ready:    -1,
+		dipScale: 1,
+		stopClip: make(chan struct{}),
+	}
 }
 
 // ensureSigs initializes the screen client's reactive signals on first use.
 func (sc *screenClient) ensureSigs() {
 	sc.sigOnce.Do(func() {
 		sc.rev = ui.NewSignal[uint64](0)
+		sc.barOffSig = ui.NewSignal(ui.Point{})
 	})
+}
+
+// picturing reports whether the remote desktop has a live bitmap ready to show.
+func (sc *screenClient) picturing() bool {
+	sc.mu.Lock()
+	ok := sc.bm != nil
+	sc.mu.Unlock()
+	return ok
+}
+
+// barInHead decides whether the RDP/VNC toolbar docks into the pane's header
+// (matching viewer.barInHead hysteresis: stays while both sides keep
+// barDragRoom; docks once width covers the toolbar + 2*barDragRoom + slack).
+func (sc *screenClient) barInHead(empty float32) bool {
+	switch {
+	case !sc.picturing():
+		sc.inHead = false
+	case sc.inHead:
+		sc.inHead = empty >= barDragRoom
+	default:
+		want := sc.headW
+		if want == 0 {
+			want = sc.barW
+		}
+		sc.inHead = want > 0 && empty >= want+2*barDragRoom+barHeadSlack
+	}
+	return sc.inHead
+}
+
+// fold folds or unfolds the floating toolbar and saves the preference.
+func (sc *screenClient) fold(on bool) {
+	sc.mu.Lock()
+	sc.folded = on
+	sc.mu.Unlock()
+	sc.saveServicePrefs()
+	sc.bump()
 }
 
 // bump marks a structural change (first bitmap, resize, display mode).
@@ -163,12 +227,118 @@ func (sc *screenClient) resize(w, h int) *bgra.Image {
 	return fb
 }
 
-// applyServicePrefs initializes display mode, mute, and HUD state from gui.json.
+// remoteResolutions lists fixed remote desktop pixel resolution presets offered
+// in the Display -> Resolution submenu.
+var remoteResolutions = []string{
+	"3840x2160",
+	"2560x1600",
+	"2560x1440",
+	"1920x1200",
+	"1920x1080",
+	"1600x900",
+	"1280x720",
+}
+
+// remoteScales lists remote UI scale choices (0 = Auto matching this display).
+var remoteScales = []int{0, 100, 125, 150, 175, 200, 250, 300}
+
+// parseResolution parses a "WxH" preset string into positive width and height.
+func parseResolution(spec string) (int, int, bool) {
+	ws, hs, ok := strings.Cut(spec, "x")
+	if !ok {
+		return 0, 0, false
+	}
+	w, errW := strconv.Atoi(ws)
+	h, errH := strconv.Atoi(hs)
+	if errW != nil || errH != nil || w < 200 || h < 200 {
+		return 0, 0, false
+	}
+	return w &^ 1, h &^ 1, true
+}
+
+// formatResolution formats a "WxH" preset for display menus ("W × H").
+func formatResolution(spec string) string {
+	if w, h, ok := parseResolution(spec); ok {
+		return fmt.Sprintf("%d × %d", w, h)
+	}
+	return spec
+}
+
+// autoScaleForPreset chooses a sensible default DPI percentage for a fixed
+// pixel resolution preset on a HiDPI controller so 1080p stays 100% while 4K
+// uses Retina 200%.
+func autoScaleForPreset(w, h int, dip float64) int {
+	if dip <= 1.1 {
+		return 100
+	}
+	snapped := remotedesk.SnapScaleFromFactor(dip)
+	switch {
+	case w >= 3200 || h >= 1800:
+		return min(snapped, 200)
+	case w >= 2400 || h >= 1400:
+		return min(snapped, 150)
+	default:
+		return 100
+	}
+}
+
+// computeDisplayConfig computes the target remotedesk.DisplayConfig from the
+// pane's logical size, controller DPI scale factor, and saved display options.
+// Returns ok=false when neither Dynamic resize nor a fixed resolution preset is active.
+func computeDisplayConfig(boxW, boxH, dipScale float32, dynamic bool, resolution string, scalePref int, disableHiDPI bool) (remotedesk.DisplayConfig, bool) {
+	dip := max(float64(dipScale), 1.0)
+	if disableHiDPI {
+		dip = 1.0
+	}
+	if w, h, ok := parseResolution(resolution); ok {
+		if scalePref > 0 {
+			return remotedesk.DisplayConfig{
+				Width:     w,
+				Height:    h,
+				Scale:     remotedesk.SnapScale(scalePref),
+				AutoScale: false,
+			}, true
+		}
+		return remotedesk.DisplayConfig{
+			Width:     w,
+			Height:    h,
+			Scale:     autoScaleForPreset(w, h, dip),
+			AutoScale: true,
+		}, true
+	}
+	if dynamic && boxW >= 240 && boxH >= 180 {
+		w := max(200, int(math.Round(float64(boxW)*dip))&^1)
+		h := max(200, int(math.Round(float64(boxH)*dip))&^1)
+		if scalePref > 0 {
+			return remotedesk.DisplayConfig{
+				Width:     w,
+				Height:    h,
+				Scale:     remotedesk.SnapScale(scalePref),
+				AutoScale: false,
+			}, true
+		}
+		return remotedesk.DisplayConfig{
+			Width:     w,
+			Height:    h,
+			Scale:     remotedesk.SnapScaleFromFactor(dip),
+			AutoScale: true,
+		}, true
+	}
+	return remotedesk.DisplayConfig{}, false
+}
+
+// applyServicePrefs initializes display mode, scaling, resolution, mute, and
+// HUD state from gui.json.
 func (sc *screenClient) applyServicePrefs(p ServiceViewerPrefs) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	sc.soundMuted = p.SoundMuted
 	sc.showHUD = p.ShowHUD
+	sc.folded = p.Folded
+	sc.reverseScroll = p.ReverseScroll
+	sc.resolution = p.Resolution
+	sc.scalePref = p.Scale
+	sc.disableHiDPI = p.DisableHiDPI
 	switch p.DisplayMode {
 	case "original":
 		sc.original = true
@@ -179,13 +349,15 @@ func (sc *screenClient) applyServicePrefs(p ServiceViewerPrefs) {
 	case "dynamic":
 		sc.original = false
 		sc.dynamicResize = true
+		sc.resolution = ""
 	default:
 		sc.original = false
-		sc.dynamicResize = sc.s != nil && sc.s.service == serviceRDP
+		sc.dynamicResize = sc.s != nil && sc.s.service == serviceRDP && p.Resolution == ""
 	}
 }
 
-// saveServicePrefs persists the current display mode, mute, and HUD flags.
+// saveServicePrefs persists the current display mode, resolution, scale, HiDPI,
+// mute, and HUD flags.
 func (sc *screenClient) saveServicePrefs() {
 	if sc.s == nil || sc.s.app == nil {
 		return
@@ -200,10 +372,41 @@ func (sc *screenClient) saveServicePrefs() {
 	default:
 		cur.DisplayMode = "fit"
 	}
+	cur.Resolution = sc.resolution
+	cur.Scale = sc.scalePref
+	cur.DisableHiDPI = sc.disableHiDPI
 	cur.SoundMuted = sc.soundMuted
 	cur.ShowHUD = sc.showHUD
+	cur.Folded = sc.folded
+	cur.ReverseScroll = sc.reverseScroll
 	sc.mu.Unlock()
 	sc.s.app.setServiceViewerPrefs(sc.s.device, sc.s.service, cur)
+}
+
+// initialDisplayConfig returns the DisplayConfig used when dialing a new
+// session, plus whether dynamic/preset resizing should be applied immediately.
+func (sc *screenClient) initialDisplayConfig() (remotedesk.DisplayConfig, bool) {
+	sc.mu.Lock()
+	box, dip := sc.stageBox, sc.dipScale
+	dyn, res, scalePref, noHiDPI := sc.dynamicResize && !sc.original, sc.resolution, sc.scalePref, sc.disableHiDPI
+	sc.mu.Unlock()
+	if cfg, ok := computeDisplayConfig(box.W, box.H, dip, dyn, res, scalePref, noHiDPI); ok {
+		return cfg, true
+	}
+	// Fallback initial dimensions for RDP Fit/Original mode when no preset is set.
+	d := max(float64(dip), 1.0)
+	if noHiDPI {
+		d = 1.0
+	}
+	w := min(int(math.Round(float64(rdpWidth)*d))&^1, 2560)
+	h := min(int(math.Round(float64(rdpHeight)*d))&^1, 1440)
+	scale := remotedesk.SnapScaleFromFactor(d)
+	auto := true
+	if scalePref > 0 {
+		scale = remotedesk.SnapScale(scalePref)
+		auto = false
+	}
+	return remotedesk.DisplayConfig{Width: w, Height: h, Scale: scale, AutoScale: auto}, false
 }
 
 // cursorChanged updates the remote cursor shape and triggers a redraw.
@@ -376,23 +579,115 @@ func (sc *screenClient) present() {
 	sc.mu.Unlock()
 	if created {
 		sc.bump()
+		if sc.s != nil {
+			sc.s.bump()
+		}
 	}
+}
+
+// notifyClip displays the auto-dismissing directional clipboard bubble on this
+// screen's pane.
+func (sc *screenClient) notifyClip(toRemote bool, text string) {
+	var upd func(func())
+	if sc.s != nil {
+		upd = sc.s.update
+	}
+	sc.clipNote.show(upd, toRemote, text)
 }
 
 // remoteClipboard takes the other desktop's clipboard text, which reaches
 // this computer's while the tab is in front (the protocol's goroutine).
 func (sc *screenClient) remoteClipboard(text string) {
+	if text == "" {
+		return
+	}
 	sc.mu.Lock()
-	front, same := sc.front, sc.clip == text
-	sc.clip = text
+	if sc.closed {
+		sc.mu.Unlock()
+		return
+	}
+	if !sc.front {
+		sc.pendingRemote = text
+		sc.mu.Unlock()
+		return
+	}
+	same := sc.clip == text
+	if !same {
+		sc.clip = text
+		sc.pendingRemote = ""
+	}
 	sc.mu.Unlock()
-	if front && !same && text != "" {
+	if !same {
+		sc.notifyClip(false, text)
 		clipboardWrite(text)
 	}
 }
 
+// syncLocalClipboard checks this computer's clipboard while the tab is in
+// front: pushes changed non-secret local text to the remote desktop, or
+// applies any pending remote clipboard that arrived while the tab was behind.
+func (sc *screenClient) syncLocalClipboard() {
+	read := clipboardRead
+	text := read()
+	sc.mu.Lock()
+	if !sc.front || sc.closed {
+		sc.mu.Unlock()
+		return
+	}
+	if text != "" && !isMineClip(text) && text != sc.clip {
+		sc.clip = text
+		sc.pendingRemote = ""
+		desk := sc.desk
+		sc.mu.Unlock()
+		if desk != nil && desk.clipboard(text) == nil {
+			sc.notifyClip(true, text)
+		}
+		return
+	}
+	pending := sc.pendingRemote
+	if pending != "" && pending != sc.clip {
+		sc.clip = pending
+		sc.pendingRemote = ""
+		sc.mu.Unlock()
+		sc.notifyClip(false, pending)
+		clipboardWrite(pending)
+		return
+	}
+	sc.mu.Unlock()
+}
+
+// startClipboardWatch polls the local clipboard periodically while this tab is
+// in front so copies made inside Kyokai (e.g. another split pane) or via
+// clipboard utilities reach RDP/VNC without requiring an OS focus change.
+func (sc *screenClient) startClipboardWatch() {
+	if sc.stopClip == nil {
+		return
+	}
+	sc.clipWatchOnce.Do(func() {
+		stop := sc.stopClip
+		go func() {
+			t := time.NewTicker(450 * time.Millisecond)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					sc.mu.Lock()
+					front := sc.front && !sc.closed
+					sc.mu.Unlock()
+					if front {
+						sc.syncLocalClipboard()
+					}
+				}
+			}
+		}()
+	})
+}
+
 // setFront: as the tab comes in front or its window regains focus, this
-// computer's clipboard text goes to the other desktop when it changed.
+// computer's clipboard text goes to the other desktop when it changed (or any
+// remote clipboard that arrived while behind is applied).
 func (sc *screenClient) setFront(on bool) {
 	sc.mu.Lock()
 	sc.front = on
@@ -400,20 +695,8 @@ func (sc *screenClient) setFront(on bool) {
 	if !on {
 		return
 	}
-	read := clipboardRead
-	go func() {
-		text := read()
-		if text == "" {
-			return
-		}
-		sc.mu.Lock()
-		same := sc.clip == text
-		sc.clip = text
-		sc.mu.Unlock()
-		if !same && sc.desk != nil {
-			_ = sc.desk.clipboard(text)
-		}
-	}()
+	sc.startClipboardWatch()
+	go sc.syncLocalClipboard()
 }
 
 func (sc *screenClient) grabs() bool { return true }
@@ -432,6 +715,9 @@ func (sc *screenClient) scan(ev core.KeyEvent) {
 func (sc *screenClient) close() {
 	sc.serveAI(nil)
 	sc.mu.Lock()
+	alreadyClosed := sc.closed
+	sc.closed = true
+	stopClip := sc.stopClip
 	if sc.resizeTimer != nil {
 		sc.resizeTimer.Stop()
 		sc.resizeTimer = nil
@@ -439,6 +725,9 @@ func (sc *screenClient) close() {
 	snd := sc.sound
 	sc.sound = nil
 	sc.mu.Unlock()
+	if !alreadyClosed && stopClip != nil {
+		close(stopClip)
+	}
 	if snd != nil {
 		snd.close()
 	}
@@ -480,7 +769,7 @@ func (sc *screenClient) input(ev remoteEv) bool {
 	}
 	ox, oy, w, h := pictureBox(box, fb.Width, fb.Height)
 	if sc.original {
-		ox, oy, w, h = 0, 0, float32(fb.Width), float32(fb.Height)
+		ox, oy, w, h = 0, 0, max(box.W, 1), max(box.H, 1)
 	}
 	x := int(min(max((ev.x-ox)/w, 0), 1) * float32(fb.Width-1))
 	y := int(min(max((ev.y-oy)/h, 0), 1) * float32(fb.Height-1))
@@ -492,15 +781,26 @@ func (sc *screenClient) input(ev remoteEv) bool {
 		sc.buttons &^= bits
 	}
 	buttons := sc.buttons
+	reverseScroll := sc.reverseScroll
 	sc.mu.Unlock()
 	switch ev.kind {
 	case evPointerMove, evPointerDown, evPointerUp:
 		_ = sc.desk.pointer(x, y, buttons)
 		return true
 	case evScroll:
-		// Both clients scroll 20 pixels a notch.
-		dx, dy := wheelNotches(ev)
-		_ = sc.desk.scroll(x, y, float64(dx*20), float64(dy*20))
+		var dx, dy float64
+		if ev.precise {
+			// Trackpad / smooth scroll: preserve exact DIP deltas.
+			dx, dy = float64(ev.dx), float64(ev.dy)
+		} else {
+			// Discrete mouse wheel: 20 points per wheel notch.
+			nx, ny := wheelNotches(ev)
+			dx, dy = float64(nx*20), float64(ny*20)
+		}
+		if reverseScroll {
+			dx, dy = -dx, -dy
+		}
+		_ = sc.desk.scroll(x, y, dx, dy, ev.precise)
 		return true
 	case evText:
 		if grabbed == "map" || ev.text == "" {
@@ -625,9 +925,11 @@ func (sc *screenClient) view(s *serviceTab) {
 	sc.ensureSigs()
 	c := ui.Current()
 	type screenKey struct {
-		bm       *ui.Bitmap
-		original bool
-		w, h     int
+		bm           *ui.Bitmap
+		original     bool
+		w, h         int
+		dipMilli     int
+		disableHiDPI bool
 	}
 	mode := func() screenKey {
 		sc.rev.Get()
@@ -637,10 +939,22 @@ func (sc *screenClient) view(s *serviceTab) {
 		if sc.fb != nil {
 			w, h = sc.fb.Width, sc.fb.Height
 		}
-		return screenKey{bm: sc.bm, original: sc.original, w: w, h: h}
+		dip := max(sc.dipScale, 1)
+		return screenKey{
+			bm:           sc.bm,
+			original:     sc.original,
+			w:            w,
+			h:            h,
+			dipMilli:     int(math.Round(float64(dip) * 1000)),
+			disableHiDPI: sc.disableHiDPI,
+		}
 	}
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#000000"))).Children(func() {
 		stage := ui.Column().Key("screen-stage").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+		stageSize := stage.Size()
+		stage.Draw(func(p *ui.Painter, r ui.Rect) {
+			sc.observeStage(r, p.Scale())
+		})
 		stage.Children(func() {
 			ui.DynamicOn(mode, func(st screenKey) {
 				switch {
@@ -650,7 +964,7 @@ func (sc *screenClient) view(s *serviceTab) {
 						busyMarkIn(L.ViewerWaiting(), busySizeLarge, style.Hex("#ffffff"))
 					})
 				case st.original:
-					w, h := float32(st.w), float32(st.h)
+					w, h := originalDisplayPoints(st.w, st.h, float32(st.dipMilli)/1000, st.disableHiDPI)
 					scroll := ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Grow(1), style.MinWidth(0), style.Width(style.Fill)).Key("screen-scroll")
 					scrollSize := scroll.Size()
 					scroll.Children(func() {
@@ -661,7 +975,10 @@ func (sc *screenClient) view(s *serviceTab) {
 						).Children(func() {
 							imgHovered := ui.NewSignal(false)
 							img := ui.Image(st.bm).Key("screen").Style(style.Width(w), style.Height(h), style.NoShrink(true)).
-								OnHover(imgHovered.Set).Ref(&sc.pic)
+								OnHover(imgHovered.Set).Ref(&sc.pic).
+								DrawOver(func(p *ui.Painter, _ ui.Rect) {
+									sc.observeScale(p.Scale())
+								})
 							bindRemoteInput(img, sc.input)
 							imgSize := img.Size()
 							ui.Watch(func() [3]ui.Size {
@@ -677,7 +994,10 @@ func (sc *screenClient) view(s *serviceTab) {
 					// screen, as in a desktop viewer's picture.
 					imgHovered := ui.NewSignal(false)
 					img := ui.Image(st.bm).Fit(ui.Contain).Key("screen").Style(style.Grow(1), style.Width(style.Fill)).
-						OnHover(imgHovered.Set).Ref(&sc.pic)
+						OnHover(imgHovered.Set).Ref(&sc.pic).
+						DrawOver(func(p *ui.Painter, _ ui.Rect) {
+							sc.observeScale(p.Scale())
+						})
 					bindRemoteInput(img, sc.input)
 					imgSize := img.Size()
 					ui.Watch(func() [2]ui.Size {
@@ -688,8 +1008,9 @@ func (sc *screenClient) view(s *serviceTab) {
 					sc.watchScreenGrab(s, img, imgHovered)
 				}
 			})
-			sc.toolbar(s)
+			sc.toolbar(s, stageSize)
 			sc.hudOverlay(s)
+			sc.clipNote.view()
 		})
 	})
 }
@@ -731,9 +1052,17 @@ func (sc *screenClient) hudOverlay(s *serviceTab) {
 		if line == "" {
 			return
 		}
+		if s != nil {
+			s.ensureSigs()
+		}
 		ui.Row().Key("screen-hud").Style(
 			style.Position(style.Absolute),
-			style.Top(barTop+36),
+			style.Top(func() float32 {
+				if s != nil && s.inHeadSig.Get() {
+					return barTop
+				}
+				return barTop + 36
+			}),
 			style.Left(12),
 			style.Padding(4, 8),
 			style.Radius(6),
@@ -744,26 +1073,141 @@ func (sc *screenClient) hudOverlay(s *serviceTab) {
 	})
 }
 
+// originalDisplayPoints converts remote framebuffer pixels into logical points
+// for Original size mode: 1:1 physical Retina pixels when HiDPI is enabled, or
+// 1 logical point per pixel when HiDPI is disabled.
+func originalDisplayPoints(w, h int, dipScale float32, disableHiDPI bool) (float32, float32) {
+	if !disableHiDPI && dipScale > 1 {
+		return float32(w) / dipScale, float32(h) / dipScale
+	}
+	return float32(w), float32(h)
+}
+
+// observeStage records the stage's logical bounds and controller DPI scale
+// factor during paint (including before the first bitmap arrives and when a
+// window moves between displays with different DPI).
+func (sc *screenClient) observeStage(r ui.Rect, scale float32) {
+	if scale <= 0 {
+		scale = 1
+	}
+	sc.mu.Lock()
+	scaleChanged := math.Abs(float64(sc.dipScale-scale)) > 0.01
+	boxChanged := math.Abs(float64(sc.stageBox.W-r.W)) >= 1 || math.Abs(float64(sc.stageBox.H-r.H)) >= 1
+	if scaleChanged {
+		sc.dipScale = scale
+	}
+	if r.W > 0 && r.H > 0 {
+		sc.stageBox = r
+	}
+	orig := sc.original
+	sc.mu.Unlock()
+	if scaleChanged && orig && sc.s != nil {
+		sc.s.update(sc.bump)
+	}
+	if scaleChanged || boxChanged {
+		sc.scheduleDisplaySync(false)
+	}
+}
+
+// observeScale updates the controller DPI scale factor when painted on the
+// picture element.
+func (sc *screenClient) observeScale(scale float32) {
+	if scale <= 0 {
+		return
+	}
+	sc.mu.Lock()
+	changed := math.Abs(float64(sc.dipScale-scale)) > 0.01
+	if changed {
+		sc.dipScale = scale
+	}
+	orig := sc.original
+	sc.mu.Unlock()
+	if changed {
+		if orig && sc.s != nil {
+			sc.s.update(sc.bump)
+		}
+		sc.scheduleDisplaySync(false)
+	}
+}
+
 // setBox keeps where the picture is, for input, and schedules a debounced
-// dynamic display resize when Dynamic resize mode is active.
+// Retina-aware dynamic display resize when Dynamic resize mode is active.
 func (sc *screenClient) setBox(box ui.Rect) {
 	sc.mu.Lock()
 	sc.box = box
-	dyn := sc.dynamicResize && !sc.original
-	w := int(box.W) &^ 1
-	h := int(box.H) &^ 1
-	need := dyn && sc.desk != nil && w >= 320 && h >= 240 && (w != sc.lastReqW || h != sc.lastReqH)
-	if need {
-		sc.lastReqW, sc.lastReqH = w, h
-		if sc.resizeTimer != nil {
-			sc.resizeTimer.Stop()
-		}
-		desk := sc.desk
-		sc.resizeTimer = time.AfterFunc(250*time.Millisecond, func() {
-			_ = desk.setDisplay(w, h, 100)
-		})
+	if !sc.original && box.W > 0 && box.H > 0 {
+		sc.stageBox = box
 	}
 	sc.mu.Unlock()
+	sc.scheduleDisplaySync(false)
+}
+
+// scheduleDisplaySync sends (immediately or after a 250 ms debounce) the
+// current Retina-aware DisplayConfig to the remote desktop when it changed.
+func (sc *screenClient) scheduleDisplaySync(immediate bool) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.desk == nil {
+		return
+	}
+	box := sc.stageBox
+	if box.W <= 0 || box.H <= 0 {
+		box = sc.box
+	}
+	cfg, ok := computeDisplayConfig(box.W, box.H, sc.dipScale, sc.dynamicResize && !sc.original, sc.resolution, sc.scalePref, sc.disableHiDPI)
+	if !ok || cfg == sc.lastReq {
+		return
+	}
+	sc.lastReq = cfg
+	if sc.resizeTimer != nil {
+		sc.resizeTimer.Stop()
+		sc.resizeTimer = nil
+	}
+	desk := sc.desk
+	if immediate {
+		go func() { _ = desk.setDisplay(cfg) }()
+		return
+	}
+	sc.resizeTimer = time.AfterFunc(250*time.Millisecond, func() {
+		_ = desk.setDisplay(cfg)
+	})
+}
+
+// applyScaleNow sends an immediate display scale update even in Fit/Original
+// mode when no fixed preset is chosen, using the current framebuffer size.
+func (sc *screenClient) applyScaleNow() {
+	sc.mu.Lock()
+	if sc.desk == nil {
+		sc.mu.Unlock()
+		return
+	}
+	if sc.dynamicResize && !sc.original || sc.resolution != "" {
+		sc.mu.Unlock()
+		sc.scheduleDisplaySync(true)
+		return
+	}
+	fb := sc.fb
+	dip := max(float64(sc.dipScale), 1.0)
+	if sc.disableHiDPI {
+		dip = 1.0
+	}
+	scalePref := sc.scalePref
+	desk := sc.desk
+	sc.mu.Unlock()
+	if fb == nil || fb.Width <= 0 || fb.Height <= 0 {
+		return
+	}
+	scale := remotedesk.SnapScaleFromFactor(dip)
+	auto := true
+	if scalePref > 0 {
+		scale = remotedesk.SnapScale(scalePref)
+		auto = false
+	}
+	cfg := remotedesk.DisplayConfig{Width: fb.Width, Height: fb.Height, Scale: scale, AutoScale: auto}
+	sc.mu.Lock()
+	sc.lastReq = cfg
+	sc.mu.Unlock()
+	go func() { _ = desk.setDisplay(cfg) }()
 }
 
 // hudText formats one concise diagnostic line for the Debug HUD overlay.
@@ -780,145 +1224,315 @@ func (sc *screenClient) hudText() string {
 	if st.RTTKnown {
 		rtt = fmt.Sprintf("%dms", st.RTT.Milliseconds())
 	}
-	return fmt.Sprintf("%s · %s (%s) · %dx%d · %.1f fps · %.0f kbps · RTT %s · dec %.1fms · drop %d",
-		st.Protocol, st.Codec, hw, st.Width, st.Height, st.FPS, st.BitrateKbps, rtt, st.DecodeMS, st.FramesDropped)
+	sizeStr := fmt.Sprintf("%dx%d", st.Width, st.Height)
+	if st.Scale > 0 {
+		sizeStr = fmt.Sprintf("%dx%d @ %d%%", st.Width, st.Height, st.Scale)
+	}
+	return fmt.Sprintf("%s · %s (%s) · %s · %.1f fps · %.0f kbps · RTT %s · dec %.1fms · drop %d",
+		st.Protocol, st.Codec, hw, sizeStr, st.FPS, st.BitrateKbps, rtt, st.DecodeMS, st.FramesDropped)
 }
 
-// toolbar is the tab's controls over the picture's top edge, as the
-// viewer's: Display (Fit or Original size), Keyboard (the keyboard mode),
-// Ctrl+Alt+Del and Full screen.
-func (sc *screenClient) toolbar(s *serviceTab) {
+// headBar renders the RDP/VNC toolbar in the pane's header without the grip or
+// fold toggle (which only the floating toolbar carries).
+func (sc *screenClient) headBar(s *serviceTab) {
+	sc.ensureSigs()
+	s.ensureSigs()
+	barEl := ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
+	barSize := barEl.Size()
+	ui.Watch(barSize.Get, func(sz ui.Size, _ ui.Size) {
+		if sz.Width > 0 && sz.Width != sc.headW {
+			sc.headW = sz.Width
+			s.headWSig.Set(sz.Width)
+		}
+	})
+	barEl.Children(func() {
+		ui.Toolbar(func() { sc.barControls(s) }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
+	})
+}
+
+// toolbar is the tab's floating controls over the picture's top edge (hidden
+// while docked in the pane header): draggable horizontally along the top edge
+// (shared Prefs.ToolbarAt), foldable to a compact handle (ServiceViewerPrefs.Folded),
+// and overflowing cleanly when the pane is narrow.
+func (sc *screenClient) toolbar(s *serviceTab, stageSize ui.Reader[ui.Size]) {
+	sc.ensureSigs()
+	s.ensureSigs()
+	barWSig := ui.NewSignal(sc.barW)
+	dragging := ui.NewSignal(false)
+	type barGeom struct {
+		sw, bw float32
+		folded bool
+	}
+	barKey := func() barGeom {
+		sc.rev.Get()
+		sc.mu.Lock()
+		folded := sc.folded
+		sc.mu.Unlock()
+		return barGeom{sw: stageSize.Get().Width, bw: barWSig.Get(), folded: folded}
+	}
+	ui.Watch(barKey, func(g, _ barGeom) {
+		if dragging.Peek() {
+			return
+		}
+		at := float32(0)
+		if s.app != nil {
+			at = s.app.toolbarAt()
+		}
+		free := max(g.sw-g.bw-2*barMargin, 0)
+		sc.barOffSig.Set(ui.Point{X: at * free})
+	})
+	ui.Show(func() bool { return !s.inHeadSig.Get() }, func() {
+		ui.Row().Key("screen-bar-lane").Style(style.Position(style.Absolute), style.Top(barTop), style.Left(0), style.Right(0), style.Justify(style.Center)).PassThrough(true).Children(func() {
+			ui.DynamicOn(barKey, func(g barGeom) {
+				stageW, barW, folded := g.sw, g.bw, g.folded
+				free := max(stageW-barW-2*barMargin, 0)
+				barEl := ui.Row().Key("screen-bar").Style(
+					style.Align(style.Center), style.Gap(2), style.Padding(2, 6), style.Radius(barRadius),
+					style.Background(style.Palette.Surface),
+					style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+					style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+					style.MaxWidth(max(stageW-2*barMargin, 0)),
+				).Draggable(sc.barOffSig, ui.DraggableOptions{
+					Axis:     style.Horizontal,
+					Bounds:   &ui.Rect{X: -free / 2, W: free},
+					Rigid:    true,
+					Dragging: dragging,
+					OnSettle: func(pt ui.Point) {
+						if free > 0 && s.app != nil {
+							s.app.setToolbarAt(min(max(pt.X/free, -0.5), 0.5))
+						}
+					},
+				})
+				sz := barEl.Size()
+				ui.Watch(sz.Get, func(s2 ui.Size, _ ui.Size) {
+					if s2.Width > 0 && s2.Width != sc.barW {
+						sc.barW = s2.Width
+						barWSig.Set(s2.Width)
+						s.headWSig.Set(s2.Width)
+					}
+				})
+				barEl.Children(func() {
+					ui.Icon(barGrip).Style(style.Width(barIconSize), style.Height(barIconSize), style.TextColor(style.Palette.TextMuted), style.Cursor(style.CursorGrab)).Tooltip(L.ViewerMoveBar())
+					if !folded {
+						ui.Toolbar(func() { sc.barControls(s) }).Label(L.ViewerToolbar()).Style(style.Shrink(1), style.MinWidth(0), style.Padding(0))
+						flatButton("screen-bar-fold", barFold, L.ViewerHideBar()).OnClick(func() {
+							sc.fold(true)
+						})
+						return
+					}
+					flatButton("screen-bar-fold", barUnfold, L.ViewerShowBar()).OnClick(func() {
+						sc.fold(false)
+					})
+				})
+			})
+		})
+	})
+}
+
+// barControls renders the RDP/VNC toolbar items inside either the floating bar
+// or the pane header.
+func (sc *screenClient) barControls(s *serviceTab) {
 	back := func() {
 		s.app.menuClosed()
 		if sc.pic.Valid() {
 			sc.pic.Focus()
 		}
 	}
-	ui.Row().Key("screen-bar-lane").Style(style.Position(style.Absolute), style.Top(barTop), style.Left(0), style.Right(0), style.Justify(style.Center)).PassThrough(true).Children(func() {
-		ui.Row().Key("screen-bar").Style(style.Align(style.Center), style.Gap(2), style.Padding(2, 6), style.Radius(barRadius), style.Background(style.Palette.
-			Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
-			Border), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)})).Children(func() {
-			barMenu(s.app, "screen-display", barDisplay, L.ViewerDisplay(), func(m *ui.Menu) {
-				sc.mu.Lock()
-				original, dynamic, showHUD, muted := sc.original, sc.dynamicResize, sc.showHUD, sc.soundMuted
-				displays := sc.displays
-				sc.mu.Unlock()
-				m.Item(L.ViewerFit()).Checked(!original && !dynamic).OnClick(func() {
-					sc.mu.Lock()
-					sc.original, sc.dynamicResize = false, false
-					sc.mu.Unlock()
-					sc.saveServicePrefs()
-					sc.bump()
-					back()
-				})
-				m.Item(L.ViewerOriginal()).Checked(original).OnClick(func() {
-					sc.mu.Lock()
-					sc.original, sc.dynamicResize = true, false
-					sc.mu.Unlock()
-					sc.saveServicePrefs()
-					sc.bump()
-					back()
-				})
-				m.Item(L.ViewerDynamicResize()).Checked(!original && dynamic).OnClick(func() {
-					sc.mu.Lock()
-					sc.original, sc.dynamicResize = false, true
-					box := sc.box
-					sc.mu.Unlock()
-					sc.saveServicePrefs()
-					sc.setBox(box)
-					sc.bump()
-					back()
-				})
-				if len(displays) > 1 {
-					m.Separator()
-					for i, d := range displays {
-						idx := i
-						m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(d.Active).OnClick(func() {
-							if sc.desk != nil {
-								go func() { _ = sc.desk.selectDisplay(idx) }()
-							}
-							back()
-						})
-					}
+	barMenu(s.app, "screen-display", barDisplay, L.ViewerDisplay(), func(m *ui.Menu) {
+		sc.mu.Lock()
+		original, dynamic, showHUD, muted := sc.original, sc.dynamicResize, sc.showHUD, sc.soundMuted
+		resolution, scalePref, disableHiDPI := sc.resolution, sc.scalePref, sc.disableHiDPI
+		displays := sc.displays
+		sc.mu.Unlock()
+		m.Item(L.ViewerFit()).Checked(!original && !dynamic).OnClick(func() {
+			sc.mu.Lock()
+			sc.original, sc.dynamicResize = false, false
+			sc.mu.Unlock()
+			sc.saveServicePrefs()
+			sc.bump()
+			back()
+		})
+		m.Item(L.ViewerOriginal()).Checked(original).OnClick(func() {
+			sc.mu.Lock()
+			sc.original, sc.dynamicResize = true, false
+			sc.mu.Unlock()
+			sc.saveServicePrefs()
+			sc.bump()
+			back()
+		})
+		m.Item(L.ViewerDynamicResize()).Checked(!original && dynamic).OnClick(func() {
+			sc.mu.Lock()
+			sc.original, sc.dynamicResize, sc.resolution = false, true, ""
+			sc.mu.Unlock()
+			sc.saveServicePrefs()
+			sc.scheduleDisplaySync(true)
+			sc.bump()
+			back()
+		})
+		m.Separator()
+		m.Item(L.ViewerHiDPI()).Checked(!disableHiDPI).OnClick(func() {
+			sc.mu.Lock()
+			sc.disableHiDPI = !sc.disableHiDPI
+			sc.mu.Unlock()
+			sc.saveServicePrefs()
+			sc.applyScaleNow()
+			sc.bump()
+			back()
+		})
+		m.Submenu(L.ViewerScale(), func(sm *ui.Menu) {
+			for _, pct := range remoteScales {
+				p := pct
+				label := L.ViewerScaleAuto()
+				if p > 0 {
+					label = strconv.Itoa(p) + "%"
 				}
-				m.Separator()
-				sv := s.app.serviceViewerPrefs(s.device, s.service)
-				m.Item(L.ViewerHardwareCodec()).Checked(!sv.DisableHardwareCodec).OnClick(func() {
-					sv.DisableHardwareCodec = !sv.DisableHardwareCodec
-					s.app.setServiceViewerPrefs(s.device, s.service, sv)
-					back()
-				})
-				if s.service == serviceRDP {
-					m.Item(L.ViewerSound()).Checked(!muted).OnClick(func() {
-						sc.mu.Lock()
-						sc.soundMuted = !sc.soundMuted
-						if sc.soundMuted && sc.sound != nil {
-							snd := sc.sound
-							sc.sound = nil
-							go snd.close()
-						}
-						sc.mu.Unlock()
-						sc.saveServicePrefs()
-						sc.bump()
-						back()
-					})
-				}
-				m.Item(L.ViewerDebugHUD()).Checked(showHUD).OnClick(func() {
+				sm.Item(label).Checked(scalePref == p).OnClick(func() {
 					sc.mu.Lock()
-					sc.showHUD = !sc.showHUD
+					sc.scalePref = p
 					sc.mu.Unlock()
 					sc.saveServicePrefs()
-					sc.bump()
+					sc.applyScaleNow()
 					back()
-				})
-			})
-			if grabsKeyboard {
-				barMenu(s.app, "screen-keyboard", barKeyboard, L.ViewerKeyboard(), func(m *ui.Menu) {
-					mode := s.app.keyboardMode()
-					for i, label := range []string{L.ViewerKeyboardMap(), L.ViewerKeyboardTranslate(), L.ViewerKeyboardLegacy()} {
-						m.Item(label).Checked(keyboardModes[i] == mode).OnClick(func() {
-							s.app.setKeyboardMode(keyboardModes[i])
-							back()
-						})
-					}
-				})
-			}
-			barMenu(s.app, "screen-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
-				m.Item(L.ViewerTypeClipboard()).OnClick(func() {
-					go sc.typeClipboard(s)
-					back()
-				})
-				m.Item(L.ViewerCtrlAltDel()).OnClick(func() {
-					go sc.ctrlAltDel()
-					back()
-				})
-				m.Separator()
-				m.Item(L.AIPaneServe()).Checked(sc.ai != nil).OnClick(func() {
-					if sc.ai != nil {
-						sc.serveAI(nil)
-					} else {
-						sc.serveAI(s)
-					}
-					sc.bump()
-					back()
-				})
-			})
-			if w := s.tabWindow(); w != nil {
-				w.ensureSigs()
-				ui.DynamicOn(func() bool {
-					w.rev.Get()
-					return w.fullScreen()
-				}, func(full bool) {
-					icon, label := barFullScreen, L.ViewerFullScreen()
-					if full {
-						icon, label = barExitFullScreen, L.ViewerExitFullScreen()
-					}
-					barButton("screen-full-screen", icon, label).OnClick(func() {
-						w.win.SetFullScreen(!full)
-						back()
-					})
 				})
 			}
 		})
+		m.Submenu(L.ViewerResolution(), func(rm *ui.Menu) {
+			rm.Item(L.ViewerDynamicResize()).Checked(!original && dynamic && resolution == "").OnClick(func() {
+				sc.mu.Lock()
+				sc.original, sc.dynamicResize, sc.resolution = false, true, ""
+				sc.mu.Unlock()
+				sc.saveServicePrefs()
+				sc.scheduleDisplaySync(true)
+				sc.bump()
+				back()
+			})
+			rm.Item(L.ViewerResolutionDefault()).Checked(!dynamic && resolution == "").OnClick(func() {
+				sc.mu.Lock()
+				sc.dynamicResize, sc.resolution = false, ""
+				sc.mu.Unlock()
+				sc.saveServicePrefs()
+				sc.bump()
+				back()
+			})
+			rm.Separator()
+			for _, spec := range remoteResolutions {
+				res := spec
+				rm.Item(formatResolution(res)).Checked(!original && !dynamic && resolution == res).OnClick(func() {
+					sc.mu.Lock()
+					sc.original, sc.dynamicResize, sc.resolution = false, false, res
+					sc.mu.Unlock()
+					sc.saveServicePrefs()
+					sc.scheduleDisplaySync(true)
+					sc.bump()
+					back()
+				})
+			}
+		})
+		if len(displays) > 1 {
+			m.Separator()
+			for i, d := range displays {
+				idx := i
+				m.Item(L.ViewerDisplayN(strconv.Itoa(i + 1))).Checked(d.Active).OnClick(func() {
+					if sc.desk != nil {
+						go func() { _ = sc.desk.selectDisplay(idx) }()
+					}
+					back()
+				})
+			}
+		}
+		m.Separator()
+		sc.mu.Lock()
+		revScroll := sc.reverseScroll
+		sc.mu.Unlock()
+		m.Submenu(L.ViewerScrollDirection(), func(sm *ui.Menu) {
+			sm.Item(L.ViewerScrollStandard()).Checked(!revScroll).OnClick(func() {
+				sc.mu.Lock()
+				sc.reverseScroll = false
+				sc.mu.Unlock()
+				sc.saveServicePrefs()
+				back()
+			})
+			sm.Item(L.ViewerScrollReverse()).Checked(revScroll).OnClick(func() {
+				sc.mu.Lock()
+				sc.reverseScroll = true
+				sc.mu.Unlock()
+				sc.saveServicePrefs()
+				back()
+			})
+		})
+		sv := s.app.serviceViewerPrefs(s.device, s.service)
+		m.Item(L.ViewerHardwareCodec()).Checked(!sv.DisableHardwareCodec).OnClick(func() {
+			sv.DisableHardwareCodec = !sv.DisableHardwareCodec
+			s.app.setServiceViewerPrefs(s.device, s.service, sv)
+			back()
+		})
+		m.Item(L.ViewerSound()).Checked(!muted).OnClick(func() {
+			sc.mu.Lock()
+			sc.soundMuted = !sc.soundMuted
+			if sc.soundMuted && sc.sound != nil {
+				snd := sc.sound
+				sc.sound = nil
+				go snd.close()
+			}
+			sc.mu.Unlock()
+			sc.saveServicePrefs()
+			sc.bump()
+			back()
+		})
+		m.Item(L.ViewerDebugHUD()).Checked(showHUD).OnClick(func() {
+			sc.mu.Lock()
+			sc.showHUD = !sc.showHUD
+			sc.mu.Unlock()
+			sc.saveServicePrefs()
+			sc.bump()
+			back()
+		})
 	})
+	if grabsKeyboard {
+		barMenu(s.app, "screen-keyboard", barKeyboard, L.ViewerKeyboard(), func(m *ui.Menu) {
+			mode := s.app.keyboardMode()
+			for i, label := range []string{L.ViewerKeyboardMap(), L.ViewerKeyboardTranslate(), L.ViewerKeyboardLegacy()} {
+				m.Item(label).Checked(keyboardModes[i] == mode).OnClick(func() {
+					s.app.setKeyboardMode(keyboardModes[i])
+					back()
+				})
+			}
+		})
+	}
+	barMenu(s.app, "screen-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
+		m.Item(L.ViewerTypeClipboard()).OnClick(func() {
+			go sc.typeClipboard(s)
+			back()
+		})
+		m.Item(L.ViewerCtrlAltDel()).OnClick(func() {
+			go sc.ctrlAltDel()
+			back()
+		})
+		m.Separator()
+		m.Item(L.AIPaneServe()).Checked(sc.ai != nil).OnClick(func() {
+			if sc.ai != nil {
+				sc.serveAI(nil)
+			} else {
+				sc.serveAI(s)
+			}
+			sc.bump()
+			back()
+		})
+	})
+	if w := s.tabWindow(); w != nil {
+		w.ensureSigs()
+		ui.DynamicOn(func() bool {
+			w.rev.Get()
+			return w.fullScreen()
+		}, func(full bool) {
+			icon, label := barFullScreen, L.ViewerFullScreen()
+			if full {
+				icon, label = barExitFullScreen, L.ViewerExitFullScreen()
+			}
+			barButton("screen-full-screen", icon, label).OnClick(func() {
+				w.win.SetFullScreen(!full)
+				back()
+			})
+		})
+	}
 }

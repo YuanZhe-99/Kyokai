@@ -341,8 +341,9 @@ type viewer struct {
 	displays hostDisplays
 	// The host's session actions; nil until it offers them.
 	actions *hostActions
-	// The clipboard's panel (viewerclip.go).
-	clip viewerClip
+	// The clipboard's panel and directional sync bubble (viewerclip.go).
+	clip     viewerClip
+	clipNote clipBubble
 	// The connection's progress as the engine reports it, and whether the
 	// stream is running (pump).
 	phase   localapi.SessionInfo
@@ -1953,6 +1954,7 @@ func (v *viewer) view() {
 				ui.Show(func() bool { return !v.inHeadSig.Get() }, func() {
 					v.toolbar(stageSize)
 				})
+				v.clipNote.view()
 				ui.Show(func() bool {
 					v.rev.Get()
 					v.mu.Lock()
@@ -2001,6 +2003,15 @@ func (v *viewer) barState() (bar, *hostActions, bool) {
 		b.route = v.app.routeOf(v.device)
 	}
 	return b, actions, control
+}
+
+// ensureBarSigs satisfies headToolbarTab.
+func (v *viewer) ensureBarSigs() { v.ensureSigs() }
+
+// barSignals satisfies headToolbarTab.
+func (v *viewer) barSignals() (*ui.Signal[bool], *ui.Signal[float32], *ui.Signal[uint64]) {
+	v.ensureSigs()
+	return v.inHeadSig, v.headWSig, v.rev
 }
 
 // barInHead decides whether the toolbar goes into the pane's header, in

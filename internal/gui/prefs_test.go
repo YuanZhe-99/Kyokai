@@ -59,3 +59,38 @@ func TestPrefsMigrationV08ToV09(t *testing.T) {
 		t.Fatalf("corrupt copy was not preserved: %v", err)
 	}
 }
+
+// TestServiceViewerPrefsHiDPIRoundTrip verifies that v0.9.0 service_viewers
+// entries default to Retina/HiDPI enabled with Auto scale, and that v0.9.1
+// Resolution/Scale/DisableHiDPI fields persist across reloads.
+func TestServiceViewerPrefsHiDPIRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	v090 := `{
+  "schema_version": 2,
+  "service_viewers": {
+    "100000001:rdp": {"display_mode": "dynamic", "show_hud": true}
+  }
+}`
+	if err := os.WriteFile(prefsPath(dir), []byte(v090), 0o600); err != nil {
+		t.Fatalf("write v0.9.0 gui.json: %v", err)
+	}
+	p := loadPrefs(dir)
+	sv := p.ServiceViewers["100000001:rdp"]
+	if sv.DisplayMode != "dynamic" || !sv.ShowHUD || sv.DisableHiDPI || sv.Scale != 0 || sv.Resolution != "" {
+		t.Fatalf("unexpected v0.9.0 -> v0.9.1 defaults: %+v", sv)
+	}
+	p.ServiceViewers["100000001:vnc"] = ServiceViewerPrefs{
+		DisplayMode:  "fit",
+		Resolution:   "2560x1440",
+		Scale:        150,
+		DisableHiDPI: true,
+	}
+	if err := savePrefs(dir, p); err != nil {
+		t.Fatalf("savePrefs: %v", err)
+	}
+	reloaded := loadPrefs(dir)
+	got := reloaded.ServiceViewers["100000001:vnc"]
+	if got.DisplayMode != "fit" || got.Resolution != "2560x1440" || got.Scale != 150 || !got.DisableHiDPI {
+		t.Fatalf("reloaded ServiceViewerPrefs mismatch: %+v", got)
+	}
+}

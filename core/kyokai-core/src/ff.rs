@@ -19,22 +19,27 @@ const SONAMES: [&CStr; 5] = [
     c"libavcodec.so.59",
     c"libavcodec.so.58",
 ];
-/// `AV_CODEC_ID_H264` and `AV_CODEC_ID_HEVC`.
+/// `AV_CODEC_ID_H264`, `AV_CODEC_ID_HEVC`, and `AV_CODEC_ID_AAC_LATM`.
 const H264: c_int = 27;
 const HEVC: c_int = 173;
+const AAC_LATM: c_int = 86066;
 /// `AV_PIX_FMT_YUV420P` and `AV_PIX_FMT_YUVJ420P`.
 const YUV420P: c_int = 0;
 const YUVJ420P: c_int = 12;
+/// `AV_SAMPLE_FMT_FLT` (interleaved f32) and `AV_SAMPLE_FMT_FLTP` (planar f32).
+const SAMPLE_FMT_FLT: c_int = 3;
+const SAMPLE_FMT_FLTP: c_int = 8;
 /// `AVERROR(EAGAIN)`.
 const AGAIN: c_int = -libc::EAGAIN;
 /// The zero bytes libavcodec reads past a packet's end
 /// (`AV_INPUT_BUFFER_PADDING_SIZE`).
 const PADDING: usize = 64;
 /// `AVFrame`'s fields: `data[8]`, `linesize[8]`, then after
-/// `extended_data` the width, height and (after `nb_samples`) format.
+/// `extended_data` the width, height, `nb_samples`, and format.
 const FRAME_LINESIZE: usize = 64;
 const FRAME_WIDTH: usize = 104;
 const FRAME_HEIGHT: usize = 108;
+const FRAME_NB_SAMPLES: usize = 112;
 const FRAME_FORMAT: usize = 116;
 /// `AVPacket`'s `data` and `size`, after `buf`, `pts` and `dts`.
 const PACKET_DATA: usize = 24;
@@ -240,6 +245,134 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         // SAFETY: FFmpeg's free functions, each given its own allocation
         // (or null) once.
+        unsafe {
+            (self.lib.frame_free)(&mut self.frame);
+            (self.lib.packet_free)(&mut self.packet);
+            (self.lib.free_context)(&mut self.ctx);
+        }
+    }
+}
+
+/// AAC-ELD audio decoder using system FFmpeg (`AV_CODEC_ID_AAC_LATM`) with
+/// in-band LOAS/LATM framing so no `AVCodecContext` field offsets are touched.
+pub struct AacEldDecoder {
+    lib: &'static Lib,
+    ctx: Ptr,
+    packet: Ptr,
+    frame: Ptr,
+    latm: Vec<u8>,
+}
+
+// SAFETY: an AVCodecContext has no thread affinity when serialized by `&mut self`.
+unsafe impl Send for AacEldDecoder {}
+
+impl AacEldDecoder {
+    /// Opens an `AV_CODEC_ID_AAC_LATM` decoder from the system's `libavcodec`.
+    pub fn new() -> Result<Self, String> {
+        let lib = lib().ok_or("FFmpeg (libavcodec) is not installed")?;
+        // SAFETY: FFmpeg's allocators; pointers are checked and freed in Drop.
+        unsafe {
+            let codec = (lib.find_decoder)(AAC_LATM);
+            if codec.is_null() {
+                return Err("this FFmpeg has no aac_latm decoder".into());
+            }
+            let d = Self {
+                lib,
+                ctx: (lib.alloc_context)(codec),
+                packet: (lib.packet_alloc)(),
+                frame: (lib.frame_alloc)(),
+                latm: Vec::new(),
+            };
+            if d.ctx.is_null() || d.packet.is_null() || d.frame.is_null() {
+                return Err("FFmpeg could not allocate an audio decoder".into());
+            }
+            let opened = (lib.open)(d.ctx, codec, std::ptr::null_mut());
+            if opened < 0 {
+                return Err(format!("FFmpeg did not open aac_latm ({opened})"));
+            }
+            Ok(d)
+        }
+    }
+
+    /// Decodes one raw AAC-ELD access unit into interleaved 48 kHz stereo `f32`.
+    pub fn decode(&mut self, payload: &[u8], pcm: &mut Vec<f32>) -> Result<usize, String> {
+        pcm.clear();
+        if payload.is_empty() {
+            return Ok(0);
+        }
+        crate::aac_eld::wrap_loas_latm(payload, &mut self.latm);
+        let raw_len = self.latm.len();
+        self.latm.resize(raw_len + PADDING, 0);
+        let size = c_int::try_from(raw_len).map_err(|_| "audio packet too large")?;
+        // SAFETY: `self.latm` outlives `send_packet` and has `PADDING` trailing zeroes.
+        let sent = unsafe {
+            let p = self.packet.cast::<u8>();
+            p.add(PACKET_DATA)
+                .cast::<*const u8>()
+                .write(self.latm.as_ptr());
+            p.add(PACKET_SIZE).cast::<c_int>().write(size);
+            let r = (self.lib.send_packet)(self.ctx, self.packet);
+            p.add(PACKET_DATA)
+                .cast::<*const u8>()
+                .write(std::ptr::null());
+            p.add(PACKET_SIZE).cast::<c_int>().write(0);
+            r
+        };
+        if sent < 0 && sent != AGAIN {
+            return Err(format!("FFmpeg refused audio packet ({sent})"));
+        }
+        let mut total_frames = 0usize;
+        loop {
+            // SAFETY: `self.ctx` and `self.frame` belong to this decoder.
+            let got = unsafe { (self.lib.receive_frame)(self.ctx, self.frame) };
+            if got == AGAIN {
+                return Ok(total_frames);
+            }
+            if got < 0 {
+                return Err(format!("FFmpeg did not decode audio ({got})"));
+            }
+            // SAFETY: `AVFrame` leading fields (`data[0..2]`, `nb_samples`, `format`).
+            unsafe {
+                let f = self.frame.cast::<u8>();
+                let nb = f.add(FRAME_NB_SAMPLES).cast::<c_int>().read().max(0) as usize;
+                let fmt = f.add(FRAME_FORMAT).cast::<c_int>().read();
+                let data = f.cast::<*const f32>();
+                match fmt {
+                    SAMPLE_FMT_FLTP => {
+                        let left_ptr = data.read();
+                        let right_ptr = data.add(1).read();
+                        if !left_ptr.is_null() {
+                            let left = std::slice::from_raw_parts(left_ptr, nb);
+                            let right = if !right_ptr.is_null() {
+                                std::slice::from_raw_parts(right_ptr, nb)
+                            } else {
+                                left
+                            };
+                            pcm.reserve(nb * 2);
+                            for i in 0..nb {
+                                pcm.push(left[i]);
+                                pcm.push(right[i]);
+                            }
+                            total_frames += nb;
+                        }
+                    }
+                    SAMPLE_FMT_FLT => {
+                        let ptr = data.read();
+                        if !ptr.is_null() {
+                            pcm.extend_from_slice(std::slice::from_raw_parts(ptr, nb * 2));
+                            total_frames += nb;
+                        }
+                    }
+                    _ => return Err(format!("unexpected FFmpeg audio sample format ({fmt})")),
+                }
+            }
+        }
+    }
+}
+
+impl Drop for AacEldDecoder {
+    fn drop(&mut self) {
+        // SAFETY: FFmpeg's free functions, each called once on our allocations.
         unsafe {
             (self.lib.frame_free)(&mut self.frame);
             (self.lib.packet_free)(&mut self.packet);

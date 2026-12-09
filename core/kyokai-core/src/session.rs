@@ -2533,7 +2533,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         via: None,
         key: None,
     };
-    if ctx.access.require_pq() && !ch.noise.is_pq() {
+    if ctx.access.require_pq() && (!ch.noise.is_pq() || client_pq_key.is_none()) {
         let _ = ch.send(&refuse(Refusal::Denied)).await;
         return Err(Failure::PqRequired);
     }
@@ -3093,7 +3093,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
         }
         let use_pq_kem = peer.has(feature::PQ_KEM) && kem_ek.is_some();
-        if ctx.access.require_pq() && !use_pq_kem {
+        if ctx.access.require_pq() && (!use_pq_kem || host_pq_key.is_none()) {
             return Err(Failure::PqRequired);
         }
         let mut kind = Kind::Desktop;
@@ -11092,6 +11092,64 @@ mod hardening_tests {
         serving.await.unwrap();
         let list = pq_host.sessions.list();
         assert_eq!(list[0]["failure"], "pq-required", "{list}");
+    }
+
+    /// `require_pq` requires both hybrid ML-KEM-1024 (`pq-kem`) and ML-DSA-65
+    /// identity authentication (`pq-identity`): a peer that strips
+    /// `pq-identity` on an unpinned first connection is refused with
+    /// `Failure::PqRequired`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn require_pq_refuses_pq_kem_without_pq_identity() {
+        // Controller with require_pq = true dialing a host offering pq-kem but
+        // omitting pq_device_key / pq_signature.
+        let host = device("0.9.1");
+        let controller = device("0.9.1");
+        controller.access.set_require_pq(true).unwrap();
+        let dialed = host.identity.device_id();
+        let (a, mut b) = duplex(1 << 16);
+        let (id, stop) = begin(&controller, &dialed, Remember::default());
+        let c = controller.clone();
+        let dialed_c = dialed.clone();
+        let dialing = tokio::spawn(async move {
+            connect(
+                c,
+                id,
+                stop,
+                a,
+                dialed_c,
+                zeroize::Zeroizing::new("pw".into()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        let (mut hs, my_static) = noise(false).unwrap();
+        let mut buf = vec![0u8; MAX_FRAME];
+        let f = read_frame(&mut b).await.unwrap();
+        hs.read_message(&f, &mut buf).unwrap();
+        let kem = crate::pq::EphemeralKem::generate();
+        let stripped_hello = HostHello {
+            protocol: PROTOCOL,
+            version: "0.9.1".into(),
+            source: SOURCE_URL.into(),
+            device_key: STANDARD.encode(host.identity.public_key()),
+            signature: sign_static(&host.identity, &my_static),
+            features: vec![feature::KEY_LOGIN.into(), feature::PQ_KEM.into()],
+            name: None,
+            pq_kem: Some(PqKemHello {
+                alg: crate::pq::KEM_ALG.into(),
+                ek: STANDARD.encode(kem.ek_bytes()),
+            }),
+            pq_device_key: None,
+            pq_signature: None,
+        };
+        let n = hs
+            .write_message(&serde_json::to_vec(&stripped_hello).unwrap(), &mut buf)
+            .unwrap();
+        write_frame(&mut b, &buf[..n]).await.unwrap();
+        assert!(matches!(dialing.await.unwrap(), Outcome::Done));
+        assert!(read_frame(&mut b).await.is_err(), "no frame 3 sent");
+        assert_eq!(session(&controller, id)["failure"], "pq-required");
     }
 
     /// Once a host's ML-DSA-65 identity key is pinned, stripping it (downgrade)

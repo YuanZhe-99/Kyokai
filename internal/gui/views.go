@@ -372,7 +372,7 @@ func (a *App) privacySettings() {
 							a.mu.Lock()
 							p := a.prefs
 							a.mu.Unlock()
-							a.setNoLogs(p, true)
+							a.later(func() { a.setNoLogs(p, true) })
 						}
 					}()
 				})
