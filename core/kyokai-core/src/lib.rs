@@ -24,6 +24,7 @@ mod backup;
 mod clipboard;
 mod convert;
 mod decode;
+#[cfg(any(windows, target_os = "macos"))]
 mod display_mode;
 mod external;
 #[cfg(target_os = "linux")]

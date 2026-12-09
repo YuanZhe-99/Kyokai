@@ -125,7 +125,7 @@ mod imp {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGAssociateMouseAndMouseCursorPosition(connected: bool) -> i32;
+        fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
         fn CGGetLastMouseDelta(dx: *mut i32, dy: *mut i32);
     }
 
@@ -135,7 +135,7 @@ mod imp {
     pub fn grab(_window_handle: usize, grab: bool) -> bool {
         // SAFETY: CoreGraphics mouse-cursor association toggle; zeroing delta on grab.
         unsafe {
-            let err = CGAssociateMouseAndMouseCursorPosition(!grab);
+            let err = CGAssociateMouseAndMouseCursorPosition(u32::from(!grab));
             if err != 0 {
                 return false;
             }

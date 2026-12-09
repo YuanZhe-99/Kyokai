@@ -1255,17 +1255,17 @@ impl XInput {
             }
             Event::PointerRel { dx, dy } => {
                 if *dx != 0 || *dy != 0 {
-                    let _ = self.conn.warp_pointer(
+                    let rx = (*dx).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    let ry = (*dy).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    let _ = self.x.conn.xtest_fake_input(
+                        xproto::MOTION_NOTIFY_EVENT,
+                        1,
+                        x11rb::CURRENT_TIME,
                         x11rb::NONE,
-                        x11rb::NONE,
+                        rx,
+                        ry,
                         0,
-                        0,
-                        0,
-                        0,
-                        (*dx).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                        (*dy).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
                     );
-                    let _ = self.conn.flush();
                 }
             }
             Event::Scroll { dx, dy } => {

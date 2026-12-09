@@ -236,7 +236,7 @@ mod imp {
     ) -> i32 {
         // SAFETY: `in_user_data` points to the stack-pinned `FeedState` in
         // `decode` for the synchronous duration of `AudioConverterFillComplexBuffer`.
-        let state = unsafe { &mut *(in_user_data as *mut FeedState<'_>) };
+        let state = unsafe { &mut *in_user_data.cast::<FeedState<'_>>() };
         // SAFETY: AudioToolbox provides valid non-null pointers for
         // `io_number_data_packets` and `io_data`.
         unsafe {
@@ -254,7 +254,7 @@ mod imp {
             (*io_data).number_buffers = 1;
             (*io_data).buffers[0].number_channels = CHANNELS;
             (*io_data).buffers[0].data_byte_size = state.packet.len() as u32;
-            (*io_data).buffers[0].data = state.packet.as_ptr() as *mut c_void;
+            (*io_data).buffers[0].data = state.packet.as_ptr().cast_mut().cast();
             if !out_data_packet_description.is_null() {
                 state.desc = AudioStreamPacketDescription {
                     start_offset: 0,
@@ -354,7 +354,7 @@ mod imp {
                 AudioConverterFillComplexBuffer(
                     self.0.as_ptr(),
                     feed_packet,
-                    (&mut state as *mut FeedState<'_>).cast(),
+                    std::ptr::from_mut(&mut state).cast(),
                     &mut out_packets,
                     &mut abl,
                     std::ptr::null_mut(),
@@ -387,7 +387,7 @@ mod imp {
     /// falling back to the built-in pure-Rust `aac_eld_sw::Decoder`.
     pub enum Decoder {
         Ffmpeg(crate::ff::AacEldDecoder),
-        Software(crate::aac_eld_sw::Decoder),
+        Software(Box<crate::aac_eld_sw::Decoder>),
     }
 
     impl Decoder {
@@ -395,7 +395,7 @@ mod imp {
         pub fn new() -> Result<Self, String> {
             match crate::ff::AacEldDecoder::new() {
                 Ok(d) => Ok(Self::Ffmpeg(d)),
-                Err(_) => Ok(Self::Software(crate::aac_eld_sw::Decoder::new()?)),
+                Err(_) => Ok(Self::Software(Box::new(crate::aac_eld_sw::Decoder::new()?))),
             }
         }
 

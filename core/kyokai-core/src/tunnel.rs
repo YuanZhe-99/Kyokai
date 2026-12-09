@@ -283,10 +283,10 @@ pub fn bridge(
 /// Returns: the connected TCP stream, or None when unreachable within SERVICE_WAIT.
 pub async fn reach_service(service: Service, port: u16) -> Option<tokio::net::TcpStream> {
     #[cfg(target_os = "macos")]
-    if service == Service::Vnc {
-        if let Some(s) = reach_macos_vnc(port).await {
-            return Some(s);
-        }
+    if service == Service::Vnc
+        && let Some(s) = reach_macos_vnc(port).await
+    {
+        return Some(s);
     }
     let _ = service;
     reach(port).await

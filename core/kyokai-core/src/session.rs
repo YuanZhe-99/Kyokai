@@ -4486,6 +4486,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
         }};
     }
+    #[cfg(any(windows, target_os = "macos"))]
     let mut display_guard: Option<crate::display_mode::DisplayModeGuard> = None;
     let mut ai_sync = tokio::time::interval(AI_SYNC);
     // The host's pointer, which the captured picture leaves out (a
@@ -5807,6 +5808,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                     }
                     Message::DisplaysWatch { .. } => {}
+                    #[cfg(any(windows, target_os = "macos"))]
                     Message::DisplayConfig {
                         width,
                         height,

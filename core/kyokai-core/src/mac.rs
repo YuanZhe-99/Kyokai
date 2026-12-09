@@ -1401,8 +1401,14 @@ impl Injector {
             }
             Event::PointerRel { dx, dy } => {
                 if *dx != 0 || *dy != 0 {
-                    let next = CGPoint::new(self.at.x + f64::from(*dx), self.at.y + f64::from(*dy));
-                    self.mouse(CGEventType::MouseMoved, CGMouseButton::Left, next, 0);
+                    let next = (self.at.0 + f64::from(*dx), self.at.1 + f64::from(*dy));
+                    let (kind, held) = match self.buttons.first() {
+                        Some(0) => (CGEventType::LeftMouseDragged, BUTTONS[0]),
+                        Some(1) => (CGEventType::RightMouseDragged, BUTTONS[1]),
+                        Some(_) => (CGEventType::OtherMouseDragged, BUTTONS[2]),
+                        None => (CGEventType::MouseMoved, BUTTONS[0]),
+                    };
+                    self.mouse(kind, held, next, 0);
                     self.at = next;
                 }
             }

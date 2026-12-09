@@ -180,8 +180,8 @@ mod imp {
             if orig_mode.is_null() {
                 return None;
             }
-            let keys = [kCGDisplayShowDuplicateLowResolutionModes as *const c_void];
-            let vals = [kCFBooleanTrue as *const c_void];
+            let keys = [kCGDisplayShowDuplicateLowResolutionModes];
+            let vals = [kCFBooleanTrue];
             let opts = CFDictionaryCreate(
                 std::ptr::null(),
                 keys.as_ptr(),
@@ -195,14 +195,14 @@ mod imp {
                 CFRelease(opts);
             }
             if modes.is_null() {
-                CFRelease(orig_mode as *const c_void);
+                CFRelease(orig_mode.cast_const());
                 return None;
             }
             let count = CFArrayGetCount(modes);
             let mut best: CGDisplayModeRef = std::ptr::null_mut();
             let mut best_score = u64::MAX;
             for i in 0..count {
-                let m = CFArrayGetValueAtIndex(modes, i) as CGDisplayModeRef;
+                let m = CFArrayGetValueAtIndex(modes, i).cast_mut();
                 if m.is_null() {
                     continue;
                 }
@@ -226,13 +226,13 @@ mod imp {
             }
             if best.is_null() {
                 CFRelease(modes);
-                CFRelease(orig_mode as *const c_void);
+                CFRelease(orig_mode.cast_const());
                 return None;
             }
             let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
             if CGBeginDisplayConfiguration(&mut cfg) != 0 || cfg.is_null() {
                 CFRelease(modes);
-                CFRelease(orig_mode as *const c_void);
+                CFRelease(orig_mode.cast_const());
                 return None;
             }
             let ok = CGConfigureDisplayWithDisplayMode(cfg, display_id, best, std::ptr::null())
@@ -243,7 +243,7 @@ mod imp {
             }
             CFRelease(modes);
             if !ok {
-                CFRelease(orig_mode as *const c_void);
+                CFRelease(orig_mode.cast_const());
                 return None;
             }
             Some(DisplayModeGuard {
@@ -274,18 +274,8 @@ mod imp {
                         let _ = CGCancelDisplayConfiguration(cfg);
                     }
                 }
-                CFRelease(self.orig_mode as *const c_void);
+                CFRelease(self.orig_mode.cast_const());
             }
         }
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-mod imp {
-    use super::DisplayModeGuard;
-
-    /// Returns `None` on platforms without dynamic display mode switching.
-    pub fn apply(_width: u32, _height: u32, _scale: u32) -> Option<DisplayModeGuard> {
-        None
     }
 }

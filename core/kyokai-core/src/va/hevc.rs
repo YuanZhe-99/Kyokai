@@ -977,6 +977,7 @@ mod tests {
             fps: 30,
             tools: Tools {
                 low_power: false,
+                packed_slice: true,
                 ctb: 5,
                 min_cb: 3,
                 min_tb: 2,
