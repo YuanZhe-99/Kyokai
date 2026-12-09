@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"runtime"
 	"slices"
 	"time"
@@ -502,6 +503,79 @@ func (v *viewer) scheduleDisplayConfig(immediate bool) {
 	}
 	v.resizeTimer = time.AfterFunc(250*time.Millisecond, send)
 	v.mu.Unlock()
+}
+
+// observeScale records the controller's pixels per DIP where the picture is
+// painted (2 on a Retina display) and, when it changed, resizes the host's
+// display for it and lays Original size out again.
+// Side effects: may send `display-config` (debounced) and rebuild the view.
+// Notes: called from paint callbacks every frame; only a change does work
+// (regression: the scale stayed 1, so a Retina controller asked a Mac for a
+// 1× display and drew its picture enlarged and blurred).
+func (v *viewer) observeScale(scale float32) {
+	if scale <= 0 {
+		return
+	}
+	v.mu.Lock()
+	changed := math.Abs(float64(v.dipScale-scale)) > 0.01
+	if changed {
+		v.dipScale = scale
+	}
+	orig := v.original
+	v.mu.Unlock()
+	if !changed {
+		return
+	}
+	if orig {
+		v.bump()
+	}
+	v.scheduleDisplayConfig(false)
+}
+
+// retinaChecks gives the Display menu's check marks for Virtual Retina
+// display and High-DPI (Retina): each shows only while it applies — Virtual
+// Retina while a host display configuration (Dynamic resize or a Host
+// resolution) is in force, High-DPI then and with Original size (whose
+// picture it sizes in pixels rather than points).
+func retinaChecks(original, dynamic bool, hostRes string, noVirtual, noHiDPI bool) (virtual, hiDPI bool) {
+	active := !original && (dynamic || hostRes != "")
+	return active && !noVirtual, (active || original) && !noHiDPI
+}
+
+// toggleVirtualRetina turns the macOS Virtual Retina display on or off:
+// with no host display configuration in force it turns on Dynamic resize
+// with the virtual display; otherwise it switches between the virtual
+// display and the Mac's own display mode.
+// Side effects: writes gui.json and sends `display-config`.
+func (v *viewer) toggleVirtualRetina() {
+	v.mu.Lock()
+	if v.original || (!v.dynamicResize && v.hostResolution == "") {
+		v.original, v.dynamicResize, v.noVirtualDisplay = false, true, false
+	} else {
+		v.noVirtualDisplay = !v.noVirtualDisplay
+	}
+	v.mu.Unlock()
+	v.keepSettings()
+	v.scheduleDisplayConfig(true)
+	v.bump()
+}
+
+// toggleHiDPI turns High-DPI (Retina) on or off. With nothing it applies to
+// (Fit without a host display configuration) it turns on Dynamic resize at
+// the controller's full pixel density, so the click always takes effect
+// (regression: it flipped a setting nothing read).
+// Side effects: writes gui.json, may send `display-config`, rebuilds the view.
+func (v *viewer) toggleHiDPI() {
+	v.mu.Lock()
+	if !v.original && !v.dynamicResize && v.hostResolution == "" {
+		v.dynamicResize, v.disableHiDPI = true, false
+	} else {
+		v.disableHiDPI = !v.disableHiDPI
+	}
+	v.mu.Unlock()
+	v.keepSettings()
+	v.scheduleDisplayConfig(true)
+	v.bump()
 }
 
 // setSound plays the host's sound or not; the host captures it only while

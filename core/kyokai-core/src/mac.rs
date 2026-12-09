@@ -20,9 +20,9 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsAsleep,
-    CGDisplayIsMain, CGDisplayMode, CGError, CGEvent, CGEventField, CGEventFlags, CGEventMask,
-    CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventTapOptions,
-    CGEventTapPlacement, CGEventTapProxy, CGEventType, CGGetActiveDisplayList,
+    CGDisplayIsMain, CGDisplayMirrorsDisplay, CGDisplayMode, CGError, CGEvent, CGEventField,
+    CGEventFlags, CGEventMask, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType, CGGetActiveDisplayList,
     CGGetOnlineDisplayList, CGKeyCode, CGMainDisplayID, CGMouseButton,
     CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess,
     CGRectMakeWithDictionaryRepresentation, CGRequestListenEventAccess,
@@ -173,11 +173,41 @@ fn bounds(id: CGDirectDisplayID) -> Display {
     }
 }
 
+/// An active display as display lookups weigh it: its id, its place, and
+/// the display it mirrors (0 when none).
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    id: CGDirectDisplayID,
+    at: Display,
+    mirrors: CGDirectDisplayID,
+}
+
+/// The active displays with their places and mirror masters.
+fn seen() -> Vec<Seen> {
+    active()
+        .into_iter()
+        .map(|id| Seen {
+            id,
+            at: bounds(id),
+            mirrors: CGDisplayMirrorsDisplay(id),
+        })
+        .collect()
+}
+
+/// The displays to show and capture: a display that mirrors another one in
+/// the list is left out, its picture being the other's (a physical display
+/// mirroring the session's virtual Retina display shares its place).
+fn shown(list: &[Seen]) -> impl Iterator<Item = &Seen> {
+    list.iter()
+        .filter(|s| s.mirrors == 0 || !list.iter().any(|o| o.id == s.mirrors))
+}
+
 /// The active displays, in the viewer's order.
 pub fn displays() -> Vec<Display> {
-    let mut list: Vec<Display> = active().into_iter().map(bounds).collect();
-    order(&mut list);
-    list
+    let list = seen();
+    let mut out: Vec<Display> = shown(&list).map(|s| s.at).collect();
+    order(&mut out);
+    out
 }
 
 /// Returns the bounds of `id` if it is currently among the active displays.
@@ -185,26 +215,98 @@ pub(crate) fn display_by_id(id: CGDirectDisplayID) -> Option<Display> {
     active().into_iter().find(|&a| a == id).map(bounds)
 }
 
-/// The id of the display at `d`'s place.
-fn display_id(d: Display) -> Option<CGDirectDisplayID> {
-    active().into_iter().find(|&id| {
-        let b = bounds(id);
-        (b.x, b.y) == (d.x, d.y)
-    })
+/// The virtual Retina display this process made for a session
+/// (display_mode.rs): its id and the backing pixels it was set to.
+static VIRTUAL: Mutex<Option<(CGDirectDisplayID, u32, u32)>> = Mutex::new(None);
+
+/// Records the session's virtual Retina display, `None` once it is gone, so
+/// that capture finds it among displays sharing its place and knows its
+/// backing pixels while it masters a mirror set.
+pub(crate) fn set_virtual(virt: Option<(CGDirectDisplayID, u32, u32)>) {
+    if let Ok(mut v) = VIRTUAL.lock() {
+        *v = virt;
+    }
 }
 
-/// A display's size in pixels (twice its points on a Retina display).
-fn pixel_size(id: CGDirectDisplayID, points: Display) -> (u32, u32) {
+/// The session's virtual Retina display, if there is one.
+fn virtual_display() -> Option<(CGDirectDisplayID, u32, u32)> {
+    VIRTUAL.lock().ok().and_then(|v| *v)
+}
+
+/// The id of the display at `d`'s place.
+fn display_id(d: Display) -> Option<CGDirectDisplayID> {
+    pick_display(&seen(), d, virtual_display().map(|v| v.0))
+}
+
+/// Which of `list` is the display wanted at `want`'s place: of those there,
+/// the session's virtual display (`virt`) first, then one of the same size,
+/// then one that mirrors no other, then the first listed.
+/// Notes: regression: the first display at the place was taken, and with
+/// the physical display mirroring the virtual one both sit at (0, 0).
+fn pick_display(
+    list: &[Seen],
+    want: Display,
+    virt: Option<CGDirectDisplayID>,
+) -> Option<CGDirectDisplayID> {
+    list.iter()
+        .filter(|s| (s.at.x, s.at.y) == (want.x, want.y))
+        .min_by_key(|s| {
+            (
+                Some(s.id) != virt,
+                (s.at.width, s.at.height) != (want.width, want.height),
+                s.mirrors != 0,
+            )
+        })
+        .map(|s| s.id)
+}
+
+/// A display's current mode in pixels, or `None` when Core Graphics gives
+/// none (the master of a mirror set may have no mode of its own).
+fn mode_pixels(id: CGDirectDisplayID) -> Option<(u32, u32)> {
     let mode = CGDisplayCopyDisplayMode(id);
     let (w, h) = (
         CGDisplayMode::pixel_width(mode.as_deref()),
         CGDisplayMode::pixel_height(mode.as_deref()),
     );
-    if w == 0 || h == 0 {
-        (points.width, points.height)
-    } else {
-        (w as u32, h as u32)
+    (w > 0 && h > 0).then_some((w as u32, h as u32))
+}
+
+/// The mode of a display that mirrors `id`, in pixels.
+fn follower_pixels(id: CGDirectDisplayID) -> Option<(u32, u32)> {
+    let mut ids = [0 as CGDirectDisplayID; MAX_DISPLAYS];
+    let mut n = 0u32;
+    // SAFETY: `ids` has room for MAX_DISPLAYS ids and `n` receives how many
+    // were written.
+    let err = unsafe { CGGetOnlineDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut n) };
+    if err != CGError::Success {
+        return None;
     }
+    ids[..(n as usize).min(MAX_DISPLAYS)]
+        .iter()
+        .filter(|&&o| o != id && CGDisplayMirrorsDisplay(o) == id)
+        .find_map(|&o| mode_pixels(o))
+}
+
+/// A display's size in pixels (twice its points on a Retina display).
+fn pixel_size(id: CGDirectDisplayID, points: Display) -> (u32, u32) {
+    let virt = virtual_display().filter(|v| v.0 == id).map(|v| (v.1, v.2));
+    backing_pixels(mode_pixels(id), virt, || follower_pixels(id), points)
+}
+
+/// A display's backing pixels from what is known of it: its own mode, else
+/// the size the session's virtual display was set to, else the mode of a
+/// display mirroring it, else its points.
+/// Notes: regression: a virtual Retina display mastering a mirror set has
+/// no mode, and its points (half its pixels) were captured.
+fn backing_pixels(
+    own: Option<(u32, u32)>,
+    virt: Option<(u32, u32)>,
+    follower: impl FnOnce() -> Option<(u32, u32)>,
+    points: Display,
+) -> (u32, u32) {
+    own.or(virt)
+        .or_else(follower)
+        .unwrap_or((points.width, points.height))
 }
 
 /// Where the pointer is, as fractions of the main display (outside 0–1 on
@@ -501,15 +603,49 @@ fn filter(id: CGDirectDisplayID, show_kyokai: bool) -> Result<Retained<SCContent
 }
 
 impl Grab for Capture {
+    /// Opens `want` at its backing pixels, the larger of what Core Graphics
+    /// and the stream's filter say, within the `short` ceiling.
     fn open(want: Display, short: u32) -> Result<(Self, u32, u32), String> {
         let id = display_id(want).ok_or("the display is gone")?;
-        let (pw, ph) = pixel_size(id, want);
+        let show = crate::video::show_kyokai();
+        let filter = filter(id, show)?;
+        let (pw, ph) = larger(pixel_size(id, want), filter_pixels(&filter));
         let (w, h) = crate::video::fit_short(pw, ph, short);
-        Ok((Capture::start(want, w, h)?, w, h))
+        log::debug!(
+            "mac: capture display {id} points={}x{} pixels={pw}x{ph} stream={w}x{h}",
+            want.width,
+            want.height
+        );
+        Ok((Capture::run(filter, show, w, h)?, w, h))
     }
 
     fn frame(&mut self, timeout: Duration, take: &mut Take<'_>) -> Got {
         self.next(timeout, take)
+    }
+}
+
+/// The backing pixels ScreenCaptureKit gives a filter's content: its points
+/// times its pixels per point (macOS 14 and later), or `None` earlier.
+fn filter_pixels(filter: &SCContentFilter) -> Option<(u32, u32)> {
+    // SAFETY: `respondsToSelector:` takes a selector and returns a BOOL.
+    let can: objc2::runtime::Bool =
+        unsafe { msg_send![filter, respondsToSelector: objc2::sel!(pointPixelScale)] };
+    if !can.as_bool() {
+        return None;
+    }
+    // SAFETY: plain reads of the filter; both exist where `pointPixelScale`
+    // does (macOS 14).
+    let (scale, rect) = unsafe { (filter.pointPixelScale(), filter.contentRect()) };
+    let w = (rect.size.width * f64::from(scale)).round();
+    let h = (rect.size.height * f64::from(scale)).round();
+    (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
+}
+
+/// The larger by area of a display's pixels and those its filter reports.
+fn larger(pixels: (u32, u32), filter: Option<(u32, u32)>) -> (u32, u32) {
+    match filter {
+        Some(f) if u64::from(f.0) * u64::from(f.1) > u64::from(pixels.0) * u64::from(pixels.1) => f,
+        _ => pixels,
     }
 }
 
@@ -519,7 +655,17 @@ impl Capture {
     fn start(want: Display, w: u32, h: u32) -> Result<Capture, String> {
         let id = display_id(want).ok_or("the display is gone")?;
         let show = crate::video::show_kyokai();
-        let filter = filter(id, show)?;
+        Capture::run(filter(id, show)?, show, w, h)
+    }
+
+    /// Starts a stream of `filter`'s display scaled to `w`×`h` pixels;
+    /// `show` is whether the filter shows Kyokai's windows.
+    fn run(
+        filter: Retained<SCContentFilter>,
+        show: bool,
+        w: u32,
+        h: u32,
+    ) -> Result<Capture, String> {
         // SAFETY: plain setters of a new configuration.
         let config = unsafe {
             let config = SCStreamConfiguration::new();
@@ -2144,6 +2290,92 @@ fn ax_elements() -> Option<crate::ai::elements::Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(
+        id: CGDirectDisplayID,
+        x: i32,
+        width: u32,
+        height: u32,
+        mirrors: CGDirectDisplayID,
+    ) -> Seen {
+        Seen {
+            id,
+            at: Display {
+                x,
+                y: 0,
+                width,
+                height,
+                primary: x == 0,
+            },
+            mirrors,
+        }
+    }
+
+    /// The physical display mirroring the session's virtual Retina display
+    /// sits at its place: the virtual one is captured, and listed once
+    /// (regression: the first display at (0, 0) was taken).
+    #[test]
+    fn displays_sharing_a_place_are_told_apart() {
+        let want = at(0, 0, 1512, 982, 0).at;
+        // Physical display (id 1) mirrors the virtual one (id 7).
+        let list = [at(1, 0, 1512, 982, 7), at(7, 0, 1512, 982, 0)];
+        assert_eq!(pick_display(&list, want, Some(7)), Some(7));
+        // Without knowing the virtual one: the display that mirrors none.
+        assert_eq!(pick_display(&list, want, None), Some(7));
+        let shown: Vec<_> = shown(&list).map(|s| s.id).collect();
+        assert_eq!(shown, [7]);
+        // The virtual display before the same size (a stale place of the
+        // physical display), then the same size, then the first there.
+        let list = [at(1, 0, 1920, 1080, 0), at(7, 0, 1512, 982, 0)];
+        assert_eq!(
+            pick_display(&list, at(0, 0, 1920, 1080, 0).at, Some(7)),
+            Some(7)
+        );
+        assert_eq!(
+            pick_display(&list, at(0, 0, 1920, 1080, 0).at, None),
+            Some(1)
+        );
+        assert_eq!(
+            pick_display(&list, at(0, 0, 1280, 800, 0).at, None),
+            Some(1)
+        );
+        // Another place: that display; none there: none.
+        let list = [at(1, 0, 1920, 1080, 0), at(2, 1920, 2560, 1440, 0)];
+        assert_eq!(
+            pick_display(&list, at(0, 1920, 2560, 1440, 0).at, None),
+            Some(2)
+        );
+        assert_eq!(pick_display(&list, at(0, 5000, 800, 600, 0).at, None), None);
+        // Displays mirroring one not listed stay listed.
+        let list = [at(1, 0, 1920, 1080, 9)];
+        assert_eq!(shown(&list).count(), 1);
+    }
+
+    /// A display's backing pixels fall back from its own mode to the
+    /// virtual display's size, a follower's mode and its points (regression:
+    /// a virtual Retina display mastering a mirror set has no mode, and its
+    /// points, half its pixels, were captured).
+    #[test]
+    fn backing_pixels_fall_back() {
+        let points = at(0, 0, 1440, 900, 0).at;
+        assert_eq!(
+            backing_pixels(Some((2880, 1800)), Some((1, 1)), || None, points),
+            (2880, 1800)
+        );
+        assert_eq!(
+            backing_pixels(None, Some((2880, 1800)), || Some((1, 1)), points),
+            (2880, 1800)
+        );
+        assert_eq!(
+            backing_pixels(None, None, || Some((3840, 2160)), points),
+            (3840, 2160)
+        );
+        assert_eq!(backing_pixels(None, None, || None, points), (1440, 900));
+        // The filter's larger size wins; a smaller or missing one does not.
+        assert_eq!(larger((1440, 900), Some((2880, 1800))), (2880, 1800));
+        assert_eq!(larger((2880, 1800), Some((1440, 900))), (2880, 1800));
+        assert_eq!(larger((2880, 1800), None), (2880, 1800));
+    }
 
     /// Kyokai's processes are told by their executable, whoever started them
     /// (regression: "this engine or its parent" missed the app in the helper

@@ -491,8 +491,8 @@ when `SCREENSHOT_DIR` is set.
   Where the server has no SFTP, Files says so and offers the path, Download and Upload here…. A
   question — a name taken (Replace, Keep both, Skip, and for the rest), or Delete — shows over the
   pane, dimmed.
-- The picture is scaled to fit on black, or with Original size at one point per pixel of the
-  host, scrolled both ways when larger than the window (its scroll bars' thumbs move it; the wheel
+- The picture is scaled to fit on black, or with Original size at one screen pixel per pixel of
+  the host (one point per pixel with High-DPI (Retina) off), scrolled both ways when larger than the window (its scroll bars' thumbs move it; the wheel
   goes to the host while the session controls it) and centred when smaller; the host's pointer is
   marked with a small ring that follows the mouse. A toolbar floats over the picture's top edge,
   as RustDesk's: its grip (or any gap between its controls) drags it along that edge, and where it
@@ -505,8 +505,13 @@ when `SCREENSHOT_DIR` is set.
   back and forth, and floats again when the room runs out and in full screen, which has no
   header. Its icons, each named by its tooltip:
   Display (the display by number when the host has several; Fit, Original size, and for a
-  `dynamic-display` host with `control-input`: Dynamic resize, macOS Virtual Retina display on by
-  default, High-DPI (Retina), Scale and Host resolution presets), Quality (the
+  `dynamic-display` host with `control-input`: Dynamic resize, macOS Virtual Retina display,
+  High-DPI (Retina), Scale and Host resolution presets; Virtual Retina display is checked while
+  Dynamic resize or a Host resolution is in force and not turned off, High-DPI then and with
+  Original size, and clicking either while nothing it applies to is in force turns on Dynamic resize
+  with it;
+  Dynamic resize asks for the pane's size times the pixels per point where the picture is painted,
+  2 on a Retina display, which the viewer follows as the window moves between displays), Quality (the
   preset, Custom with its percentages for a host that takes it (0.7.0 and later), Frame rate with
   the cap such as "30 fps", Resolution — Dynamic resize when supported, then Auto, Native, 4K,
   1440p, 1080p, 720p — only for a host whose stream says which applies (0.6.15 and later,

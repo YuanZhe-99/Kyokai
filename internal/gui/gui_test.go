@@ -2313,6 +2313,140 @@ func TestTopTabsDragReorderAndTearOff(t *testing.T) {
 	}
 }
 
+// TestViewerRetinaScale verifies that the viewer asks a host for a display
+// at the controller's observed pixel density and that High-DPI (Retina) on
+// and off send different configurations (regression: the viewer's scale
+// stayed 1, so both sent the same 1× display and the Mac looked blurred).
+func TestViewerRetinaScale(t *testing.T) {
+	a := &App{viewers: map[string]*viewer{}}
+	v := a.newViewer("998877665", localapi.About{Name: "Mac mini", OS: "macos"}, desktopWant, false, 0)
+	v.app = nil // no gui.json writes
+	v.control = true
+	v.phase = localapi.SessionInfo{DeviceID: "998877665", State: "connected", Peer: localapi.About{OS: "macos"}, Features: []string{"dynamic-display"}}
+	read := func() map[string]any {
+		t.Helper()
+		select {
+		case raw := <-v.out:
+			var m map[string]any
+			if err := json.Unmarshal(raw[1:], &m); err != nil {
+				t.Fatalf("unmarshal control packet: %v", err)
+			}
+			return m
+		case <-time.After(2 * time.Second):
+			t.Fatal("no display-config sent")
+			return nil
+		}
+	}
+	none := func() {
+		t.Helper()
+		select {
+		case raw := <-v.out:
+			t.Fatalf("unexpected packet %s", raw[1:])
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	want := func(m map[string]any, w, h, scale int) {
+		t.Helper()
+		if m["type"] != "display-config" || m["width"] != float64(w) || m["height"] != float64(h) || m["scale"] != float64(scale) || m["virtual_display"] != true {
+			t.Fatalf("display-config = %v, want %dx%d at %d%%", m, w, h, scale)
+		}
+	}
+	v.box = ui.Rect{W: 1200, H: 800}
+
+	// Fit, nothing configured: a painted Retina scale sends nothing.
+	v.observeScale(2)
+	none()
+	// High-DPI clicked with nothing it applies to turns on Dynamic resize
+	// at full density.
+	v.toggleHiDPI()
+	if !v.dynamicResize || v.disableHiDPI {
+		t.Fatalf("toggleHiDPI from Fit: dynamic=%v noHiDPI=%v", v.dynamicResize, v.disableHiDPI)
+	}
+	want(read(), 2400, 1600, 200)
+	// Off: one point per pixel; on again: Retina.
+	v.toggleHiDPI()
+	want(read(), 1200, 800, 100)
+	v.toggleHiDPI()
+	want(read(), 2400, 1600, 200)
+	// The window moves to a 1× display: the host follows.
+	v.observeScale(1)
+	want(read(), 1200, 800, 100)
+	// The same scale again sends nothing.
+	v.observeScale(1)
+	none()
+}
+
+// TestViewerOriginalSizeRetina verifies Original size shows one controller
+// pixel per host pixel with High-DPI on and one point per pixel with it off.
+func TestViewerOriginalSizeRetina(t *testing.T) {
+	v := &viewer{dipScale: 2}
+	start := videoStart{Width: 2880, Height: 1800}
+	if w, h := v.originalSize(start); w != 1440 || h != 900 {
+		t.Fatalf("Retina original size = %vx%v, want 1440x900", w, h)
+	}
+	v.disableHiDPI = true
+	if w, h := v.originalSize(start); w != 2880 || h != 1800 {
+		t.Fatalf("High-DPI off original size = %vx%v, want 2880x1800", w, h)
+	}
+	v.disableHiDPI, v.dipScale = false, 1
+	if w, h := v.originalSize(start); w != 2880 || h != 1800 {
+		t.Fatalf("1x original size = %vx%v, want 2880x1800", w, h)
+	}
+}
+
+// TestRetinaChecks verifies the Display menu checks Virtual Retina display
+// and High-DPI only while they apply (regression: both showed checked on a
+// fresh connection, where no display configuration was sent).
+func TestRetinaChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		original, dynamic      bool
+		hostRes                string
+		noVirtual, noHiDPI     bool
+		wantVirtual, wantHiDPI bool
+	}{
+		{name: "fresh fit", wantVirtual: false, wantHiDPI: false},
+		{name: "dynamic", dynamic: true, wantVirtual: true, wantHiDPI: true},
+		{name: "dynamic physical", dynamic: true, noVirtual: true, wantVirtual: false, wantHiDPI: true},
+		{name: "dynamic 1x", dynamic: true, noHiDPI: true, wantVirtual: true, wantHiDPI: false},
+		{name: "host preset", hostRes: "2560x1600", wantVirtual: true, wantHiDPI: true},
+		{name: "original", original: true, wantVirtual: false, wantHiDPI: true},
+		{name: "original 1x", original: true, noHiDPI: true, wantVirtual: false, wantHiDPI: false},
+	} {
+		virt, hiDPI := retinaChecks(tc.original, tc.dynamic, tc.hostRes, tc.noVirtual, tc.noHiDPI)
+		if virt != tc.wantVirtual || hiDPI != tc.wantHiDPI {
+			t.Errorf("%s: retinaChecks = (%v, %v), want (%v, %v)", tc.name, virt, hiDPI, tc.wantVirtual, tc.wantHiDPI)
+		}
+	}
+}
+
+// TestToggleVirtualRetina verifies Virtual Retina display turns on Dynamic
+// resize from Fit and then switches between the virtual display and the
+// Mac's own mode.
+func TestToggleVirtualRetina(t *testing.T) {
+	a := &App{viewers: map[string]*viewer{}}
+	v := a.newViewer("998877665", localapi.About{OS: "macos"}, desktopWant, false, 0)
+	v.app = nil
+	v.control = true
+	v.box = ui.Rect{W: 1000, H: 700}
+	v.dipScale = 2
+	v.noVirtualDisplay = true
+	v.toggleVirtualRetina()
+	if !v.dynamicResize || v.noVirtualDisplay {
+		t.Fatalf("from Fit: dynamic=%v noVirtual=%v", v.dynamicResize, v.noVirtualDisplay)
+	}
+	var m map[string]any
+	_ = json.Unmarshal((<-v.out)[1:], &m)
+	if m["virtual_display"] != true || m["width"] != float64(2000) {
+		t.Fatalf("virtual on = %v", m)
+	}
+	v.toggleVirtualRetina()
+	_ = json.Unmarshal((<-v.out)[1:], &m)
+	if m["virtual_display"] != false || m["width"] != float64(2000) {
+		t.Fatalf("virtual off = %v", m)
+	}
+}
+
 // TestViewerVirtualRetinaAndHostResolution verifies that viewer.hostHas reads
 // live SessionInfo.Features before Recent updates, and that
 // scheduleDisplayConfig emits virtual_display and explicit hostResolution

@@ -167,6 +167,38 @@ pub(crate) fn plan_retina(width: u32, height: u32, scale: u32) -> (u32, u32, u32
     (lw, lh, pw, ph, want_hidpi)
 }
 
+/// A display mode's size: logical points and backing pixels.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModeSize {
+    /// Width and height in points.
+    pub points: (u32, u32),
+    /// Width and height in pixels.
+    pub pixels: (u32, u32),
+}
+
+/// Ranks a display mode for `pw`×`ph` backing pixels (lower is better):
+/// first its density — with `want_hidpi` an exact 2× mode, then another
+/// HiDPI mode, then a 1× mode last; without it a 1× mode — then its
+/// distance from the wanted pixels, then a higher refresh rate.
+/// Notes: regression: a 1× mode near the wanted pixels won over the 2× mode
+/// for a Retina request, and the Mac drew at 1×.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mode_score(mode: ModeSize, hz: f64, pw: u32, ph: u32, want_hidpi: bool) -> u64 {
+    let ((lw, lh), (mpw, mph)) = (mode.points, mode.pixels);
+    let hidpi = mpw > lw;
+    let double = mpw == 2 * lw && mph == 2 * lh;
+    let tier: u64 = match (want_hidpi, double, hidpi) {
+        (true, true, _) | (false, _, false) => 0,
+        (true, false, true) | (false, _, true) => 1,
+        (true, false, false) => 2,
+    };
+    let dw = u64::from(mpw.abs_diff(pw));
+    let dh = u64::from(mph.abs_diff(ph));
+    let hz = hz.clamp(0.0, 240.0) as u64;
+    (tier << 48) + (dw * dw + dh * dh) * 1000 + (240 - hz)
+}
+
 #[cfg(windows)]
 mod imp {
     use super::Applied;
@@ -285,11 +317,11 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{Applied, plan_retina};
-    use dispatch2::DispatchQueue;
-    use objc2::msg_send;
+    use super::{Applied, ModeSize, mode_score, plan_retina};
+    use dispatch2::{DispatchQueue, DispatchRetained};
     use objc2::rc::{Allocated, Retained};
-    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+    use objc2::{msg_send, sel};
     use objc2_core_foundation::{CGPoint, CGSize};
     use objc2_foundation::{NSArray, NSObject, NSString};
     use std::ffi::c_void;
@@ -308,6 +340,10 @@ mod imp {
     const K_CG_NULL_DIRECT_DISPLAY: CGDirectDisplayID = 0;
     /// FourCC `'virt'` reported by `CGDisplayModelNumber` for macOS's headless stub.
     const K_VIRTUAL_MODEL_NUMBER: u32 = 0x7669_7274;
+    /// How long WindowServer may take to offer a virtual display's new modes.
+    const MODE_WAIT: Duration = Duration::from_millis(1000);
+    /// How often the modes are looked at meanwhile.
+    const MODE_POLL: Duration = Duration::from_millis(25);
 
     static NEXT_SERIAL: AtomicU32 = AtomicU32::new(1);
 
@@ -331,11 +367,6 @@ mod imp {
         fn CGDisplayModeGetPixelWidth(mode: CGDisplayModeRef) -> usize;
         fn CGDisplayModeGetPixelHeight(mode: CGDisplayModeRef) -> usize;
         fn CGDisplayModeGetRefreshRate(mode: CGDisplayModeRef) -> f64;
-        fn CGDisplaySetDisplayMode(
-            display: CGDirectDisplayID,
-            mode: CGDisplayModeRef,
-            options: CFDictionaryRef,
-        ) -> i32;
         fn CGBeginDisplayConfiguration(config: *mut CGDisplayConfigRef) -> i32;
         fn CGConfigureDisplayWithDisplayMode(
             config: CGDisplayConfigRef,
@@ -376,13 +407,20 @@ mod imp {
     pub struct State {
         vdisp: Option<Retained<NSObject>>,
         vdisp_id: CGDirectDisplayID,
+        /// The backing pixels the virtual display was made for (its
+        /// descriptor's `maxPixelsWide`/`maxPixelsHigh`).
+        max_pixels: (u32, u32),
+        /// The queue the virtual display's descriptor was given, kept for
+        /// the display's life.
+        queue: Option<DispatchRetained<DispatchQueue>>,
         mirrored_physical: Option<CGDirectDisplayID>,
         orig_physical: Option<(CGDirectDisplayID, CGDisplayModeRef)>,
         last_spec: Option<(u32, u32, bool, bool)>,
     }
 
-    // SAFETY: `State` exclusively owns its `CGVirtualDisplay` and saved
-    // `CGDisplayModeRef` and is only accessed serially under `&mut self`.
+    // SAFETY: `State` exclusively owns its `CGVirtualDisplay`, its queue and
+    // its saved `CGDisplayModeRef` and is only accessed serially under
+    // `&mut self`.
     unsafe impl Send for State {}
 
     /// Reports whether this Mac currently has no attached physical monitor
@@ -424,72 +462,137 @@ mod imp {
         }
     }
 
-    /// Selects the closest `CGDisplayMode` on `display_id` for `(pixel_w, pixel_h, want_hidpi)`
-    /// and activates it synchronously.
-    unsafe fn select_best_mode(
-        display_id: CGDirectDisplayID,
-        pixel_w: u32,
-        pixel_h: u32,
-        want_hidpi: bool,
-        session_config: bool,
-    ) -> bool {
-        // SAFETY: CoreGraphics display mode enumeration and activation; every CF object released.
+    /// The points and backing pixels of a display mode.
+    ///
+    /// SAFETY: `mode` must be a valid, non-null `CGDisplayModeRef`.
+    unsafe fn mode_size(mode: CGDisplayModeRef) -> ModeSize {
+        // SAFETY: plain reads of a valid mode (caller's contract).
         unsafe {
-            let opts = duplicate_modes_dict();
-            let modes = CGDisplayCopyAllDisplayModes(display_id, opts);
-            if !opts.is_null() {
-                CFRelease(opts);
+            ModeSize {
+                points: (
+                    CGDisplayModeGetWidth(mode) as u32,
+                    CGDisplayModeGetHeight(mode) as u32,
+                ),
+                pixels: (
+                    CGDisplayModeGetPixelWidth(mode) as u32,
+                    CGDisplayModeGetPixelHeight(mode) as u32,
+                ),
             }
-            if modes.is_null() {
+        }
+    }
+
+    /// A display's current mode, or `None` when Core Graphics gives none
+    /// (the master of a mirror set may have none of its own).
+    fn current_mode(display: CGDirectDisplayID) -> Option<ModeSize> {
+        // SAFETY: the copied mode, when not null, is read and released.
+        unsafe {
+            let mode = CGDisplayCopyDisplayMode(display);
+            if mode.is_null() {
+                return None;
+            }
+            let size = mode_size(mode);
+            CFRelease(mode.cast_const());
+            Some(size)
+        }
+    }
+
+    /// A display's modes, duplicate low-resolution (HiDPI) modes included;
+    /// the array is released on drop, and the mode references it hands out
+    /// are valid while it lives.
+    struct Modes(CFArrayRef);
+
+    impl Modes {
+        /// The modes `display` offers now, or `None`.
+        fn of(display: CGDirectDisplayID) -> Option<Modes> {
+            // SAFETY: the options dictionary is released after the copy; the
+            // copied array is owned by the returned `Modes`.
+            unsafe {
+                let opts = duplicate_modes_dict();
+                let modes = CGDisplayCopyAllDisplayModes(display, opts);
+                if !opts.is_null() {
+                    CFRelease(opts);
+                }
+                (!modes.is_null()).then_some(Modes(modes))
+            }
+        }
+
+        /// The mode closest to `pw`×`ph` backing pixels at the wanted
+        /// density (`mode_score`), with its size.
+        fn best(&self, pw: u32, ph: u32, want_hidpi: bool) -> Option<(CGDisplayModeRef, ModeSize)> {
+            let mut best: Option<(CGDisplayModeRef, ModeSize, u64)> = None;
+            // SAFETY: indices within the array's count; every element of a
+            // display mode array is a `CGDisplayModeRef`.
+            unsafe {
+                for i in 0..CFArrayGetCount(self.0) {
+                    let m = CFArrayGetValueAtIndex(self.0, i).cast_mut();
+                    if m.is_null() {
+                        continue;
+                    }
+                    let size = mode_size(m);
+                    if size.points.0 == 0
+                        || size.points.1 == 0
+                        || size.pixels.0 == 0
+                        || size.pixels.1 == 0
+                    {
+                        continue;
+                    }
+                    let score =
+                        mode_score(size, CGDisplayModeGetRefreshRate(m), pw, ph, want_hidpi);
+                    if best.is_none_or(|b| score < b.2) {
+                        best = Some((m, size, score));
+                    }
+                }
+            }
+            best.map(|(m, size, _)| (m, size))
+        }
+    }
+
+    impl Drop for Modes {
+        fn drop(&mut self) {
+            // SAFETY: the array was copied (owned) in `Modes::of`.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+
+    /// Applies, in one session-scoped display configuration, `mode` to
+    /// `display` and the mirroring `mirror` gives (`(display, master)`).
+    /// Returns: whether WindowServer took the configuration.
+    /// Notes: a mode set outside a configuration is ignored for the master of
+    /// a mirror set, so both always go through one.
+    ///
+    /// SAFETY: `mode`, when given, must be a valid `CGDisplayModeRef` of `display`.
+    unsafe fn configure(
+        display: CGDirectDisplayID,
+        mode: Option<CGDisplayModeRef>,
+        mirror: Option<(CGDirectDisplayID, CGDirectDisplayID)>,
+    ) -> bool {
+        // SAFETY: a display configuration that is completed or cancelled on
+        // every path; the mode is valid (caller's contract).
+        unsafe {
+            let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
+            if CGBeginDisplayConfiguration(&mut cfg) != 0 || cfg.is_null() {
                 return false;
             }
-            let count = CFArrayGetCount(modes);
-            let mut best: CGDisplayModeRef = std::ptr::null_mut();
-            let mut best_score = u64::MAX;
-            for i in 0..count {
-                let m = CFArrayGetValueAtIndex(modes, i).cast_mut();
-                if m.is_null() {
-                    continue;
-                }
-                let lw = CGDisplayModeGetWidth(m) as u32;
-                let lh = CGDisplayModeGetHeight(m) as u32;
-                let pw = CGDisplayModeGetPixelWidth(m) as u32;
-                let ph = CGDisplayModeGetPixelHeight(m) as u32;
-                if lw == 0 || lh == 0 || pw == 0 || ph == 0 {
-                    continue;
-                }
-                let is_hidpi = pw > lw;
-                let dw = pw.abs_diff(pixel_w) as u64;
-                let dh = ph.abs_diff(pixel_h) as u64;
-                let dpi_penalty = if is_hidpi == want_hidpi { 0 } else { 500_000 };
-                let hz = CGDisplayModeGetRefreshRate(m).clamp(0.0, 240.0) as u64;
-                let score = (dw * dw + dh * dh) * 1000 + dpi_penalty + (240 - hz);
-                if score < best_score {
-                    best_score = score;
-                    best = m;
-                }
-            }
-            let ok = if best.is_null() {
-                false
-            } else if session_config {
-                let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
-                if CGBeginDisplayConfiguration(&mut cfg) != 0 || cfg.is_null() {
-                    false
-                } else if CGConfigureDisplayWithDisplayMode(cfg, display_id, best, std::ptr::null())
-                    == 0
-                    && CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION) == 0
-                {
-                    true
-                } else {
-                    let _ = CGCancelDisplayConfiguration(cfg);
-                    false
-                }
+            let mode_ok = mode.is_none_or(|m| {
+                CGConfigureDisplayWithDisplayMode(cfg, display, m, std::ptr::null()) == 0
+            });
+            let mirror_ok = mirror
+                .is_none_or(|(d, master)| CGConfigureDisplayMirrorOfDisplay(cfg, d, master) == 0);
+            if mode_ok && mirror_ok {
+                CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION) == 0
             } else {
-                CGDisplaySetDisplayMode(display_id, best, std::ptr::null()) == 0
-            };
-            CFRelease(modes);
-            ok
+                let _ = CGCancelDisplayConfiguration(cfg);
+                false
+            }
         }
+    }
+
+    /// Whether `obj` answers `sel`: the private `CGVirtualDisplay*` classes
+    /// change between macOS releases, and an unknown selector raises.
+    fn responds(obj: &NSObject, sel: Sel) -> bool {
+        // SAFETY: `respondsToSelector:` takes a selector and returns a BOOL.
+        let ok: Bool = unsafe { msg_send![obj, respondsToSelector: sel] };
+        ok.as_bool()
     }
 
     impl State {
@@ -526,8 +629,75 @@ mod imp {
             self.apply(2880, 1800, 200, Some(true))
         }
 
+        /// Creates the `CGVirtualDisplay` ("Kyokai Retina Display") for up to
+        /// `pw`×`ph` backing pixels.
+        /// Returns: `None` when macOS lacks or refuses the private classes.
+        ///
+        /// SAFETY: messages macOS's private `CGVirtualDisplay*` classes with
+        /// the property types their binaries declare; optional selectors are
+        /// checked first.
+        unsafe fn create_virtual(&mut self, pw: u32, ph: u32, want_hidpi: bool) -> Option<()> {
+            let desc_cls = AnyClass::get(c"CGVirtualDisplayDescriptor")?;
+            let disp_cls = AnyClass::get(c"CGVirtualDisplay")?;
+            // SAFETY: see the function's contract.
+            unsafe {
+                let desc: Option<Retained<NSObject>> = msg_send![desc_cls, new];
+                let desc = desc?;
+                let queue = DispatchQueue::new("com.yuanzhe.kyokai.vdisplay", None);
+                let queue_obj: &AnyObject = &*(&*queue as *const DispatchQueue).cast();
+                if responds(&desc, sel!(setQueue:)) {
+                    let () = msg_send![&*desc, setQueue: queue_obj];
+                } else if responds(&desc, sel!(setDispatchQueue:)) {
+                    let () = msg_send![&*desc, setDispatchQueue: queue_obj];
+                }
+                let name = NSString::from_str("Kyokai Retina Display");
+                let () = msg_send![&*desc, setName: &*name];
+                // The largest backing this display may show: WindowServer
+                // offers the 2× mode for the size asked when it fits.
+                let () = msg_send![&*desc, setMaxPixelsWide: pw];
+                let () = msg_send![&*desc, setMaxPixelsHigh: ph];
+                let ppi = if want_hidpi { 220.0 } else { 110.0 };
+                let size_mm = CGSize {
+                    width: 25.4 * f64::from(pw) / ppi,
+                    height: 25.4 * f64::from(ph) / ppi,
+                };
+                let () = msg_send![&*desc, setSizeInMillimeters: size_mm];
+                let () = msg_send![&*desc, setRedPrimary: CGPoint { x: 0.6797, y: 0.3203 }];
+                let () = msg_send![&*desc, setGreenPrimary: CGPoint { x: 0.2559, y: 0.6983 }];
+                let () = msg_send![&*desc, setBluePrimary: CGPoint { x: 0.1494, y: 0.0557 }];
+                let () = msg_send![&*desc, setWhitePoint: CGPoint { x: 0.3125, y: 0.3291 }];
+                let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+                let () = msg_send![&*desc, setVendorID: 505_u32];
+                let () = msg_send![&*desc, setProductID: 0x4B59_u32];
+                if responds(&desc, sel!(setSerialNum:)) {
+                    let () = msg_send![&*desc, setSerialNum: serial];
+                } else if responds(&desc, sel!(setSerialNumber:)) {
+                    let () = msg_send![&*desc, setSerialNumber: serial];
+                }
+
+                let alloc: Allocated<NSObject> = msg_send![disp_cls, alloc];
+                let disp: Option<Retained<NSObject>> = msg_send![alloc, initWithDescriptor: &*desc];
+                let disp = disp?;
+                let id: CGDirectDisplayID = msg_send![&*disp, displayID];
+                if id == K_CG_NULL_DIRECT_DISPLAY {
+                    return None;
+                }
+                self.vdisp = Some(disp);
+                self.vdisp_id = id;
+                self.max_pixels = (pw, ph);
+                self.queue = Some(queue);
+                Some(())
+            }
+        }
+
         /// Creates or updates a `CGVirtualDisplay` ("Kyokai Retina Display")
-        /// with exact `(lw, lh)` logical points and `hiDPI` Retina backing.
+        /// with exact `(lw, lh)` logical points on `(pw, ph)` backing pixels
+        /// (2× when `want_hidpi`), mirroring the physical main display onto
+        /// it the first time.
+        /// Notes: the display offers both `pw`×`ph` and `lw`×`lh`, from which
+        /// WindowServer makes the `lw`×`lh` @ 2× mode; that mode and the
+        /// mirroring are set in one configuration, and the mode and size
+        /// actually in force are logged.
         fn apply_virtual(
             &mut self,
             lw: u32,
@@ -547,74 +717,57 @@ mod imp {
 
             // Restore any prior physical mode change before switching to virtual.
             self.restore_physical();
+            // A display is made for the largest backing it may show: a larger
+            // one needs a new display.
+            if self.vdisp.is_some() && (pw > self.max_pixels.0 || ph > self.max_pixels.1) {
+                self.teardown_virtual();
+            }
 
-            let desc_cls = AnyClass::get(c"CGVirtualDisplayDescriptor")?;
-            let disp_cls = AnyClass::get(c"CGVirtualDisplay")?;
             let settings_cls = AnyClass::get(c"CGVirtualDisplaySettings")?;
             let mode_cls = AnyClass::get(c"CGVirtualDisplayMode")?;
 
-            // SAFETY: interacting with macOS CoreGraphics private `CGVirtualDisplay*`
-            // Objective-C classes using binary-verified property types and selectors.
-            unsafe {
-                let mut phys_to_mirror: Option<CGDirectDisplayID> = None;
-                if self.vdisp.is_none() {
-                    if !headless {
-                        let main_id = CGMainDisplayID();
-                        if main_id != K_CG_NULL_DIRECT_DISPLAY
-                            && CGDisplayModelNumber(main_id) != K_VIRTUAL_MODEL_NUMBER
-                        {
-                            phys_to_mirror = Some(main_id);
-                        }
-                    }
-
-                    let desc: Option<Retained<NSObject>> = msg_send![desc_cls, new];
-                    let desc = desc?;
-                    let queue = DispatchQueue::new("com.yuanzhe.kyokai.vdisplay", None);
-                    let queue_obj: &AnyObject = &*(&*queue as *const DispatchQueue).cast();
-                    let () = msg_send![&*desc, setDispatchQueue: queue_obj];
-                    let name = NSString::from_str("Kyokai Retina Display");
-                    let () = msg_send![&*desc, setName: &*name];
-                    let () = msg_send![&*desc, setMaxPixelsWide: 7680_u32];
-                    let () = msg_send![&*desc, setMaxPixelsHigh: 4320_u32];
-                    let ppi = if want_hidpi { 220.0 } else { 110.0 };
-                    let size_mm = CGSize {
-                        width: 25.4 * f64::from(pw) / ppi,
-                        height: 25.4 * f64::from(ph) / ppi,
-                    };
-                    let () = msg_send![&*desc, setSizeInMillimeters: size_mm];
-                    let () = msg_send![&*desc, setRedPrimary: CGPoint { x: 0.6797, y: 0.3203 }];
-                    let () = msg_send![&*desc, setGreenPrimary: CGPoint { x: 0.2559, y: 0.6983 }];
-                    let () = msg_send![&*desc, setBluePrimary: CGPoint { x: 0.1494, y: 0.0557 }];
-                    let () = msg_send![&*desc, setWhitePoint: CGPoint { x: 0.3125, y: 0.3291 }];
-                    let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
-                    let () = msg_send![&*desc, setVendorID: 505_u32];
-                    let () = msg_send![&*desc, setProductID: 0x4B59_u32];
-                    let () = msg_send![&*desc, setSerialNum: serial];
-
-                    let alloc: Allocated<NSObject> = msg_send![disp_cls, alloc];
-                    let disp: Option<Retained<NSObject>> =
-                        msg_send![alloc, initWithDescriptor: &*desc];
-                    let disp = disp?;
-                    let id: CGDirectDisplayID = msg_send![&*disp, displayID];
-                    if id == K_CG_NULL_DIRECT_DISPLAY {
-                        return None;
-                    }
-                    self.vdisp = Some(disp);
-                    self.vdisp_id = id;
+            let mut phys_to_mirror: Option<CGDirectDisplayID> = None;
+            if self.vdisp.is_none() {
+                // SAFETY: plain Core Graphics queries.
+                let (main_id, model) = unsafe {
+                    let id = CGMainDisplayID();
+                    (id, CGDisplayModelNumber(id))
+                };
+                if !headless
+                    && main_id != K_CG_NULL_DIRECT_DISPLAY
+                    && model != K_VIRTUAL_MODEL_NUMBER
+                {
+                    phys_to_mirror = Some(main_id);
                 }
+                // SAFETY: see `create_virtual`.
+                unsafe { self.create_virtual(pw, ph, want_hidpi)? };
+            }
 
+            // SAFETY: messages to the private `CGVirtualDisplaySettings` and
+            // `CGVirtualDisplayMode` classes with their binaries' types; the
+            // display configuration is done through `configure`.
+            unsafe {
                 let disp = self.vdisp.as_ref()?;
-                let mode_alloc: Allocated<NSObject> = msg_send![mode_cls, alloc];
-                let mode: Option<Retained<NSObject>> =
-                    msg_send![mode_alloc, initWithWidth: lw, height: lh, refreshRate: 60.0_f64];
-                let mode = mode?;
-                let modes = NSArray::from_retained_slice(&[mode]);
+                let mut sizes = vec![(lw, lh)];
+                if want_hidpi && (pw, ph) != (lw, lh) {
+                    sizes.insert(0, (pw, ph));
+                }
+                let mut modes = Vec::with_capacity(sizes.len());
+                for (w, h) in sizes {
+                    let mode_alloc: Allocated<NSObject> = msg_send![mode_cls, alloc];
+                    let mode: Option<Retained<NSObject>> =
+                        msg_send![mode_alloc, initWithWidth: w, height: h, refreshRate: 60.0_f64];
+                    modes.push(mode?);
+                }
+                let modes = NSArray::from_retained_slice(&modes);
 
                 let settings: Option<Retained<NSObject>> = msg_send![settings_cls, new];
                 let settings = settings?;
                 let hi_dpi: u32 = u32::from(want_hidpi);
                 let () = msg_send![&*settings, setHiDPI: hi_dpi];
-                let () = msg_send![&*settings, setRotation: 0_u32];
+                if responds(&settings, sel!(setRotation:)) {
+                    let () = msg_send![&*settings, setRotation: 0_u32];
+                }
                 let () = msg_send![&*settings, setModes: &*modes];
 
                 let applied: Bool = msg_send![&**disp, applySettings: &*settings];
@@ -622,52 +775,86 @@ mod imp {
                     log::warn!("display_mode: CGVirtualDisplay applySettings failed");
                     return None;
                 }
+            }
 
-                let vdisp_id = self.vdisp_id;
-                let _ = select_best_mode(vdisp_id, pw, ph, want_hidpi, false);
-
-                if let Some(phys_id) = phys_to_mirror
-                    && phys_id != vdisp_id
-                    && self.mirrored_physical.is_none()
-                {
-                    let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
-                    if CGBeginDisplayConfiguration(&mut cfg) == 0 && !cfg.is_null() {
-                        if CGConfigureDisplayMirrorOfDisplay(cfg, phys_id, vdisp_id) == 0
-                            && CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION) == 0
-                        {
-                            self.mirrored_physical = Some(phys_id);
-                        } else {
-                            let _ = CGCancelDisplayConfiguration(cfg);
-                        }
-                    }
-                }
-
-                // Wait briefly for WindowServer to publish the updated virtual display bounds.
-                let mut found = None;
-                for _ in 0..16 {
-                    if let Some(d) = crate::mac::display_by_id(vdisp_id)
-                        && d.width == lw
-                        && d.height == lh
-                    {
-                        found = Some(d);
+            let vdisp_id = self.vdisp_id;
+            let wanted = ModeSize {
+                points: (lw, lh),
+                pixels: (pw, ph),
+            };
+            // WindowServer publishes the new modes shortly after the settings.
+            let mut list = None;
+            let deadline = std::time::Instant::now() + MODE_WAIT;
+            loop {
+                if let Some(modes) = Modes::of(vdisp_id) {
+                    let exact = modes
+                        .best(pw, ph, want_hidpi)
+                        .is_some_and(|(_, size)| size == wanted);
+                    list = Some(modes);
+                    if exact {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(15));
                 }
-                if found.is_none() {
-                    found = crate::mac::display_by_id(vdisp_id);
+                if std::time::Instant::now() >= deadline {
+                    break;
                 }
-
-                self.last_spec = Some(spec);
-                log::info!(
-                    "display_mode: macOS virtual Retina display id={vdisp_id} logical={lw}x{lh} pixels={pw}x{ph} hiDPI={want_hidpi} mirrored={:?}",
-                    self.mirrored_physical
-                );
-                Some(Applied {
-                    changed: true,
-                    display: found,
-                })
+                std::thread::sleep(MODE_POLL);
             }
+            let best = list.as_ref().and_then(|l| l.best(pw, ph, want_hidpi));
+
+            let mirror = phys_to_mirror
+                .filter(|&p| p != vdisp_id && self.mirrored_physical.is_none())
+                .map(|p| (p, vdisp_id));
+            let mode = best.map(|(m, _)| m);
+            // SAFETY: `mode` comes from `list`, alive here.
+            let mut configured = unsafe { configure(vdisp_id, mode, mirror) };
+            if configured {
+                if let Some((p, _)) = mirror {
+                    self.mirrored_physical = Some(p);
+                }
+            } else if mirror.is_some() {
+                log::warn!("display_mode: mirroring onto the virtual display failed");
+                // SAFETY: as above.
+                configured = unsafe { configure(vdisp_id, mode, None) };
+            }
+            drop(list);
+            if !configured {
+                log::warn!("display_mode: setting the virtual display's mode failed");
+            }
+
+            // Wait briefly for WindowServer to publish the updated virtual display bounds.
+            let mut found = None;
+            for _ in 0..16 {
+                if let Some(d) = crate::mac::display_by_id(vdisp_id)
+                    && d.width == lw
+                    && d.height == lh
+                {
+                    found = Some(d);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if found.is_none() {
+                found = crate::mac::display_by_id(vdisp_id);
+            }
+
+            crate::mac::set_virtual(Some((vdisp_id, pw, ph)));
+            self.last_spec = Some(spec);
+            let chosen = best.map(|(_, s)| s);
+            let current = current_mode(vdisp_id);
+            log::info!(
+                "display_mode: macOS virtual Retina display id={vdisp_id} logical={lw}x{lh} pixels={pw}x{ph} hiDPI={want_hidpi} chosen={chosen:?} current={current:?} bounds={found:?} mirrored={:?}",
+                self.mirrored_physical
+            );
+            if chosen.is_some_and(|c| c != wanted) {
+                log::warn!(
+                    "display_mode: the virtual display offers no {lw}x{lh} mode on {pw}x{ph} pixels; using {chosen:?}"
+                );
+            }
+            Some(Applied {
+                changed: true,
+                display: found,
+            })
         }
 
         /// Switches the physical main display's CoreGraphics mode, preserving
@@ -693,15 +880,19 @@ mod imp {
                     }
                     self.orig_physical = Some((display_id, orig_mode));
                 }
-                if select_best_mode(display_id, pw, ph, want_hidpi, true) {
-                    self.last_spec = Some(spec);
-                    Some(Applied {
-                        changed: true,
-                        display: None,
-                    })
-                } else {
-                    None
+                let list = Modes::of(display_id)?;
+                let (mode, size) = list.best(pw, ph, want_hidpi)?;
+                if !configure(display_id, Some(mode), None) {
+                    return None;
                 }
+                log::info!(
+                    "display_mode: macOS physical display id={display_id} pixels={pw}x{ph} hiDPI={want_hidpi} chosen={size:?}"
+                );
+                self.last_spec = Some(spec);
+                Some(Applied {
+                    changed: true,
+                    display: None,
+                })
             }
         }
 
@@ -709,22 +900,18 @@ mod imp {
         fn teardown_virtual(&mut self) -> bool {
             let had = self.vdisp.is_some() || self.mirrored_physical.is_some();
             if let Some(phys_id) = self.mirrored_physical.take() {
+                let none = K_CG_NULL_DIRECT_DISPLAY;
                 // SAFETY: unmirroring the physical display for the current session.
-                unsafe {
-                    let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
-                    if CGBeginDisplayConfiguration(&mut cfg) == 0 && !cfg.is_null() {
-                        if CGConfigureDisplayMirrorOfDisplay(cfg, phys_id, K_CG_NULL_DIRECT_DISPLAY)
-                            == 0
-                        {
-                            let _ = CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION);
-                        } else {
-                            let _ = CGCancelDisplayConfiguration(cfg);
-                        }
-                    }
-                }
+                let _ = unsafe { configure(phys_id, None, Some((phys_id, none))) };
+            }
+            if had {
+                crate::mac::set_virtual(None);
             }
             self.vdisp = None;
             self.vdisp_id = K_CG_NULL_DIRECT_DISPLAY;
+            self.max_pixels = (0, 0);
+            self.queue = None;
+            self.last_spec = None;
             had
         }
 
@@ -738,20 +925,7 @@ mod imp {
             }
             // SAFETY: restoring the saved display mode and releasing its CF reference.
             unsafe {
-                let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
-                if CGBeginDisplayConfiguration(&mut cfg) == 0 && !cfg.is_null() {
-                    if CGConfigureDisplayWithDisplayMode(
-                        cfg,
-                        display_id,
-                        orig_mode,
-                        std::ptr::null(),
-                    ) == 0
-                    {
-                        let _ = CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION);
-                    } else {
-                        let _ = CGCancelDisplayConfiguration(cfg);
-                    }
-                }
+                let _ = configure(display_id, Some(orig_mode), None);
                 CFRelease(orig_mode.cast_const());
             }
             true
@@ -769,7 +943,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::plan_retina;
+    use super::{ModeSize, mode_score, plan_retina};
 
     #[test]
     fn plan_retina_scales_and_clamps() {
@@ -792,5 +966,65 @@ mod tests {
         assert!(hidpi);
         assert!(pw <= 7680 && ph <= 4320);
         assert_eq!((pw, ph), (lw * 2, lh * 2));
+        // Every HiDPI plan is exactly 2x: the virtual display's mode matches it.
+        for (w, h, s) in [
+            (2880, 1800, 200),
+            (3024, 1964, 200),
+            (2560, 1440, 125),
+            (1366, 768, 175),
+        ] {
+            let (lw, lh, pw, ph, hidpi) = plan_retina(w, h, s);
+            assert!(hidpi);
+            assert_eq!((pw, ph), (lw * 2, lh * 2), "plan_retina({w}, {h}, {s})");
+        }
+    }
+
+    /// The mode a display list's scoring picks, by index.
+    fn pick(modes: &[(ModeSize, f64)], pw: u32, ph: u32, hidpi: bool) -> usize {
+        (0..modes.len())
+            .min_by_key(|&i| mode_score(modes[i].0, modes[i].1, pw, ph, hidpi))
+            .unwrap()
+    }
+
+    fn size(lw: u32, lh: u32, pw: u32, ph: u32) -> ModeSize {
+        ModeSize {
+            points: (lw, lh),
+            pixels: (pw, ph),
+        }
+    }
+
+    #[test]
+    fn mode_score_prefers_exact_retina() {
+        // Regression: a 1x mode with the wanted pixels' size near it won
+        // over the 2x mode, and the Mac drew at 1x.
+        let modes = [
+            (size(1440, 900, 1440, 900), 60.0),
+            (size(2880, 1800, 2880, 1800), 60.0),
+            (size(1440, 900, 2880, 1800), 60.0),
+            (size(720, 450, 1440, 900), 60.0),
+        ];
+        assert_eq!(pick(&modes, 2880, 1800, true), 2);
+        // 1x wanted: the 1x mode of those pixels.
+        assert_eq!(pick(&modes, 2880, 1800, false), 1);
+        // Only 1x modes offered: the nearest of them.
+        let plain = [
+            (size(1440, 900, 1440, 900), 60.0),
+            (size(2880, 1800, 2880, 1800), 60.0),
+        ];
+        assert_eq!(pick(&plain, 2880, 1800, true), 1);
+        // A 2x mode far from the size still beats a HiDPI mode that is not 2x
+        // and a 1x mode of the exact size.
+        let odd = [
+            (size(2880, 1800, 2880, 1800), 60.0),
+            (size(1920, 1200, 2880, 1800), 60.0),
+            (size(1280, 800, 2560, 1600), 60.0),
+        ];
+        assert_eq!(pick(&odd, 2880, 1800, true), 2);
+        // Same size: the higher refresh rate.
+        let rates = [
+            (size(1440, 900, 2880, 1800), 30.0),
+            (size(1440, 900, 2880, 1800), 60.0),
+        ];
+        assert_eq!(pick(&rates, 2880, 1800, true), 1);
     }
 }

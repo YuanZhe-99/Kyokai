@@ -1,5 +1,35 @@
 # Version history
 
+## 1.0.3 (2026-12-09)
+
+- **Retina controller → macOS host sharpness (`internal/gui`)**:
+  - The viewer now follows the controller's pixels per point where its picture is painted
+    (`observeScale`, seeded from the window as the stream starts; mobile included), so Dynamic resize
+    asks a Mac for twice the pane's size at 200% on a Retina display, and High-DPI (Retina) on and
+    off send different `display-config`s (`TestViewerRetinaScale`). Before, the scale stayed 1 and
+    the Mac drew a 1× display that the controller enlarged.
+  - Original size shows one screen pixel per host pixel (one point with High-DPI off)
+    (`originalSize`, `TestViewerOriginalSizeRetina`).
+  - The Display menu checks Virtual Retina display and High-DPI only while they apply, and clicking
+    either from Fit turns on Dynamic resize with it rather than changing a setting nothing read
+    (`retinaChecks`, `toggleVirtualRetina`, `toggleHiDPI`, `TestRetinaChecks`,
+    `TestToggleVirtualRetina`); the phone viewer now gives Dynamic resize its stage size.
+- **macOS Virtual Retina display and capture (`core/kyokai-core`)**:
+  - The `CGVirtualDisplay` is made for the backing pixels asked for and offers both those pixels and
+    the logical size; the exact 2× mode is preferred (`mode_score`,
+    `mode_score_prefers_exact_retina`) and set together with the mirroring in one session-scoped
+    display configuration; logical, backing, chosen and current mode sizes are logged; optional
+    private selectors are checked with `respondsToSelector:` and the descriptor's queue is kept.
+  - Capture finds the virtual display among displays sharing its place, lists a mirroring display
+    once, and takes backing pixels from the mode, the virtual display's size, a mirroring display's
+    mode or ScreenCaptureKit's `pointPixelScale` instead of falling back to points
+    (`pick_display`, `backing_pixels`, `displays_sharing_a_place_are_told_apart`,
+    `backing_pixels_fall_back`).
+- **Android**: `versionCode = 10003`.
+- **Upstreams & dependencies**: Checked, unchanged: MyGo `v1.0.0-beta.10`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.8.0 (checked 2026-12-09).
+
 ## 1.0.2 (2026-12-09)
 
 - **macOS 26/27 title-bar & folded rail whitespace fix (`internal/gui`)**:

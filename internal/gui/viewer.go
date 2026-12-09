@@ -317,9 +317,11 @@ type viewer struct {
 	noVirtualDisplay bool
 	hostResolution   string
 	scalePref        int
-	dipScale         float32
-	lastDispReq      [4]int
-	resizeTimer      *time.Timer
+	// dipScale: the controller's pixels per DIP where the picture is
+	// painted (observeScale), seeded from the window as the stream starts.
+	dipScale    float32
+	lastDispReq [4]int
+	resizeTimer *time.Timer
 	// original shows the picture at one point per pixel, scrolled, instead
 	// of fitted to the window.
 	original bool
@@ -827,6 +829,17 @@ func (a *App) syncViewers() {
 			}
 			go v.pump()
 			if !v.kvm && v.hostHas("dynamic-display") {
+				// The window's scale, before the picture first paints: the
+				// first display-config is then already at Retina density
+				// (a painted picture's scale, observeScale, takes over).
+				if w := v.home.Load(); w != nil {
+					_, _, scale := w.paneStageSize(v)
+					v.mu.Lock()
+					if v.dipScale == 1 {
+						v.dipScale = max(scale, 1)
+					}
+					v.mu.Unlock()
+				}
 				v.scheduleDisplayConfig(true)
 			}
 		}
@@ -2337,6 +2350,7 @@ func (v *viewer) picture(bm *ui.Bitmap, state string, start videoStart) {
 					// that small (show); DrawOver runs after ui.Image paints
 					// its bitmap instead of replacing its draw callback.
 					v.setFit(shrinkFor(r, p.Scale(), start.Width, start.Height))
+					v.observeScale(p.Scale())
 				})
 			bindRemoteInput(img, v.sendInput)
 			imgSize := img.Size()
@@ -2509,14 +2523,16 @@ func viewerWaitText(hostVideo, placeholder string) (string, bool) {
 	return L.ViewerWaiting(), true
 }
 
-// originalPicture is the host's screen at one point per pixel: scrolled in
-// both directions when it is larger than the area (the scroll bars' thumbs
-// move it; the wheel goes to the host while this session controls it),
-// centred on black when it is smaller. The pointer ring scrolls with it.
+// originalPicture is the host's screen at one controller pixel per host
+// pixel with High-DPI (Retina) on, one point per pixel with it off
+// (originalDisplayPoints): scrolled in both directions when it is larger
+// than the area (the scroll bars' thumbs move it; the wheel goes to the host
+// while this session controls it), centred on black when it is smaller. The
+// pointer ring scrolls with it.
 func (v *viewer) originalPicture(bm *ui.Bitmap, start videoStart) {
 	c := ui.Current()
 	v.setFit(1) // every pixel shows
-	w, h := float32(start.Width), float32(start.Height)
+	w, h := v.originalSize(start)
 	scroll := ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Key("picture-scroll")
 	scrollSize := scroll.Size()
 	scroll.Children(func() {
@@ -2530,7 +2546,8 @@ func (v *viewer) originalPicture(bm *ui.Bitmap, start videoStart) {
 				// input method off too.
 				imgHovered := ui.NewSignal(false)
 				img := ui.Image(bm).Key("picture").Style(style.Width(w), style.Height(h)).
-					OnHover(imgHovered.Set).Ref(&v.pic)
+					OnHover(imgHovered.Set).Ref(&v.pic).
+					DrawOver(func(p *ui.Painter, _ ui.Rect) { v.observeScale(p.Scale()) })
 				bindRemoteInput(img, v.sendInput)
 				imgSize := img.Size()
 				ui.Watch(func() [3]ui.Size {
@@ -2560,6 +2577,17 @@ func (v *viewer) originalPicture(bm *ui.Bitmap, start videoStart) {
 			})
 		})
 	})
+}
+
+// originalSize is the size in DIPs Original size gives the stream's picture
+// (originalDisplayPoints at the observed scale).
+// Notes: regression: it took the stream's pixels as DIPs, so a Retina
+// controller drew each host pixel as 2×2 of its own.
+func (v *viewer) originalSize(start videoStart) (float32, float32) {
+	v.mu.Lock()
+	dip, noHiDPI := v.dipScale, v.disableHiDPI
+	v.mu.Unlock()
+	return originalDisplayPoints(start.Width, start.Height, dip, noHiDPI)
 }
 
 // pointerRingDynamic marks the host's pointer reactively at the coordinates
@@ -2883,28 +2911,15 @@ func (v *viewer) barControls() {
 					back()
 				})
 				m.Separator()
+				virtOn, hiDPIOn := retinaChecks(original, dyn, hostRes, noVirt, noHiDPI)
 				if peerOS == "macos" {
-					m.Item(L.ViewerVirtualRetina()).Checked(!noVirt).OnClick(func() {
-						v.mu.Lock()
-						if !v.dynamicResize && v.hostResolution == "" {
-							v.original, v.dynamicResize, v.noVirtualDisplay = false, true, false
-						} else {
-							v.noVirtualDisplay = !v.noVirtualDisplay
-						}
-						v.mu.Unlock()
-						v.keepSettings()
-						v.scheduleDisplayConfig(true)
-						v.bump()
+					m.Item(L.ViewerVirtualRetina()).Checked(virtOn).OnClick(func() {
+						v.toggleVirtualRetina()
 						back()
 					})
 				}
-				m.Item(L.ViewerHiDPI()).Checked(!noHiDPI).OnClick(func() {
-					v.mu.Lock()
-					v.disableHiDPI = !v.disableHiDPI
-					v.mu.Unlock()
-					v.keepSettings()
-					v.scheduleDisplayConfig(true)
-					v.bump()
+				m.Item(L.ViewerHiDPI()).Checked(hiDPIOn).OnClick(func() {
+					v.toggleHiDPI()
 					back()
 				})
 				m.Submenu(L.ViewerScale(), func(sm *ui.Menu) {

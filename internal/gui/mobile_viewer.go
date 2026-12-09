@@ -504,7 +504,10 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 				}
 				stage := ui.Box().Key("mob-vstage-" + v.tabKey()).Style(stageAttrs...).
 					Role(ui.RoleImage).Label(L.MobileA11yRemoteScreen(v.title)).Focusable()
-				stage.Draw(func(pt *ui.Painter, _ ui.Rect) { u.dipScale = pt.Scale() })
+				stage.Draw(func(pt *ui.Painter, _ ui.Rect) {
+					u.dipScale = pt.Scale()
+					v.observeScale(pt.Scale())
+				})
 				stage.OnKey(func(ev ui.KeyEvent) bool {
 					return u.kb.HandleHardwareKey(ev, true, sendScan)
 				})
@@ -555,6 +558,18 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 						bounds := stage.LayoutBounds()
 						stageBounds = bounds
 						sink.viewW, sink.viewH = bounds.W, bounds.H
+						// The stage is the area Dynamic resize fills
+						// (regression: the box stayed empty here, so a
+						// phone never asked the host for a display).
+						v.mu.Lock()
+						boxChanged := !multiActive && bounds.W > 0 && bounds.H > 0 && (v.box.W != bounds.W || v.box.H != bounds.H)
+						if boxChanged {
+							v.box = bounds
+						}
+						v.mu.Unlock()
+						if boxChanged {
+							v.scheduleDisplayConfig(false)
+						}
 						if multiActive {
 							multiTiles, multiBounds = fitDisplayLayout(mVirt, ui.Rect{W: bounds.W, H: bounds.H}, 0, p.PictureTop)
 							ox, oy, pw, ph = multiBounds.X, multiBounds.Y, multiBounds.W, multiBounds.H
@@ -2310,6 +2325,7 @@ func (a *App) mobileSheets() {
 					if !v.kvm && v.hostHas("dynamic-display") {
 						v.mu.Lock()
 						dyn, noHiDPI, noVirt, canCtrl, peerOS := v.dynamicResize, v.disableHiDPI, v.noVirtualDisplay, v.control, v.phase.Peer.OS
+						virtOn, hiDPIOn := retinaChecks(v.original, dyn, v.hostResolution, noVirt, noHiDPI)
 						v.mu.Unlock()
 						if canCtrl {
 							ui.Text(L.ViewerDisplay()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
@@ -2339,38 +2355,20 @@ func (a *App) mobileSheets() {
 								})
 								if peerOS == "macos" {
 									var virtBtn ui.Element
-									if !noVirt {
+									if virtOn {
 										virtBtn = m3TonalButton(mc, "mob-virt-retina", L.ViewerVirtualRetina()+" ✓", false)
 									} else {
 										virtBtn = m3OutlinedButton(mc, "mob-virt-retina", L.ViewerVirtualRetina(), mc.OnSurfaceVariant, false)
 									}
-									virtBtn.OnClick(func() {
-										v.mu.Lock()
-										if !v.dynamicResize && v.hostResolution == "" {
-											v.dynamicResize, v.noVirtualDisplay = true, false
-										} else {
-											v.noVirtualDisplay = !v.noVirtualDisplay
-										}
-										v.mu.Unlock()
-										v.keepSettings()
-										v.scheduleDisplayConfig(true)
-										v.bump()
-									})
+									virtBtn.OnClick(v.toggleVirtualRetina)
 								}
 								var hidpiBtn ui.Element
-								if !noHiDPI {
+								if hiDPIOn {
 									hidpiBtn = m3TonalButton(mc, "mob-hidpi", L.ViewerHiDPI()+" ✓", false)
 								} else {
 									hidpiBtn = m3OutlinedButton(mc, "mob-hidpi", L.ViewerHiDPI(), mc.OnSurfaceVariant, false)
 								}
-								hidpiBtn.OnClick(func() {
-									v.mu.Lock()
-									v.disableHiDPI = !v.disableHiDPI
-									v.mu.Unlock()
-									v.keepSettings()
-									v.scheduleDisplayConfig(true)
-									v.bump()
-								})
+								hidpiBtn.OnClick(v.toggleHiDPI)
 							})
 						}
 					}

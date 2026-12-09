@@ -240,8 +240,17 @@ attached), the host creates and updates an in-process `CGVirtualDisplay` ("Kyoka
 HiDPI 2× Retina when `scale >= 125`), mirrors the main physical display onto it for the session so
 open windows, Dock and Menu Bar appear on the virtual Retina screen, and automatically bootstraps a
 `2880×1800` @ 2× Retina virtual display if capture finds no display on a headless Mac; with
-`virtual_display: false`, it switches the physical main display's CoreGraphics mode instead. On
-Windows it switches the primary display mode with `CDS_FULLSCREEN`. Consecutive resizes update the
+`virtual_display: false`, it switches the physical main display's CoreGraphics mode instead. The
+virtual display is made for the backing pixels asked for (`maxPixelsWide`/`maxPixelsHigh`; a larger
+request makes a new one) and offers both those pixels and the logical size, from which WindowServer
+makes the logical size at 2×; the host picks the exact 2× mode first (`mode_score`), sets it and
+the mirroring in one session-scoped display configuration, and logs the logical, backing, chosen
+and current mode sizes. Capture finds the virtual display among displays sharing its place (a
+display mirroring another is not listed) and takes its backing pixels from its mode, else the size
+it was set to (the master of a mirror set may have no mode), else a mirroring display's mode, and
+the larger of that and ScreenCaptureKit's filter size (points × `pointPixelScale`, macOS 14 and
+later), so the stream carries the Retina pixels rather than the points. On Windows it switches the
+primary display mode with `CDS_FULLSCREEN`. Consecutive resizes update the
 state in place without prematurely restoring the prior mode; while active, `auto` stream size is
 promoted to `native` and the host automatically reopens capture so full Retina pixels stream 1:1.
 In helper modes (`Follow Kyokai` / `Background service`), display mode calls are forwarded over the
@@ -1033,7 +1042,7 @@ conversation. A task takes at most 200 runs.
 | Part | How |
 |---|---|
 | Permissions | Screen Recording for capture, Accessibility for input, Input Monitoring for the local-input watch, and the Keychain item of the secrets store ([security.md](security.md)); the engine reports them (`permissions` in the status); the GUI asks for them on its first start per version and through Allow on its permissions card — the privacy permissions in its own process (`kyokai_privacy_request`), so that a prompt belongs to the app, whose grant covers the engine (macOS counts the engine as part of it), and the Keychain through the engine (`permission.request` `keychain`). macOS 27 shows no prompt for either process: Allow opens the pane, where Kyokai is switched on (Accessibility's pane is called Device Control and Data Access there), which also opens the pane in System Settings. A Screen Recording grant counts once Kyokai restarts, which the card's Reopen Kyokai does (it stops the engine first) |
-| Displays | Core Graphics' active displays in points, the unit of its global coordinates (a Retina display is half its pixels); the main display is the primary |
+| Displays | Core Graphics' active displays in points, the unit of its global coordinates (a Retina display is half its pixels), without a display that mirrors another listed one; the main display is the primary |
 | Capture | a ScreenCaptureKit stream of the display at its pixel size scaled to the stream's size (Resolution, above), BGRA, without the pointer (the viewer draws it from the pointer messages) and, while Security's Hide Kyokai from capture is on (the default), without the windows of Kyokai's processes and app: the GUI tells the engine the setting as it attaches and whenever it changes (`capture.show`; in the helper modes the helper passes it to its agent, again whenever an agent starts), a running stream opens again on the new filter (half a second without pictures; updating its filter in place was tried once, and Kyokai stayed hidden when that did not take), and AI screenshots follow it too; an unchanged screen sends no picture; a program without a bundle identifier is never taken for Kyokai. Without the permission (checked before any ScreenCaptureKit call, so nothing waits on a prompt) the host shows the placeholder (the screen not capturable) and sends no sound at once. A stream that stops logs ScreenCaptureKit's error domain and code. A stream ends by removing its output and stopping, waiting up to 2 s; its completion keeps the stream alive until ScreenCaptureKit answers, and a start that did not answer in time is stopped the same way. Every callback from the system frameworks (pictures, sound, VideoToolbox, the event taps, the audio queue) catches its own panic, which the engine log records |
 | Encode | VideoToolbox's H.264 and HEVC (above), then the software codecs (`vp9-sw`, `av1`, `vp8`) |
 | Decode | the viewer decodes `h264` and `hevc` through VideoToolbox and the software codecs through libvpx and libaom |

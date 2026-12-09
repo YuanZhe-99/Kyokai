@@ -1,5 +1,17 @@
 # 版本历史
 
+## 1.0.3（2026-12-09）
+
+- **Retina 控制端 → macOS 受控端清晰度（`internal/gui`）**：
+  - 查看窗口现在跟随绘制画面处控制端每点的像素数（`observeScale`，视频流开始时以窗口的比例为初值；含手机端），因此在 Retina 显示器上“动态分辨率”会以 200% 向 Mac 请求两倍于小窗的尺寸，开与关“高清渲染 (Retina / HiDPI)”发送不同的 `display-config`（`TestViewerRetinaScale`）。此前该比例始终为 1，Mac 绘制 1× 显示器，再由控制端放大。
+  - “原始大小”按被控端每个像素一个屏幕像素显示（关闭“高清渲染”时一个点）（`originalSize`、`TestViewerOriginalSizeRetina`）。
+  - “显示器”菜单只在“虚拟 Retina 显示器”与“高清渲染”适用时勾选它们；在“适应窗口”下点击其中任一项会连同它一起打开“动态分辨率”，而不是改变一个无人读取的设置（`retinaChecks`、`toggleVirtualRetina`、`toggleHiDPI`、`TestRetinaChecks`、`TestToggleVirtualRetina`）；手机端查看窗口现在把画面区域尺寸交给“动态分辨率”。
+- **macOS 虚拟 Retina 显示器与采集（`core/kyokai-core`）**：
+  - `CGVirtualDisplay` 按所请求的后备像素创建，同时提供这些像素与逻辑尺寸；优先选择恰好 2× 的模式（`mode_score`、`mode_score_prefers_exact_retina`），并与镜像在同一次会话级显示配置中设置；记录逻辑尺寸、后备像素、所选模式与当前模式的尺寸；可选的私有选择器先用 `respondsToSelector:` 检查，并保留描述符的队列。
+  - 采集时在位置相同的显示器中找到虚拟显示器，镜像的显示器只列出一次，后备像素取自模式、虚拟显示器的尺寸、镜像它的显示器的模式或 ScreenCaptureKit 的 `pointPixelScale`，不再退回到点数（`pick_display`、`backing_pixels`、`displays_sharing_a_place_are_told_apart`、`backing_pixels_fall_back`）。
+- **Android**：`versionCode = 10003`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.8.0（2026-12-09 检查）。
+
 ## 1.0.2（2026-12-09）
 
 - **macOS 26/27 顶栏与折叠图标栏留白修复（`internal/gui`）**：
