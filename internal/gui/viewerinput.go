@@ -462,9 +462,13 @@ func (v *viewer) scheduleDisplayConfig(immediate bool) {
 		return
 	}
 	box := v.box
-	dip := max(v.dipScale, 1)
+	dip, peerOS := v.dipScale, v.phase.Peer.OS
 	dyn, hostRes, scalePref, disableHiDPI, useVirt := v.dynamicResize, v.hostResolution, v.scalePref, v.disableHiDPI, !v.noVirtualDisplay
 	v.mu.Unlock()
+	if peerOS == "" && v.app != nil {
+		peerOS = v.app.recentAbout(v.device).OS
+	}
+	dip = hostDIP(dip, peerOS)
 	if hostRes == "" && (box.W <= 0 || box.H <= 0) {
 		return
 	}
@@ -503,6 +507,20 @@ func (v *viewer) scheduleDisplayConfig(immediate bool) {
 	}
 	v.resizeTimer = time.AfterFunc(250*time.Millisecond, send)
 	v.mu.Unlock()
+}
+
+// hostDIP gives the controller's pixels per DIP that a host's display
+// configuration follows: a Mac draws its display at that density (Retina),
+// while any other host only changes its resolution, so for it the
+// configuration stays in DIPs.
+// Notes: regression: from 1.0.3 a Windows host was asked for the pane's size
+// times the controller's scale at its own DPI, and its interface came out at
+// a fraction of its size.
+func hostDIP(dip float32, peerOS string) float32 {
+	if peerOS != "macos" {
+		return 1
+	}
+	return max(dip, 1)
 }
 
 // observeScale records the controller's pixels per DIP where the picture is

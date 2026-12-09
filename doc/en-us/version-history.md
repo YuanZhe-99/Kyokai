@@ -1,5 +1,24 @@
 # Version history
 
+## 1.0.6 (2026-12-09)
+
+- **macOS Virtual Retina display comes up at the exact Retina size (`core/kyokai-core`)**: the
+  `CGVirtualDisplayMode` is registered in logical points with HiDPI (in pixels at 1×), so
+  WindowServer offers the exact `lw`×`lh` @ 2× mode on `pw`×`ph` pixels and the display comes up in
+  it, also when resized in place; given in pixels, it offered no such mode (only 2× modes up to 1920
+  pixels wide) and the Mac drew a scaled 1× display (`mode_points`,
+  `mode_points_registers_points_for_retina`). Measured over SSH on a headless Mac mini (M4, macOS
+  27.2.1) with test displays: 1662×851 on 3324×1702 pixels at creation, 1149×706 on 2298×1412 after an
+  in-place resize, and the mode set from a process of its own.
+- **Dynamic resize on Windows and Linux hosts keeps their scale (`internal/gui`)**: only a Mac host
+  is asked for the pane's size times the controller's pixels per point; any other host, which
+  changes only its resolution, is asked for the pane's size in points as before 1.0.3, so its
+  interface no longer shrinks (`hostDIP`, `TestHostDIP`).
+- **Android**: `versionCode = 10006`.
+- **Upstreams & dependencies**: Checked, unchanged: MyGo `v1.0.0-beta.10`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.9.0 (checked 2026-12-09).
+
 ## 1.0.5 (2026-12-09)
 
 - **macOS Virtual Retina display: the exact Retina mode, mirroring, and displays that go away

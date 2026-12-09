@@ -510,8 +510,10 @@ when `SCREENSHOT_DIR` is set.
   Dynamic resize or a Host resolution is in force and not turned off, High-DPI then and with
   Original size, and clicking either while nothing it applies to is in force turns on Dynamic resize
   with it;
-  Dynamic resize asks for the pane's size times the pixels per point where the picture is painted,
-  2 on a Retina display, which the viewer follows as the window moves between displays), Quality (the
+  Dynamic resize asks a Mac for the pane's size times the pixels per point where the picture is
+  painted, 2 on a Retina display, which the viewer follows as the window moves between displays, and
+  any other host for the pane's size in points, since it changes only its resolution, not its scale
+  (`hostDIP`)), Quality (the
   preset, Custom with its percentages for a host that takes it (0.7.0 and later), Frame rate with
   the cap such as "30 fps", Resolution — Dynamic resize when supported, then Auto, Native, 4K,
   1440p, 1080p, 720p — only for a host whose stream says which applies (0.6.15 and later,

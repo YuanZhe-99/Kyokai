@@ -199,6 +199,16 @@ pub(crate) fn mode_score(mode: ModeSize, hz: f64, pw: u32, ph: u32, want_hidpi: 
     (tier << 48) + (dw * dw + dh * dh) * 1000 + (240 - hz)
 }
 
+/// The size to register a `CGVirtualDisplayMode` at: the logical points with
+/// HiDPI (WindowServer offers the mode on twice as many pixels), the pixels
+/// at 1×.
+/// Notes: regression: the mode was given in pixels, and WindowServer offered
+/// no exact 2× mode for it, so the Mac drew a scaled 1× display.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mode_points(lw: u32, lh: u32, pw: u32, ph: u32, hidpi: bool) -> (u32, u32) {
+    if hidpi { (lw, lh) } else { (pw, ph) }
+}
+
 /// What a display configuration made apart (`display.select`) did.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -940,8 +950,9 @@ mod imp {
         /// with exact `(lw, lh)` logical points on `(pw, ph)` backing pixels
         /// (2× when `want_hidpi`), mirroring the physical main display onto
         /// it the first time.
-        /// Notes: the display offers one `pw`×`ph` mode, which WindowServer
-        /// also offers as `lw`×`lh` @ 2× with `want_hidpi`; that mode and the
+        /// Notes: the display offers one mode of `lw`×`lh` points
+        /// (`mode_points`), which WindowServer offers @ 2× on `pw`×`ph`
+        /// pixels with `want_hidpi`; that mode and the
         /// mirroring are set in one configuration by a `kyokai-svc
         /// display-mode` process (`configure_apart`), and the points the
         /// display came up at are logged.
@@ -987,12 +998,16 @@ mod imp {
             // display configuration is done through `configure`.
             unsafe {
                 let disp = self.vdisp.as_ref()?;
-                // One mode of the backing pixels: with hiDPI, macOS also
-                // offers it at half its size in points, the Retina mode, so
-                // the display comes up on `pw`×`ph` pixels either way.
+                // One mode, in points: with hiDPI, WindowServer offers it on
+                // twice its size in pixels (the exact Retina mode) and comes
+                // up in it; at 1× points and pixels are the same. Given in
+                // pixels, the mode gave no `lw`×`lh` @ 2× (measured on macOS
+                // 27: only 2× modes up to 1920 pixels wide, and the display
+                // came up at a scaled 1× size).
+                let (mw, mh) = mode_points(lw, lh, pw, ph, want_hidpi);
                 let mode_alloc: Allocated<NSObject> = msg_send![mode_cls, alloc];
                 let mode: Option<Retained<NSObject>> =
-                    msg_send![mode_alloc, initWithWidth: pw, height: ph, refreshRate: 60.0_f64];
+                    msg_send![mode_alloc, initWithWidth: mw, height: mh, refreshRate: 60.0_f64];
                 let modes = NSArray::from_retained_slice(&[mode?]);
 
                 let settings: Option<Retained<NSObject>> = msg_send![settings_cls, new];
@@ -1178,7 +1193,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModeSize, SelectRequest, mirror_source, mode_score, plan_retina};
+    use super::{ModeSize, SelectRequest, mirror_source, mode_points, mode_score, plan_retina};
 
     #[test]
     fn plan_retina_scales_and_clamps() {
@@ -1332,5 +1347,17 @@ mod tests {
             assert!(!bad.valid(), "{bad:?}");
         }
         assert!(serde_json::from_str::<SelectRequest>(r#"{"display":1,"extra":1}"#).is_err());
+    }
+
+    /// A Retina request registers the logical points (WindowServer offers
+    /// them on twice the pixels); a 1× request the pixels (regression: the
+    /// pixels were registered for Retina too, and no exact 2× mode came).
+    #[test]
+    fn mode_points_registers_points_for_retina() {
+        let (lw, lh, pw, ph, hidpi) = plan_retina(3324, 1702, 200);
+        assert_eq!((lw, lh, pw, ph, hidpi), (1662, 851, 3324, 1702, true));
+        assert_eq!(mode_points(lw, lh, pw, ph, hidpi), (1662, 851));
+        let (lw, lh, pw, ph, hidpi) = plan_retina(1662, 850, 100);
+        assert_eq!(mode_points(lw, lh, pw, ph, hidpi), (1662, 850));
     }
 }

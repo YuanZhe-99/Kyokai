@@ -242,8 +242,9 @@ open windows, Dock and Menu Bar appear on the virtual Retina screen, and automat
 `2880×1800` @ 2× Retina virtual display if capture finds no display on a headless Mac; with
 `virtual_display: false`, it switches the physical main display's CoreGraphics mode instead. The
 virtual display is made for the backing pixels asked for (`maxPixelsWide`/`maxPixelsHigh`; a larger
-request makes a new one) and offers one mode of those pixels, which WindowServer also offers at half
-its size in points (the Retina mode). Core Graphics does not list a virtual display's modes to the
+request makes a new one) and offers one mode of the logical size in points, which WindowServer
+offers on twice as many pixels (the exact Retina mode) with HiDPI, or of the pixels at 1×
+(`mode_points`; given in pixels, the mode gave no exact 2× mode). Core Graphics does not list a virtual display's modes to the
 process that made it, and a virtual display its maker configured cannot be removed until the maker
 exits, so the host starts its protected `kyokai-svc display-mode` for each configuration (the mode,
 the mirroring, ending the mirroring): that process picks the exact 2× mode (`mode_score`), sets it

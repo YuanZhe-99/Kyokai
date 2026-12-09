@@ -2397,6 +2397,28 @@ func TestViewerOriginalSizeRetina(t *testing.T) {
 // TestRetinaChecks verifies the Display menu checks Virtual Retina display
 // and High-DPI only while they apply (regression: both showed checked on a
 // fresh connection, where no display configuration was sent).
+// TestHostDIP: only a Mac host is asked for the controller's pixels; any
+// other host keeps a DIP-sized display (regression: a Windows host at 100%
+// was set to twice the pane's pixels and its interface shrank).
+func TestHostDIP(t *testing.T) {
+	for _, c := range []struct {
+		dip  float32
+		os   string
+		want float32
+	}{
+		{2, "macos", 2},
+		{1.5, "macos", 1.5},
+		{0, "macos", 1},
+		{2, "windows", 1},
+		{1.5, "linux", 1},
+		{2, "", 1},
+	} {
+		if got := hostDIP(c.dip, c.os); got != c.want {
+			t.Errorf("hostDIP(%v, %q) = %v, want %v", c.dip, c.os, got, c.want)
+		}
+	}
+}
+
 func TestRetinaChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
@@ -2428,6 +2450,7 @@ func TestToggleVirtualRetina(t *testing.T) {
 	v := a.newViewer("998877665", localapi.About{OS: "macos"}, desktopWant, false, 0)
 	v.app = nil
 	v.control = true
+	v.phase.Peer.OS = "macos"
 	v.box = ui.Rect{W: 1000, H: 700}
 	v.dipScale = 2
 	v.noVirtualDisplay = true

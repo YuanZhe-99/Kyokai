@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.0.6（2026-12-09）
+
+- **macOS 虚拟 Retina 显示器以精确的 Retina 尺寸出现（`core/kyokai-core`）**：开启 HiDPI 时 `CGVirtualDisplayMode` 以逻辑点数注册（1× 时以像素注册），WindowServer 因此在 `pw`×`ph` 像素上提供精确的 `lw`×`lh` @ 2× 模式，显示器以该模式出现，原地调整大小时亦然；以像素注册时不提供这样的模式（只有宽度不超过 1920 像素的 2× 模式），Mac 绘制缩放后的 1× 显示器（`mode_points`、`mode_points_registers_points_for_retina`）。经 SSH 在无头 Mac mini（M4，macOS 27.2.1）上用测试显示器实测：创建时为 3324×1702 像素上的 1662×851，原地调整后为 2298×1412 像素上的 1149×706，并由独立进程设置模式。
+- **Windows 与 Linux 被控端的“动态分辨率”保持其缩放（`internal/gui`）**：只有 Mac 被控端会被请求小窗尺寸乘以控制端每点的像素数；其他被控端只改变分辨率，按 1.0.3 之前的做法请求以点计的小窗尺寸，界面不再缩小（`hostDIP`、`TestHostDIP`）。
+- **Android**：`versionCode = 10006`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.9.0（2026-12-09 检查）。
+
 ## 1.0.5（2026-12-09）
 
 - **macOS 虚拟 Retina 显示器：精确的 Retina 模式、镜像，以及能够移除的显示器（`core/kyokai-core`、`cmd/kyokai-svc`）**：
