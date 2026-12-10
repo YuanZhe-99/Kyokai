@@ -7,7 +7,7 @@ Kyokai 采用 AGPL-3.0-only 许可。本清单列出它复用或内嵌的每个�
 
 | 组件 | 仓库与版本 | 用途 | 许可证 | 修改 | 义务 |
 |---|---|---|---|---|---|
-| MyGo | `egoist/mygo` v1.0.0-beta.8 | 界面框架、打包、更新器、加载指示器 | MIT | 无 | 保留版权声明；其内嵌的 Kage 编译器与 MingCute 图标为 Apache-2.0；其加载插件沿用 loading-dev（MIT，Jakub Krehel） |
+| MyGo | `egoist/mygo` v1.0.0-beta.10 | 界面框架、打包、更新器、加载指示器 | MIT | 无 | 保留版权声明；其内嵌的 Kage 编译器与 MingCute 图标为 Apache-2.0；其加载插件沿用 loading-dev（MIT，Jakub Krehel） |
 | Easytier-MyGo 的文件 | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/fsutil`、`internal/version` 的写法、MyGo 维护技能、工作规范、厂商标志匹配（`internal/gui/vendorlogo.go`）、助手（`internal/helper`）与 bundle 签名（`internal/bundlesig`） | GPL-3.0，由其作者以 AGPL-3.0 重新授权 | 调整了名称与注释；匹配改为读取设备的说明而不是主机名 | 只需遵守 Kyokai 自身的许可证 |
 | MyApps-AI | `YuanZhe-99/MyApps-AI`（同一作者） | 模型命名规则（`internal/gui/modelname.go`，由 `model_naming.dart` 及其测试用例移植）与服务商模板的地址（`internal/gui/aisources.go`） | GPL-3.0，由其作者以 AGPL-3.0 重新授权 | 移植为 Go；不支持图片与工具的模板未采用 | 只需遵守 Kyokai 自身的许可证 |
 | Pi | `earendil-works/pi` 1.9.0（`@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`） | `kyokai-agent`（`sidecar/`）中 AI 任务的 agent 循环 | MIT | 无（通过其 SDK 使用；Kyokai 的提供方是自己的） | 保留版权声明（`third_party/licenses/pi-LICENSE.txt`）；与它一起编译的 npm 包（MIT、Apache-2.0、BSD-3-Clause、ISC、BlueOak-1.0.0、Unlicense、0BSD）在 `licenses/SIDECAR_LICENSES.txt` 中附上声明 |

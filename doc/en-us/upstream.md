@@ -189,8 +189,10 @@ when they run; anything not listed here is not assumed.
   license field (the repository is LGPL-3.0), and its pins keep hickory-proto at 0.25 and zip at 8,
   whose advisories `core/deny.toml` records with the reason each does not apply.
 
-## RustDesk 1.5.4
+## RustDesk 1.5.5
 
+- **1.5.5 review (checked 2026-12-09).** The diff from `1.5.4` (`244a2dc`) to `1.5.5`
+  (`c8fcee5`) changes none of the vendored files.
 - **1.5.4 review (checked 2026-12-08).** Reviewed vendored `scrap` (DXGI), `enigo` and codec
   sources against RustDesk `1.5.4` (`244a2dc`); mirrored `VK_RWIN` (`0x5B..=0x5D`) in
   `core/kyokai-core/src/input.rs`.

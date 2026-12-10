@@ -34,7 +34,7 @@ AI 任务在被操作的那台电脑上运行。支持 Windows（x64、ARM64）�
 | 组件 | 版本 | 依据 |
 |---|---|---|
 | Go | 1.27.4 | `go.mod` |
-| MyGo | v1.0.0-beta.7 | `go.mod` |
+| MyGo | v1.0.0-beta.10 | `go.mod` |
 | Rust | 1.100.1 | `rust-toolchain.toml` |
 | EasyTier（已内嵌） | v2.7.1，预发布版，提交 `0d9c52b` | `third_party/upstream.json` |
-| RustDesk（所复用代码的来源） | 1.5.4，提交 `244a2dc` | `third_party/upstream.json` |
+| RustDesk（所复用代码的来源） | 1.5.5，提交 `c8fcee5` | `third_party/upstream.json` |

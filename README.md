@@ -12,15 +12,14 @@ both sides (let others in, and reach your other machines); on Android it acts as
 [User guide](doc/en-us/user-guide.md) · [Documentation](doc/en-us/README.md) ·
 [中文文档](doc/zh-cn/README.md)
 
-> **0.9.0** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
+> **1.1.1** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
 > and Wayland) and Android 8.0+ (`arm64-v8a`, controller only; merged from the archived
-> [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). `0.9.0`
-> upgrades Kyokai's built-in Remote Desktop (RDP), Apple Screen Sharing, and VNC engines with
-> unified session management (`internal/remotedesk`), zero-cgo hardware H.264/HEVC decoding via
-> `kyokai_core` ABI v9, encrypted VNC tunnel UDP relay for Apple High Performance Screen Sharing,
-> `RSA-AES`, `VeNCrypt 0.2`, `Tight`/`Tight-JPEG`, dynamic resolution, remote cursor compositing,
-> 48 kHz audio playback, Debug HUD, and zero-friction `v0.8.x` → `v0.9.0` migration. What was
-> verified where, and how, is in the [platform notes](doc/en-us/platform-notes.md).
+> [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). Since
+> `1.0.0`: sound and quality presets for Apple Screen Sharing, upgraded VNC, RDP and SSH/SFTP
+> clients, a choice of sidebar or top tabs, and a Virtual Retina display with Dynamic resize for
+> Mac hosts. `1.1` keeps sessions smooth on lossy paths, and `1.1.1` fixes an abort on macOS when
+> EasyTier starts a helper program. What was verified where, and how, is in the
+> [platform notes](doc/en-us/platform-notes.md).
 
 ## What it does
 
@@ -98,6 +97,10 @@ history.
   no administrator rights and no Kyokai server; or by IP address or domain name. At every
   connection Kyokai picks the best route by latency and past throughput, and moves a healthy
   session to a clearly better one, AI task and tunnels included.
+- Sessions hold up on lossy Wi-Fi and long paths: Kyokai's transport repairs lost packets within a
+  round trip or two, tells random loss from a full queue, and asks EasyTier for forward error
+  correction, still with any standard server. In Kyokai's link tests at 40 ms and 0.5 % loss, about
+  twice the video frames arrive and bulk copies run three times as fast as in `1.0`.
 - Sign-in by a temporary password, a permanent password (both checked with OPAQUE, so neither is
   ever sent) or an SSH-style Ed25519 key, each chosen on its own; trusted devices, saved
   passwords and keys, and unattended access.
@@ -149,7 +152,7 @@ and the AppImage; Android updates by installing the newer APK from Releases. The
 
 ## Build from source
 
-Go 1.27.4 and Rust 1.100.0 (`rust-toolchain.toml`), plus Bun (`sidecar/package.json`) and
+Go 1.27.4 and Rust 1.100.1 (`rust-toolchain.toml`), plus Bun (`sidecar/package.json`) and
 `cargo-about` for desktop packages:
 
 - **Windows:** Visual Studio 2026 with the C++ tools for your architecture and the "C++ Clang
