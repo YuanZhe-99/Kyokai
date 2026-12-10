@@ -41,6 +41,22 @@ const WRITE_RETRY_WAIT: Duration = Duration::from_millis(20);
 /// Texts of Kyokai's own that are remembered (see [`mine`]).
 const MINE: usize = 8;
 
+/// Holds this process's system clipboard for one call at a time (see [`one`]).
+static CALLS: Mutex<()> = Mutex::new(());
+
+/// Runs one call on a clipboard, never two at once in this process.
+/// Notes: every session shares its clipboard on a thread of its own, so a
+/// controller connected to two devices read the macOS pasteboard from two
+/// threads at once, which AppKit does not promise to survive (a controller's
+/// engine died of a SIGSEGV on a thread of its own as a second session
+/// started, while another thread was in `NSPasteboard`); arboard warns that
+/// parallel calls fail, and on Windows may deadlock. The lock is held for the
+/// call only, never across the waits between retries.
+fn one<T>(call: impl FnOnce() -> T) -> T {
+    let _held = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    call()
+}
+
 /// SHA-256 digests of the latest texts Kyokai put on the clipboard itself,
 /// oldest first.
 static MINE_DIGESTS: Mutex<VecDeque<[u8; 32]>> = Mutex::new(VecDeque::new());
@@ -970,7 +986,7 @@ fn write_with_retry(
         if stopped.load(Ordering::Relaxed) {
             return None;
         }
-        if clipboard.set(&item) {
+        if one(|| clipboard.set(&item)) {
             return Some(item);
         }
         if attempt + 1 < WRITE_RETRIES {
@@ -990,7 +1006,8 @@ fn write_with_retry(
 }
 
 /// Starts sharing a clipboard on a thread of its own (the system
-/// clipboard's calls block and may wait for other programs).
+/// clipboard's calls block and may wait for other programs); its calls take
+/// turns with every other share's in the process ([`one`]).
 /// Inputs: `allow_files` — whether copied file lists are read; false skips
 /// file lists so apps placing a temp file beside an image/text still share
 /// that image or text.
@@ -1002,8 +1019,8 @@ pub fn share(mut clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
     std::thread::spawn(move || {
         // Sample the serial before the initial read so a copy made during
         // startup is not missed.
-        let mut seen = clipboard.serial();
-        let mut watch = Watch::new(clipboard.item_for(allow_files).as_ref());
+        let mut seen = one(|| clipboard.serial());
+        let mut watch = Watch::new(one(|| clipboard.item_for(allow_files)).as_ref());
         let mut empty_retries: u8 = 0;
         let mut pending_offer: Option<Item> = None;
         let mut next_poll = std::time::Instant::now() + POLL;
@@ -1016,7 +1033,7 @@ pub fn share(mut clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
                         write_with_retry(&mut *clipboard, item, &write_rx, &stopped)
                     {
                         watch.wrote(&written);
-                        seen = clipboard.serial();
+                        seen = one(|| clipboard.serial());
                         empty_retries = 0;
                     }
                     continue;
@@ -1039,9 +1056,9 @@ pub fn share(mut clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
             }
 
             // Read only when the clipboard changed (where the system says).
-            let serial = clipboard.serial();
+            let serial = one(|| clipboard.serial());
             if serial.is_none() || serial != seen {
-                let now = clipboard.item_for(allow_files);
+                let now = one(|| clipboard.item_for(allow_files));
                 if serial.is_some() {
                     if now.is_some() {
                         seen = serial;
@@ -2177,6 +2194,50 @@ mod tests {
         let gnome = b.read_bytes(b.atoms.GNOME_FILES).unwrap();
         assert!(gnome.starts_with(b"copy\nfile:///"));
         assert_eq!(b.item(), Some(Item::Files(vec![dir])));
+    }
+
+    /// Sessions' clipboards are called one at a time in a process
+    /// (regression: each session's watcher read the macOS pasteboard on a
+    /// thread of its own, and two at once crashed a controller's engine).
+    #[test]
+    fn shares_call_the_clipboard_one_at_a_time() {
+        use std::sync::atomic::{AtomicU32, AtomicUsize};
+
+        static BUSY: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        /// Counts the calls under way while each one lasts.
+        fn call<T>(value: T) -> T {
+            let now = BUSY.fetch_add(1, Ordering::SeqCst) + 1;
+            MOST.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            BUSY.fetch_sub(1, Ordering::SeqCst);
+            value
+        }
+        /// A clipboard whose serial changes at every look, so each poll
+        /// reads it too.
+        struct Slow(AtomicU32);
+        impl Clipboard for Slow {
+            fn serial(&mut self) -> Option<u32> {
+                call(Some(self.0.fetch_add(1, Ordering::SeqCst)))
+            }
+            fn item(&mut self) -> Option<Item> {
+                call(Some(Item::Text("x".into())))
+            }
+            fn set(&mut self, _: &Item) -> bool {
+                call(true)
+            }
+        }
+
+        let shares: Vec<Share> = (0..3)
+            .map(|_| share(Box::new(Slow(AtomicU32::new(0))), false))
+            .collect();
+        for sh in &shares {
+            sh.writes.send(Item::Text("y".into())).unwrap();
+        }
+        // The first reads, the writes and a few polls of every share.
+        std::thread::sleep(POLL * 3);
+        drop(shares);
+        assert_eq!(MOST.load(Ordering::SeqCst), 1, "clipboard calls overlapped");
     }
 
     /// Regression: `share()` used to sleep 500 ms before applying incoming

@@ -36,6 +36,8 @@ mod keyboard;
 mod keys;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod kvm;
+#[cfg(test)]
+mod linkbench;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

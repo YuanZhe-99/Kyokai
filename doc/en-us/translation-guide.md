@@ -185,6 +185,7 @@ and Latin words only where it helps readability.
 | switching paths / silent (a path) / drop a direct link | 切换路径 / 静默 / 断开直连 |
 | move (a session or tunnel to another connection) | 迁移 |
 | congestion control / retransmission timeout | 拥塞控制 / 重传超时 |
+| forward error correction / selective acknowledgement / random loss | 前向纠错 / 选择性确认 / 随机丢包 |
 | Connect directly / Not now / on your network (the LAN offer) | 直接连接 / 暂不 / 在你的网络中 |
 | corners at the window's (a pane's corner meeting the window's) | 与窗口相接的圆角 |
 | post-quantum encryption / Require post-quantum encryption | 后量子加密 / 强制使用后量子加密 |

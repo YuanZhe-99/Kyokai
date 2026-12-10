@@ -174,6 +174,8 @@ struct RttEstimator {
     timestamp: Option<(Instant, TcpSeqNumber)>,
     max_seq_sent: Option<TcpSeqNumber>,
     rto_count: u8,
+    /// Kyokai: the least round trip measured, in milliseconds.
+    min_rtt: Option<u32>,
 }
 
 impl Default for RttEstimator {
@@ -186,6 +188,7 @@ impl Default for RttEstimator {
             timestamp: None,
             max_seq_sent: None,
             rto_count: 0,
+            min_rtt: None,
         }
     }
 }
@@ -200,7 +203,14 @@ impl RttEstimator {
         if self.have_measurement { self.srtt } else { 0 }
     }
 
+    /// Kyokai: the least round trip measured, for `Cubic::random_loss`.
+    #[cfg(feature = "socket-tcp-cubic")]
+    fn min_rtt(&self) -> Option<u32> {
+        self.min_rtt
+    }
+
     fn sample(&mut self, new_rtt: u32) {
+        self.min_rtt = Some(self.min_rtt.map_or(new_rtt, |m| m.min(new_rtt)));
         if self.have_measurement {
             // RFC 6298 (2.3) When a subsequent RTT measurement R' is made, a host MUST set (...)
             let diff = (self.srtt as i32 - new_rtt as i32).unsigned_abs();
@@ -461,6 +471,127 @@ pub enum CongestionControl {
     Cubic,
 }
 
+/// Kyokai: how many selectively acknowledged ranges the sender keeps.
+const SACKED_MAX: usize = 16;
+
+/// Kyokai: selective-acknowledgement loss recovery (RFC 6675, simplified).
+/// The sender keeps the ranges the remote reports holding above the
+/// cumulative acknowledgement, and while recovering sends each hole below
+/// them again, one segment per acknowledgement, instead of only the first
+/// hole and then waiting out the retransmission timeout for the rest.
+#[derive(Debug, Default, Clone, Copy)]
+struct Recovery {
+    /// The ranges above `local_seq_no` the remote selectively acknowledged,
+    /// sorted and apart; the first `sacked_len` are in use.
+    sacked: [(TcpSeqNumber, TcpSeqNumber); SACKED_MAX],
+    sacked_len: usize,
+    /// While recovering: the highest sequence number sent when it began
+    /// (RFC 6675's RecoveryPoint); recovery ends once it is acknowledged.
+    point: Option<TcpSeqNumber>,
+    /// In recovery, where the next hole to send again is looked for: the
+    /// holes below it went again already.
+    next: TcpSeqNumber,
+    /// A hole to send again in the next segment: its start and end.
+    pending: Option<(TcpSeqNumber, TcpSeqNumber)>,
+    /// The cumulative acknowledgement as last noted, and how many
+    /// acknowledgements since left it there and reported bytes not reported
+    /// before (RFC 6675's DupAcks).
+    una: TcpSeqNumber,
+    dupacks: u8,
+}
+
+impl Recovery {
+    /// Note records the ranges a segment selectively acknowledges, if they
+    /// lie within what was sent (`una` to `sent`), and forgets what is now
+    /// acknowledged cumulatively.
+    /// Side effects: counts the segment in `dupacks` when it left `una`
+    /// where it was and reported new bytes, whether or not it carried data
+    /// or a window update (RFC 6675); a sender of small messages, such as
+    /// input beside a stream coming back, otherwise has no duplicate
+    /// acknowledgements and waits out the retransmission timeout.
+    fn note(&mut self, una: TcpSeqNumber, sent: TcpSeqNumber, ranges: &[Option<(u32, u32)>; 3]) {
+        let moved = una != self.una;
+        self.una = una;
+        let mut kept = 0;
+        for i in 0..self.sacked_len {
+            let (l, r) = self.sacked[i];
+            if r > una {
+                self.sacked[kept] = (l.max(una), r);
+                kept += 1;
+            }
+        }
+        self.sacked_len = kept;
+        let before = self.sacked_above(una);
+        for &(l, r) in ranges.iter().flatten() {
+            let (l, r) = (TcpSeqNumber(l as i32), TcpSeqNumber(r as i32));
+            if l < r && una < r && r <= sent {
+                self.add(l.max(una), r);
+            }
+        }
+        if moved {
+            self.dupacks = 0;
+        } else if self.sacked_above(una) > before {
+            self.dupacks = self.dupacks.saturating_add(1);
+        }
+    }
+
+    /// Add merges a range into `sacked`, keeping it sorted and apart; when it
+    /// is full, the highest range goes (the lowest matter most).
+    fn add(&mut self, mut l: TcpSeqNumber, mut r: TcpSeqNumber) {
+        let mut out = [(TcpSeqNumber::default(), TcpSeqNumber::default()); SACKED_MAX + 1];
+        let (mut n, mut placed) = (0, false);
+        for &(a, b) in &self.sacked[..self.sacked_len] {
+            if b < l {
+                out[n] = (a, b);
+                n += 1;
+            } else if r < a {
+                if !placed {
+                    out[n] = (l, r);
+                    n += 1;
+                    placed = true;
+                }
+                out[n] = (a, b);
+                n += 1;
+            } else {
+                if a < l {
+                    l = a;
+                }
+                r = r.max(b);
+            }
+        }
+        if !placed {
+            out[n] = (l, r);
+            n += 1;
+        }
+        self.sacked_len = n.min(SACKED_MAX);
+        self.sacked[..self.sacked_len].copy_from_slice(&out[..self.sacked_len]);
+    }
+
+    /// Sacked_above counts the octets above `at` the remote holds.
+    fn sacked_above(&self, at: TcpSeqNumber) -> usize {
+        self.sacked[..self.sacked_len]
+            .iter()
+            .filter(|&&(_, r)| r > at)
+            .map(|&(l, r)| r - l.max(at))
+            .sum()
+    }
+
+    /// Next_hole finds the next hole to send again, from `next` (or `una`)
+    /// up: octets the remote lacks with at least three segments' worth
+    /// above them that it holds (RFC 6675's rule for a lost segment).
+    /// Returns: the hole's start and end, or none.
+    fn next_hole(&self, una: TcpSeqNumber, mss: usize) -> Option<(TcpSeqNumber, TcpSeqNumber)> {
+        let mut at = self.next.max(una);
+        for &(l, r) in &self.sacked[..self.sacked_len] {
+            if at < l {
+                return (self.sacked_above(at) >= 3 * mss).then_some((at, l));
+            }
+            at = at.max(r);
+        }
+        None
+    }
+}
+
 /// A Transmission Control Protocol socket.
 ///
 /// A TCP socket may passively listen for connections or actively connect to another endpoint.
@@ -524,6 +655,8 @@ pub struct Socket<'a> {
     local_rx_dup_acks: u8,
     /// If a fast retransmit needs to occur
     pending_fast_retransmit: bool,
+    /// Kyokai: selective-acknowledgement loss recovery.
+    recovery: Recovery,
 
     /// Duration for Delayed ACK. If None no ACKs will be delayed.
     ack_delay: Option<Duration>,
@@ -615,6 +748,7 @@ impl<'a> Socket<'a> {
             local_rx_last_seq: None,
             local_rx_dup_acks: 0,
             pending_fast_retransmit: false,
+            recovery: Recovery::default(),
             ack_delay: Some(ACK_DELAY_DEFAULT),
             ack_delay_timer: AckDelayTimer::Idle,
             challenge_ack_timer: Instant::from_secs(0),
@@ -925,6 +1059,7 @@ impl<'a> Socket<'a> {
         self.remote_win_shift = rx_cap_log2.saturating_sub(16) as u8;
         self.remote_mss = DEFAULT_MSS;
         self.remote_last_ts = None;
+        self.recovery = Recovery::default();
         self.ack_delay_timer = AckDelayTimer::Idle;
         self.challenge_ack_timer = Instant::from_secs(0);
 
@@ -1530,6 +1665,18 @@ impl<'a> Socket<'a> {
                     .next()
                     .map(|(left, right)| (left.0 as u32, right.0 as u32));
             }
+
+            // Kyokai: the other ranges held too, lowest first, up to three in
+            // all (RFC 2018 allows it), so a sender learns every hole at once.
+            let first = reply_repr.sack_ranges[0];
+            let others = self
+                .assembler
+                .iter_data()
+                .map(|(left, right)| Some(((ack + left).0 as u32, (ack + right).0 as u32)))
+                .filter(|&range| range != first);
+            for (slot, range) in reply_repr.sack_ranges[1..].iter_mut().zip(others) {
+                *slot = range;
+            }
         }
 
         // Since the sACK option may have changed the length of the payload, update that.
@@ -2117,8 +2264,12 @@ impl<'a> Socket<'a> {
                         }
                     );
 
-                    if self.local_rx_dup_acks == 3 {
+                    // Kyokai: once per loss episode; in recovery, the holes go
+                    // again as the acknowledgements come (`Recovery`).
+                    if self.local_rx_dup_acks == 3 && self.recovery.point.is_none() {
                         self.timer.set_for_fast_retransmit();
+                        self.recovery.point = Some(self.remote_last_seq);
+                        self.recovery.next = self.local_seq_no;
                         net_debug!("started fast retransmit");
                     }
 
@@ -2163,6 +2314,42 @@ impl<'a> Socket<'a> {
             // deallocated from the buffer.
             if self.remote_last_seq < self.local_seq_no {
                 self.remote_last_seq = self.local_seq_no
+            }
+
+            // Kyokai: selective-acknowledgement loss recovery. Enter it when
+            // three segments' worth arrived above a hole, or three
+            // acknowledgements reported new bytes above it (RFC 6675: also
+            // when they carry data or window updates, which upstream does not
+            // count as duplicates); in it, pick the next hole to send again.
+            self.recovery
+                .note(self.local_seq_no, self.remote_last_seq, &repr.sack_ranges);
+            let mss = self.remote_mss;
+            match self.recovery.point {
+                Some(point) if self.local_seq_no >= point => {
+                    self.recovery.point = None;
+                    self.recovery.pending = None;
+                }
+                Some(_) => {
+                    let first_pending = self.pending_fast_retransmit
+                        || matches!(self.timer, Timer::FastRetransmit);
+                    if !first_pending
+                        && self
+                            .recovery
+                            .pending
+                            .is_none_or(|(start, _)| start < self.local_seq_no)
+                    {
+                        self.recovery.pending = self.recovery.next_hole(self.local_seq_no, mss);
+                    }
+                }
+                None if self.recovery.dupacks >= 3
+                    || self.recovery.sacked_above(self.local_seq_no) >= 3 * mss =>
+                {
+                    self.timer.set_for_fast_retransmit();
+                    self.recovery.point = Some(self.remote_last_seq);
+                    self.recovery.next = self.local_seq_no;
+                    net_debug!("started fast retransmit on selective acknowledgements");
+                }
+                None => {}
             }
         }
 
@@ -2299,7 +2486,9 @@ impl<'a> Socket<'a> {
 
     fn seq_to_transmit(&self, cx: &mut Context) -> bool {
         // Fast retransmits should always send, even if later congestion checks would disallow
-        if self.pending_fast_retransmit && !self.tx_buffer.is_empty() {
+        if (self.pending_fast_retransmit || self.recovery.pending.is_some())
+            && !self.tx_buffer.is_empty()
+        {
             return true;
         }
 
@@ -2487,6 +2676,8 @@ impl<'a> Socket<'a> {
                 // had sent them. This will cause all data in the queue
                 // to be sent again.
                 self.remote_last_seq = self.local_seq_no;
+                // Kyokai: everything goes again, so recovery starts over.
+                self.recovery = Recovery::default();
 
                 // Inform RTTE, so that it can can handle RTO backoff
                 self.rtte.on_rto();
@@ -2638,8 +2829,26 @@ impl<'a> Socket<'a> {
                     repr.payload = self.tx_buffer.get_allocated(0, size);
 
                     self.pending_fast_retransmit = false;
+                    // Kyokai: the first hole went; recovery looks above it.
+                    self.recovery.next = self.recovery.next.max(self.local_seq_no + size);
+                    self.rtte.on_retransmit();
 
                     0
+                } else if let Some((start, end)) = self.recovery.pending.take()
+                    && start >= self.local_seq_no
+                    && start - self.local_seq_no < self.tx_buffer.len()
+                {
+                    // Kyokai: a later hole goes again (`Recovery`).
+                    let offset = start - self.local_seq_no;
+                    let size = effective_mss
+                        .min(end - start)
+                        .min(self.tx_buffer.len() - offset);
+                    repr.seq_number = start;
+                    repr.payload = self.tx_buffer.get_allocated(offset, size);
+                    self.recovery.next = self.recovery.next.max(start + size);
+                    self.rtte.on_retransmit();
+
+                    offset
                 } else {
                     // Right edge of window, ie the max sequence number we're allowed to send.
                     let win_right_edge = self.local_seq_no + self.remote_win_len;

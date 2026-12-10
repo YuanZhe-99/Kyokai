@@ -455,6 +455,10 @@ func (v *viewer) keepSettings() {
 // scheduleDisplayConfig debounces and sends a `display-config` message to a
 // `dynamic-display`-capable host when Dynamic resolution, Virtual Retina
 // display, or a fixed Host resolution preset is enabled.
+// Notes: a configuration already sent to this session is not sent again; a
+// new session gets it, as its host made none (regression: after a reconnect
+// the same request was skipped, and a headless Mac streamed its 1920×1080
+// stand-in display instead of the pane's size).
 func (v *viewer) scheduleDisplayConfig(immediate bool) {
 	v.mu.Lock()
 	if (!v.dynamicResize && v.hostResolution == "") || v.original || !v.control || v.kvm {
@@ -480,13 +484,13 @@ func (v *viewer) scheduleDisplayConfig(immediate bool) {
 	if useVirt {
 		virtInt = 1
 	}
-	req := [4]int{cfg.Width, cfg.Height, cfg.Scale, virtInt}
+	req, sid := [4]int{cfg.Width, cfg.Height, cfg.Scale, virtInt}, v.session()
 	v.mu.Lock()
-	if req == v.lastDispReq {
+	if req == v.lastDispReq && sid == v.lastDispSID {
 		v.mu.Unlock()
 		return
 	}
-	v.lastDispReq = req
+	v.lastDispReq, v.lastDispSID = req, sid
 	if v.resizeTimer != nil {
 		v.resizeTimer.Stop()
 		v.resizeTimer = nil

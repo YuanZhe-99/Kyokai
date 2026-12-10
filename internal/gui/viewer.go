@@ -319,8 +319,11 @@ type viewer struct {
 	scalePref        int
 	// dipScale: the controller's pixels per DIP where the picture is
 	// painted (observeScale), seeded from the window as the stream starts.
-	dipScale    float32
+	dipScale float32
+	// lastDispReq is the display configuration last sent, and lastDispSID
+	// the session it went to: a new session (a reconnect) gets it again.
 	lastDispReq [4]int
+	lastDispSID uint64
 	resizeTimer *time.Timer
 	// original shows the picture at one point per pixel, scrolled, instead
 	// of fitted to the window.

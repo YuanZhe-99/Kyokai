@@ -263,7 +263,9 @@ promoted to `native` and the host automatically reopens capture so full Retina p
 In helper modes (`Follow Kyokai` / `Background service`), display mode calls are forwarded over the
 session agent link (`agent.rs`) so they execute inside the interactive console session. Restoring
 (`restore: true`) or ending the session unmirrors and destroys any virtual display and restores the
-host's original display mode.
+host's original display mode. So the viewer sends its configuration to each session it follows, a
+reconnect's too, and skips only one it already sent to that session (`lastDispSID`; skipping the
+repeat after a reconnect left a headless Mac streaming its 1920×1080 stand-in).
 
 RustDesk's QoS knows nothing of input: it raises the frame rate only from its probes, by 1 a second
 below the preset's normal rate and by 5 after three good probes in a row, from 15. Dragging a window
@@ -564,7 +566,9 @@ hardware, outside Kyokai.
 ## Clipboard
 
 While a session has `clipboard`, both engines watch their clipboard every 200 ms and wake
-immediately on incoming remote items (on Windows and macOS reading only when the sequence number or
+immediately on incoming remote items; an engine's sessions call the system clipboard one at a time
+(`clipboard::one`: AppKit does not promise that two threads may use the pasteboard at once, and a
+controller connected to two devices crashed when they did) (on Windows and macOS reading only when the sequence number or
 change count changed, retrying transient lock/empty reads across polls and retrying clipboard writes
 on contention; on Linux via the XDG Desktop Portal `org.freedesktop.portal.Clipboard` on GNOME
 Wayland when a RemoteDesktop session is active, Wayland's `ext-data-control` / `wlr-data-control`

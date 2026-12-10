@@ -31,7 +31,7 @@ const STEP: Duration = Duration::from_secs(90);
 
 /// Lan_ip is this computer's address toward the internet (no packet is
 /// sent: connecting a UDP socket only picks the route).
-fn lan_ip() -> IpAddr {
+pub(crate) fn lan_ip() -> IpAddr {
     let s = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
     s.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).unwrap();
     let ip = s.local_addr().unwrap().ip();
@@ -49,18 +49,19 @@ fn free_port(ip: IpAddr) -> u16 {
 }
 
 /// Node starts one embedded node of the test network.
-/// Inputs: `n` the last byte of its fixed virtual address; `listen` a TCP
+/// Inputs: `n` the last byte of its fixed virtual address; `listen` a
 /// listener URI or none; `peers` the URIs it dials; `disable_p2p` whether it
-/// stays off direct links it did not dial itself.
+/// stays off direct links it did not dial itself; `flags` more `[flags]` lines.
 /// Returns: the started node.
 /// Notes: no TUN, hole punching, UPnP or STUN, so the only direct links are
 /// the ones the test sets up.
-async fn node(
+pub(crate) async fn node(
     network: &str,
     n: u8,
     listen: Option<String>,
     peers: &[String],
     disable_p2p: bool,
+    flags: &str,
 ) -> Arc<NativeCoreInstance> {
     let q = |v: &str| serde_json::to_string(v).unwrap();
     let listeners = listen.as_deref().map(q).unwrap_or_default();
@@ -92,6 +93,7 @@ disable_udp_hole_punching = true
 disable_tcp_hole_punching = true
 disable_sym_hole_punching = true
 disable_upnp = true
+{flags}
 "#,
         id = uuid::Uuid::new_v4(),
         name = q(network),
@@ -104,7 +106,7 @@ disable_upnp = true
 }
 
 /// Direct says whether `from` has a direct link to the node `to`.
-async fn direct(from: &NativeCoreInstance, to: &NativeCoreInstance) -> bool {
+pub(crate) async fn direct(from: &NativeCoreInstance, to: &NativeCoreInstance) -> bool {
     let id = to.peer_id();
     from.peer_snapshots()
         .await
@@ -114,7 +116,10 @@ async fn direct(from: &NativeCoreInstance, to: &NativeCoreInstance) -> bool {
 
 /// Until polls `check` every 100 ms until it holds.
 /// Returns: how long that took. Notes: panics after STEP, naming `what`.
-async fn until<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) -> Duration {
+pub(crate) async fn until<F: Future<Output = bool>>(
+    what: &str,
+    mut check: impl FnMut() -> F,
+) -> Duration {
     let start = Instant::now();
     while !check().await {
         assert!(start.elapsed() < STEP, "{what}: not within {STEP:?}");
@@ -147,8 +152,16 @@ async fn threenode_direct_to_relay_after_a_cut() {
     let (relay_port, a_port) = (free_port(ip), free_port(ip));
     let tcp = |port: u16| format!("tcp://{}", SocketAddr::new(ip, port));
 
-    let relay = node(&network, 1, Some(tcp(relay_port)), &[], false).await;
-    let a = node(&network, 2, Some(tcp(a_port)), &[tcp(relay_port)], false).await;
+    let relay = node(&network, 1, Some(tcp(relay_port)), &[], false, "").await;
+    let a = node(
+        &network,
+        2,
+        Some(tcp(a_port)),
+        &[tcp(relay_port)],
+        false,
+        "",
+    )
+    .await;
     let proxy = Proxy::start(SocketAddr::new(ip, a_port)).await;
     let b = node(
         &network,
@@ -156,6 +169,7 @@ async fn threenode_direct_to_relay_after_a_cut() {
         None,
         &[tcp(relay_port), tcp(proxy.addr().port())],
         true,
+        "",
     )
     .await;
 
@@ -238,8 +252,16 @@ async fn threenode_dropping_the_direct_link_moves_to_the_relay_at_once() {
     let network = format!("kyokai-threenode-{}", uuid::Uuid::new_v4().simple());
     let (relay_port, a_port) = (free_port(ip), free_port(ip));
     let tcp = |port: u16| format!("tcp://{}", SocketAddr::new(ip, port));
-    let relay = node(&network, 1, Some(tcp(relay_port)), &[], false).await;
-    let a = node(&network, 2, Some(tcp(a_port)), &[tcp(relay_port)], false).await;
+    let relay = node(&network, 1, Some(tcp(relay_port)), &[], false, "").await;
+    let a = node(
+        &network,
+        2,
+        Some(tcp(a_port)),
+        &[tcp(relay_port)],
+        false,
+        "",
+    )
+    .await;
     let proxy = Proxy::start(SocketAddr::new(ip, a_port)).await;
     let b = node(
         &network,
@@ -247,6 +269,7 @@ async fn threenode_dropping_the_direct_link_moves_to_the_relay_at_once() {
         None,
         &[tcp(relay_port), tcp(proxy.addr().port())],
         true,
+        "",
     )
     .await;
     let mut listener = a

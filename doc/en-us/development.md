@@ -154,6 +154,19 @@ KYOKAI_PROFILE=ctl KYOKAI_PASSWORD=… kyokai-svc ctl connect --device 482916735
 KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys-every 300ms
 ```
 
+The core's `linkbench` test measures a session's transport between two EasyTier nodes in one
+process, the controller reaching the host only through a UDP relay on this computer that delays,
+drops (at random or in bursts) and queues datagrams at a bottleneck rate: a stream of 60 frames a
+second with input beside it on one connection, as a session sends, then a bulk transfer on another,
+each path with and without forward error correction ([networking.md](networking.md)). Run it in
+release on the LAN address (EasyTier refuses loopback peers), about half a minute for each path and
+setting; `LINKBENCH_PATHS` (`name:rtt_ms:loss_pct:burst:mbit`, comma-separated, mbit 0 for no
+bottleneck), `LINKBENCH_FEC` (`0,1`), `LINKBENCH_MBIT` and `LINKBENCH_SECONDS` change what it runs:
+
+```bash
+cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench -- --ignored --nocapture
+```
+
 ## Spikes
 
 The agent sidecar (`sidecar/`, [architecture.md](architecture.md#the-agent-sidecar)) is a Bun package pinned

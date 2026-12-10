@@ -2493,8 +2493,13 @@ fn free_port(taken: &[u16]) -> Option<u16> {
 /// only by the port whitelist) and peers of other networks at its listener
 /// (`private_mode`: no relaying of foreign networks); Kyokai's sessions
 /// never use those proxies.
-/// Notes: an official core runs this same configuration, with the
-/// network's own options over it (`external::merged`).
+/// The node also asks for forward error correction on its UDP connections
+/// (`enable_udp_fec`): either end of a connection may ask, so a connection
+/// to any EasyTier node that supports it repairs most lone losses without a
+/// retransmission, for at least a fifth more bytes on that connection.
+/// Notes: an official core runs this configuration's text (`config_text`)
+/// with the network's own options over it (`external::merged`), without the
+/// forward error correction, which an older core may not know.
 fn config(
     s: &Profile,
     device_id: &str,
@@ -2502,7 +2507,13 @@ fn config(
     latency_first: bool,
     listen: Option<u16>,
 ) -> anyhow::Result<TomlConfig> {
-    TomlConfig::new_from_str(&config_text(s, device_id, direct, latency_first, listen))
+    use easytier_core::config::toml::{ConfigLoader, FlagsPatch};
+    let cfg = TomlConfig::new_from_str(&config_text(s, device_id, direct, latency_first, listen))?;
+    cfg.patch_flags(FlagsPatch {
+        enable_udp_fec: Some(true),
+        ..Default::default()
+    });
+    Ok(cfg)
 }
 
 /// The text of a network's node configuration (`config`).
@@ -3209,6 +3220,8 @@ mod tests {
             // a relay for its own network.
             assert!(f.disable_quic_input && f.disable_kcp_input && f.private_mode);
             assert_eq!(f.latency_first, latency_first);
+            // Lone losses on UDP connections are repaired, not retransmitted.
+            assert!(f.enable_udp_fec);
         }
     }
 

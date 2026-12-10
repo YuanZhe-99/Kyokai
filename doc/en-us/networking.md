@@ -21,6 +21,7 @@ EasyTier core instead ([Official EasyTier core](#official-easytier-core)).
 | Proxy input and foreign networks | every node refuses EasyTier's QUIC and KCP proxy input (`disable_quic_input`, `disable_kcp_input`: a network member could otherwise open a connection to this computer's loopback through them, guarded only by the whitelist) and peers of other networks at its listener (`private_mode`: a listening node relays no foreign network). Kyokai's sessions never use those proxies: the data plane always carries them over smoltcp |
 | Routing | the fewest hops, or with "Latency-first routing" (`latency_first`, under Advanced, for every network) the lowest delay |
 | Runtime | a Tokio runtime owned by the core, shared by the nodes and sessions: half the logical processors as worker threads, at least 2 and at most 4 |
+| Forward error correction | asked for on every UDP connection (`enable_udp_fec`): a repair packet for every five data packets, so most lone losses are repaired without a retransmission, for at least a fifth more bytes on that connection. Either end may ask, so a connection with any EasyTier node that supports it gets it both ways, a relay server's included; TCP connections never do. An official core does not ask (an older one may not know the flag); the network's own options can |
 
 A node runs for each joined network while the engine runs. Changing a network restarts its node
 only, leaving it stops it, and changing Try direct connections restarts them all.
@@ -32,9 +33,27 @@ sound and input): the bytes leave as they are written. Only a goodbye waits, bri
 ([protocol.md](protocol.md)). The send and receive buffers are 128 KiB each. Kyokai builds smoltcp
 with CUBIC congestion control (its `socket-tcp-cubic` feature, switched on from `kyokai-core`'s
 manifest, which every socket EasyTier makes then gets) and from its own vendored copy
-(`core/third_party/smoltcp`, smoltcp 0.14.0 through `[patch.crates-io]`), whose retransmission
-timeout has a floor of 200 ms (Linux's) instead of a second, so a segment lost on a fast path goes
-again after a fifth of a second; `kyokai-core/tests/smoltcp.rs` checks both.
+(`core/third_party/smoltcp`, smoltcp 0.14.0 through `[patch.crates-io]`), changed for lossy paths
+(`KYOKAI.md` there lists the changes; `kyokai-core/tests/smoltcp.rs` checks them):
+
+- The retransmission timeout has a floor of 200 ms (Linux's) instead of a second, so a segment
+  lost on a fast path goes again after a fifth of a second.
+- Selective acknowledgements repair every loss in a window within a round trip or two (RFC 6675).
+  Upstream sent only the first lost segment again; a second loss in the same window waited out the
+  timeout, then went again with everything after it from a one-segment window.
+- An acknowledgement that reports new bytes above a hole counts as a duplicate even when it carries
+  data (RFC 6675). Upstream did not count those, so a lost input message, whose acknowledgements
+  ride on the video coming back, waited out the timeout: now it goes again after three more
+  messages and a round trip.
+- CUBIC grows by the bytes each acknowledgement covers, not one segment an acknowledgement, which
+  had halved its growth whenever the receiver acknowledged two segments at once.
+- A loss with no queue behind it (the smoothed round trip within three segments' worth of the
+  least measured, TCP Veno's test), as random loss on Wi-Fi, cuts CUBIC's window by a tenth instead
+  of 30 %; a full bottleneck still counts as congestion.
+
+The core's `linkbench` test measures the effect, with and without forward error correction, over
+simulated paths ([development.md](development.md); figures in
+[platform-notes.md](platform-notes.md)).
 
 ## Settings
 

@@ -2534,3 +2534,42 @@ func TestViewerVirtualRetinaAndHostResolution(t *testing.T) {
 		t.Fatalf("host preset payload = %v", m)
 	}
 }
+
+// TestDisplayConfigAfterReconnect: the same display configuration is not sent
+// twice to one session, and is sent again to the session a reconnect makes
+// (regression: the request matched the last one sent and was skipped, so a
+// headless Mac host streamed its 1920×1080 stand-in display).
+func TestDisplayConfigAfterReconnect(t *testing.T) {
+	a := &App{viewers: map[string]*viewer{}}
+	v := a.newViewer("998877665", localapi.About{OS: "macos"}, desktopWant, false, 0)
+	v.app = nil
+	v.control = true
+	v.phase.Peer.OS = "macos"
+	v.box = ui.Rect{W: 831, H: 425}
+	v.dipScale = 2
+	v.dynamicResize = true
+	sent := func() bool {
+		t.Helper()
+		select {
+		case raw := <-v.out:
+			var m map[string]any
+			_ = json.Unmarshal(raw[1:], &m)
+			if m["type"] != "display-config" || m["width"] != float64(1662) {
+				t.Fatalf("sent %v", m)
+			}
+			return true
+		default:
+			return false
+		}
+	}
+	for _, c := range []struct {
+		sid  uint64
+		want bool
+	}{{1, true}, {1, false}, {3, true}, {3, false}} {
+		v.sid.Store(c.sid)
+		v.scheduleDisplayConfig(true)
+		if got := sent(); got != c.want {
+			t.Errorf("session %d: sent = %v, want %v", c.sid, got, c.want)
+		}
+	}
+}

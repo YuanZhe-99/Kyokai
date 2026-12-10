@@ -42,8 +42,8 @@ secrets），也不会在 `main` 的 CI 中运行（发布会恢复 CI 保存的
 4. vcpkg：一起移动 `third_party/upstream.json`（标签与提交）和 `core/vcpkg-configuration.json` 中的 baseline
    （`tools/deps` 会检查两者一致）；运行 `scripts/codecs.sh`，重新生成绑定（[development.md](development.md)），审阅
    libvpx 与 libaom 的发布说明和许可证文件（`third_party/licenses`），并运行编解码往返测试（`cargo test -p kyokai-core soft`）。
-5. smoltcp：把新发布的 `.crate` 解包到 `core/third_party/smoltcp`，重新做 Kyokai 的那一处修改（`KYOKAI.md`），
-   并运行 `cargo test --manifest-path core/Cargo.toml --workspace`（`kyokai-core/tests/smoltcp.rs`）。
+5. smoltcp：把新发布的 `.crate` 解包到 `core/third_party/smoltcp`，重新做 Kyokai 的各处修改（`KYOKAI.md`），
+   并运行 `cargo test --manifest-path core/Cargo.toml --workspace`（`kyokai-core/tests/smoltcp.rs`），再运行该 crate 自己的测试（命令见 `KYOKAI.md`）。
 6. Rust：修改 `rust-toolchain.toml` 与工作流中的工具链。
    Bun 与 Pi（agent sidecar）：修改 `sidecar/package.json` 中的 `packageManager` 与三个 `@earendil-works` 版本，
    `bun install` 重写 `bun.lock`，阅读 Pi 的更新说明中 sidecar 用到的 SDK 调用（`sidecar/src/main.ts`），在那里运行

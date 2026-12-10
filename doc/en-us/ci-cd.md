@@ -51,9 +51,9 @@ Every change set starts with `go run ./tools/deps check`. When an upstream has m
    `scripts/codecs.sh`, regenerate the bindings ([development.md](development.md)), review the
    libvpx and libaom release notes and license files (`third_party/licenses`), and run the codec
    round-trip tests (`cargo test -p kyokai-core soft`).
-5. smoltcp: unpack the new release's `.crate` into `core/third_party/smoltcp`, make Kyokai's one change
+5. smoltcp: unpack the new release's `.crate` into `core/third_party/smoltcp`, make Kyokai's changes
    again (`KYOKAI.md`) and run `cargo test --manifest-path core/Cargo.toml --workspace`
-   (`kyokai-core/tests/smoltcp.rs`).
+   (`kyokai-core/tests/smoltcp.rs`), then the crate's own tests (`KYOKAI.md` gives the command).
 6. Rust: change `rust-toolchain.toml` and the toolchain in the workflows.
    Bun and Pi (the agent sidecar): change `packageManager` and the three `@earendil-works` pins in
    `sidecar/package.json`, `bun install` to rewrite `bun.lock`, read Pi's changelog for the SDK calls the

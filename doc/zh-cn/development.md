@@ -109,6 +109,16 @@ KYOKAI_PROFILE=ctl KYOKAI_PASSWORD=… kyokai-svc ctl connect --device 482916735
 KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys-every 300ms
 ```
 
+核心的 `linkbench` 测试测量会话在同一进程中两个 EasyTier 节点之间的传输：控制端只能经由本机上的一个 UDP 中转到达被控端，
+该中转对数据报施加延迟、丢弃（随机或成串）并按瓶颈速率排队。它先在一个连接上发送每秒 60 帧的流并同时附带输入（与会话的发送方式
+相同），再在另一个连接上批量传输；每条路径分别在启用与不启用前向纠错时测量（[networking.md](networking.md)）。请以 release
+模式在局域网地址上运行（EasyTier 拒绝回环对端），每条路径的每种设置约半分钟；`LINKBENCH_PATHS`（`name:rtt_ms:loss_pct:burst:mbit`，
+以逗号分隔，mbit 为 0 表示没有瓶颈）、`LINKBENCH_FEC`（`0,1`）、`LINKBENCH_MBIT` 与 `LINKBENCH_SECONDS` 改变它运行的内容：
+
+```bash
+cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench -- --ignored --nocapture
+```
+
 ## 可行性验证
 
 agent sidecar（`sidecar/`，[architecture.md](architecture.md#agent-sidecar)）是一个版本精确固定的 Bun 包（`package.json`、

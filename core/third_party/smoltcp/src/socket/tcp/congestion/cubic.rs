@@ -8,6 +8,8 @@ const BETA_CUBIC: f64 = 0.7;
 const C: f64 = 0.4;
 // RFC 9438 §4.3: α_cubic = 3(1-β)/(1+β). ~0.5294 for β=0.7.
 const ALPHA_CUBIC: f64 = 3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC);
+// Kyokai: the decrease for a loss with no queue behind it (`Cubic::random_loss`).
+const BETA_RANDOM: f64 = 0.9;
 
 const DEFAULT_MSS: usize = 1024;
 
@@ -30,6 +32,11 @@ pub struct Cubic {
     // again (RFC 5681 section 3.1).
     in_rto_recovery: bool,
     idle_start: Option<Instant>, // RFC 9438 §4.2: when in-flight last hit 0
+    // Kyokai: the decrease at the latest loss (BETA_CUBIC or BETA_RANDOM), and
+    // the round trip as last seen, smoothed and the least, in milliseconds.
+    beta: f64,
+    srtt: u32,
+    min_rtt: Option<u32>,
 }
 
 impl Cubic {
@@ -48,6 +55,9 @@ impl Cubic {
             in_fast_recovery: false,
             in_rto_recovery: false,
             idle_start: None,
+            beta: BETA_CUBIC,
+            srtt: 0,
+            min_rtt: None,
         };
         cubic.recompute_k();
         cubic
@@ -56,8 +66,21 @@ impl Cubic {
     // K = cbrt(w_max * (1 - beta) / C) ^ 1/3
     fn recompute_k(&mut self) {
         let c_as_bytes = C * self.mss as f64;
-        let k3 = (self.w_max as f64) * (1.0 - BETA_CUBIC) / c_as_bytes;
+        let k3 = (self.w_max as f64) * (1.0 - self.beta) / c_as_bytes;
         self.k = cube_root(k3);
+    }
+
+    // Kyokai: whether a loss came with no queue behind it, as random loss on
+    // Wi-Fi does, rather than from a full bottleneck (TCP Veno's test, IEEE
+    // JSAC 2003): the data queued in the path, cwnd × (srtt − min_rtt) / srtt,
+    // is under three segments. Such a loss cuts the window by a tenth
+    // (BETA_RANDOM), not 30 %; with no round trip measured yet, by 30 %.
+    fn random_loss(&self) -> bool {
+        let Some(min_rtt) = self.min_rtt else {
+            return false;
+        };
+        let queued = self.srtt.saturating_sub(min_rtt) as u64;
+        (self.cwnd as u64) * queued < 3 * (self.mss as u64) * (self.srtt.max(1) as u64)
     }
 
     // RFC 9438 §4.2: subtract the most recent idle period from t by sliding
@@ -78,7 +101,14 @@ impl Controller for Cubic {
     }
 
     fn on_ack(&mut self, now: Instant, len: usize, in_flight: usize, rtt: &RttEstimator) {
-        let segment = len.min(self.mss);
+        // Kyokai: grow by the bytes acknowledged (byte counting, RFC 3465),
+        // not by one segment an ACK: a receiver that takes a burst in one poll
+        // acknowledges it with one ACK, and counting ACKs then hardly grew the
+        // window. Slow start stops at ssthresh, as Linux does.
+        let acked = len;
+        // Kyokai: the round trip for `random_loss`.
+        self.srtt = rtt.smoothed_rtt();
+        self.min_rtt = rtt.min_rtt();
 
         self.absorb_idle(now);
 
@@ -104,10 +134,11 @@ impl Controller for Cubic {
             self.w_est = self.cwnd as f64;
             return;
         } else if self.cwnd < self.ssthresh {
-            // Slow start: increase `cwnd` by 1 MSS per ACK.
+            // Slow start: increase `cwnd` by the bytes acknowledged.
             self.cwnd = self
                 .cwnd
-                .saturating_add(segment)
+                .saturating_add(acked)
+                .min(self.ssthresh)
                 .min(self.rwnd)
                 .max(self.mss);
             return;
@@ -147,7 +178,7 @@ impl Controller for Cubic {
                 ALPHA_CUBIC
             };
 
-            self.w_est += alpha * self.mss as f64 * segment as f64 / self.cwnd as f64;
+            self.w_est += alpha * self.mss as f64 * acked as f64 / self.cwnd as f64;
             self.w_est
         };
 
@@ -169,7 +200,7 @@ impl Controller for Cubic {
 
         // TODO: clamps to 0 on small w_cubic_target (i.e. close to plateau)
         // add additional counter (linux `cwnd_cnt`?) to track "lost" bytes
-        let increment = (w_cubic_target as usize).saturating_sub(self.cwnd) * segment / self.cwnd;
+        let increment = (w_cubic_target as usize).saturating_sub(self.cwnd) * acked / self.cwnd;
         self.cwnd = (self.cwnd + increment).min(self.rwnd).max(self.mss);
     }
 
@@ -190,6 +221,9 @@ impl Controller for Cubic {
             // RFC 9438 §4.3: remember the cwnd at this congestion event so W_est can
             // detect when it has recovered and switch α_cubic to 1.
             self.cwnd_prior = self.cwnd;
+            // Kyokai: a loss with no queue behind it cuts less (`random_loss`).
+            let random = self.random_loss();
+            self.beta = if random { BETA_RANDOM } else { BETA_CUBIC };
 
             // TODO: Make this optional?
             // RFC recommends (SHOULD) disabling if only a single CUBIC flow is on a network.
@@ -197,14 +231,25 @@ impl Controller for Cubic {
             // RFC 9483.4.7: Fast Convergence
             // If loss happened at a smaller cwnd than before, it indicates a new flow.
             // Reduce the cubic plateau more than usual to create headroom.
-            self.w_max = if self.cwnd < self.w_max {
+            // Kyokai: not for a random loss, which says nothing of other flows.
+            self.w_max = if !random && self.cwnd < self.w_max {
                 ((self.cwnd as f64) * (1.0 + BETA_CUBIC) / 2.0) as usize
             } else {
                 self.cwnd
             };
 
-            self.ssthresh = ((in_flight as f64 * BETA_CUBIC) as usize).max(2 * self.mss);
+            // Kyokai: a random loss is cut from the window, as Linux cuts every
+            // loss: just after a stretched ACK the data in flight understates
+            // it. A loss from congestion is cut from the data in flight.
+            let base = if random { self.cwnd } else { in_flight };
+            self.ssthresh = ((base as f64 * self.beta) as usize).max(2 * self.mss);
             self.cwnd = self.ssthresh.min(self.rwnd).saturating_add(3 * self.mss);
+            // Kyokai: after a random loss the window grows back as Reno's does
+            // (α = 1): the smaller α_cubic only keeps CUBIC's milder cut fair to
+            // Reno flows sharing a queue, and there was none.
+            if random {
+                self.cwnd_prior = self.ssthresh;
+            }
 
             self.recovery_start = Some(now);
             self.in_fast_recovery = true;
@@ -223,6 +268,7 @@ impl Controller for Cubic {
 
         self.cwnd = self.mss;
         self.cwnd_prior = in_flight;
+        self.beta = BETA_CUBIC;
 
         // RFC 9438 §4.8: defer W_max and K reset to the start of the next CA stage.
         self.recovery_start = None;
@@ -318,6 +364,34 @@ mod test {
 
     fn rtte() -> RttEstimator {
         RttEstimator::default()
+    }
+
+    // Kyokai: a loss with no queue behind it (srtt near the least round trip)
+    // cuts the window by BETA_RANDOM and lets it grow back at α = 1; one with
+    // a queue still cuts the data in flight by BETA_CUBIC.
+    #[test]
+    fn random_loss_cuts_less() {
+        for (rtts, random) in [([40, 40, 41], true), ([40, 80, 90], false)] {
+            let mut rtte = RttEstimator::default();
+            for r in rtts {
+                rtte.sample(r);
+            }
+            let mut cubic = Cubic::new();
+            cubic.set_mss(MSS);
+            cubic.set_remote_window(64 * MSS);
+            cubic.cwnd = 40 * MSS;
+            cubic.ssthresh = 20 * MSS;
+            cubic.on_ack(Instant::from_millis(0), MSS, 30 * MSS, &rtte);
+            let cwnd = cubic.window();
+            cubic.on_loss(Instant::from_millis(1), 30 * MSS);
+            let expect = if random {
+                (cwnd as f64 * BETA_RANDOM) as usize
+            } else {
+                (30.0 * MSS as f64 * BETA_CUBIC) as usize
+            };
+            assert_eq!(cubic.ssthresh, expect, "random {random}");
+            assert_eq!(cubic.cwnd_prior == cubic.ssthresh, random);
+        }
     }
 
     #[test]
@@ -480,13 +554,13 @@ mod test {
         assert_eq!(cubic.recovery_start, None);
         assert_eq!(cubic.w_max, w_max_before_rto);
 
-        // slow start grows by at most the MSS per ack
+        // Kyokai: slow start grows by the bytes acknowledged (RFC 3465)
         let initial_cwnd = cubic.window();
-        for i in 0..10 {
+        for i in 0..5 {
             let initial_cwnd = cubic.window();
             let now = Instant::from_millis(i);
             ack(&mut cubic, MSS * 2, now);
-            assert_eq!(cubic.window(), initial_cwnd + MSS);
+            assert_eq!(cubic.window(), initial_cwnd + MSS * 2);
         }
         assert_eq!(cubic.window(), initial_cwnd + MSS * 10);
 
@@ -535,7 +609,8 @@ mod test {
             time += 1;
             let initial_cwnd = cubic.window();
             ack(&mut cubic, MSS, Instant::from_millis(time));
-            assert_eq!(cubic.window(), initial_cwnd + MSS);
+            // Kyokai: slow start stops at ssthresh.
+            assert_eq!(cubic.window(), (initial_cwnd + MSS).min(cubic.ssthresh));
         }
         assert!(cubic.window() >= cubic.ssthresh);
         assert!(cubic.window() < cubic.ssthresh + MSS);
