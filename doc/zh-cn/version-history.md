@@ -1,5 +1,20 @@
 # 版本历史
 
+## 1.1.0（2026-12-10）
+
+- **会话在有丢包的路径上保持顺畅（`core/third_party/smoltcp`、`core/kyokai-core`）**：Kyokai 内置的 smoltcp（数据面的 TCP）增加了四处修改，列于其 `KYOKAI.md`：
+  - 选择性确认丢包恢复（RFC 6675）在一两个往返内修复一个窗口中的每一处空洞，不再等待重传超时；接收方最多报告三个区间。
+  - 报告了空洞之上新字节的确认即使携带数据也算作重复确认，因此与回传视频并行的输入消息丢失后，再发出三条消息、经过一个往返就会重发，而不是等 200 毫秒。
+  - CUBIC 按确认的字节数增长（RFC 3465）。
+  - 背后没有排队的丢包（TCP Veno 的判断），例如 Wi-Fi 上的随机丢包，只把窗口减小十分之一而不是 30 %。
+
+  内嵌的 EasyTier 节点还请求启用 UDP 前向纠错（`enable_udp_fec`；官方核心不变，任何标准 EasyTier 服务器都可使用，无论是否支持它）。用新的 `linkbench` 测试在 40 毫秒、0.5 % 丢包下实测：送达帧数 403 → 844–879（共 901），晚到帧 62 % → 不到 1 %，输入 p99 约 190 → 28–56 毫秒，批量 4.6 → 15 Mbit/s（[platform-notes.md](platform-notes.md)）。
+- **两个会话共享剪贴板时引擎不再崩溃（`core/kyokai-core`）**：引擎的各会话轮流调用系统剪贴板（`clipboard::one`）；两个会话同时读取 macOS 剪贴板曾使控制端引擎崩溃（`shares_call_the_clipboard_one_at_a_time`）。
+- **重连后“动态分辨率”依然生效（`internal/gui`）**：查看器向新会话再次发送显示配置（`lastDispSID`），无头 Mac 重连后不再推流其 1920×1080 的替身显示器。
+- **macOS 构建（`core/kyokai-core`）**：`display_mode.rs` 在 macOS 上导入 `mode_points`。
+- **Android**：`versionCode = 10100`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.9.0（2026-12-10 检查）。
+
 ## 1.0.6（2026-12-09）
 
 - **macOS 虚拟 Retina 显示器以精确的 Retina 尺寸出现（`core/kyokai-core`）**：开启 HiDPI 时 `CGVirtualDisplayMode` 以逻辑点数注册（1× 时以像素注册），WindowServer 因此在 `pw`×`ph` 像素上提供精确的 `lw`×`lh` @ 2× 模式，显示器以该模式出现，原地调整大小时亦然；以像素注册时不提供这样的模式（只有宽度不超过 1920 像素的 2× 模式），Mac 绘制缩放后的 1× 显示器（`mode_points`、`mode_points_registers_points_for_retina`）。经 SSH 在无头 Mac mini（M4，macOS 27.2.1）上用测试显示器实测：创建时为 3324×1702 像素上的 1662×851，原地调整后为 2298×1412 像素上的 1149×706，并由独立进程设置模式。

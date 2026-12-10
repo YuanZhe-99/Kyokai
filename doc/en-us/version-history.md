@@ -1,5 +1,37 @@
 # Version history
 
+## 1.1.0 (2026-12-10)
+
+- **Sessions hold up on lossy paths (`core/third_party/smoltcp`, `core/kyokai-core`)**: Kyokai's
+  vendored smoltcp, the data plane's TCP, gains four changes listed in its `KYOKAI.md`:
+  - Selective-acknowledgement loss recovery (RFC 6675) repairs every hole in a window within a
+    round trip or two instead of waiting out the retransmission timeout, and a receiver reports up
+    to three ranges.
+  - An acknowledgement that reports new bytes above a hole counts as a duplicate even when it
+    carries data, so a lost input message beside the returning video goes again after three
+    messages and a round trip, not after 200 ms.
+  - CUBIC grows by the bytes acknowledged (RFC 3465).
+  - A loss with no queue behind it (TCP Veno's test), as random loss on Wi-Fi, cuts the window by a
+    tenth, not 30 %.
+
+  Embedded EasyTier nodes also ask for UDP forward error correction (`enable_udp_fec`; official
+  cores unchanged, and any standard EasyTier server works, with or without it). Measured with the
+  new `linkbench` test at 40 ms and 0.5 % loss: frames delivered 403 → 844–879 of 901, late frames
+  62 % → under 1 %, input p99 about 190 → 28–56 ms, bulk 4.6 → 15 Mbit/s
+  ([platform-notes.md](platform-notes.md)).
+- **No engine crash with two sessions sharing the clipboard (`core/kyokai-core`)**: an engine's
+  sessions call the system clipboard one at a time (`clipboard::one`); two reading the macOS
+  pasteboard at once crashed a controller's engine
+  (`shares_call_the_clipboard_one_at_a_time`).
+- **Dynamic resize survives a reconnect (`internal/gui`)**: the viewer sends its display
+  configuration again to a new session (`lastDispSID`), so a headless Mac no longer streams its
+  1920×1080 stand-in after reconnecting.
+- **macOS build (`core/kyokai-core`)**: `display_mode.rs` imports `mode_points` on macOS.
+- **Android**: `versionCode = 10100`.
+- **Upstreams & dependencies**: Checked, unchanged: MyGo `v1.0.0-beta.10`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.9.0 (checked 2026-12-10).
+
 ## 1.0.6 (2026-12-09)
 
 - **macOS Virtual Retina display comes up at the exact Retina size (`core/kyokai-core`)**: the
