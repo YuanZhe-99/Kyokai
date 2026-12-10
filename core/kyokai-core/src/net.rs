@@ -46,6 +46,38 @@ fn net_workers() -> usize {
     (n / 2).clamp(2, 4)
 }
 
+/// Installs tokio's SIGCHLD handler now, before any child process, and sets
+/// SA_ONSTACK on it (signal-hook-registry leaves it out): in a Go process
+/// (the GUI, kyokai-svc) a child's exit may be signalled on a Go thread,
+/// and Go aborts on a handler without it ("non-Go code set up signal
+/// handler without SA_ONSTACK flag").
+/// Side effects: installs a SIGCHLD handler for the whole process and
+/// changes its flags.
+/// Notes: call inside the runtime, whose signal driver the handler wakes.
+/// tokio installs the handler once, with its first child or SIGCHLD
+/// stream, and never again; EasyTier starts `networksetup` on macOS
+/// whenever it lists interfaces, so the flag has to be there before any
+/// node starts. A thread without an alternate stack runs the handler on its
+/// own stack as before.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn sigchld_on_stack() {
+    // Dropping the stream leaves the handler installed.
+    let _ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child());
+    // SAFETY: reads the current action into a zeroed struct this function
+    // owns, then sets it back with one more flag; the handler is unchanged.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut action) == 0
+            && action.sa_sigaction != libc::SIG_DFL
+            && action.sa_sigaction != libc::SIG_IGN
+            && action.sa_flags & libc::SA_ONSTACK == 0
+        {
+            action.sa_flags |= libc::SA_ONSTACK;
+            libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut());
+        }
+    }
+}
+
 /// The ports the nodes may listen on for direct connections (TCP and UDP,
 /// the first free one each): with direct connections on, devices on the
 /// same network reach each other by their local addresses, which hole
@@ -419,6 +451,11 @@ impl Network {
             .enable_all()
             .build()
             .map_err(|e| format!("network runtime: {e}"))?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _in = rt.enter();
+            sigchld_on_stack();
+        }
         let mut net = Network {
             rt,
             device_id: ctx.identity.device_id(),
@@ -2638,6 +2675,38 @@ fn nat_name(n: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: tokio installed its SIGCHLD handler without SA_ONSTACK
+    /// with the first child anyone started (EasyTier's `networksetup` on
+    /// macOS), and the Go process the core runs in aborted when that
+    /// child's exit was signalled on a Go thread (CI's ABI smoke test on
+    /// macOS). The handler has the flag before any child, and keeps it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn sigchld_runs_on_the_signal_stack() {
+        let on_stack = || {
+            // SAFETY: reads the current action into a zeroed struct.
+            let action = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                assert_eq!(
+                    libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut action),
+                    0
+                );
+                action
+            };
+            ![libc::SIG_DFL, libc::SIG_IGN].contains(&action.sa_sigaction)
+                && action.sa_flags & libc::SA_ONSTACK != 0
+        };
+        sigchld_on_stack();
+        assert!(on_stack());
+        let status = tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 0")
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success() && on_stack());
+    }
 
     /// A peer is on this LAN when one of its addresses lies in one of this
     /// device's private subnets, never through loopback, link-local,

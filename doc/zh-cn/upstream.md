@@ -117,6 +117,11 @@ Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版�
   优先 `default_protocol` 的协议，其次 UDP。没有监听时只剩打洞，而打洞需要共用的路由器把设备的数据包转回它自己的
   网络，所以同一局域网中的两台设备走了中继（2026-10-18 所见）。配置的监听必须能绑定，否则实例的 `start()` 失败；
   `disable_p2p` 会双向停止直接连接（对端会遵守对方的这一标志）。
+- **子进程。** 在 macOS 上，列举网卡时会通过 `tokio::process` 启动 `networksetup -listallhardwareports`
+  （结果保留一分钟）。tokio 在它的第一个子进程时通过 signal-hook-registry 安装 SIGCHLD 处理器，不带 SA_ONSTACK，
+  此后不再安装；在 Go 宿主中，子进程退出的信号若落在 Go 线程上，进程就会中止（"non-Go code set up signal
+  handler without SA_ONSTACK flag"；2026-12-10 在 CI 的 macOS ABI 冒烟测试中所见）。Kyokai 在网络运行时启动时、
+  任何节点之前自行安装该处理器并加上这个标志。
 - **实测（S1，Windows ARM64，`spikes/s1-easytier`）。** 两个内嵌节点加一个原版 v2.7.0 `easytier-core`（也以外部网络公共服务器方式）：
   路由带有 `inst_id` 与 hostname；`data_plane_tcp_bind/connect` 经 tcp、udp、ws、quic、wg 连接器双向可用，`accept()` 给出对端虚拟地址；
   `tcp_whitelist` 拦截其他端口（表现为连接超时）且不影响出站；十次停止/启动无泄漏；无需管理员、无 TUN、无 `wintun`/`Packet.dll`。

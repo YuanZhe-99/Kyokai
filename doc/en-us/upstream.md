@@ -163,6 +163,12 @@ when they run; anything not listed here is not assumed.
   devices on one LAN went through the relay (seen 2026-10-18). A configured listener must bind,
   or the instance's `start()` fails; `disable_p2p` stops direct connections both ways (a peer
   honours the other's flag).
+- **Child processes.** On macOS, listing interfaces starts `networksetup -listallhardwareports`
+  through `tokio::process` (the answer is kept for a minute). tokio installs its SIGCHLD handler
+  with its first child, through signal-hook-registry, without SA_ONSTACK, and never again; in a Go
+  host, a child's exit signalled on a Go thread then aborts the process ("non-Go code set up signal
+  handler without SA_ONSTACK flag"; seen in CI's ABI smoke test on macOS, 2026-12-10). Kyokai
+  installs the handler itself when its network runtime starts, before any node, and adds the flag.
 - **Measured (S1, Windows ARM64, `spikes/s1-easytier`).** Two embedded nodes and a stock v2.7.0
   `easytier-core` (also as a foreign-network public server): routes carry `inst_id` and hostname;
   `data_plane_tcp_bind/connect` works both ways over tcp, udp, ws, quic and wg connectors and
