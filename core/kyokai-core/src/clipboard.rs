@@ -2251,6 +2251,8 @@ mod tests {
 
         struct MockState {
             serial: AtomicU32,
+            /// Serials read so far, counted once each read is done.
+            serial_reads: AtomicU32,
             fail_sets: AtomicU32,
             empty_reads: AtomicU32,
             written: Mutex<Vec<Item>>,
@@ -2260,7 +2262,9 @@ mod tests {
         struct Mock(Arc<MockState>);
         impl Clipboard for Mock {
             fn serial(&mut self) -> Option<u32> {
-                Some(self.0.serial.load(Ordering::SeqCst))
+                let serial = self.0.serial.load(Ordering::SeqCst);
+                self.0.serial_reads.fetch_add(1, Ordering::SeqCst);
+                Some(serial)
             }
             fn item(&mut self) -> Option<Item> {
                 self.item_for(true)
@@ -2284,6 +2288,9 @@ mod tests {
                     return false;
                 }
                 self.0.written.lock().unwrap().push(item.clone());
+                // As a system clipboard does, the write shows before its
+                // serial moves.
+                std::thread::sleep(Duration::from_millis(50));
                 *self.0.current.lock().unwrap() = Some(item.clone());
                 self.0.serial.fetch_add(1, Ordering::SeqCst);
                 true
@@ -2292,6 +2299,7 @@ mod tests {
 
         let state = Arc::new(MockState {
             serial: AtomicU32::new(1),
+            serial_reads: AtomicU32::new(0),
             fail_sets: AtomicU32::new(2),
             empty_reads: AtomicU32::new(0),
             written: Mutex::new(Vec::new()),
@@ -2313,6 +2321,15 @@ mod tests {
             state.written.lock().unwrap().as_slice(),
             &[Item::Text("incoming".into())]
         );
+        // The share reads the serial its write left before the next copy, as
+        // a person copying again would: a serial read after the write shows
+        // up first. Copying earlier, the share took the copy for its own
+        // write and never offered it (failed CI on Windows ARM).
+        let reads = state.serial_reads.load(Ordering::SeqCst);
+        while state.serial_reads.load(Ordering::SeqCst) == reads {
+            assert!(Instant::now() < deadline, "serial not read after the write");
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         // Serial bumps while clipboard temporarily reads None (lock / delayed
         // rendering): share() retries instead of committing `seen` early.
