@@ -1,5 +1,24 @@
 # Version history
 
+## 1.1.1 (2026-12-10)
+
+- **No abort on macOS when EasyTier starts a child process (`core/kyokai-core`)**: EasyTier starts
+  `networksetup` through `tokio::process` whenever it lists interfaces on macOS, and tokio then
+  installs its SIGCHLD handler without SA_ONSTACK; the core added the flag only after starting an
+  official EasyTier core, so until then a child's exit signalled on a Go thread could abort the GUI
+  or `kyokai-svc` ("non-Go code set up signal handler without SA_ONSTACK flag", seen in CI's ABI
+  smoke test on macOS Intel). The network runtime now installs the handler itself as it starts,
+  before any node, and sets the flag (`net::sigchld_on_stack`,
+  `sigchld_runs_on_the_signal_stack`). A Go host on Linux aborted 3 of 3 times without the flag and
+  survived 800 child exits 3 of 3 times with it ([upstream.md](upstream.md)).
+- **Tests (`core/kyokai-core`)**: the clipboard share test waits until the share has read the serial
+  its own write left before copying again; copying earlier, the share took the copy for its own
+  write (failed CI once on Windows ARM; its mock now shows a write 50 ms before the serial moves).
+- **Android**: `versionCode = 10101`.
+- **Upstreams & dependencies**: Checked, unchanged: MyGo `v1.0.0-beta.10`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun
+  1.4.5, Pi 1.9.0 (checked 2026-12-10).
+
 ## 1.1.0 (2026-12-10)
 
 - **Sessions hold up on lossy paths (`core/third_party/smoltcp`, `core/kyokai-core`)**: Kyokai's

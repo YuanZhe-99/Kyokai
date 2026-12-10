@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.1.1（2026-12-10）
+
+- **EasyTier 启动子进程时 macOS 上不再中止（`core/kyokai-core`）**：EasyTier 在 macOS 上每次列举网卡都会通过 `tokio::process` 启动 `networksetup`，tokio 随之安装不带 SA_ONSTACK 的 SIGCHLD 处理器；核心原先只在启动官方 EasyTier 核心之后才加上这个标志，在那之前，子进程退出的信号若落在 Go 线程上，就可能使 GUI 或 `kyokai-svc` 中止（"non-Go code set up signal handler without SA_ONSTACK flag"，见于 CI 在 macOS Intel 上的 ABI 冒烟测试）。现在网络运行时在启动时、任何节点之前自行安装该处理器并加上标志（`net::sigchld_on_stack`、`sigchld_runs_on_the_signal_stack`）。Linux 上的 Go 宿主不加标志时 3 次中止 3 次，加上后 3 次都撑过了 800 个子进程退出（[upstream.md](upstream.md)）。
+- **测试（`core/kyokai-core`）**：剪贴板共享测试等共享读到自己写入后的序号再复制；更早复制时，共享会把这次复制当成自己的写入（曾使 Windows ARM 上的 CI 失败一次；其模拟剪贴板现在在序号变化前 50 毫秒就显示写入）。
+- **Android**：`versionCode = 10101`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.9.0（2026-12-10 检查）。
+
 ## 1.1.0（2026-12-10）
 
 - **会话在有丢包的路径上保持顺畅（`core/third_party/smoltcp`、`core/kyokai-core`）**：Kyokai 内置的 smoltcp（数据面的 TCP）增加了四处修改，列于其 `KYOKAI.md`：

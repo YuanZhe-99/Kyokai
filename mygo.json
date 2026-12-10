@@ -1,7 +1,7 @@
 {
   "name": "Kyokai",
   "identifier": "com.yuanzhe.kyokai",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "copyright": "Copyright (C) 2026 YuanZhe",
   "main": "./cmd/kyokai",
   "out": "build",
@@ -48,7 +48,7 @@
   },
   "android": {
     "minSdk": 26,
-    "versionCode": 10100,
+    "versionCode": 10101,
     "permissions": [
       "ACCESS_NETWORK_STATE",
       "ACCESS_WIFI_STATE",
