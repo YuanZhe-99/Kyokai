@@ -1,5 +1,14 @@
 # 版本历史
 
+## 1.1.3（2026-12-11）
+
+- **顶栏选项卡只剩一行（`internal/gui`）**：使用顶栏选项卡且只显示一个小窗（单独的，或在分组中最大化的）时，栏中有空间，这个小窗的控件——AI 会话的“重命名”与状态、控制栏、小窗的按钮——即进入它的选项卡，它的标题栏不再绘制，窗口只有一行标题而不是两行（`controlsInTab`、`tabControls`、`paneButtons`；[gui.md](gui.md) 的“窗口”）。移动有相差 48 点的两个阈值（`tabCtlSlack`），比较的宽度不随移动而变，其他选项卡至多保留 160 点（`tabsRoomMin`），拖动选项卡或菜单、选择器、搜索、设置打开期间冻结，控制栏回到标题栏而不是浮在画面上（`holdInHead`）：窗口以 8 点为一步从 900 点拉到 1700 点再拉回，控件恰好移动两次（`TestControlsInTab`、`TestTopTabControls`、`TestTopTabControlsAI`、`TestTopTabControlsHome`）。
+- **分屏列表在其选择移动了它的按钮时关闭（`internal/gui`）**：从分屏按钮的列表中选择一个小窗，可能在察觉列表关闭之前就重建了这个按钮，列表随后一直被当作打开——在另一个菜单关闭之前，没有小窗再接收键盘，顶栏选项卡也保持原样。现在按钮在离开时关闭它的列表（`TestTopTabSplitListCloses`）。
+- **上游检查（`internal/version`）**：`Older` 对预发布版本遵循语义化版本的优先级；此前它把 `v1.0.0-beta.10` 相对 `v1.0.0-beta.11` 视为最新，`deps check` 因此漏报了 MyGo 的更新（`TestOlder`）。
+- **测试（`internal/gui`）**：`TestSettingsReachAnEngineOnceItRuns` 把应用的状态文件夹放在它自己的临时文件夹中，尽力删除：测试结束时应用可能仍在那里写入，`t.TempDir` 的清理在 Windows 上偶尔失败。
+- **Android**：`versionCode = 10103`。
+- **上游与依赖**：MyGo `v1.0.0-beta.10` → `v1.0.0-beta.11`（`go tool mygo migrate-ui`：视图与处理函数从 `ui.Current` 取得窗口，而不是通过 `*ui.Context` 参数）；Go 1.27.5 与 `golang.org/x/net` v0.65.0（1.1.2 之后）。已检查、未变化：EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.9.1（2026-12-11 检查）。
+
 ## 1.1.2（2026-12-10）
 
 - **修复 Windows 被控端严重破音（`core/kyokai-core`）**：

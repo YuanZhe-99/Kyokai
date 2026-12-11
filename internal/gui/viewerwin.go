@@ -114,6 +114,14 @@ type viewerWindow struct {
 	// focusGen counts the times the window became active: a grab taken
 	// before the last one is renewed (viewer.syncGrab).
 	focusGen uint64
+	// inTab is the key of the pane whose controls are in its top tab
+	// instead of its header ("" for none; doc/en-us/gui.md, "Top tabs");
+	// ctlW are the widths each pane's controls took where they last were,
+	// by key; chipMax is the widest the networks' state has been in the top
+	// tab bar, which it may grow back to.
+	inTab   string
+	ctlW    map[string]ctlWidths
+	chipMax float32
 
 	// sigOnce lazily creates the signals below so unit tests that construct
 	// &viewerWindow{} directly work without a separate constructor.
@@ -127,6 +135,27 @@ type viewerWindow struct {
 	draggedSig *ui.Signal[string]
 	// areaSig is the panes' room as last laid out.
 	areaSig *ui.Signal[size]
+	// inTabSig is inTab for the views; ctlRev bumps as ctlW changes;
+	// pillSig is the shown tab's width in the top tab bar and the key of the
+	// pane whose controls it may hold.
+	inTabSig *ui.Signal[string]
+	ctlRev   *ui.Signal[uint64]
+	pillSig  *ui.Signal[pillWidth]
+}
+
+// ctlWidths are the widths a pane's controls took where they last were, its
+// header or its top tab: each the same in either place.
+type ctlWidths struct {
+	extras  float32 // an AI session's Rename and state, after its title
+	bar     float32 // a desktop's, Remote Desktop's or VNC's toolbar
+	buttons float32 // the pane's own buttons (paneButtons)
+}
+
+// pillWidth is the shown tab's width in the top tab bar, for the pane whose
+// controls it may hold (key).
+type pillWidth struct {
+	key string
+	w   float32
 }
 
 // ensureSigs initializes the window's signals on first use.
@@ -136,6 +165,229 @@ func (vw *viewerWindow) ensureSigs() {
 		vw.focusRev = ui.NewSignal[uint64](0)
 		vw.draggedSig = ui.NewSignal("")
 		vw.areaSig = ui.NewSignal(size{})
+		vw.inTabSig = ui.NewSignal("")
+		vw.ctlRev = ui.NewSignal[uint64](0)
+		vw.pillSig = ui.NewSignal(pillWidth{})
+	})
+}
+
+// ctlCandidate is the pane whose controls may go into its top tab: the one
+// pane the group shown shows (alone, or maximized), in the main window's top
+// tab bar and not in full screen; nil otherwise, as while an AI session's
+// title is typed in its header.
+func (vw *viewerWindow) ctlCandidate() tab {
+	a := vw.app
+	if !vw.main || a == nil || a.effectiveNavLayout() != "top" {
+		return nil
+	}
+	vw.mu.Lock()
+	defer vw.mu.Unlock()
+	if vw.full || vw.cur == nil {
+		return nil
+	}
+	shown := vw.cur.shownTabs()
+	if len(shown) != 1 {
+		return nil
+	}
+	if t, ok := shown[0].(*aiTab); ok && t.renaming != nil {
+		return nil
+	}
+	return shown[0]
+}
+
+// setInTab moves the controls of pane key ("" for none) into its top tab,
+// and every other pane's back to its header.
+func (vw *viewerWindow) setInTab(key string) {
+	vw.ensureSigs()
+	vw.mu.Lock()
+	changed := vw.inTab != key
+	vw.inTab = key
+	vw.mu.Unlock()
+	if changed {
+		vw.inTabSig.Set(key)
+	}
+}
+
+// inTab reports whether pane v's controls are in its top tab, not its header.
+// Notes: tracks the main window's choice where v is in it.
+func inTab(v tab) bool {
+	w := v.tabWindow()
+	if w == nil || !w.main {
+		return false
+	}
+	w.ensureSigs()
+	return w.inTabSig.Get() == v.tabKey()
+}
+
+// measureCtl keeps one of pane key's controls' widths (set) as el is laid
+// out, wherever it is.
+func (vw *viewerWindow) measureCtl(el ui.Element, key string, set func(*ctlWidths, float32)) {
+	vw.ensureSigs()
+	sz := el.Size()
+	ui.Watch(sz.Get, func(s, _ ui.Size) {
+		if s.Width <= 0 {
+			return
+		}
+		vw.mu.Lock()
+		if vw.ctlW == nil {
+			vw.ctlW = map[string]ctlWidths{}
+		}
+		cw := vw.ctlW[key]
+		before := cw
+		set(&cw, s.Width)
+		vw.ctlW[key] = cw
+		vw.mu.Unlock()
+		if cw != before {
+			bumpSignal(vw.ctlRev)
+		}
+	})
+}
+
+// hasToolbar reports whether pane v has a toolbar that docks (a desktop, a
+// Remote Desktop or VNC screen).
+func hasToolbar(v tab) bool {
+	switch t := v.(type) {
+	case *viewer:
+		return true
+	case *serviceTab:
+		return t.service == serviceRDP || t.service == serviceVNC
+	}
+	return false
+}
+
+// controlsWidth is what pane v's controls take in its top tab: its parts as
+// last laid out, each after a rule, and the × of a pane maximized in a
+// group; 0 while one is not known (a toolbar before it was ever in the
+// header).
+func (vw *viewerWindow) controlsWidth(v tab) float32 {
+	vw.mu.Lock()
+	cw := vw.ctlW[v.tabKey()]
+	several := vw.cur != nil && vw.cur.split.root != nil && vw.cur.split.root.first != nil
+	vw.mu.Unlock()
+	if cw.buttons <= 0 {
+		return 0
+	}
+	w, parts := cw.buttons, float32(1)
+	if several {
+		w += tabCtlGap + paneButton
+	}
+	if _, ok := v.(*aiTab); ok {
+		if cw.extras <= 0 {
+			return 0
+		}
+		w, parts = w+cw.extras, parts+1
+	}
+	if hasToolbar(v) {
+		if cw.bar <= 0 {
+			return 0
+		}
+		w, parts = w+cw.bar, parts+1
+	}
+	return w + parts*(tabCtlRule+2*tabCtlGap)
+}
+
+// tabRule is the rule before each part of the controls in a top tab.
+func tabRule() {
+	ui.Box().Style(style.Width(1), style.Height(16), style.NoShrink(true), style.Margin(0, (tabCtlRule-1)/2), style.Background(style.Palette.Border))
+}
+
+// tabControls are pane v's controls in its top tab: an AI session's Rename
+// and state, the toolbar, then the pane's own buttons, each after a rule.
+// The tab's × closes the pane; a pane maximized in a group, whose tab has
+// none, has its own last.
+// Side effects: keeps the toolbar meant for the header (holdInHead), so that
+// it goes back there rather than floating.
+func (vw *viewerWindow) tabControls(v tab) {
+	key := v.tabKey()
+	vw.mu.Lock()
+	var g group
+	if vw.cur != nil {
+		g = *vw.cur
+	}
+	vw.mu.Unlock()
+	several := g.split.root != nil && g.split.root.first != nil
+	ui.Row().Key("tab-ctl-"+key).Style(style.Height(style.Fill), style.Gap(tabCtlGap), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		if ai, ok := v.(*aiTab); ok {
+			tabRule()
+			ex := ui.Row().Key("tab-extras-"+key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
+			vw.measureCtl(ex, key, func(cw *ctlWidths, w float32) { cw.extras = w })
+			ex.Children(ai.titleExtras)
+		}
+		if hb, ok := v.(headToolbarTab); ok && hasToolbar(v) {
+			hb.ensureBarSigs()
+			hb.holdInHead()
+			tabRule()
+			bar := ui.Row().Key("tab-bar-"+key).Style(style.Align(style.Center), style.NoShrink(true))
+			vw.measureCtl(bar, key, func(cw *ctlWidths, w float32) { cw.bar = w })
+			bar.Children(hb.headBar)
+		}
+		tabRule()
+		vw.paneButtons(paneDraw{g: g}, v, several, func() bool { return false })
+		// A group's tab has no × of its own: the pane maximized in it closes
+		// here.
+		if several {
+			iconButton("tab-close-"+key, paneClose, L.PaneClose(), func() {
+				vw.closeTab(v)
+			})
+		}
+	})
+}
+
+// paneButtons are pane v's own buttons, in its header or its top tab: an AI
+// session's Watch its screen, an SSH session's Files; in the main window Open
+// in a window of its own (not for Home), split right and split down, and in a
+// group of several maximize or restore — folded into ⋯ while narrow; in a
+// window of its own Back to the main window while that is open.
+func (vw *viewerWindow) paneButtons(d paneDraw, v tab, several bool, narrow func() bool) {
+	a := vw.app
+	key := v.tabKey()
+	row := ui.Row().Key("pane-btns-"+key).Style(style.Height(style.Fill), style.Gap(4), style.Align(style.Center), style.NoShrink(true))
+	vw.measureCtl(row, key, func(cw *ctlWidths, w float32) { cw.buttons = w })
+	row.Children(func() {
+		if ai, ok := v.(*aiTab); ok {
+			ui.DynamicOn(narrow, func(isNarrow bool) {
+				ai.headButtons(isNarrow)
+			})
+		}
+		if svc, ok := v.(*serviceTab); ok {
+			svc.headButtons()
+		}
+		if !vw.main {
+			ui.Show(func() bool {
+				a.uiRev.Get()
+				a.mu.Lock()
+				open := a.window != nil
+				a.mu.Unlock()
+				return open
+			}, func() {
+				iconButton("head-back-"+key, panePopIn, L.PaneBackToMain(), func() {
+					a.backToMain(key)
+				})
+			})
+			return
+		}
+		ui.DynamicOn(narrow, func(isNarrow bool) {
+			if isNarrow {
+				vw.foldedButtons(d, v, several)
+				return
+			}
+			if v != tab(a.home) {
+				iconButton("head-out-"+key, panePopOut, L.PanePopOut(), func() {
+					a.moveTab(key, nil)
+				})
+			}
+			vw.splitButton(v, zoneRight)
+			vw.splitButton(v, zoneBottom)
+			if several {
+				icon, label := paneMaximize, L.PaneMaximize()
+				if d.g.zoom == v {
+					icon, label = paneRestore, L.PaneRestore()
+				}
+				iconButton("head-zoom-"+key, icon, label, func() {
+					vw.toggleZoom(v)
+				})
+			}
+		})
 	})
 }
 
@@ -1323,7 +1575,10 @@ func (vw *viewerWindow) paneStageSize(target tab) (w, h, scale float32) {
 		}
 	}
 	h = room.h
-	if !full && h > paneHeaderH {
+	vw.mu.Lock()
+	headless := target != nil && vw.inTab == target.tabKey()
+	vw.mu.Unlock()
+	if !full && !headless && h > paneHeaderH {
 		h -= paneHeaderH
 	}
 	return room.w, h, scale
@@ -1548,7 +1803,11 @@ func (vw *viewerWindow) paneBox(d paneDraw, v tab, box ui.Element, several bool)
 		}
 	})
 	box.Children(func() {
-		vw.paneHeader(d, v)
+		// In the top tab bar the pane's controls may be in its tab instead
+		// (doc/en-us/gui.md, "Top tabs").
+		ui.Show(func() bool { return !inTab(v) }, func() {
+			vw.paneHeader(d, v)
+		})
 		ui.Column().Key("tab-"+key).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() { v.view() })
 		if !vw.main {
 			return
@@ -1719,11 +1978,13 @@ func noRoomHint(z dropZone) string {
 // their place); a header under the traffic lights on macOS keeps their
 // room.
 // headToolbarTab is a pane tab whose floating toolbar docks into the middle of
-// the pane header when width allows (desktop viewer, Remote Desktop, VNC).
+// the pane header when width allows, and into its top tab with the pane's
+// other controls (desktop viewer, Remote Desktop, VNC).
 type headToolbarTab interface {
 	ensureBarSigs()
 	barSignals() (inHead *ui.Signal[bool], headW *ui.Signal[float32], rev *ui.Signal[uint64])
-	barInHead(empty float32) bool
+	barInHead(empty float32, whole bool) bool
+	holdInHead()
 	headBar()
 }
 
@@ -1827,7 +2088,9 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 				})
 			})
 			if ai != nil {
-				ai.titleExtras()
+				ex := ui.Row().Key("head-extras-"+key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
+				vw.measureCtl(ex, key, func(cw *ctlWidths, w float32) { cw.extras = w })
+				ex.Children(ai.titleExtras)
 			}
 		})
 		// The empty part moves the window; a desktop/RDP/VNC toolbar sits in its
@@ -1840,60 +2103,23 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 			ui.Watch(func() [3]float32 {
 				return [3]float32{dragSize.Get().Width, headWSig.Get(), float32(barRev.Get())}
 			}, func(vals, _ [3]float32) {
-				inHeadSig.Set(hb.barInHead(vals[0]))
+				// Before the header's first layout there is nothing to go by.
+				if headSize.Peek().Width <= 0 {
+					return
+				}
+				inHeadSig.Set(hb.barInHead(vals[0], !inHeadSig.Peek()))
 			})
 			ui.OnCleanup(func() {
 				inHeadSig.Set(false)
 			})
 			ui.Show(inHeadSig.Get, func() {
-				hb.headBar()
+				bar := ui.Row().Key("head-bar-box-"+key).Style(style.Align(style.Center), style.NoShrink(true))
+				vw.measureCtl(bar, key, func(cw *ctlWidths, w float32) { cw.bar = w })
+				bar.Children(hb.headBar)
 				ui.Box().Key("head-drag-end-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
 			})
 		}
-		if ai != nil {
-			ui.DynamicOn(narrow.Get, func(isNarrow bool) {
-				ai.headButtons(isNarrow)
-			})
-		}
-		if svc, ok := v.(*serviceTab); ok {
-			svc.headButtons()
-		}
-		if !vw.main {
-			ui.Show(func() bool {
-				a.uiRev.Get()
-				a.mu.Lock()
-				open := a.window != nil
-				a.mu.Unlock()
-				return open
-			}, func() {
-				iconButton("head-back-"+key, panePopIn, L.PaneBackToMain(), func() {
-					a.backToMain(key)
-				})
-			})
-		} else {
-			ui.DynamicOn(narrow.Get, func(isNarrow bool) {
-				if isNarrow {
-					vw.foldedButtons(d, v, several)
-					return
-				}
-				if v != tab(a.home) {
-					iconButton("head-out-"+key, panePopOut, L.PanePopOut(), func() {
-						a.moveTab(key, nil)
-					})
-				}
-				vw.splitButton(v, zoneRight)
-				vw.splitButton(v, zoneBottom)
-				if several {
-					icon, label := paneMaximize, L.PaneMaximize()
-					if d.g.zoom == v {
-						icon, label = paneRestore, L.PaneRestore()
-					}
-					iconButton("head-zoom-"+key, icon, label, func() {
-						vw.toggleZoom(v)
-					})
-				}
-			})
-		}
+		vw.paneButtons(d, v, several, narrow.Get)
 		// Home alone has nothing to close to: its sidebar row stays. A
 		// window of its own closes with its window's ×.
 		if vw.main && (v != tab(a.home) || several) {
@@ -2098,6 +2324,20 @@ func (vw *viewerWindow) splitButton(v tab, z dropZone) {
 		if isOpen {
 			vw.app.menuOpened()
 		} else {
+			vw.app.menuClosed()
+		}
+	})
+	// A choice can remount the button (a pane going beside this one changes
+	// the top tab holding it) before the watch above sees the list close:
+	// the list is closed then all the same.
+	ui.OnCleanup(func() {
+		vw.mu.Lock()
+		was := vw.menu == id
+		if was {
+			vw.menu = ""
+		}
+		vw.mu.Unlock()
+		if was {
 			vw.app.menuClosed()
 		}
 	})

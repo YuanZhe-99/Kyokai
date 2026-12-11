@@ -189,22 +189,10 @@ func (sc *screenClient) picturing() bool {
 	return ok
 }
 
-// barInHead decides whether the RDP/VNC toolbar docks into the pane's header
-// (matching viewer.barInHead hysteresis: stays while both sides keep
-// barDragRoom; docks once width covers the toolbar + 2*barDragRoom + slack).
-func (sc *screenClient) barInHead(empty float32) bool {
-	switch {
-	case !sc.picturing():
-		sc.inHead = false
-	case sc.inHead:
-		sc.inHead = empty >= barDragRoom
-	default:
-		want := sc.headW
-		if want == 0 {
-			want = sc.barW
-		}
-		sc.inHead = want > 0 && empty >= want+2*barDragRoom+barHeadSlack
-	}
+// barInHead decides whether the RDP/VNC toolbar docks into the pane's header,
+// by the desktop toolbar's rule (viewer.barInHead, barStays).
+func (sc *screenClient) barInHead(empty float32, whole bool) bool {
+	sc.inHead = barStays(sc.picturing(), sc.inHead, whole, empty, sc.headW, sc.barW)
 	return sc.inHead
 }
 
@@ -1096,7 +1084,7 @@ func (sc *screenClient) hudOverlay(s *serviceTab) {
 		ui.Row().Key("screen-hud").Style(
 			style.Position(style.Absolute),
 			style.Top(func() float32 {
-				if s != nil && s.inHeadSig.Get() {
+				if s != nil && (s.inHeadSig.Get() || inTab(s)) {
 					return barTop
 				}
 				return barTop + 36
@@ -1349,7 +1337,7 @@ func (sc *screenClient) toolbar(s *serviceTab, stageSize ui.Reader[ui.Size]) {
 		free := max(g.sw-g.bw-2*barMargin, 0)
 		sc.barOffSig.Set(ui.Point{X: at * free})
 	})
-	ui.Show(func() bool { return !s.inHeadSig.Get() }, func() {
+	ui.Show(func() bool { return !s.inHeadSig.Get() && !inTab(s) }, func() {
 		ui.Row().Key("screen-bar-lane").Style(style.Position(style.Absolute), style.Top(barTop), style.Left(0), style.Right(0), style.Justify(style.Center)).PassThrough(true).Children(func() {
 			ui.DynamicOn(barKey, func(g barGeom) {
 				stageW, barW, folded := g.sw, g.bw, g.folded

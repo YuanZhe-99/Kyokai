@@ -33,6 +33,18 @@ func TestOlder(t *testing.T) {
 		{"0.2.0", "0.1.9", false},
 		{"0.1.0", "0.1.0", false},
 		{"v0.9.0", "0.10.0", true},
+		// Prereleases: the MyGo pin v1.0.0-beta.10 was reported current
+		// against v1.0.0-beta.11.
+		{"v1.0.0-beta.10", "v1.0.0-beta.11", true},
+		{"v1.0.0-beta.11", "v1.0.0-beta.10", false},
+		{"v1.0.0-beta.9", "v1.0.0-beta.10", true},
+		{"v1.0.0-beta.10", "v1.0.0", true},
+		{"v1.0.0", "v1.0.0-beta.10", false},
+		{"v1.0.0-alpha", "v1.0.0-alpha.1", true},
+		{"v1.0.0-alpha.1", "v1.0.0-beta", true},
+		{"v1.0.0-1", "v1.0.0-alpha", true},
+		{"v1.0.0-rc.1", "v1.0.0-rc.1", false},
+		{"1.2.3+build.5", "1.2.3", false},
 	}
 	for _, c := range cases {
 		if got := Older(c.a, c.b); got != c.want {

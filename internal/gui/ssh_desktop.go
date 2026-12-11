@@ -147,12 +147,14 @@ func (c *sshClient) findView(key string) {
 		ui.Row().Key("ssh-find-"+key).Style(style.Position(style.Absolute), style.Top(8), style.Right(12), style.Width(findBarW), style.Padding(4, 4, 4, 8), style.Gap(2), style.Align(style.Center), style.Radius(cardRadius), style.Background(style.Palette.
 			Background), style.BorderWidth(1), style.BorderColor(style.Palette.
 			Border), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: sheetShadow})).Children(func() {
-			ui.TextInput(f.textSig).Placeholder(L.TermFind()).OnChange(func() {
+			ui.TextInput(f.textSig).Placeholder(L.TermFind()).
+				OnSubmit(func() {
+					c.term.SearchNext()
+				}).OnChange(func() {
 				f.text = f.textSig.Peek()
 				c.term.Search(f.text)
-			}).OnSubmit(func() {
-				c.term.SearchNext()
-			}).Key("ssh-find-in-"+key).Label(L.TermFind()).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).AutoFocus().OnShortcut(0, ui.KeyEscape, func() {
+			}).
+				Key("ssh-find-in-"+key).Label(L.TermFind()).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).AutoFocus().OnShortcut(0, ui.KeyEscape, func() {
 				c.endFind()
 			})
 			ui.Text(func() string {

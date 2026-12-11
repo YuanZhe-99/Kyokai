@@ -405,7 +405,7 @@ func (a *App) aiSourceEditor(e *aiEdit, busy bool) {
 					}
 				})
 			}
-			ui.TextInput(newModelSig).Placeholder(L.AIModelID()).OnChange(syncEdit).OnSubmit(addNewModel).Key("ai-ed-new").Style(style.Grow(1)).Disabled(busy)
+			ui.TextInput(newModelSig).Placeholder(L.AIModelID()).OnSubmit(addNewModel).OnChange(syncEdit).Key("ai-ed-new").Style(style.Grow(1)).Disabled(busy)
 			ui.Button(L.AIAddModel()).Key("ai-ed-add").Disabled(func() bool {
 				return busy || strings.TrimSpace(newModelSig.Get()) == ""
 			}).OnClick(addNewModel)

@@ -255,7 +255,7 @@ func (s *serviceTab) activeScreen() *screenClient {
 
 // barInHead decides whether an active RDP/VNC screen's toolbar docks into the
 // pane header when width allows.
-func (s *serviceTab) barInHead(empty float32) bool {
+func (s *serviceTab) barInHead(empty float32, whole bool) bool {
 	if s.service != serviceRDP && s.service != serviceVNC {
 		return false
 	}
@@ -263,7 +263,15 @@ func (s *serviceTab) barInHead(empty float32) bool {
 	if sc == nil {
 		return false
 	}
-	return sc.barInHead(empty)
+	return sc.barInHead(empty, whole)
+}
+
+// holdInHead keeps an active RDP/VNC screen's toolbar meant for the header
+// while the pane's controls are in its top tab (viewer.holdInHead).
+func (s *serviceTab) holdInHead() {
+	if sc := s.activeScreen(); sc != nil {
+		sc.inHead = true
+	}
 }
 
 // headBar renders the active RDP/VNC screen's toolbar in the pane header.
@@ -795,12 +803,12 @@ func (s *serviceTab) signInForm(note string) {
 		if s.service == serviceVNC {
 			label = L.ServiceUserMac()
 		}
-		ui.TextInput(userSig).Placeholder(label).OnChange(syncForm).OnSubmit(doSubmit).Key("svc-user").Label(label).Style(style.Width(style.Fill))
+		ui.TextInput(userSig).Placeholder(label).OnSubmit(doSubmit).OnChange(syncForm).Key("svc-user").Label(label).Style(style.Width(style.Fill))
 	})
 	ui.Show(func() bool {
 		return s.service == serviceRDP && methods[methodIdx.Get()] == methodAccount
 	}, func() {
-		ui.TextInput(domainSig).Placeholder(L.ServiceDomain()).OnChange(syncForm).OnSubmit(doSubmit).Key("svc-domain").Label(L.ServiceDomain()).Style(style.Width(style.Fill))
+		ui.TextInput(domainSig).Placeholder(L.ServiceDomain()).OnSubmit(doSubmit).OnChange(syncForm).Key("svc-domain").Label(L.ServiceDomain()).Style(style.Width(style.Fill))
 	})
 	ui.DynamicOn(func() string { return methods[methodIdx.Get()] }, func(method string) {
 		switch method {
@@ -813,7 +821,7 @@ func (s *serviceTab) signInForm(note string) {
 			}
 			ui.Text(hint).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 		default:
-			ui.TextInput(passSig).Password(true).Placeholder(L.ServicePassword()).OnChange(syncForm).OnSubmit(doSubmit).Key("svc-password").Label(L.ServicePassword()).Style(style.Width(style.Fill))
+			ui.TextInput(passSig).Password(true).Placeholder(L.ServicePassword()).OnSubmit(doSubmit).OnChange(syncForm).Key("svc-password").Label(L.ServicePassword()).Style(style.Width(style.Fill))
 		}
 	})
 	labelled(func() {

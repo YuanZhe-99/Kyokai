@@ -211,7 +211,7 @@ func TestScreenToolbarHeaderDockingAndFold(t *testing.T) {
 
 	// Without a live bitmap, toolbar never docks into the header.
 	sc.barW = 160
-	if s.barInHead(500) {
+	if s.barInHead(500, true) {
 		t.Fatal("toolbar docked before bitmap was ready")
 	}
 
@@ -219,16 +219,16 @@ func TestScreenToolbarHeaderDockingAndFold(t *testing.T) {
 	sc.mu.Lock()
 	sc.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8)))
 	sc.mu.Unlock()
-	if s.barInHead(160 + 2*barDragRoom) {
+	if s.barInHead(160+2*barDragRoom, true) {
 		t.Fatal("toolbar docked without slack")
 	}
-	if !s.barInHead(160 + 2*barDragRoom + barHeadSlack) {
+	if !s.barInHead(160+2*barDragRoom+barHeadSlack, true) {
 		t.Fatal("toolbar did not dock when header had room")
 	}
-	if !s.barInHead(barDragRoom) {
+	if !s.barInHead(barDragRoom, false) {
 		t.Fatal("toolbar undocked while barDragRoom remained")
 	}
-	if s.barInHead(barDragRoom - 1) {
+	if s.barInHead(barDragRoom-1, false) {
 		t.Fatal("toolbar stayed docked below barDragRoom")
 	}
 

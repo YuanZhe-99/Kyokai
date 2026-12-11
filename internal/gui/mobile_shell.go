@@ -532,12 +532,11 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 		ui.Column().Key("mob-connect-box").Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerHigh), style.Gap(10)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.TextInput(targetSig).Placeholder(L.MobileConnectHint()).
-					OnChange(func() {
-						a.mu.Lock()
-						a.connect.target = targetSig.Peek()
-						a.mu.Unlock()
-					}).
-					OnSubmit(connectNow).
+					OnSubmit(connectNow).OnChange(func() {
+					a.mu.Lock()
+					a.connect.target = targetSig.Peek()
+					a.mu.Unlock()
+				}).
 					Key("mob-conn-in").Label(L.MobileConnectHint()).
 					Style(style.Grow(1), style.MinWidth(0), style.Radius(mobileBtnRadius), style.Background(mc.SurfaceContainerLowest), style.BorderWidth(0), style.BorderColor(style.Transparent), style.FontFeatures("tnum"))
 				ui.Dynamic(func() {
@@ -1101,8 +1100,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				}
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.TextInput(routeSig).Placeholder(L.MobileRouteAddHint()).
-						OnChange(func() { ms.routeAddAddr = routeSig.Peek() }).
-						OnSubmit(addRoute).
+						OnSubmit(addRoute).OnChange(func() { ms.routeAddAddr = routeSig.Peek() }).
 						Key("mob-rt-add-"+r.id).Label(L.MobileRouteAdd()).Style(style.Grow(1), style.MinWidth(0))
 					ui.Dynamic(func() {
 						empty := strings.TrimSpace(routeSig.Get()) == ""
@@ -1121,11 +1119,10 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				ui.Text(L.MobileSectionSignIn()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.TextInput(aliasSig).Placeholder(L.MobileDeviceName()).
-						OnChange(func() {
-							ms.aliasEdit = aliasSig.Peek()
-							ms.aliasDirty = true
-						}).
-						OnSubmit(saveAlias).
+						OnSubmit(saveAlias).OnChange(func() {
+						ms.aliasEdit = aliasSig.Peek()
+						ms.aliasDirty = true
+					}).
 						Key("mob-alias-"+r.id).Label(L.MobileDeviceName()).Style(style.Grow(1), style.MinWidth(0))
 					m3TonalButton(mc, "mob-alias-save-"+r.id, L.MobileSave(), false).Style(style.Height(44)).OnClick(saveAlias)
 				})
@@ -1630,11 +1627,10 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.TextInput(devNameSig).
 						Placeholder(strings.TrimSpace(ms.info.Manufacturer+" "+ms.info.Model)).
-						OnChange(func() {
-							ms.devNameEdit = devNameSig.Peek()
-							ms.devNameDirty = true
-						}).
-						OnSubmit(saveName).
+						OnSubmit(saveName).OnChange(func() {
+						ms.devNameEdit = devNameSig.Peek()
+						ms.devNameDirty = true
+					}).
 						Key("mob-devname-in").Style(style.Grow(1), style.MinWidth(0))
 					m3TonalButton(mc, "mob-devname-save", L.MobileSave(), false).Style(style.Height(42)).OnClick(saveName)
 				})

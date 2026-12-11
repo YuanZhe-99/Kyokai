@@ -2031,7 +2031,8 @@ func (v *viewer) view() {
 						v.picture(bm, state, start)
 					}
 				})
-				ui.Show(func() bool { return !v.inHeadSig.Get() }, func() {
+				// Docked in the header or in the pane's top tab, it does not float.
+				ui.Show(func() bool { return !v.inHeadSig.Get() && !inTab(v) }, func() {
 					v.toolbar(stageSize)
 				})
 				v.clipNote.view()
@@ -2100,23 +2101,41 @@ func (v *viewer) barSignals() (*ui.Signal[bool], *ui.Signal[float32], *ui.Signal
 // move the window by; it goes there once the empty part has room for it as
 // it last was there (else as it floats) and barDragRoom on each side. Only
 // while the picture shows.
-// Inputs: the width of the empty part in the last frame — the whole of it,
-// or while the toolbar was there the room on its left.
+// Inputs: the width of the empty part in the last frame — the room on the
+// toolbar's left while it was there, else the whole of it (whole); a
+// toolbar meant to stay that was not there (back from its top tab,
+// holdInHead) stays with room for it and barDragRoom on each side.
 // Notes: call on the main thread, as the header builds (inHead, headW).
-func (v *viewer) barInHead(empty float32) bool {
-	switch {
-	case !v.picturing():
-		v.inHead = false
-	case v.inHead:
-		v.inHead = empty >= barDragRoom
-	default:
-		want := v.headW
-		if want == 0 {
-			want = v.barW
-		}
-		v.inHead = want > 0 && empty >= want+2*barDragRoom+barHeadSlack
-	}
+func (v *viewer) barInHead(empty float32, whole bool) bool {
+	v.inHead = barStays(v.picturing(), v.inHead, whole, empty, v.headW, v.barW)
 	return v.inHead
+}
+
+// holdInHead keeps the toolbar meant for the header while its controls are
+// in the pane's top tab, so that it comes back to the header, not floating.
+func (v *viewer) holdInHead() { v.inHead = true }
+
+// barStays is barInHead's rule for the desktop, Remote Desktop and VNC
+// toolbars alike.
+// Inputs: picturing, whether the picture shows; inHead, the last answer;
+// whole, empty and the widths as barInHead takes them; headW, the toolbar's
+// width in the header (0 before it was there), barW floating.
+func barStays(picturing, inHead, whole bool, empty, headW, barW float32) bool {
+	switch {
+	case !picturing:
+		return false
+	case inHead && !whole:
+		return empty >= barDragRoom
+	}
+	want := headW
+	if want == 0 {
+		want = barW
+	}
+	slack := barHeadSlack
+	if inHead {
+		slack = 0
+	}
+	return want > 0 && empty >= want+2*barDragRoom+slack
 }
 
 // headBar is the toolbar in the pane's header: its menus, toggles and the

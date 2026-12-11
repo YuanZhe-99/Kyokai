@@ -538,6 +538,10 @@ const (
 	barMargin       float32 = 8   // the least room it keeps from the picture's sides
 	barDragRoom     float32 = 48  // in a pane's header, the least empty room it leaves either side to move the window
 	barHeadSlack    float32 = 16  // and the more it needs to go there than to stay, so that it never goes back and forth
+	tabCtlSlack     float32 = 48  // the more a pane's controls need to go into its top tab than to stay there (controlsInTab)
+	tabsRoomMin     float32 = 160 // the other top tabs' room kept beside a tab holding its pane's controls; more of them scroll
+	tabCtlGap       float32 = 4   // between the parts of a tab holding its pane's controls
+	tabCtlRule      float32 = 13  // a rule between those parts: 1 point and its margins
 	barRadius       float32 = 10  // its corners
 	barIconSize     float32 = 16  // its icons
 	grabDot         float32 = 4   // a keyboard dot under the keyboard icon (grabDots)

@@ -292,6 +292,42 @@ func (a *App) setNavLayout(layout string) {
 	a.setPrefs(p)
 }
 
+// tabFit is what decides whether the pane shown keeps its controls in its top
+// tab (doc/en-us/gui.md, "Top tabs"): widths as laid out in the last frame,
+// each the same whichever row holds the controls, so that moving them never
+// changes the answer by itself.
+type tabFit struct {
+	// room is the tabs' scroll area and the empty part after it, with the
+	// controls added back while they widen a tab outside that area (Home's),
+	// less what the networks' state may still grow by.
+	room float32
+	// active is the shown tab's own width, without the controls, when it is
+	// in the scroll area; 0 for Home's.
+	active float32
+	// others are the other tabs in the scroll area, with their gaps.
+	others float32
+	// controls is the controls' width in the tab; 0 while it is not known.
+	controls float32
+}
+
+// controlsInTab decides whether the pane shown keeps its controls in its tab:
+// they stay while the bar holds the tab with them, at most tabsRoomMin of the
+// other tabs (the rest scroll) and barDragRoom to move the window by; they go
+// there only with tabCtlSlack more, so that they never go back and forth.
+// Inputs: prev, whether they are there now; f, the widths.
+// Notes: what a pane needs before it may (one pane shown, the toolbar's
+// width known) and when nothing changes (a menu open) is the caller's.
+func controlsInTab(prev bool, f tabFit) bool {
+	if f.controls <= 0 {
+		return false
+	}
+	need := f.active + f.controls + min(f.others, tabsRoomMin) + barDragRoom
+	if prev {
+		return f.room >= need
+	}
+	return f.room >= need+tabCtlSlack
+}
+
 // topTabsView renders the horizontal top tab bar navigation alternative to
 // sidebarView: Home pill, + connect picker, scrollable open session tabs with
 // drag-to-reorder and tear-off, full-bar window dragging, search, theme,
@@ -320,14 +356,22 @@ func (a *App) topTabsView(vw *viewerWindow) {
 		vw.clearDragged(d.key)
 		a.dropTabOnBar(d, vw, nil, true)
 	})
+	// The shown tab holds the pane's controls while the bar has room
+	// (controlsInTab); Home's tab and the shown one remount only when what
+	// they are changes, so that the controls in them stay as they are.
+	var scrollSize, listSize, dragSize, chipSize ui.Reader[ui.Size]
 	bar.Children(func() {
-		ui.Dynamic(func() {
+		homeShown := func() bool {
 			vw.rev.Get()
 			vw.focusRev.Get()
-			a.uiRev.Get()
-			entries := vw.entries()
-			homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
-			topTabPill("top-home", appMark, L.NavHome(), homeShown, nil, func() {
+			return slices.ContainsFunc(vw.entries(), func(e sbEntry) bool { return e.shown && e.homeAlone() })
+		}
+		ui.DynamicOn(homeShown, func(shown bool) {
+			var ctl tab
+			if shown {
+				ctl = a.home
+			}
+			vw.topTabPill(ctl, "top-home", appMark, L.NavHome(), nil, shown, nil, func() {
 				vw.showHome()
 			}, nil)
 		})
@@ -336,58 +380,92 @@ func (a *App) topTabsView(vw *viewerWindow) {
 			a.openPicker("top-tabs", false, "", zoneMiddle)
 		})
 		a.pickerView("top-tabs", plus)
-		ui.ScrollView().Key("top-tabs-scroll").Style(
+		scroll := ui.ScrollView().Key("top-tabs-scroll").Style(
 			s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(s.Fill),
-		).Children(func() {
-			ui.Row().Key("top-tabs-list").Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+		)
+		scrollSize = scroll.Size()
+		scroll.Children(func() {
+			list := ui.Row().Key("top-tabs-list").Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(4))
+			listSize = list.Size()
+			list.Children(func() {
+				// The entries before the shown one, the shown one, the rest
+				// and the panes in windows of their own.
 				ui.Dynamic(func() {
 					vw.rev.Get()
 					vw.focusRev.Get()
 					a.uiRev.Get()
 					entries := vw.entries()
 					for i, e := range entries {
-						if e.homeAlone() {
+						if e.shown {
+							break
+						}
+						vw.entryPill(i, e, nil)
+					}
+				})
+				shownKey := func() string {
+					vw.rev.Get()
+					vw.focusRev.Get()
+					a.uiRev.Get()
+					for i, e := range vw.entries() {
+						if e.shown && !e.homeAlone() {
+							ctl := ""
+							if v := vw.ctlCandidate(); v != nil {
+								ctl = v.tabKey()
+							}
+							return strconv.Itoa(i) + "\x00" + entryTitle(e) + "\x00" + ctl
+						}
+					}
+					return ""
+				}
+				ui.DynamicOn(shownKey, func(k string) {
+					if k == "" {
+						return
+					}
+					for i, e := range vw.entries() {
+						if e.shown {
+							vw.entryPill(i, e, vw.ctlCandidate())
+							return
+						}
+					}
+				})
+				ui.Dynamic(func() {
+					vw.rev.Get()
+					vw.focusRev.Get()
+					a.uiRev.Get()
+					entries := vw.entries()
+					after := !slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown })
+					for i, e := range entries {
+						if e.shown {
+							after = true
 							continue
 						}
-						ent := e
-						if len(ent.tabs) == 1 {
-							v := ent.tabs[0]
-							h := v.head()
-							tk := v.tabKey()
-							topTabPill("top-tab-"+tk, h.icon, h.title, ent.shown, func() {
-								vw.closeTab(v)
-							}, func() {
-								vw.showGroup(ent.g, nil)
-							}, func(pill ui.Element, dropSide *ui.Signal[int]) {
-								attachTabDrag(pill, a, tk, v.tabTitle(), true)
-								wireTabBarDrop(pill, dropSide, a, vw, ent.g, tk)
-							})
-						} else {
-							topTabPill("top-group-"+strconv.Itoa(i), paneSplitRight, groupName(ent.tabs), ent.shown, nil, func() {
-								vw.showGroup(ent.g, nil)
-							}, func(pill ui.Element, dropSide *ui.Signal[int]) {
-								pill.Drag(tabDrag{group: ent.g})
-								wireTabBarDrop(pill, dropSide, a, vw, ent.g, "")
-							})
+						if after {
+							vw.entryPill(i, e, nil)
 						}
 					}
 					for _, w := range a.ownWindows() {
 						ownWin := w
 						h := ownWin.tab.head()
 						tk := ownWin.tab.tabKey()
-						topTabPill("top-own-"+tk, h.icon, h.title, false, nil, func() {
+						vw.topTabPill(nil, "top-own-"+tk, h.icon, h.title, nil, false, nil, func() {
 							if ownWin.win.win != nil {
 								ownWin.win.win.Show()
 								ownWin.win.win.Focus()
 							}
-						}, func(pill ui.Element, _ *ui.Signal[int]) {
+						}, func(pill, _ ui.Element, _ *ui.Signal[int]) {
 							attachTabDrag(pill, a, tk, ownWin.tab.tabTitle(), false)
 						})
 					}
 				})
 			})
 		})
-		ui.Box().Key("top-drag").Style(s.Grow(1), s.MinWidth(24), s.Height(s.Fill)).DragWindow()
+		drag := ui.Box().Key("top-drag").Style(s.Grow(1), s.MinWidth(func() float32 {
+			if vw.inTabSig.Get() != "" {
+				return barDragRoom
+			}
+			return 24
+		}), s.Height(s.Fill)).DragWindow()
+		dragSize = drag.Size()
 		iconButton("top-search", shellSearch, L.SidebarSearch(shortcutName("K")), func() {
 			a.openPalette()
 		})
@@ -395,7 +473,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 		iconButton("top-settings", shellGear, L.NavSettings(), func() {
 			a.openSettings(pageGeneral)
 		})
-		a.networkChip()
+		chipSize = a.networkChip().Size()
 		ui.Row().Key("top-win").Style(s.Gap(4), s.Align(s.Center), s.Opacity(func() float32 {
 			a.uiRev.Get()
 			a.mu.Lock()
@@ -408,6 +486,97 @@ func (a *App) topTabsView(vw *viewerWindow) {
 		})).Children(func() {
 			windowButtons("top-win", vw.win, false)
 		})
+	})
+	vw.watchTabControls(scrollSize, listSize, dragSize, chipSize)
+}
+
+// tabCtlIn is what controlsInTab is decided on in a frame: the pane that may
+// have its controls in its tab (key, "" for none), the widths, whether they
+// are all laid out (known), whether nothing may change now (frozen) and the
+// networks' state's width.
+type tabCtlIn struct {
+	key    string
+	fit    tabFit
+	known  bool
+	frozen bool
+	chipW  float32
+}
+
+// watchTabControls decides, frame by frame, whether the pane shown keeps its
+// controls in its top tab (controlsInTab, doc/en-us/gui.md, "Top tabs"). The
+// widths it goes by are the same whichever row holds the controls: the
+// tab's own width less the controls while they widen it, the room of the
+// scroll area and the empty part together (the rest of the bar does not
+// move), the controls as last laid out. Nothing changes while a tab is
+// dragged, a menu, the picker, search or Settings is open, or a width is not
+// laid out yet; leaving the top tab bar takes the controls back.
+// Inputs: the sizes of the tabs' scroll area, its list, the empty part after
+// it and the networks' state.
+// Side effects: setInTab; keeps the widest networks' state (chipMax).
+func (vw *viewerWindow) watchTabControls(scrollSize, listSize, dragSize, chipSize ui.Reader[ui.Size]) {
+	a := vw.app
+	ui.Watch(func() tabCtlIn {
+		vw.rev.Get()
+		vw.focusRev.Get()
+		vw.ctlRev.Get()
+		a.uiRev.Get()
+		a.prefsRev.Get()
+		dragged := vw.draggedSig.Get() != ""
+		in := vw.inTabSig.Get()
+		sc, li, dr, ch := scrollSize.Get(), listSize.Get(), dragSize.Get(), chipSize.Get()
+		pill := vw.pillSig.Get()
+		v := vw.ctlCandidate()
+		if v == nil {
+			return tabCtlIn{}
+		}
+		key := v.tabKey()
+		ctl := vw.controlsWidth(v)
+		vw.mu.Lock()
+		chipMax := max(vw.chipMax, ch.Width)
+		vw.mu.Unlock()
+		f := tabFit{controls: ctl, room: sc.Width + tabCtlGap + dr.Width - (chipMax - ch.Width)}
+		own := pill.w
+		if in == key {
+			own -= ctl
+		}
+		if v == tab(a.home) {
+			if in == key {
+				f.room += ctl
+			}
+			f.others = li.Width
+		} else {
+			f.active = own
+			f.others = max(li.Width-pill.w-tabCtlGap, 0)
+		}
+		return tabCtlIn{
+			key: key,
+			fit: f,
+			// Beside Home alone the list, and so the scroll view, may be
+			// empty: the bar is laid out once its scroll view and empty part are.
+			known:  sc.Width+dr.Width > 0 && (li.Width > 0 || v == tab(a.home)) && pill.key == key && pill.w > 0,
+			frozen: dragged || a.covered(),
+			chipW:  ch.Width,
+		}
+	}, func(n, _ tabCtlIn) {
+		vw.mu.Lock()
+		vw.chipMax = max(vw.chipMax, n.chipW)
+		cur := vw.inTab
+		vw.mu.Unlock()
+		switch {
+		case n.key == "":
+			vw.setInTab("")
+		case n.frozen || !n.known:
+			if cur != n.key {
+				vw.setInTab("")
+			}
+		case controlsInTab(cur == n.key, n.fit):
+			vw.setInTab(n.key)
+		default:
+			vw.setInTab("")
+		}
+	})
+	ui.OnCleanup(func() {
+		vw.setInTab("")
 	})
 }
 
@@ -447,8 +616,13 @@ func wireTabBarDrop(pill ui.Element, dropSide *ui.Signal[int], a *App, vw *viewe
 
 // topTabPill renders one compact horizontal tab pill in topTabsView, with an
 // optional accent insertion indicator on its left or right edge while another
-// tab is dragged over it.
-func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, onClick func(), wire func(pill ui.Element, dropSide *ui.Signal[int])) {
+// tab is dragged over it. The shown tab holds pane ctl's controls while they
+// are in it (controlsInTab), after its name; it is dragged by its name then.
+// Inputs: ctl, the pane whose controls the tab may hold (nil for none); tip,
+// its tooltip (nil for none); wire, its drag and drop, given the pill and
+// the part that drags it.
+// Side effects: with ctl, keeps the tab's width for controlsInTab (pillSig).
+func (vw *viewerWindow) topTabPill(ctl tab, key string, icon *ui.SVG, title string, tip func() string, selected bool, onClose, onClick func(), wire func(pill, grab ui.Element, dropSide *ui.Signal[int])) {
 	bg := s.Transparent
 	fg := s.Palette.TextMuted
 	weight := s.Regular
@@ -459,14 +633,30 @@ func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, 
 	}
 	dropSide := ui.NewSignal(0)
 	pill := ui.Row().Key(key).Label(title).Style(
-		s.Height(paneButton), s.NoShrink(true), s.Radius(8), s.Padding(0, 6), s.Gap(4), s.Align(s.Center),
+		s.Height(func() float32 {
+			// Holding the controls, a little room round their highlights.
+			if ctl != nil && vw.inTabSig.Get() == ctl.tabKey() {
+				return paneButton + 6
+			}
+			return paneButton
+		}), s.NoShrink(true), s.Radius(8), s.Padding(0, 6), s.Gap(tabCtlGap), s.Align(s.Center),
 		s.Background(bg),
 	).OnClick(onClick)
 	if selected {
 		pill.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 	}
-	if wire != nil {
-		wire(pill, dropSide)
+	if tip != nil {
+		pill.Tooltip(tip)
+	}
+	if ctl != nil {
+		vw.ensureSigs()
+		ctlKey := ctl.tabKey()
+		sz := pill.Size()
+		ui.Watch(sz.Get, func(z, _ ui.Size) {
+			if z.Width > 0 {
+				vw.pillSig.Set(pillWidth{key: ctlKey, w: z.Width})
+			}
+		})
 	}
 	pill.Children(func() {
 		ui.Show(func() bool { return dropSide.Get() < 0 }, func() {
@@ -475,12 +665,24 @@ func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, 
 				s.Background(s.Palette.Accent),
 			)
 		})
-		ui.Row().Key(key+"-hit").Style(s.Height(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).Children(func() {
+		hit := ui.Row().Key(key+"-hit").Style(s.Height(s.Fill), s.Padding(0, 2), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if icon != nil {
 				ui.Icon(icon).Style(s.FontSize(13), s.TextColor(fg), s.NoShrink(true))
 			}
 			ui.Text(title).Style(s.FontSize(sizeSmall), s.FontWeight(weight), s.TextColor(fg), s.MaxWidth(160), s.Overflow(s.Clip))
 		})
+		if wire != nil {
+			grab := pill
+			if ctl != nil {
+				grab = hit
+			}
+			wire(pill, grab, dropSide)
+		}
+		if ctl != nil {
+			ui.Show(func() bool { return vw.inTabSig.Get() == ctl.tabKey() }, func() {
+				vw.tabControls(ctl)
+			})
+		}
 		if onClose != nil {
 			iconButton(key+"-x", paneClose, L.PaneClose(), onClose)
 		}
@@ -491,6 +693,53 @@ func topTabPill(key string, icon *ui.SVG, title string, selected bool, onClose, 
 			)
 		})
 	})
+}
+
+// entryPill is entry e's tab in the top tab bar (i, its place): a pane alone
+// by its name, with its second line in the tooltip, or a group by its
+// devices' names; Home's has a tab of its own. ctl is the pane whose controls
+// it may hold (the shown entry's), or nil.
+func (vw *viewerWindow) entryPill(i int, e sbEntry, ctl tab) {
+	a := vw.app
+	if e.homeAlone() {
+		return
+	}
+	if len(e.tabs) == 1 {
+		v := e.tabs[0]
+		h := v.head()
+		tk := v.tabKey()
+		tip := func() string {
+			a.uiRev.Get()
+			h := v.head()
+			if h.sub == "" {
+				return h.title
+			}
+			return h.title + " · " + h.sub
+		}
+		vw.topTabPill(ctl, "top-tab-"+tk, h.icon, h.title, tip, e.shown, func() {
+			vw.closeTab(v)
+		}, func() {
+			vw.showGroup(e.g, nil)
+		}, func(pill, grab ui.Element, dropSide *ui.Signal[int]) {
+			attachTabDrag(grab, a, tk, v.tabTitle(), true)
+			wireTabBarDrop(pill, dropSide, a, vw, e.g, tk)
+		})
+		return
+	}
+	vw.topTabPill(ctl, "top-group-"+strconv.Itoa(i), paneSplitRight, groupName(e.tabs), nil, e.shown, nil, func() {
+		vw.showGroup(e.g, nil)
+	}, func(pill, grab ui.Element, dropSide *ui.Signal[int]) {
+		grab.Drag(tabDrag{group: e.g})
+		wireTabBarDrop(pill, dropSide, a, vw, e.g, "")
+	})
+}
+
+// entryTitle is what entry e's tab says: its pane's name, or its group's.
+func entryTitle(e sbEntry) string {
+	if len(e.tabs) == 1 {
+		return e.tabs[0].head().title
+	}
+	return groupName(e.tabs)
 }
 
 // sidebarView is the main window's sidebar (doc/en-us/gui.md, "Windows"),
@@ -987,9 +1236,10 @@ func (a *App) networkState() (string, s.Color) {
 	return L.ShellOffline(), s.Palette.TextMuted
 }
 
-// networkChip is the networks' state at the sidebar's bottom: a dot and a
-// word, which open Settings at Network.
-func (a *App) networkChip() {
+// networkChip is the networks' state at the sidebar's bottom or in the top tab
+// bar: a dot and a word, which open Settings at Network.
+// Returns: its element, whose width the top tab bar keeps (chipMax).
+func (a *App) networkChip() ui.Element {
 	a.ensureSigs()
 	word := func() string {
 		a.statusRev.Get()
@@ -1015,6 +1265,7 @@ func (a *App) networkChip() {
 			ui.Text(word).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 	})
+	return b
 }
 
 // networkDot is the rail's networks' state: the dot alone, named in its

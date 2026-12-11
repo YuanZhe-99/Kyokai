@@ -51,6 +51,28 @@ when `SCREENSHOT_DIR` is set.
   of the other panes and Open a device…, or without room a greyed-out item saying why
   (`foldedButtons`). In a group the pane in focus has an
   accent edge; the focus follows the keyboard and clicks into a pane.
+- **Top tabs** (`topTabsView`; Settings › General › Navigation layout, `nav_layout` in
+  `gui.json`): instead of the sidebar, a bar across the window's top — Home, + (the + picker), a
+  tab per entry (a pane alone by its name, its second line in the tooltip; a group by its devices'
+  names) and the panes in windows of their own, scrolling sideways when they do not fit; then
+  search, the appearance, the gear, the networks' state and, on Windows and Linux, the window's
+  buttons. While the group shown shows one pane (alone, or maximized) and the bar has room, that
+  pane's controls go into its tab and its header is not drawn (`controlsInTab`, `tabControls`):
+  after its name, each after a rule, an AI session's Rename and state, the toolbar (a desktop's,
+  Remote Desktop's or VNC's, as in the header) and the pane's own buttons (Files, Watch its screen,
+  Open in a window of its own, the splits, Maximize or Restore); the tab's × closes the pane, and a
+  pane maximized in a group, whose tab has none, has its own last. The tab is dragged by its name
+  then. They go there with room for the tab with them, at most 160 points of the other tabs
+  (`tabsRoomMin`; the rest scroll), 48 points of empty bar to move the window by, and 48 more
+  (`tabCtlSlack`); they stay until the room without those 48 more runs out, so they never go back
+  and forth. Each width compared is the same whichever row holds the controls — the bar's room for
+  its tabs and its empty part, the tab's own width without them, the controls as they were last laid
+  out — and the networks' state counts at its widest yet. A toolbar goes there only once its width
+  is known from the header; back from the tab it goes to the header, not floating, while the header
+  has room for it and 48 points each side. Nothing moves while a tab is dragged, while a menu, the
+  picker, search or Settings is open, or while an AI session's title is typed; leaving the top tabs
+  gives every pane its header back. A Dynamic resize host is asked once per move for the 44 points
+  the picture gains or loses.
 - **Groups.** Each pane opened gets an entry of its own and shows. A pane from elsewhere —
   another entry of the sidebar, or a window of its own — dropped on an edge of another splits
   that pane there — beside, above or below it — and joins its group, so one side may hold one
@@ -503,7 +525,8 @@ when `SCREENSHOT_DIR` is set.
   (`barInHead`, `headBar`), on a desktop pane in the main window or in a window of its own; it
   goes there only with 16 points more than it needs to stay (`barHeadSlack`), so it never goes
   back and forth, and floats again when the room runs out and in full screen, which has no
-  header. Its icons, each named by its tooltip:
+  header. With the pane's controls in its top tab (Top tabs, in [Windows](#windows)) it sits
+  there instead. Its icons, each named by its tooltip:
   Display (the display by number when the host has several; Fit, Original size, and for a
   `dynamic-display` host with `control-input`: Dynamic resize, macOS Virtual Retina display,
   High-DPI (Retina), Scale and Host resolution presets; Virtual Retina display is checked while

@@ -4,7 +4,7 @@ What Kyokai relies on from each upstream, verified by reading the pinned source 
 documentation on 2026-10-16. Measured results from the Phase 0 spikes are added to each section
 when they run; anything not listed here is not assumed.
 
-## MyGo v1.0.0-beta.10
+## MyGo v1.0.0-beta.11
 
 - **v1.0.0-beta.10 (updated 2026-12-09).** Retained, signal-driven native UI engine (migrated from
   v1.0.0-beta.7 on 2026-12-08; adds Windows DirectManipulation smooth scrolling and image-blur
@@ -22,6 +22,11 @@ when they run; anything not listed here is not assumed.
   installing an internal `Element.Draw` callback, so any measurement or overlay hook attached to
   an `Image` element must use `Element.DrawOver` (calling `Draw` overwrites the bitmap paint and
   leaves the element blank).
+- **v1.0.0-beta.11 (updated 2026-12-11).** `go tool mygo migrate-ui -write .` drops the
+  `*ui.Context` parameters of views and handlers for `ui.Current()`. `ui.Current()` panics outside
+  a window: a style or binding evaluated when a signal is set from outside the window (a test, a
+  goroutine) must keep the `*ui.Context` its view captured, as the Android theme's bindings do
+  (`mobilePaletteForCtx`; `TestMobileViewsResponsiveAndLocales` panics otherwise).
 - **Windows chrome and materials (spike, 2026-10-23).** A window created with `Vibrancy` shows the
   material where the view draws no background (`Context.Vibrancy` true on Windows 11; the root
   must be `ui.Transparent`); `PrintWindow` captures leave the backdrop out. With a hidden title bar,

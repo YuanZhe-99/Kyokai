@@ -530,11 +530,13 @@ func (c *sshClient) treeRow(key string, r *remoteFiles, l treeLine) {
 		}, func(renaming bool) {
 			if renaming {
 				nameSig := ui.NewSignal(p.name)
-				ui.TextInput(nameSig).OnChange(func() {
+				ui.TextInput(nameSig).
+					OnSubmit(func() {
+						c.rename(r, at, nameSig.Peek())
+					}).OnChange(func() {
 					p.name = nameSig.Peek()
-				}).OnSubmit(func() {
-					c.rename(r, at, nameSig.Peek())
-				}).Key("ssh-rename-"+key).Label(L.FilesRename()).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).AutoFocus().OnShortcut(0, ui.KeyEscape, func() {
+				}).
+					Key("ssh-rename-"+key).Label(L.FilesRename()).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).AutoFocus().OnShortcut(0, ui.KeyEscape, func() {
 					p.renaming = ""
 					p.bump()
 				})
@@ -797,9 +799,10 @@ func (c *sshClient) scpView(key string, r *remoteFiles) {
 			ui.Text(L.FilesNoSFTP()).Style(style.FontWeight(style.Bold))
 			ui.Text(L.FilesNoSFTPHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 		})
-		ui.TextInput(p.scpPathSig).Placeholder("~/").OnChange(func() {
+		ui.TextInput(p.scpPathSig).Placeholder("~/").
+			OnSubmit(download).OnChange(func() {
 			p.scpPath = p.scpPathSig.Peek()
-		}).OnSubmit(download).Key("ssh-scp-path-" + key).Label(L.FilesPathOn(deviceShown(c.s.name))).Style(style.Width(style.Fill))
+		}).Key("ssh-scp-path-" + key).Label(L.FilesPathOn(deviceShown(c.s.name))).Style(style.Width(style.Fill))
 		empty := func() bool { return strings.TrimSpace(p.scpPathSig.Get()) == "" }
 		ui.Row().Style(style.Gap(8), style.Width(style.Fill)).Children(func() {
 			ui.PrimaryButton(L.FilesDownload()).Key("ssh-scp-get-" + key).Style(style.Grow(1)).Disabled(empty).OnClick(download)

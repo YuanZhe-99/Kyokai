@@ -3,7 +3,7 @@
 Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版本的源码或官方文档核实。Phase 0 可行性验证运行后，
 会把实测结果补充到对应小节；这里没有列出的内容一律不作假设。
 
-## MyGo v1.0.0-beta.10
+## MyGo v1.0.0-beta.11
 
 - **v1.0.0-beta.10（2026-12-09 升级）。** 保留式、基于信号（signal）的原生界面引擎（2026-12-08 自 v1.0.0-beta.7 迁移，新增 Windows DirectManipulation 平滑滚动与图像模糊修复；`TitleBarHiddenInset` 提供 macOS 26/27 原生统一工具栏红绿灯内边距与 26 点窗口圆角）：视图函数只执行一次来构建元素树，
   各属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度订阅 `*ui.Signal[T]`，
@@ -14,6 +14,10 @@ Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版�
   `Draggable`、`Size()`）。`Window.Update(fn)` 在主线程执行 `fn`，仅触发受影响的绑定与重绘。`ui.Image` 通过内部注册
   `Element.Draw` 回调来绘制位图，因此在 `Image` 元素上挂载尺寸/缩放测量或叠层回调时必须使用 `Element.DrawOver`
   （调用 `Draw` 会覆盖位图绘制回调，导致画面空白）。
+- **v1.0.0-beta.11（2026-12-11 升级）。** `go tool mygo migrate-ui -write .` 去掉视图与处理函数的
+  `*ui.Context` 参数，改用 `ui.Current()`。`ui.Current()` 在窗口之外调用会 panic：从窗口之外（测试、goroutine）设置信号时
+  求值的样式或绑定，必须保留其视图捕获的 `*ui.Context`，Android 主题的绑定即是如此（`mobilePaletteForCtx`；否则
+  `TestMobileViewsResponsiveAndLocales` 会 panic）。
 - **Windows 窗口外观与材质（验证，2026-10-23）。** 以 `Vibrancy` 创建的窗口，在界面不画背景的地方显示材质
   （Windows 11 上 `Context.Vibrancy` 为 true；根元素须为 `ui.Transparent`）；`PrintWindow` 截图不包含背景材质。
   隐藏标题栏时，系统的标题栏按钮每个 46 点，位于窗口右上角之上，高度等于 `TitleBarHeight`，所占位置见

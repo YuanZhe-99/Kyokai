@@ -1,5 +1,35 @@
 # Version history
 
+## 1.1.3 (2026-12-11)
+
+- **One bar in the top tabs (`internal/gui`)**: with the top tabs and one pane shown (alone, or
+  maximized in its group), that pane's controls — an AI session's Rename and state, the toolbar,
+  the pane's buttons — go into its tab when the bar has room, and its header is not drawn, so the
+  window has one title row instead of two (`controlsInTab`, `tabControls`, `paneButtons`;
+  [gui.md](gui.md), "Windows"). The move has two thresholds 48 points apart (`tabCtlSlack`),
+  compares widths that do not change with the move, keeps at most 160 points of the other tabs
+  (`tabsRoomMin`), freezes while a tab is dragged or a menu, the picker, search or Settings is
+  open, and brings a toolbar back to the header rather than floating (`holdInHead`): resizing a
+  window from 900 to 1700 points and back in 8-point steps moves the controls exactly twice
+  (`TestControlsInTab`, `TestTopTabControls`, `TestTopTabControlsAI`, `TestTopTabControlsHome`).
+- **A split list closes when its choice moves its button (`internal/gui`)**: choosing a pane from
+  a split button's list could rebuild the button before the list was seen closing, and the list
+  then counted as open for good — no pane took the keyboard again until another menu closed, and
+  the top tabs stayed as they were. The button now closes its list as it goes
+  (`TestTopTabSplitListCloses`).
+- **Upstream check (`internal/version`)**: `Older` follows semantic-version precedence for
+  prereleases; it took `v1.0.0-beta.10` for current against `v1.0.0-beta.11`, so `deps check`
+  missed MyGo's update (`TestOlder`).
+- **Tests (`internal/gui`)**: `TestSettingsReachAnEngineOnceItRuns` keeps the app's state folder in
+  its own temp folder, removed as well as it can be: the app could still be writing there as the
+  test ended, and `t.TempDir`'s cleanup failed now and then on Windows.
+- **Android**: `versionCode = 10103`.
+- **Upstreams & dependencies**: MyGo `v1.0.0-beta.10` → `v1.0.0-beta.11` (`go tool mygo
+  migrate-ui`: views and handlers take the window from `ui.Current` instead of a `*ui.Context`
+  parameter); Go 1.27.5 and `golang.org/x/net` v0.65.0 (since 1.1.2). Checked, unchanged:
+  EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16,
+  smoltcp 0.14.0, Bun 1.4.5, Pi 1.9.1 (checked 2026-12-11).
+
 ## 1.1.2 (2026-12-10)
 
 - **Windows host sound no longer crackles (`core/kyokai-core`)**:

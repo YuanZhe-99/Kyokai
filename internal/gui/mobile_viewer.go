@@ -2007,16 +2007,15 @@ func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
 				}
 				ui.Row().Key("mob-ssh-inrow-"+key).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
 					ui.TextInput(ts.inputSig).Placeholder("Command…").
-						OnChange(func() {
-							v := ts.inputSig.Peek()
-							ts.input = v
-							if (ts.ctrl || ts.alt) && len(v) == 1 {
-								ts.input = ""
-								ts.inputSig.Set("")
-								ts.sendText(v)
-							}
-						}).
-						OnSubmit(submitCmd).
+						OnSubmit(submitCmd).OnChange(func() {
+						v := ts.inputSig.Peek()
+						ts.input = v
+						if (ts.ctrl || ts.alt) && len(v) == 1 {
+							ts.input = ""
+							ts.inputSig.Set("")
+							ts.sendText(v)
+						}
+					}).
 						Key("mob-ssh-in-"+key).Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"))
 					ui.PrimaryButton("⏎").Key("mob-ssh-enter-" + key).Style(style.Height(40)).OnClick(submitCmd)
 				})
@@ -2538,8 +2537,7 @@ func (a *App) mobileSheets() {
 			ui.Text(L.MobileTypeText()).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mc.OnSurface))
 			ui.Text(L.MobileTypeTextHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
 			ui.TextInput(txtSig).
-				OnChange(func() { ms.typeTextValue = txtSig.Peek() }).
-				OnSubmit(submitText).
+				OnSubmit(submitText).OnChange(func() { ms.typeTextValue = txtSig.Peek() }).
 				Key("mob-typetext-in").Style(style.Width(style.Fill)).AutoFocus()
 			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				m3TonalButton(mc, "mob-tt-clip", L.MobileSendClipboard(), false).Style(style.Grow(1)).OnClick(func() {
@@ -2880,15 +2878,14 @@ func (a *App) mobileAISheetBody(device string) {
 				}
 			}
 			ui.TextInput(draftSig).Placeholder(L.MobileAiTaskHint()).
-				OnChange(func() {
-					a.mu.Lock()
-					curLink := a.aiLinks[device]
-					a.mu.Unlock()
-					if curLink != nil {
-						curLink.setDraft(draftSig.Peek())
-					}
-				}).
-				OnSubmit(submitAI).
+				OnSubmit(submitAI).OnChange(func() {
+				a.mu.Lock()
+				curLink := a.aiLinks[device]
+				a.mu.Unlock()
+				if curLink != nil {
+					curLink.setDraft(draftSig.Peek())
+				}
+			}).
 				Key("mob-ai-input-" + device).Style(style.Width(style.Fill))
 			ui.Dynamic(func() {
 				empty := strings.TrimSpace(draftSig.Get()) == ""

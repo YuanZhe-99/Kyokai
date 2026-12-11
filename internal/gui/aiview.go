@@ -524,19 +524,21 @@ func (t *aiTab) box() {
 	}
 	frame := ui.Column().Key("ai-box-"+t.id).Style(style.Width(style.Fill), style.Gap(6), style.Padding(12, 12, 10, 16), style.Radius(aiBoxRadius), style.Background(func() style.Color { return aiRaised(c.Theme()) }), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: paneShadow}))
 	frame.Children(func() {
-		in := ui.TextAreaBase(t.textSig).Placeholder(hintFn).OnChange(func() {
+		in := ui.TextAreaBase(t.textSig).Placeholder(hintFn).
+			OnTextKey(func(k ui.TextKey) bool {
+				_, s, mode, _, canSend, _, _, pref := t.boxSnapshot()
+				if k.Key != ui.KeyEnter || !sendsOnEnter(pref, k.Mods) {
+					return false
+				}
+				if canSend && t.submit(mode, s, k.Text()) {
+					k.SetText("")
+				}
+				return true
+			}).OnChange(func() {
 			_, _, mode, _, _, _, _, _ := t.boxSnapshot()
 			t.typed(mode, t.textSig.Peek())
-		}).OnTextKey(func(k ui.TextKey) bool {
-			_, s, mode, _, canSend, _, _, pref := t.boxSnapshot()
-			if k.Key != ui.KeyEnter || !sendsOnEnter(pref, k.Mods) {
-				return false
-			}
-			if canSend && t.submit(mode, s, k.Text()) {
-				k.SetText("")
-			}
-			return true
-		}).Key("ai-box-in-"+t.id).Style(style.Width(style.Fill), style.MinHeight(aiBoxMinH), style.MaxHeight(aiBoxMaxH)).Label(hintFn).Disabled(workingFn).OnFocus(func(in bool) {
+		}).
+			Key("ai-box-in-"+t.id).Style(style.Width(style.Fill), style.MinHeight(aiBoxMinH), style.MaxHeight(aiBoxMaxH)).Label(hintFn).Disabled(workingFn).OnFocus(func(in bool) {
 			t.boxFocused = in
 		})
 		if initMode != boxWorking {
@@ -1008,13 +1010,15 @@ func (t *aiTab) headButtons(narrow bool) {
 // keeps it, Escape leaves it as it was.
 func (t *aiTab) renameField() {
 	nameSig := ui.NewSignal(*t.renaming)
-	ui.TextInput(nameSig).OnChange(func() {
+	ui.TextInput(nameSig).
+		OnSubmit(func() {
+			t.rename(nameSig.Peek())
+		}).OnChange(func() {
 		if t.renaming != nil {
 			*t.renaming = nameSig.Peek()
 		}
-	}).OnSubmit(func() {
-		t.rename(nameSig.Peek())
-	}).Key("head-rename-in-"+t.id).Style(style.Width(aiRenameW)).AutoFocus().Label(L.AIRename()).OnShortcut(0, ui.KeyEscape, func() {
+	}).
+		Key("head-rename-in-"+t.id).Style(style.Width(aiRenameW)).AutoFocus().Label(L.AIRename()).OnShortcut(0, ui.KeyEscape, func() {
 		t.renaming = nil
 		t.app.bumpUI()
 	})
