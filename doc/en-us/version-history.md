@@ -1,5 +1,27 @@
 # Version history
 
+## 1.1.2 (2026-12-10)
+
+- **Windows host sound no longer crackles (`core/kyokai-core`)**:
+  - In `1.0.0`, the Windows WASAPI capture loop (`audio.rs`, `loopback::run`) injected 5 ms of
+    zeros whenever its 5 ms poll saw no new packet, which falls between WASAPI's 10–20 ms device
+    periods during active playback — splicing 5 ms silent cliffs into live audio and pushing
+    1.5× real-time into the controller's jitter buffer. Paced idle silence (`IdleFlush`) now runs
+    for loopback only after at least four device periods (at least 80 ms) with no packets and stops
+    once the half-second silence gate has flushed (`idle_flush_never_injects_silence_during_active_playback`,
+    `idle_flush_flushes_silence_gate_after_playback_stops`).
+  - WASAPI mix format parsing (`SampleFormat`, `parse_format`, `decode_samples`) now distinguishes
+    32-bit IEEE float from 16-, 24- and 32-bit integer PCM (previously 32-bit integer
+    `WAVE_FORMAT_PCM` was read as float), decodes alignment-safely, sanitizes non-finite/overdriven
+    samples, resets resampler phase across rate or device changes, reuses its `IMMDeviceEnumerator`,
+    and reopens on `AUDCLNT_E_SERVICE_NOT_RUNNING` (`wasapi_format_parsing_and_decoding`,
+    `resampler_resets_phase_and_sanitizes_samples`, `wasapi_loopback_opens_default_output`).
+- **Android**: `versionCode = 10102`.
+- **Upstreams & dependencies**: Pi 1.9.0 → 1.9.1 (`sidecar/package.json`, `sidecar/bun.lock`; no
+  change to the SDK calls the sidecar uses; `bun test` 18/18). Checked, unchanged: MyGo
+  `v1.0.0-beta.10`, EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg
+  2026.10.16, smoltcp 0.14.0, Bun 1.4.5 (checked 2026-12-10).
+
 ## 1.1.1 (2026-12-10)
 
 - **No abort on macOS when EasyTier starts a child process (`core/kyokai-core`)**: EasyTier starts

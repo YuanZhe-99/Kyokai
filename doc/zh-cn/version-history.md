@@ -1,5 +1,13 @@
 # 版本历史
 
+## 1.1.2（2026-12-10）
+
+- **修复 Windows 被控端严重破音（`core/kyokai-core`）**：
+  - `1.0.0` 起 Windows WASAPI 采集循环（`audio.rs`，`loopback::run`）每 5 毫秒轮询一次，在未读到新包时立即插入 5 毫秒全零静音，而共享模式 WASAPI 周期通常为 10–20 毫秒，导致正常播放期间每隔一个周期就被切入 5 毫秒断层静音并以 1.5 倍速撑爆控制端抖动缓冲。现在仅在回环模式下连续至少四个设备周期（不少于 80 毫秒）未收到包后才由 `IdleFlush` 按实时速率补送静音，冲刷半秒静音门限后即停止（`idle_flush_never_injects_silence_during_active_playback`、`idle_flush_flushes_silence_gate_after_playback_stops`）。
+  - WASAPI 混音格式解析（`SampleFormat`、`parse_format`、`decode_samples`）现明确区分 32 位 IEEE 浮点与 16、24、32 位整型 PCM（此前 32 位整型 `WAVE_FORMAT_PCM` 会被误作浮点解码），采用对齐安全的按字节解包并清洗超界与非有限样本，在切换设备或采样率时重置重采样器相位，复用 `IMMDeviceEnumerator`，并在遇到 `AUDCLNT_E_SERVICE_NOT_RUNNING` 时重新打开流（`wasapi_format_parsing_and_decoding`、`resampler_resets_phase_and_sanitizes_samples`、`wasapi_loopback_opens_default_output`）。
+- **Android**：`versionCode = 10102`。
+- **上游与依赖**：Pi 1.9.0 → 1.9.1（`sidecar/package.json`、`sidecar/bun.lock`；sidecar 使用的 SDK 调用无变化；`bun test` 18/18）。已检查、未变化：MyGo `v1.0.0-beta.10`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5（2026-12-10 检查）。
+
 ## 1.1.1（2026-12-10）
 
 - **EasyTier 启动子进程时 macOS 上不再中止（`core/kyokai-core`）**：EasyTier 在 macOS 上每次列举网卡都会通过 `tokio::process` 启动 `networksetup`，tokio 随之安装不带 SA_ONSTACK 的 SIGCHLD 处理器；核心原先只在启动官方 EasyTier 核心之后才加上这个标志，在那之前，子进程退出的信号若落在 Go 线程上，就可能使 GUI 或 `kyokai-svc` 中止（"non-Go code set up signal handler without SA_ONSTACK flag"，见于 CI 在 macOS Intel 上的 ABI 冒烟测试）。现在网络运行时在启动时、任何节点之前自行安装该处理器并加上标志（`net::sigchld_on_stack`、`sigchld_runs_on_the_signal_stack`）。Linux 上的 Go 宿主不加标志时 3 次中止 3 次，加上后 3 次都撑过了 800 个子进程退出（[upstream.md](upstream.md)）。

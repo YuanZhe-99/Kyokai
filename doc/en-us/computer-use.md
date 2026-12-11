@@ -302,7 +302,12 @@ plays on macOS through a ScreenCaptureKit stream of the main display that carrie
 and a stream that stopped or could not start is started again every 2 seconds) and an input through an audio
 queue (the Microphone permission: both apps carry its usage text and the `audio-input`
 entitlement, and choosing an input asks for it); on Windows through WASAPI, loopback of the default
-output device or the input device, in their own format; on Linux through a PipeWire stream of the
+output device (reopening automatically when the default output switches or the endpoint is
+invalidated) or the input device, decoding their mix format (32-bit float or 16-, 24- or 32-bit
+integer PCM); when all render streams stop, WASAPI loopback yields no packets, so paced silence to
+flush the half-second silence gate starts only after no packets arrive for at least four device
+periods (at least 80 ms) and never between active packets (1.0.0 injected 5 ms of silence on every
+empty 5 ms poll between WASAPI's 10 ms packets, causing severe crackling); on Linux through a PipeWire stream of the
 default output's monitor (`stream.capture.sink`) or of the input node (`target.object`), which
 PipeWire converts to 48 kHz stereo floats. It turns the sound into 48 kHz stereo
 (resampling linearly at another rate, doubling mono) and encodes 10 ms Opus packets in Opus'
