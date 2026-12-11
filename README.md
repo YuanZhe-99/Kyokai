@@ -152,7 +152,7 @@ and the AppImage; Android updates by installing the newer APK from Releases. The
 
 ## Build from source
 
-Go 1.27.4 and Rust 1.100.1 (`rust-toolchain.toml`), plus Bun (`sidecar/package.json`) and
+Go 1.27.5 and Rust 1.100.1 (`rust-toolchain.toml`), plus Bun (`sidecar/package.json`) and
 `cargo-about` for desktop packages:
 
 - **Windows:** Visual Studio 2026 with the C++ tools for your architecture and the "C++ Clang
