@@ -62,7 +62,9 @@ when `SCREENSHOT_DIR` is set.
   Remote Desktop's or VNC's, as in the header) and the pane's own buttons (Files, Watch its screen,
   Open in a window of its own, the splits, Maximize or Restore); the tab's × closes the pane, and a
   pane maximized in a group, whose tab has none, has its own last. The tab is dragged by its name
-  then. They go there with room for the tab with them, at most 160 points of the other tabs
+  then. Holding them, the tab keeps 5 points above and below their highlights (40 points tall,
+  `tabCtlInset`), its corners theirs plus those 5 so that the curves run alike, and the bar grows
+  from 40 points to 46 (`tabCtlBarH`). They go there with room for the tab with them, at most 160 points of the other tabs
   (`tabsRoomMin`; the rest scroll), 48 points of empty bar to move the window by, and 48 more
   (`tabCtlSlack`); they stay until the room without those 48 more runs out, so they never go back
   and forth. Each width compared is the same whichever row holds the controls — the bar's room for
@@ -71,8 +73,8 @@ when `SCREENSHOT_DIR` is set.
   is known from the header; back from the tab it goes to the header, not floating, while the header
   has room for it and 48 points each side. Nothing moves while a tab is dragged, while a menu, the
   picker, search or Settings is open, or while an AI session's title is typed; leaving the top tabs
-  gives every pane its header back. A Dynamic resize host is asked once per move for the 44 points
-  the picture gains or loses.
+  gives every pane its header back. A Dynamic resize host is asked once per move for the 38 points
+  the picture gains or loses (the header's 44, less the 6 the bar grows).
 - **Groups.** Each pane opened gets an entry of its own and shows. A pane from elsewhere —
   another entry of the sidebar, or a window of its own — dropped on an edge of another splits
   that pane there — beside, above or below it — and joins its group, so one side may hold one
@@ -468,7 +470,9 @@ when `SCREENSHOT_DIR` is set.
   is asked, "Waiting for the other device to allow it…" with "Or enter its password", Remember
   password and Connect (the waiting request is given up, so the device has one at a time); then
   the picture. When the connection ends or fails, the pane says why (a wrong password among them),
-  with the password field and Reconnect. An empty password uses the one saved for the device, else
+  with the password field and Reconnect. A session that failed because a network lists the device
+  yet carried none of its connections ([networking.md](networking.md), "One-way routes") names that
+  network and offers Restart network and reconnect. An empty password uses the one saved for the device, else
   asks its user. Closing a pane (×) disconnects, also while it connects or waits for the device's
   user: that request ends at once and never comes back as a pane of its own. How panes move,
   split and get windows of their own: [Windows](#windows). Every pane shown keeps its connection

@@ -1010,6 +1010,8 @@
   "ViewerResolution": "解析度",
   "ViewerResolutionDefault": "預設",
   "ViewerResolutionNative": "原生",
+  "ViewerRestartNetwork": "重新啟動網路並重新連線",
+  "ViewerRestartNetworkHint": "{network} 裡看得到這部裝置，但經由它的連線都沒有接通。在本機重新啟動這個網路通常就能解決；經由它的其他連線會自動重新連線。",
   "ViewerScale": "縮放比例",
   "ViewerScaleAuto": "自動（配合目前螢幕）",
   "ViewerShowBar": "展開控制列",

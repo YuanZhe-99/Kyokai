@@ -46,6 +46,21 @@ type netForm struct {
 	toml string
 }
 
+// networkLabel is the name a kept network is shown by, as the status lists
+// it; the Network page's name when it is not listed (never its id).
+func (a *App) networkLabel(id string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status != nil {
+		for _, n := range a.status.Network.Networks {
+			if n.ID == id && n.Label != "" {
+				return n.Label
+			}
+		}
+	}
+	return L.NavNetwork()
+}
+
 // maxNetworks is how many networks the engine keeps.
 const maxNetworks = 8
 

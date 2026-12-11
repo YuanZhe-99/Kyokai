@@ -1010,6 +1010,8 @@
   "ViewerResolution": "解像度",
   "ViewerResolutionDefault": "標準",
   "ViewerResolutionNative": "ネイティブ",
+  "ViewerRestartNetwork": "ネットワークを再起動して再接続",
+  "ViewerRestartNetworkHint": "{network} にはこのデバイスが表示されていますが、そこを経由する接続はどれもつながりませんでした。このコンピュータでそのネットワークを再起動すると、たいてい直ります。そこを経由するほかの接続は自動的に再接続されます。",
   "ViewerScale": "拡大率",
   "ViewerScaleAuto": "自動（ディスプレイに合わせる）",
   "ViewerShowBar": "コントロールを表示",

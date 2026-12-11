@@ -87,7 +87,7 @@ the stored one, an empty one clears it, no servers and no name remove it), `netw
 network kept, `{id, label, servers, name, has_secret, weak_secret, joined}`), `network.profile.set` (`{id?, label?,
 servers?, name?, secret?, joined?}`: no id adds a network, joined unless it says otherwise; with one, what it leaves out
 keeps its value, the secret too; answers the networks), `network.profile.remove` (`{id}`), `network.direct`
-(`{direct}`: try direct paths in every network, [networking.md](networking.md)), `password.set_permanent` (`{password}`, null removes it), `session.connect`
+(`{direct}`: try direct paths in every network, [networking.md](networking.md)), `network.restart` (`{id}`: restarts a joined network's node, which announces this device afresh; answers the networks; [networking.md](networking.md), "One-way routes"), `password.set_permanent` (`{password}`, null removes it), `session.connect`
 (`{device_id, password, want, remember, address?, route?, nanokvm?}`; an empty password uses the one saved for the host; `nanokvm` asks for the computer wired to its NanoKVM USB, `want` then `use-nanokvm` alone — to this device's own Device ID, its own NanoKVM, opened in this engine, `take_over` ending a controller's session of it, else `nanokvm-in-use`;
 `address` dials that IP address or domain name alone and adds it to the host's routes, `route`
 (`auto`, `network` or one of its addresses) overrides the route chosen for it
@@ -155,7 +155,7 @@ runtime statically, so nothing is resolved through the search path.
   changes.
 - Requests: `status` (with the network status and `build`, the commit the engine was built from,
   which tells two builds of one version apart), `password.reveal`, `password.regenerate`,
-  `network.get`, `network.set`, `network.profiles`, `network.profile.set`, `network.profile.remove`, `network.direct`
+  `network.get`, `network.set`, `network.profiles`, `network.profile.set`, `network.profile.remove`, `network.direct`, `network.restart`
   (refused settings answer `invalid` with the reason; the status's `network` adds `networks`, each network's own, to all
   of them together, so an older GUI reads it as before),
   `password.set_permanent`, `session.connect`, `session.identify`, `device.remove`, `protect.set` (while protected mode is on the engine answers only the requests in `protectedAllows` and refuses the rest as `invalid`; the status says `protected`), `logs.set` (`{logs_off}`: No logs; the engine writes or removes its state directory's `no-logs` marker, closes or reopens its log, deletes the logs and calls `access.history`; the status says `logs_off`; the GUI sends it as it attaches and when the setting changes), `password.forget_saved`, `session.close`, `request.decide`, `trusted.list`,

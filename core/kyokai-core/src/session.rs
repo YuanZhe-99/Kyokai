@@ -1193,6 +1193,13 @@ struct Entry {
     remember: Remember,
     /// Controller side: the address dialed, or empty over the network.
     address: String,
+    /// The network its current connection runs over (`net::network_number`;
+    /// 0 by address), which restarting that network's node would cut.
+    network: u64,
+    /// Controller side: the network (its id) that announces the host yet
+    /// carried none of its connections, which its user may restart
+    /// (doc/en-us/networking.md, "One-way routes").
+    restart_network: Option<String>,
     /// Removed from the interface's list (Home's Remove): left out of the
     /// status, and dropped once it ends.
     removed: bool,
@@ -1519,6 +1526,8 @@ impl Sessions {
             meter: Arc::default(),
             remember: Remember::default(),
             address: String::new(),
+            network: 0,
+            restart_network: None,
             removed: false,
             closing: false,
             tunnel: None,
@@ -1895,6 +1904,7 @@ impl Sessions {
                     },
                     // A controller's route: an address, or empty for the network.
                     "route": (e.role == Role::Controller).then_some(&e.address),
+                    "restart_network": e.restart_network,
                 })
             })
             .collect()
@@ -2282,6 +2292,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     };
     ctx.sessions.update(id, |e| {
         e.kind = kind;
+        e.network = from.network;
         e.peer_version = client.version.clone();
         e.features = Peer {
             features: client.features.clone(),
@@ -3527,9 +3538,50 @@ pub fn begin_as(ctx: &Ctx, device_id: &str, remember: Remember, kind: Kind) -> (
 
 /// Records the route an outgoing session's current connection took: an
 /// address (which the known host keeps for the next one), or empty for the
-/// Kyokai network.
-pub fn dials_address(ctx: &Ctx, id: u64, address: &str) {
-    ctx.sessions.update(id, |e| e.address = address.to_owned());
+/// Kyokai network, and the network it runs over (0 by address).
+pub fn dials(ctx: &Ctx, id: u64, address: &str, network: u64) {
+    ctx.sessions.update(id, |e| {
+        e.address = address.to_owned();
+        e.network = network;
+    });
+}
+
+/// Whether an outgoing session that ended failed without ever reaching its
+/// host: unreachable, or broken before it was connected.
+pub fn unanswered(ctx: &Ctx, id: u64) -> bool {
+    ctx.sessions.inner.lock().is_ok_and(|s| {
+        s.1.iter().any(|e| {
+            e.id == id
+                && e.granted.is_empty()
+                && matches!(e.failure, Some(Failure::Unreachable | Failure::Broken))
+        })
+    })
+}
+
+/// Whether a session other than `except` works over `network` now
+/// (connected, or waiting for the host's user to answer), status watches
+/// aside: restarting that network's node would cut it.
+pub fn network_busy(ctx: &Ctx, except: u64, network: u64) -> bool {
+    ctx.sessions.inner.lock().is_ok_and(|s| {
+        s.1.iter().any(|e| {
+            e.id != except
+                && e.network == network
+                && e.kind != Kind::Watch
+                && matches!(e.state, State::Connected | State::Confirming)
+        })
+    })
+}
+
+/// Offers an outgoing session's user to restart `network`, which announces
+/// the host yet carried none of its connections; a session that already
+/// failed fails as `Broken`.
+pub fn offer_restart(ctx: &Ctx, id: u64, network: &str) {
+    ctx.sessions.update(id, |e| {
+        e.restart_network = Some(network.to_owned());
+        if e.state == State::Failed {
+            e.failure = Some(Failure::Broken);
+        }
+    });
 }
 
 /// What a controller session saw of its route (doc/en-us/networking.md,
@@ -9172,6 +9224,95 @@ mod tests {
             identify(&net) == Err("unreachable")
         });
         assert!(refused, "off");
+    }
+
+    /// A network's node is restarted by itself only while no other session
+    /// works over it (doc/en-us/networking.md, "One-way routes"): one
+    /// connected or waiting for its host's user holds it, whichever end
+    /// this device is; one over another network or by address, one
+    /// connecting or reconnecting, a status watch and the dialing session
+    /// itself do not.
+    #[test]
+    fn only_working_sessions_hold_a_network() {
+        let ctx = device("0.3.0");
+        let open = |role, network, state, kind| {
+            let (id, _) = ctx.sessions.open(role, "100000002");
+            ctx.sessions.update(id, |e| {
+                e.network = network;
+                e.state = state;
+                e.kind = kind;
+            });
+            id
+        };
+        let me = open(Role::Controller, 7, State::Reconnecting, Kind::Desktop);
+        open(Role::Controller, 8, State::Connected, Kind::Desktop);
+        open(Role::Controller, 0, State::Connected, Kind::Desktop);
+        open(Role::Host, 7, State::Connecting, Kind::Desktop);
+        open(Role::Controller, 7, State::Reconnecting, Kind::Desktop);
+        open(Role::Host, 7, State::Connected, Kind::Watch);
+        assert!(!network_busy(&ctx, me, 7));
+        let waiting = open(Role::Host, 7, State::Confirming, Kind::Desktop);
+        assert!(network_busy(&ctx, me, 7), "a host's user deciding");
+        ctx.sessions.end(waiting, None);
+        assert!(!network_busy(&ctx, me, 7));
+        open(
+            Role::Host,
+            7,
+            State::Connected,
+            Kind::Tunnel(crate::tunnel::Service::Ssh),
+        );
+        assert!(network_busy(&ctx, me, 7), "a tunnel");
+    }
+
+    /// A session whose network is left to its user to restart fails as
+    /// broken and names the network in the status; one that failed
+    /// before reaching its host counts as unanswered, one refused does not.
+    #[test]
+    fn a_restart_is_offered_on_a_broken_session() {
+        let ctx = device("0.3.0");
+        let (id, _) = ctx.sessions.open(Role::Controller, "100000002");
+        ctx.sessions.end(id, Some(Failure::Unreachable));
+        assert!(unanswered(&ctx, id));
+        offer_restart(&ctx, id, "ba21dc6c28cb55b1");
+        let listed = ctx.sessions.list();
+        assert_eq!(listed[0]["failure"], "broken");
+        assert_eq!(listed[0]["restart_network"], "ba21dc6c28cb55b1");
+        let (refused, _) = ctx.sessions.open(Role::Controller, "100000002");
+        ctx.sessions
+            .end(refused, Some(Failure::Refused(Refusal::Password)));
+        assert!(!unanswered(&ctx, refused));
+        assert!(ctx.sessions.list()[1]["restart_network"].is_null());
+    }
+
+    /// Restarting a joined network starts its node again; a network not
+    /// joined, or unknown, is refused.
+    #[test]
+    fn a_joined_network_restarts() {
+        let host = device("0.3.0");
+        let dir = std::env::temp_dir().join(format!("kyokai-restart-{}", std::process::id()));
+        let mut net =
+            crate::net::Network::start(host.access.secrets(), host.clone(), false, &dir).unwrap();
+        let change = |v: Value| serde_json::from_value::<crate::net::ProfileUpdate>(v).unwrap();
+        net.set_profile(
+            host.access.secrets(),
+            change(json!({"servers": ["tcp://127.0.0.1:9"], "name": "restart", "secret": "a-secret-of-16-chars"})),
+        )
+        .unwrap();
+        let id = net.profiles()["profiles"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        net.restart_node(&id).unwrap();
+        let networks = net.status()["networks"].clone();
+        assert_eq!(networks.as_array().unwrap().len(), 1);
+        assert_ne!(networks[0]["state"], "off", "{networks}");
+        assert!(net.restart_node("0000000000000000").is_err());
+        net.set_profile(
+            host.access.secrets(),
+            change(json!({"id": id, "joined": false})),
+        )
+        .unwrap();
+        assert!(net.restart_node(&id).is_err(), "not joined");
     }
 }
 

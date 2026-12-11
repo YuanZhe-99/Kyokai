@@ -2236,6 +2236,15 @@ func (v *viewer) connectPanel() {
 						text = sessionState(phase, behind)
 					}
 					ui.Text(text).Style(toneTextColor(style.Palette.Danger))
+					// A network that lists the host yet carried none of its
+					// connections (doc/en-us/networking.md, "One-way routes"):
+					// its user may restart it, and the viewer dials again.
+					if id := phase.RestartNetwork; phase.State == "failed" && id != "" && v.app != nil {
+						ui.Text(L.ViewerRestartNetworkHint(v.app.networkLabel(id))).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+						ui.Button(L.ViewerRestartNetwork()).Key("restart-network").OnClick(func() {
+							v.app.changeNetworks(localapi.Request{Type: localapi.RequestNetworkRestart, Profile: &localapi.NetworkChange{ID: id}}, doSubmit)
+						})
+					}
 				}
 			})
 			ui.Show(func() bool {

@@ -542,6 +542,9 @@ const (
 	tabsRoomMin     float32 = 160 // the other top tabs' room kept beside a tab holding its pane's controls; more of them scroll
 	tabCtlGap       float32 = 4   // between the parts of a tab holding its pane's controls
 	tabCtlRule      float32 = 13  // a rule between those parts: 1 point and its margins
+	tabCtlInset     float32 = 5   // room round those controls' highlights inside the tab, above and below; its corners are theirs plus this, so the curves run alike
+	tabCtlH         float32 = 30  // the tallest of those controls: the viewer toolbar's buttons
+	tabCtlBarH      float32 = 46  // the top tab bar while a tab holds its pane's controls (else 40)
 	barRadius       float32 = 10  // its corners
 	barIconSize     float32 = 16  // its icons
 	grabDot         float32 = 4   // a keyboard dot under the keyboard icon (grabDots)

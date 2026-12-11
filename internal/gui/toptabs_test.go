@@ -217,3 +217,30 @@ func TestTopTabSplitListCloses(t *testing.T) {
 		t.Errorf("maximized after a split from the list: controls in the tab of %q, want %q", a.main.inTab, tb.tabKey())
 	}
 }
+
+// TestRestartNetworkOffered checks that a desktop whose session failed on a
+// one-way route offers to restart that network by its name, and one that
+// failed otherwise does not (doc/en-us/networking.md, "One-way routes").
+func TestRestartNetworkOffered(t *testing.T) {
+	a, v := topTabsDesktop(t)
+	a.status.Network.Networks = []localapi.NetworkState{{ID: "ba21dc6c28cb55b1", Label: "Home Lab"}}
+	v.phase = localapi.SessionInfo{ID: 1, DeviceID: "657365333", State: "failed", Failure: []byte(`"broken"`)}
+	v.bm, v.start, v.pumping = nil, videoStart{}, false
+	tt := ui.NewTester(a.main.view, 1200, 800)
+	settleFrames(tt)
+	if _, ok := tt.Find(L.ViewerRestartNetwork()); ok {
+		t.Fatal("offered without a one-way route")
+	}
+	v.mu.Lock()
+	v.phase.RestartNetwork = "ba21dc6c28cb55b1"
+	v.mu.Unlock()
+	v.rev.Set(v.rev.Peek() + 1)
+	settleFrames(tt)
+	shot(t, tt, "restart-network")
+	if _, ok := tt.Find(L.ViewerRestartNetwork()); !ok {
+		t.Fatal("no Restart network on a one-way route")
+	}
+	if _, ok := tt.Find(L.ViewerRestartNetworkHint("Home Lab")); !ok {
+		t.Error("the hint does not name the network")
+	}
+}

@@ -401,6 +401,10 @@ warning and can choose **Forget old identity**.
 - The network shows an error: check the server addresses, the name and the secret.
 - The other device is reached through a relay: turn on **Try direct connections** (Advanced in Network
   settings) on both devices; if it stays relayed, the networks block direct paths: it works, a little slower.
+- A device in your network cannot be reached although it is on: if no other connection uses that
+  network, Kyokai restarts its own part in it once and tries again; otherwise the failed connection
+  offers **Restart network and reconnect**, which briefly drops your other connections over that
+  network ([networking.md](networking.md), "One-way routes").
 - An AI task stops with an error: the reason (an unaccepted key, a provider that did not answer)
   is shown with the task.
 - Kyokai stops answering or closes: with logs on, `gui-crash.log` and `engine.log` in the logs

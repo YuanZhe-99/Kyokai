@@ -1010,6 +1010,8 @@
   "ViewerResolution": "分辨率",
   "ViewerResolutionDefault": "默认",
   "ViewerResolutionNative": "原生",
+  "ViewerRestartNetwork": "重启网络并重新连接",
+  "ViewerRestartNetworkHint": "{network} 里能看到这台设备，但经它的连接都没有接通。在本机重启这个网络通常就能解决；经它的其他连接会自动重连。",
   "ViewerScale": "缩放比例",
   "ViewerScaleAuto": "自动（匹配当前屏幕）",
   "ViewerShowBar": "展开控制栏",

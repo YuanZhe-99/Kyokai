@@ -47,7 +47,7 @@
 | 分组 | 命令 |
 |---|---|
 | 这台设备 | `status`、`password`、`regenerate`、`permanent`、`name-set`、`access`、`password-grants`、`trusted`、`untrust`、`backup`、`restore`、`reset-identity` |
-| 网络 | `network`、`network-set`、`networks`、`network-profile`、`network-remove`、`network-direct`、`network-backend`、`cores`、`core-install` |
+| 网络 | `network`、`network-set`、`networks`、`network-profile`、`network-remove`、`network-direct`、`network-restart`、`network-backend`、`cores`、`core-install` |
 | 会话与设备 | `connect`、`identify`、`close`、`allow`、`deny`、`forget`、`remove`、`devices`、`route-add`、`route-remove`、`route-prefer`、`screenshot`、`watch`、`watch-status` |
 | AI | `ai`、`ai-set`、`ai-key`、`ai-models`、`ai-start`、`ai-reply`、`ai-tasks`、`ai-follow`、`ai-rename`、`ai-fork`、`ai-compact`、`ai-export`、`ai-pause`、`ai-resume`、`ai-cancel`、`ai-approve`、`ai-decline`、`ai-apps`、`ai-scope`、`ai-folders`、`ai-beside`、`ai-clear`、`ai-stop` |
 | 密钥、隧道与登录信息 | `keys`、`keys-generate`、`keys-remove`、`authorized`、`authorized-add`、`authorized-remove`、`tunnel`、`credentials-set`、`credentials-get`、`credentials-forget` |

@@ -1799,6 +1799,15 @@
   "ViewerResolution": "Resolution",
   "ViewerResolutionDefault": "Default",
   "ViewerResolutionNative": "Native",
+  "ViewerRestartNetwork": "Restart network and reconnect",
+  "ViewerRestartNetworkHint": "{network} lists this device, but none of the connections over it got through. Restarting that network on this computer usually fixes this; other connections over it reconnect.",
+  "@ViewerRestartNetworkHint": {
+    "placeholders": {
+      "network": {
+        "type": "String"
+      }
+    }
+  },
   "ViewerScale": "Scale",
   "ViewerScaleAuto": "Auto (match display)",
   "ViewerShowBar": "Show controls",

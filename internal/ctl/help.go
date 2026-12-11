@@ -31,6 +31,7 @@ var commands = []struct{ name, summary string }{
 	{"network-profile", "add or change a network (secret from KYOKAI_NETWORK_SECRET)"},
 	{"network-remove", "forget a network"},
 	{"network-direct", "try direct paths in every network (--on), or not"},
+	{"network-restart", "restart a network's node: it announces this device afresh, and other devices learn their routes to it again (sessions over it reconnect)"},
 	{"network-backend", "run the networks on an official EasyTier core, or on Kyokai Network"},
 	{"cores", "list the official EasyTier cores, downloaded and available"},
 	{"core-install", "download an official EasyTier core"},

@@ -59,6 +59,7 @@ const (
 	RequestNetworkProfileSet    RequestType = "network.profile.set"        // add or change a network (Request.Profile)
 	RequestNetworkProfileRemove RequestType = "network.profile.remove"     // forget a network (Request.Profile's ID)
 	RequestNetworkDirect        RequestType = "network.direct"             // try direct paths in every network (Request.Direct)
+	RequestNetworkRestart       RequestType = "network.restart"            // restart a joined network's node (Request.Profile's ID): it announces this device afresh
 	RequestPermanentSet         RequestType = "password.set_permanent"     // set or remove the permanent password (Request.Permanent)
 	RequestConnect              RequestType = "session.connect"            // start a session with a device (Request.Connect)
 	RequestIdentify             RequestType = "session.identify"           // which device answers at an address (Request.Address → Response.DeviceID or Response.Failure)
@@ -870,6 +871,10 @@ type SessionInfo struct {
 	// Route is a controller session's current route: an address, or empty
 	// over the Kyokai network (nil for a host's sessions).
 	Route *string `json:"route,omitempty"`
+	// RestartNetwork is, on a failed controller session, the id of the network
+	// that announces the host yet carried none of its connections (a one-way
+	// route), which its user may restart (RequestNetworkRestart).
+	RestartNetwork string `json:"restart_network,omitempty"`
 }
 
 // SoundDevice is an input device the host may share instead of what it

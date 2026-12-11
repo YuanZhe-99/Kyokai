@@ -367,6 +367,11 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 			return localapi.Fail(localapi.CodeInvalid, "network missing")
 		}
 		return h.networks("network.profile.remove", map[string]string{"id": req.Profile.ID})
+	case localapi.RequestNetworkRestart:
+		if req.Profile == nil || req.Profile.ID == "" {
+			return localapi.Fail(localapi.CodeInvalid, "network missing")
+		}
+		return h.networks("network.restart", map[string]string{"id": req.Profile.ID})
 	case localapi.RequestNetworkDirect:
 		if req.Direct == nil {
 			return localapi.Fail(localapi.CodeInvalid, "direct choice missing")

@@ -57,7 +57,7 @@ standard input instead of its variable.
 | Group | Commands |
 |---|---|
 | This device | `status`, `password`, `regenerate`, `permanent`, `name-set`, `access`, `password-grants`, `trusted`, `untrust`, `backup`, `restore`, `reset-identity` |
-| Networks | `network`, `network-set`, `networks`, `network-profile`, `network-remove`, `network-direct`, `network-backend`, `cores`, `core-install` |
+| Networks | `network`, `network-set`, `networks`, `network-profile`, `network-remove`, `network-direct`, `network-restart`, `network-backend`, `cores`, `core-install` |
 | Sessions and devices | `connect`, `identify`, `close`, `allow`, `deny`, `forget`, `remove`, `devices`, `route-add`, `route-remove`, `route-prefer`, `screenshot`, `watch`, `watch-status` |
 | AI | `ai`, `ai-set`, `ai-key`, `ai-models`, `ai-start`, `ai-reply`, `ai-tasks`, `ai-follow`, `ai-rename`, `ai-fork`, `ai-compact`, `ai-export`, `ai-pause`, `ai-resume`, `ai-cancel`, `ai-approve`, `ai-decline`, `ai-apps`, `ai-scope`, `ai-folders`, `ai-beside`, `ai-clear`, `ai-stop` |
 | Keys, tunnels and sign-ins | `keys`, `keys-generate`, `keys-remove`, `authorized`, `authorized-add`, `authorized-remove`, `tunnel`, `credentials-set`, `credentials-get`, `credentials-forget` |

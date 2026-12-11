@@ -11989,6 +11989,30 @@ func (msgs Messages) ViewerResolutionNative() string {
 	return Catalog.Format(msgs.locale, "ViewerResolutionNative", nil)
 }
 
+// ViewerRestartNetwork says "Restart network and reconnect"
+// in the language the app shows.
+func ViewerRestartNetwork() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerRestartNetwork() })
+}
+
+// ViewerRestartNetwork says "Restart network and reconnect"
+// in the language of msgs.
+func (msgs Messages) ViewerRestartNetwork() string {
+	return Catalog.Format(msgs.locale, "ViewerRestartNetwork", nil)
+}
+
+// ViewerRestartNetworkHint says "{network} lists this device, but none of the connections over it got through. Restarting that network on this compute…"
+// in the language the app shows.
+func ViewerRestartNetworkHint(network string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerRestartNetworkHint(network) })
+}
+
+// ViewerRestartNetworkHint says "{network} lists this device, but none of the connections over it got through. Restarting that network on this compute…"
+// in the language of msgs.
+func (msgs Messages) ViewerRestartNetworkHint(network string) string {
+	return Catalog.Format(msgs.locale, "ViewerRestartNetworkHint", map[string]any{"network": network})
+}
+
 // ViewerScale says "Scale"
 // in the language the app shows.
 func ViewerScale() string {

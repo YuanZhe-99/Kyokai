@@ -99,6 +99,14 @@ const BIND_RETRY: Duration = Duration::from_secs(2);
 const RESUME_FOR: Duration = Duration::from_secs(60);
 /// The pause between resume attempts.
 const RESUME_RETRY: Duration = Duration::from_secs(3);
+/// Attempts in a row that a network announcing the host did not carry
+/// before its route is taken for one-way (`Stale`).
+const STALE_AFTER: u32 = 2;
+/// Least time between two restarts of one network's node that a dialer
+/// makes by itself.
+const RESTART_AGAIN: Duration = Duration::from_secs(600);
+/// How long a dial waits for a restarted node to list the host again.
+const RESTART_WAIT: Duration = Duration::from_secs(30);
 /// Most route entries tried for one Device ID in each network (anyone can
 /// announce one, so one network's squatters cannot crowd out another's).
 const MAX_CANDIDATES: usize = 3;
@@ -155,10 +163,16 @@ impl Profile {
     }
 
     /// The number the login limits count this network's addresses under
-    /// (its id; 0 is connections by address).
+    /// (`network_number`).
     fn network(&self) -> u64 {
-        u64::from_str_radix(&self.id, 16).unwrap_or(1).max(1)
+        network_number(&self.id)
     }
+}
+
+/// The number a network's sessions are counted under, from its id (0 is
+/// connections by address): the login limits' and the sessions' own.
+fn network_number(id: &str) -> u64 {
+    u64::from_str_radix(id, 16).unwrap_or(1).max(1)
 }
 
 /// The networks as the store keeps them, and whether to try direct paths:
@@ -248,6 +262,8 @@ struct Node {
     seen: Arc<Mutex<Option<Reading>>>,
     /// Which relayed peers are on this device's LAN, kept by `refresh_seen`.
     lan: Lan,
+    /// When `restart_node` started it, which dials wait for (`await_routes`).
+    restarted: Option<Instant>,
 }
 
 /// Whether each relayed peer of a node is on this device's LAN, by peer id:
@@ -415,6 +431,8 @@ pub struct Network {
     by_address_error: Option<String>,
     /// The latest looks at known hosts' addresses (memory only).
     probes: Arc<Probes>,
+    /// Dials that a network announcing the host did not carry (memory only).
+    stale: Arc<Stale>,
     /// The names the devices of the networks show before a login (memory
     /// only).
     names: Arc<Names>,
@@ -466,6 +484,7 @@ impl Network {
             by_address: None,
             by_address_error: None,
             probes: Arc::default(),
+            stale: Arc::default(),
             names: Arc::default(),
             state_dir: state_dir.to_owned(),
             local: None,
@@ -681,6 +700,35 @@ impl Network {
         Ok(())
     }
 
+    /// Restarts a joined network's node (doc/en-us/networking.md, "One-way
+    /// routes"): it announces this device afresh, so every node of the
+    /// network learns its routes to this device again.
+    /// Side effects: every session over that network drops (a controller's
+    /// resumes); dials wait for the new node to list their host
+    /// (`await_routes`).
+    pub fn restart_node(&mut self, id: &str) -> Result<(), String> {
+        let p = self
+            .stored
+            .profiles
+            .iter()
+            .find(|p| p.id == id && p.joined)
+            .cloned()
+            .ok_or("no such network joined")?;
+        self.stop_nodes(std::slice::from_ref(&p.id));
+        self.start_node(&p);
+        if let Ok(mut n) = self.nodes.lock()
+            && let Some(n) = n.iter_mut().find(|n| n.id == p.id)
+        {
+            n.restarted = Some(Instant::now());
+        }
+        self.accept_local();
+        log::info!(
+            "network: {}'s node was restarted: it announces this device afresh",
+            p.shown()
+        );
+        Ok(())
+    }
+
     /// Whether a network has a node (running, or failed to start).
     fn has_node(&self, id: &str) -> bool {
         self.nodes
@@ -773,7 +821,7 @@ impl Network {
             .map(str::to_owned)
             .collect();
         for id in self.names.due(&ids, Instant::now()) {
-            let (names, nodes) = (self.names.clone(), running(&self.nodes));
+            let (names, (_, nodes)) = (self.names.clone(), running(&self.nodes));
             self.rt.spawn(async move {
                 let seen = look_name(nodes, &id).await;
                 names.found(&id, seen);
@@ -804,6 +852,7 @@ impl Network {
             listen,
             seen: Arc::default(),
             lan: Arc::default(),
+            restarted: None,
         };
         if let Some(tag) = self.stored.easytier.clone() {
             let slot = Arc::new(std::sync::OnceLock::new());
@@ -917,6 +966,7 @@ impl Network {
             nodes: self.nodes.clone(),
             ctx: self.ctx.clone(),
             probes: self.probes.clone(),
+            stale: self.stale.clone(),
         }
     }
 
@@ -1425,12 +1475,104 @@ async fn serve_external(
     }
 }
 
-/// The nodes running now (not those that failed to start).
-fn running(nodes: &Nodes) -> Vec<Core> {
+/// The nodes running now (not those that failed to start), and the ids of
+/// their networks in the same order.
+fn running(nodes: &Nodes) -> (Vec<String>, Vec<Core>) {
     nodes
         .lock()
-        .map(|n| n.iter().filter_map(|n| n.node.clone()).collect())
+        .map(|n| {
+            n.iter()
+                .filter_map(|n| Some((n.id.clone(), n.node.clone()?)))
+                .unzip()
+        })
         .unwrap_or_default()
+}
+
+/// Waits, up to RESTART_WAIT after a node's restart, until some network
+/// lists `device_id` again, or a local stop.
+async fn await_routes(nodes: &Nodes, device_id: &str, stop: &tokio::sync::Notify) {
+    let restarted = nodes
+        .lock()
+        .ok()
+        .and_then(|n| n.iter().filter_map(|n| n.restarted).max());
+    let Some(at) = restarted.filter(|at| at.elapsed() < RESTART_WAIT) else {
+        return;
+    };
+    let until = tokio::time::Instant::from_std(at + RESTART_WAIT);
+    loop {
+        if !candidates(&running(nodes).1, device_id).await.is_empty() {
+            return;
+        }
+        tokio::select! {
+            _ = stop.notified() => {
+                // Kept for the dial loop, which gives up on it.
+                stop.notify_one();
+                return;
+            }
+            _ = tokio::time::sleep_until(until) => return,
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+    }
+}
+
+/// Dials that a network announcing the host did not carry, which is what a
+/// one-way route looks like (doc/en-us/networking.md, "One-way routes"):
+/// attempts in a row by host and network, and when this dialer last
+/// restarted each network's node. Memory only.
+#[derive(Default)]
+pub struct Stale(Mutex<StaleBook>);
+
+/// What `Stale` keeps.
+#[derive(Default)]
+struct StaleBook {
+    fails: std::collections::HashMap<(String, String), u32>,
+    restarted: std::collections::HashMap<String, Instant>,
+}
+
+impl Stale {
+    /// Counts an attempt to `device_id` that failed although `networks`
+    /// announced it, none of them carrying it.
+    /// Returns: the first network of them that failed STALE_AFTER times in
+    /// a row, its count started over.
+    fn failed(&self, device_id: &str, networks: &[String]) -> Option<String> {
+        let mut b = self.0.lock().ok()?;
+        let mut found = None;
+        for n in networks {
+            let fails = b
+                .fails
+                .entry((device_id.to_owned(), n.clone()))
+                .or_default();
+            *fails += 1;
+            if *fails >= STALE_AFTER && found.is_none() {
+                *fails = 0;
+                found = Some(n.clone());
+            }
+        }
+        found
+    }
+
+    /// Forgets the failures to `device_id`: a session reached it.
+    fn reached(&self, device_id: &str) {
+        if let Ok(mut b) = self.0.lock() {
+            b.fails.retain(|(d, _), _| d != device_id);
+        }
+    }
+
+    /// Whether the dialer may restart `network`'s node by itself now (none
+    /// in the last RESTART_AGAIN); if so, counts the restart as made.
+    fn may_restart(&self, network: &str, now: Instant) -> bool {
+        let Ok(mut b) = self.0.lock() else {
+            return false;
+        };
+        if b.restarted
+            .get(network)
+            .is_some_and(|at| now.duration_since(*at) < RESTART_AGAIN)
+        {
+            return false;
+        }
+        b.restarted.insert(network.to_owned(), now);
+        true
+    }
 }
 
 /// The stored networks: the entry, or the one network an older version kept,
@@ -2090,7 +2232,7 @@ async fn better_routes(dialer: Dialer, id: u64, device_id: String) {
         if now_ms == 0 {
             continue;
         }
-        let nodes = running(&dialer.nodes);
+        let (_, nodes) = running(&dialer.nodes);
         let (probes, cands) =
             tokio::join!(dialer.probe(&device_id), candidates(&nodes, &device_id));
         let net = cands.first().map(|c| (c.latency.max(0) as u32, c.direct));
@@ -2139,6 +2281,7 @@ pub struct Dialer {
     nodes: Nodes,
     ctx: Arc<Ctx>,
     probes: Arc<Probes>,
+    stale: Arc<Stale>,
 }
 
 impl Dialer {
@@ -2166,7 +2309,7 @@ impl Dialer {
             remember,
             kind,
         } = ask;
-        let no_network = running(&self.nodes).is_empty();
+        let no_network = running(&self.nodes).1.is_empty();
         match &route {
             Choice::Address(address) => {
                 split_address(address)?;
@@ -2193,6 +2336,9 @@ impl Dialer {
             // A connection that ran and dropped is dialed again at once;
             // attempts that found nothing wait RESUME_RETRY between them.
             let mut again_now = false;
+            // A session restarts a network's node by itself once at most;
+            // status watches never do, nor count as failing (`Stale`).
+            let mut may_restart = true;
             loop {
                 if resume.is_some() {
                     session::reconnecting(&ctx, id);
@@ -2204,10 +2350,20 @@ impl Dialer {
                         }
                     }
                 }
-                let nodes = running(&dialer.nodes);
+                await_routes(&dialer.nodes, &device_id, &stop).await;
+                let (ids, nodes) = running(&dialer.nodes);
                 let targets = dialer
                     .targets(&nodes, &device_id, &route, resume.is_some())
                     .await;
+                // The networks that announce the host this time.
+                let mut announcing: Vec<String> = targets
+                    .iter()
+                    .filter_map(|t| match t {
+                        Target::Net(c) => ids.get(c.node).cloned(),
+                        Target::Addr(_) => None,
+                    })
+                    .collect();
+                announcing.dedup();
                 // Under Auto, to a host that moves sessions, a better route
                 // that starts answering takes the session (a watch starts
                 // with each connection and needs two looks BETTER_EVERY
@@ -2218,11 +2374,11 @@ impl Dialer {
                         .known(&device_id)
                         .is_some_and(|h| h.features.iter().any(|f| f == session::feature::MOVE)))
                 .then(|| tokio::spawn(better_routes(dialer.clone(), id, device_id.clone())));
-                let dialed = dial(
+                let (dialed, over_network) = dial(
                     &ctx,
                     id,
                     &stop,
-                    &nodes,
+                    (ids.as_slice(), nodes.as_slice()),
                     &targets,
                     &device_id,
                     &password,
@@ -2232,6 +2388,54 @@ impl Dialer {
                 .await;
                 if let Some(w) = watcher {
                     w.abort();
+                }
+                // A one-way route (doc/en-us/networking.md, "One-way
+                // routes"): networks that announce the host yet carried no
+                // connection to it, attempt after attempt.
+                let reached = over_network
+                    || match &dialed {
+                        Dialed::Outcome(session::Outcome::Done) => !session::unanswered(&ctx, id),
+                        Dialed::Outcome(session::Outcome::Lost { connected, .. }) => *connected,
+                        _ => false,
+                    };
+                if reached {
+                    dialer.stale.reached(&device_id);
+                } else if let Some(network) = (kind != session::Kind::Watch)
+                    .then(|| dialer.stale.failed(&device_id, &announcing))
+                    .flatten()
+                {
+                    let ended = matches!(dialed, Dialed::Outcome(session::Outcome::Done));
+                    if may_restart
+                        && !session::network_busy(&ctx, id, network_number(&network))
+                        && dialer.stale.may_restart(&network, Instant::now())
+                    {
+                        // Nothing else runs over it: restart it, and dial
+                        // once its node lists the host again.
+                        may_restart = false;
+                        log::info!(
+                            "network: a network announces {device_id} yet carries no connection to it: its node restarts"
+                        );
+                        let _ =
+                            tokio::task::spawn_blocking(move || crate::restart_network(&network))
+                                .await;
+                        if ended {
+                            return;
+                        }
+                        if let Dialed::Nothing(_, token) = dialed {
+                            resume = token;
+                        } else if let Dialed::Outcome(session::Outcome::Lost { token, .. }) = dialed
+                        {
+                            resume = Some(token);
+                        }
+                        again_now = true;
+                        continue;
+                    }
+                    // Other sessions run over it, or it was restarted
+                    // lately: its user decides.
+                    session::offer_restart(&ctx, id, &network);
+                    if !ended {
+                        return session::give_up(&ctx, id, session::Failure::Broken);
+                    }
                 }
                 let (failure, connected) = match dialed {
                     Dialed::Outcome(session::Outcome::Done) => return,
@@ -2370,21 +2574,25 @@ enum Dialed {
 /// Runs the session on the first target that answers (`race`) and proves to
 /// be the device; another device answering moves on to the targets after
 /// it. Notes how each address and the route that carried the session went
-/// (`Access::note_route`).
+/// (`Access::note_route`), and the network each connection ran over
+/// (`session::dials`).
+/// Inputs: `nodes`, the running nodes and their networks' ids.
+/// Returns: what came of it, and whether a connection opened over a network.
 #[allow(clippy::too_many_arguments)]
 async fn dial(
     ctx: &Arc<Ctx>,
     id: u64,
     stop: &Arc<tokio::sync::Notify>,
-    nodes: &[Core],
+    (ids, nodes): (&[String], &[Core]),
     targets: &[Target],
     device_id: &str,
     password: &zeroize::Zeroizing<String>,
     want: &[Permission],
     resume: Option<zeroize::Zeroizing<String>>,
-) -> Dialed {
+) -> (Dialed, bool) {
     let mut rest = targets;
     let mut failure = session::Failure::Unreachable;
+    let mut over_network = false;
     while !rest.is_empty() {
         let mut failed = Vec::new();
         let won = race(rest, nodes, &mut failed).await;
@@ -2397,7 +2605,12 @@ async fn dial(
             break;
         };
         let target = rest[i].clone();
-        session::dials_address(ctx, id, target.address());
+        let network = match &target {
+            Target::Net(c) => ids.get(c.node).map_or(0, |n| network_number(n)),
+            Target::Addr(_) => 0,
+        };
+        over_network |= network != 0;
+        session::dials(ctx, id, target.address(), network);
         let outcome = session::connect(
             ctx.clone(),
             id,
@@ -2434,9 +2647,9 @@ async fn dial(
                 .access
                 .note_route(device_id, target.address(), Some(seen));
         }
-        return Dialed::Outcome(outcome);
+        return (Dialed::Outcome(outcome), over_network);
     }
-    Dialed::Nothing(failure, resume)
+    (Dialed::Nothing(failure, resume), over_network)
 }
 
 /// Whether a session's outcome on one route passes on to the next route,
@@ -3136,6 +3349,60 @@ mod tests {
         assert_eq!(names.due(&ids[..1], t0 + NAME_AGAIN * 2), ["1"]);
         names.found("1", Some(None));
         assert_eq!(names.of("1"), None, "no longer shown");
+    }
+
+    /// A network that announces a host yet carries none of its connections
+    /// is taken for one-way after STALE_AFTER attempts in a row, per host
+    /// and network, counting afresh after that and after any attempt that
+    /// reaches the host; the dialer restarts a node by itself at most once
+    /// in RESTART_AGAIN (regression: a node that forgot a peer's routes
+    /// left it unreachable for up to an hour).
+    #[test]
+    fn a_network_that_never_carries_is_taken_for_one_way() {
+        let stale = Stale::default();
+        let (a, b) = ("aaaa".to_owned(), "bbbb".to_owned());
+        assert_eq!(stale.failed("100000002", &[a.clone(), b.clone()]), None);
+        assert_eq!(
+            stale.failed("100000003", std::slice::from_ref(&a)),
+            None,
+            "per host"
+        );
+        assert_eq!(
+            stale.failed("100000002", &[b.clone(), a.clone()]),
+            Some(b.clone())
+        );
+        // The one named starts over; the other counts on and is named next.
+        assert_eq!(
+            stale.failed("100000002", &[a.clone(), b.clone()]),
+            Some(a.clone())
+        );
+        assert_eq!(
+            stale.failed("100000002", std::slice::from_ref(&b)),
+            Some(b.clone())
+        );
+        stale.failed("100000002", std::slice::from_ref(&a));
+        stale.reached("100000002");
+        assert_eq!(
+            stale.failed("100000002", std::slice::from_ref(&a)),
+            None,
+            "reached: afresh"
+        );
+        assert_eq!(
+            stale.failed("100000003", std::slice::from_ref(&a)),
+            Some(a.clone()),
+            "another host's count stays"
+        );
+        assert_eq!(
+            stale.failed("100000002", &[]),
+            None,
+            "no network announced it"
+        );
+
+        let t = Instant::now();
+        assert!(stale.may_restart(&a, t));
+        assert!(!stale.may_restart(&a, t + RESTART_AGAIN / 2));
+        assert!(stale.may_restart(&b, t), "per network");
+        assert!(stale.may_restart(&a, t + RESTART_AGAIN));
     }
 
     /// Direct paths first, then the lowest latency; the networks' order

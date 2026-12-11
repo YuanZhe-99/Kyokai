@@ -205,6 +205,37 @@ EasyTier nor TCP notices quickly, so a session watches for silence itself.
   "Tunnels"): the host keeps the service's connection open meanwhile. Between older peers
   sessions resume and tunnels end as before.
 
+## One-way routes
+
+A node can lose another node's routes while that node keeps its own to it. EasyTier's node forgets a
+peer whose information is more than 90 seconds old if, at its once-a-minute cleanup, no path to
+that peer shows (as when a busy computer's links time out); the node that relays it counts that
+information as delivered, and sends it again only when the peer's information changes — on its own,
+once an hour (`peer_ospf_route.rs`, `clear_expired_peer`). Meanwhile the host's network lists the
+controller nowhere: the controller's connections reach the host, but its answers have no route
+back, and every dial over the network fails. Seen on 2026-12-11, for about 20 minutes, until the
+controller started again.
+
+- **Noticing it.** A controller counts, per host and network, the attempts that failed while that
+  network announced the host and carried none of their connections (`net::Stale`): unreachable, or
+  broken before the session connected. An attempt that reaches the host counts afresh. Two in a row
+  make the network one-way for that host. Status watches neither count nor act.
+- **Restarting by itself.** When no other session works over that network — connected, or waiting
+  for its host's user, whichever end this device is; status watches aside
+  (`session::network_busy`) — the controller restarts that network's node
+  (`Network::restart_node`), at most once in 10 minutes per network and once per session. The new
+  node announces this device afresh, so every node of the network learns its routes again; the
+  session's next attempt waits up to 30 seconds for the network to list the host again
+  (`await_routes`).
+- **Asking.** Otherwise the session fails as `broken`, its status naming the network's id
+  (`sessions[].restart_network`). The viewer names the network and offers Restart network and
+  reconnect ([gui.md](gui.md)); the command line has `network-restart --network ID`; the local API
+  `network.restart` (`{id}`). Restarting drops the sessions over that network, and a controller's
+  resume.
+- **Seeing it.** Of EasyTier's own records the log keeps only a node forgetting a peer's routes
+  (`remove_peer from synced_route_info`, with the peer's EasyTier id), so the next one shows when
+  it happened ([security.md](security.md), "Logging").
+
 ## Status
 
 The engine reads the nodes' status when asked, never from a cache. `network` is all of them

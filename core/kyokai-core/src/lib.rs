@@ -830,21 +830,48 @@ pub unsafe extern "C" fn kyokai_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// Writes the log records of Kyokai's own code and of the vendored capturer
-/// (never EasyTier's) to stderr with the local time, like the engine's own
-/// lines: the engine points stderr at its log while logs are on
-/// (doc/en-us/security.md, "Logging").
+/// Writes the log records of Kyokai's own code and of the vendored capturer,
+/// and of EasyTier's only `EASYTIER_FORGETS`, to stderr with the local time,
+/// like the engine's own lines: the engine points stderr at its log while
+/// logs are on (doc/en-us/security.md, "Logging").
 struct StderrLog;
+
+/// Where EasyTier's route sync logs (its tracing events reach the `log`
+/// crate under their module path).
+const EASYTIER_ROUTES: &str = "easytier_core::peers::route::peer_ospf_route";
+/// What EasyTier's route sync logs when its node forgets a peer's routes,
+/// the only EasyTier record kept (doc/en-us/networking.md, "One-way routes").
+const EASYTIER_FORGETS: &str = "remove_peer from synced_route_info";
+
+impl StderrLog {
+    /// The line a record makes in the log, or None when it is not kept.
+    fn line(target: &str, level: log::Level, message: &str) -> Option<String> {
+        if target.starts_with(EASYTIER_ROUTES) {
+            return message
+                .contains(EASYTIER_FORGETS)
+                .then(|| format!("core {level}: easytier: {message}"));
+        }
+        (level <= log::Level::Info
+            && (target.starts_with("kyokai_core") || target.starts_with("rustdesk_")))
+        .then(|| format!("core {level}: {message}"))
+    }
+}
 
 impl log::Log for StderrLog {
     fn enabled(&self, m: &log::Metadata) -> bool {
+        let t = m.target();
+        if t.starts_with(EASYTIER_ROUTES) {
+            return m.level() <= log::Level::Warn;
+        }
         m.level() <= log::Level::Info
-            && (m.target().starts_with("kyokai_core") || m.target().starts_with("rustdesk_"))
+            && (t.starts_with("kyokai_core") || t.starts_with("rustdesk_"))
     }
 
     fn log(&self, r: &log::Record) {
-        if self.enabled(r.metadata()) {
-            let line = format!("core {}: {}", r.level(), r.args());
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        if let Some(line) = Self::line(r.target(), r.level(), &r.args().to_string()) {
             eprintln!("{} {line}", now());
             crate::agent::forward_log(&line);
         }
@@ -1311,6 +1338,16 @@ fn call(input: &[u8]) -> Result<Value, String> {
             let direct = req.params["direct"].as_bool().ok_or("bad direct choice")?;
             try_core(|c| {
                 c.network.set_direct(c.ctx.access.secrets(), direct)?;
+                Ok(c.network.profiles())
+            })
+        }
+        "network.restart" => {
+            let id = req.params["id"]
+                .as_str()
+                .ok_or("network missing")?
+                .to_owned();
+            try_core(|c| {
+                c.network.restart_node(&id)?;
                 Ok(c.network.profiles())
             })
         }
@@ -2112,6 +2149,15 @@ fn try_core(f: impl FnOnce(&mut Core) -> Result<Value, String>) -> Result<Value,
     f(core)
 }
 
+/// Restarts a joined network's node for a dialer that found the network
+/// announcing a host yet carrying none of its connections
+/// (`net::Network::restart_node`).
+/// Notes: blocks while the old node stops: call off the network's async
+/// threads (`spawn_blocking`).
+pub(crate) fn restart_network(id: &str) -> Result<(), String> {
+    try_core(|c| c.network.restart_node(id).map(|()| Value::Null)).map(drop)
+}
+
 /// The running core's shared state, for slow work done without the core's
 /// lock (an Argon2id key, a signature, a store write).
 fn core_ctx() -> Result<Arc<session::Ctx>, String> {
@@ -2276,6 +2322,55 @@ fn request_permission(name: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The log keeps Kyokai's and the vendored capturer's records from
+    /// Info up, and of EasyTier's only a node forgetting a peer's routes
+    /// (doc/en-us/networking.md, "One-way routes").
+    #[test]
+    fn the_log_keeps_only_easytiers_forgotten_peers() {
+        use log::Level::{Debug, Info, Warn};
+        use log::Log as _;
+        let line = |t, l, m| StderrLog::line(t, l, m);
+        assert_eq!(
+            line("kyokai_core::net", Info, "network: hello").as_deref(),
+            Some("core INFO: network: hello")
+        );
+        assert_eq!(line("kyokai_core::net", Debug, "x"), None);
+        assert!(line("rustdesk_dxgi", Warn, "x").is_some());
+        assert_eq!(
+            line(
+                EASYTIER_ROUTES,
+                Warn,
+                "remove_peer from synced_route_info peer_id=3"
+            )
+            .as_deref(),
+            Some("core WARN: easytier: remove_peer from synced_route_info peer_id=3")
+        );
+        assert_eq!(
+            line(EASYTIER_ROUTES, Warn, "stop ospf sync session peer_id=3"),
+            None
+        );
+        assert_eq!(
+            line("easytier_core::peers::peer_manager", Warn, EASYTIER_FORGETS),
+            None
+        );
+        assert!(
+            StderrLog.enabled(
+                &log::Metadata::builder()
+                    .target(EASYTIER_ROUTES)
+                    .level(Warn)
+                    .build()
+            )
+        );
+        assert!(
+            !StderrLog.enabled(
+                &log::Metadata::builder()
+                    .target("easytier_core::x")
+                    .level(Warn)
+                    .build()
+            )
+        );
+    }
 
     /// Regression: a change to the core's secrets and a rebuild of the core
     /// could interleave, and the rebuild dropped the change that reported

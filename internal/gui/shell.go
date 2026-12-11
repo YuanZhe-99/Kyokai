@@ -336,16 +336,30 @@ func (a *App) topTabsView(vw *viewerWindow) {
 	c := ui.Current()
 	a.ensureSigs()
 	vw.ensureSigs()
-	const topBarH = 40
+	// Taller while a tab holds its pane's controls, which keep room round
+	// them in it.
+	barH := func() float32 {
+		if vw.inTabSig.Get() != "" {
+			return tabCtlBarH
+		}
+		return 40
+	}
+	// The tallest thing in it: a tab holding controls, or a button.
+	inner := func() float32 {
+		if vw.inTabSig.Get() != "" {
+			return tabCtlH + 2*tabCtlInset
+		}
+		return paneButton
+	}
 	bar := ui.Row().Key("top-tabs-bar").Style(
 		s.Height(func() float32 {
-			h, _, _ := titleBarMetrics(c.TitleBar().Get(), topBarH, paneButton)
+			h, _, _ := titleBarMetrics(c.TitleBar().Get(), barH(), inner())
 			return h
 		}), s.NoShrink(true), s.Width(s.Fill),
 		s.Align(s.Center), s.Gap(4),
 		s.Padding(func() s.Edges {
 			tb := c.TitleBar().Get()
-			_, topP, botP := titleBarMetrics(tb, topBarH, paneButton)
+			_, topP, botP := titleBarMetrics(tb, barH(), inner())
 			left := float32(10)
 			if tb.Left > 0 {
 				left = tb.Left + 8
@@ -632,14 +646,22 @@ func (vw *viewerWindow) topTabPill(ctl tab, key string, icon *ui.SVG, title stri
 		weight = s.Bold
 	}
 	dropSide := ui.NewSignal(0)
+	c := ui.Current()
+	holds := func() bool { return ctl != nil && vw.inTabSig.Get() == ctl.tabKey() }
 	pill := ui.Row().Key(key).Label(title).Style(
+		// Holding the controls, room above and below their highlights, and
+		// corners that follow theirs.
 		s.Height(func() float32 {
-			// Holding the controls, a little room round their highlights.
-			if ctl != nil && vw.inTabSig.Get() == ctl.tabKey() {
-				return paneButton + 6
+			if holds() {
+				return tabCtlH + 2*tabCtlInset
 			}
 			return paneButton
-		}), s.NoShrink(true), s.Radius(8), s.Padding(0, 6), s.Gap(tabCtlGap), s.Align(s.Center),
+		}), s.Radius(func() float32 {
+			if holds() {
+				return c.Theme().Radius + tabCtlInset
+			}
+			return 8
+		}), s.NoShrink(true), s.Padding(0, 6), s.Gap(tabCtlGap), s.Align(s.Center),
 		s.Background(bg),
 	).OnClick(onClick)
 	if selected {

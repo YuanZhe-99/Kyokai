@@ -149,7 +149,7 @@ var requests = map[string]localapi.RequestType{
 	"status": localapi.RequestStatus, "password": localapi.RequestPasswordReveal,
 	"regenerate": localapi.RequestPasswordRegenerate, "shutdown": localapi.RequestShutdown,
 	"network": localapi.RequestNetworkGet, "network-set": localapi.RequestNetworkSet,
-	"networks": localapi.RequestNetworkProfiles, "network-profile": localapi.RequestNetworkProfileSet, "network-remove": localapi.RequestNetworkProfileRemove, "network-direct": localapi.RequestNetworkDirect, "name-set": localapi.RequestNameSet, "access": localapi.RequestAccessSettings, "password-grants": localapi.RequestPasswordGrants, "background": localapi.RequestBackground, "capture-show": localapi.RequestCaptureShow, "no-logs": localapi.RequestLogs, "protect": localapi.RequestProtect, "helper-update": localapi.RequestHelperUpdate, "clipboard-mine": localapi.RequestClipboardMine, "network-backend": localapi.RequestNetworkBackend, "cores": localapi.RequestCores, "core-install": localapi.RequestCoreInstall,
+	"networks": localapi.RequestNetworkProfiles, "network-profile": localapi.RequestNetworkProfileSet, "network-remove": localapi.RequestNetworkProfileRemove, "network-direct": localapi.RequestNetworkDirect, "network-restart": localapi.RequestNetworkRestart, "name-set": localapi.RequestNameSet, "access": localapi.RequestAccessSettings, "password-grants": localapi.RequestPasswordGrants, "background": localapi.RequestBackground, "capture-show": localapi.RequestCaptureShow, "no-logs": localapi.RequestLogs, "protect": localapi.RequestProtect, "helper-update": localapi.RequestHelperUpdate, "clipboard-mine": localapi.RequestClipboardMine, "network-backend": localapi.RequestNetworkBackend, "cores": localapi.RequestCores, "core-install": localapi.RequestCoreInstall,
 	"permanent": localapi.RequestPermanentSet, "connect": localapi.RequestConnect,
 	"close": localapi.RequestClose, "allow": localapi.RequestDecide, "deny": localapi.RequestDecide,
 	"trusted": localapi.RequestTrustedList, "untrust": localapi.RequestTrustedRemove,
@@ -199,7 +199,7 @@ func run(args []string) error {
 	ranges := fs.String("ranges", "", "access: the address ranges connections by address are accepted from (comma-separated; with --by-address)")
 	direct := fs.Bool("direct", false, "network-set: try direct (hole-punched) paths; omitted keeps the current choice")
 	name := fs.String("name", "", "network-set, network-profile: the network name; name-set: this device's friendly name; ai-rename: the task's name (empty: its instruction names it)")
-	network := fs.String("network", "", "network-profile, network-remove: the network's id (network-profile: none adds one)")
+	network := fs.String("network", "", "network-profile, network-remove, network-restart: the network's id (network-profile: none adds one)")
 	label := fs.String("label", "", "network-profile: the name the network is shown by (empty: its network name)")
 	joined := fs.String("joined", "", "network-profile: join the network or leave it (true, false)")
 	tomlFile := fs.String("toml-file", "", "network-profile: a file with the official core's own options for the network (EasyTier chosen)")
@@ -308,7 +308,7 @@ func run(args []string) error {
 		req.Show = on
 	case "network-direct":
 		req.Direct = on
-	case "network-remove":
+	case "network-remove", "network-restart":
 		req.Profile = &localapi.NetworkChange{ID: *network}
 	case "network-profile":
 		req.Profile = &localapi.NetworkChange{ID: *network, Servers: servers}
