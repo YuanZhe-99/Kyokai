@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.1.4（2026-12-11）
+
+- **单向路由（`kyokai-core`）**：繁忙的被控端上，EasyTier 节点可能忘掉控制端的路由，而控制端仍保留着自己的，经该网络的每次拨号都会失败，直到某个节点重新启动（2026-12-11 持续约 20 分钟）。现在控制端按被控端与网络分别计数该网络公布了被控端、却没有承载其中任何连接的尝试（`net::Stale`）；连续两次后，没有其他会话在该网络上工作时，它自行重启该网络的节点（`session::network_busy`、`Network::restart_node`；每个会话一次，每个网络 10 分钟一次），并最多等待 30 秒直到被控端再次被列出（`await_routes`）；否则会话以 `broken` 失败并带 `sessions[].restart_network`，查看窗口提供“重启网络并重新连接”。新增：本地 API 的 `network.restart`、`kyokai network-restart`。日志保留 EasyTier 关于节点忘掉对端路由的记录（[networking.md](networking.md)，“单向路由”；`a_network_that_never_carries_is_taken_for_one_way`、`only_working_sessions_hold_a_network`、`a_restart_is_offered_on_a_broken_session`、`a_joined_network_restarts`、`the_log_keeps_only_easytiers_forgotten_peers`、`TestRestartNetworkOffered`）。
+- **更宽松的顶栏选项卡（`internal/gui`）**：容纳小窗控件的选项卡在它们的高亮上下各留 5 点（`tabCtlInset`），圆角与它们的同心；此时栏从 40 点增高到 46 点（`tabCtlBarH`）。
+- **Android**：`versionCode = 10104`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.11`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.9.1（2026-12-11 检查）。
+
 ## 1.1.3（2026-12-11）
 
 - **顶栏选项卡只剩一行（`internal/gui`）**：使用顶栏选项卡且只显示一个小窗（单独的，或在分组中最大化的）时，栏中有空间，这个小窗的控件——AI 会话的“重命名”与状态、控制栏、小窗的按钮——即进入它的选项卡，它的标题栏不再绘制，窗口只有一行标题而不是两行（`controlsInTab`、`tabControls`、`paneButtons`；[gui.md](gui.md) 的“窗口”）。移动有相差 48 点的两个阈值（`tabCtlSlack`），比较的宽度不随移动而变，其他选项卡至多保留 160 点（`tabsRoomMin`），拖动选项卡或菜单、选择器、搜索、设置打开期间冻结，控制栏回到标题栏而不是浮在画面上（`holdInHead`）：窗口以 8 点为一步从 900 点拉到 1700 点再拉回，控件恰好移动两次（`TestControlsInTab`、`TestTopTabControls`、`TestTopTabControlsAI`、`TestTopTabControlsHome`）。

@@ -1,5 +1,28 @@
 # Version history
 
+## 1.1.4 (2026-12-11)
+
+- **One-way routes (`kyokai-core`)**: a busy host's EasyTier node could forget a controller's
+  routes while the controller kept its own, and every dial over that network failed until a node
+  started again (about 20 minutes on 2026-12-11). A controller now counts, per host and network,
+  the attempts that network announced yet carried none of (`net::Stale`); after two in a row it
+  restarts that network's node itself when no other session works over it (`session::network_busy`,
+  `Network::restart_node`; once per session, once in 10 minutes per network) and waits up to 30
+  seconds for the host to be listed again (`await_routes`); otherwise the session fails as `broken`
+  with `sessions[].restart_network`, and the viewer offers Restart network and reconnect. New:
+  `network.restart` in the local API, `kyokai network-restart`. The log keeps EasyTier's record of
+  a node forgetting a peer's routes ([networking.md](networking.md), "One-way routes";
+  `a_network_that_never_carries_is_taken_for_one_way`, `only_working_sessions_hold_a_network`,
+  `a_restart_is_offered_on_a_broken_session`, `a_joined_network_restarts`,
+  `the_log_keeps_only_easytiers_forgotten_peers`, `TestRestartNetworkOffered`).
+- **A roomier top tab (`internal/gui`)**: a tab holding its pane's controls keeps 5 points above
+  and below their highlights (`tabCtlInset`), its corners concentric with theirs; the bar grows
+  from 40 to 46 points while it does (`tabCtlBarH`).
+- **Android**: `versionCode = 10104`.
+- **Upstreams & dependencies**: checked, unchanged: MyGo `v1.0.0-beta.11`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0,
+  Bun 1.4.5, Pi 1.9.1 (checked 2026-12-11).
+
 ## 1.1.3 (2026-12-11)
 
 - **One bar in the top tabs (`internal/gui`)**: with the top tabs and one pane shown (alone, or
