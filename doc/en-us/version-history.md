@@ -1,5 +1,33 @@
 # Version history
 
+## 1.1.5 (2026-12-11)
+
+- **Reconnecting after a helper update (`kyokai-core`)**: updating a host's helper restarts its
+  engine, which forgets its resume tokens, and a controller's next attempt fell back to a login
+  without its sign-in key, so the host asked its user, whom a controller at a distance cannot
+  be. A resume now carries the keys too (the host tries its token first), and the password stays
+  with every attempt as before: either signs in again without asking
+  (`a_resume_the_host_forgot_signs_in_again_without_asking`, which failed with a key before;
+  [protocol.md](protocol.md), "Resuming").
+- **The path chip (`internal/gui`)**: a capsule with a light (green direct or by address, orange
+  relayed, red paused or timed out) and, one above the other, a short word (Direct, Relay, IP,
+  Paused) and the delay (8ms, 118ms, 1.2s, 12s, T/O), each in a slot of a fixed width; the address
+  moves to the tooltip. "Input paused — the connection is behind" widened the toolbar each time it
+  came, and the controls jumped between the top tab and the header; the chip now keeps one width,
+  and the controls and a header's toolbar go by their widest yet, so anything that comes and goes
+  moves them at most once. The chip is built again only when what it is made of changes, so its
+  tooltip no longer blinks with the numbers (`viewPath`, `delayLabel`, `pathSlot`;
+  `TestPathChipKeepsItsWidth`, `TestDelayLabel`; [gui.md](gui.md), "Connecting").
+- **Messages above Settings (`internal/gui`)**: a passing message ("Kyokai is up to date.") sat at
+  the bottom of the panes, under the Settings sheet that had asked for it; it now floats in an
+  overlay of its own above every sheet (`toastView`, `TestToastAboveSettings`).
+- **Top tabs by default (`internal/gui`)**: a new install starts with the top tabs; an install
+  from before keeps its sidebar (`TestNewInstallStartsWithTopTabs`).
+- **Android**: `versionCode = 10105`.
+- **Upstreams & dependencies**: checked, unchanged: MyGo `v1.0.0-beta.11`, EasyTier v2.7.1
+  (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0,
+  Bun 1.4.5, Pi 1.9.1 (checked 2026-12-11).
+
 ## 1.1.4 (2026-12-11)
 
 - **One-way routes (`kyokai-core`)**: a busy host's EasyTier node could forget a controller's

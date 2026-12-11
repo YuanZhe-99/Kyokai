@@ -148,7 +148,8 @@ and Latin words only where it helps readability.
 | capture card / serial port (NanoKVM USB) | 采集卡 / 串口 |
 | the wired computer (behind a NanoKVM USB) | 有线连接的电脑 |
 | Raw (codec) | 原始 |
-| input paused | 输入已暂停 |
+| input paused (the path chip: Paused) | 输入已暂停（路径胶囊中：已暂停） |
+| path chip: Direct / Relay / IP / T/O | 路径胶囊：直连 / 中继 / IP / 超时 |
 | input method / composition (IME) | 输入法 / 输入组合 |
 | keyboard grab / the grab steps aside | 键盘抓取 / 抓取让开 |
 | seat grab (GTK) / keyboard-shortcuts inhibitor (Wayland) | 座席抓取（GTK） / 键盘快捷键抑制器（Wayland） |

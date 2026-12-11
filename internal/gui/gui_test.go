@@ -94,7 +94,8 @@ func demoApp(t *testing.T) *App {
 	a := New("", t.TempDir(), filepath.Join(t.TempDir(), "none.sock"))
 	// The preferences' writer is done before the folder goes.
 	t.Cleanup(func() { _ = a.writePrefs() })
-	a.tour = nil // a profile from before, past its first run
+	a.tour = nil           // a profile from before, past its first run
+	a.prefs.NavLayout = "" // which keeps the sidebar (a new install starts with the top tabs)
 	a.connected = true
 	a.status = &localapi.Status{
 		Version: "0.1.0", ABI: 1, DeviceID: "482916735",

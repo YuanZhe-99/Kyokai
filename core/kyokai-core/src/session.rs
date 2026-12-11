@@ -3167,16 +3167,16 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             Some((half, requests)) => (Some(half), Some(requests)),
             None => (None, None),
         };
-        // Sign-in keys, only to a host that takes them and never on a
-        // resume: the one this host admitted last, else every eligible key.
+        // Sign-in keys, only to a host that takes them: the one this host
+        // admitted last, else every eligible key. A resume carries them too:
+        // the host tries its token first, and one that restarted (its helper
+        // updated) no longer knows it, where the key signs in again without
+        // asking anyone.
         // With a password typed, only to a host already pinned: a key login
         // proves nothing about the host, so to a host not pinned yet the
         // password must (`takes_verdict`).
         let pinned = known.is_some();
-        let keys = if peer.has(feature::KEY_LOGIN)
-            && resume.is_none()
-            && (password.is_empty() || pinned)
-        {
+        let keys = if peer.has(feature::KEY_LOGIN) && (password.is_empty() || pinned) {
             crate::keys::proofs(
                 ctx.access.secrets(),
                 ctx.access.saved(&device_id).key.as_deref(),
@@ -9440,6 +9440,66 @@ mod login_tests {
             session(&controller, id)["failure"],
             json!({"refused": "absent"})
         );
+    }
+
+    /// Regression: a host whose engine restarted (as when its helper is
+    /// updated) no longer knows the resume token, and the controller's
+    /// next attempt fell back to a login without its key, so the host asked
+    /// its user, whom a controller at a distance cannot be. Now the key goes
+    /// with a resume too, and the password stays with every attempt: either
+    /// signs in again without asking.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resume_the_host_forgot_signs_in_again_without_asking() {
+        let host = device("1.0.0");
+        let controller = device("1.0.1");
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen])
+            .unwrap();
+        host.access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("k7mq2xpa", &host.identity.public_key())
+            .unwrap();
+        pair(&host, &controller, [14; 32], "laptop");
+        let dialed = host.identity.device_id();
+        for password in ["", "k7mq2xpa"] {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let from = Source {
+                network: 1,
+                ip: "10.126.126.2".parse().unwrap(),
+            };
+            tokio::spawn(serve(host.clone(), b, from));
+            let (id, stop) = begin(&controller, &dialed, Remember::default());
+            tokio::spawn(connect(
+                controller.clone(),
+                id,
+                stop,
+                a,
+                dialed.clone(),
+                zeroize::Zeroizing::new(password.to_owned()),
+                vec![Permission::ViewScreen],
+                Some(zeroize::Zeroizing::new("forgotten".to_owned())),
+            ));
+            let mut state = Value::Null;
+            for _ in 0..200 {
+                assert_eq!(
+                    host.access.pending(),
+                    json!([]),
+                    "password {password:?}: the host's user was asked"
+                );
+                state = session(&controller, id);
+                if state["state"] == "connected" || state["state"] == "failed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                state["state"], "connected",
+                "password {password:?}: {state}"
+            );
+            close(&controller, id);
+        }
     }
 
     /// Plays a host announcing `features` up to the controller's hello,

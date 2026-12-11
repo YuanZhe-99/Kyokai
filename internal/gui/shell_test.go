@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"runtime"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,4 +54,32 @@ func TestCardsMeetCorners(t *testing.T) {
 func near(p color.RGBA, c s.Color) bool {
 	d := func(a, b uint8) bool { return a-b < 6 || b-a < 6 }
 	return d(p.R, c.R) && d(p.G, c.G) && d(p.B, c.B)
+}
+
+// TestToastAboveSettings: a passing message raised while Settings is open
+// shows above its sheet, undimmed by the sheet's scrim. Regression: "Kyokai
+// is up to date." sat at the bottom of the panes, under the sheet that had
+// asked for it.
+func TestToastAboveSettings(t *testing.T) {
+	a := demoApp(t)
+	a.openSettings(pageAbout)
+	tt := ui.NewTester(a.main.view, 1280, 800)
+	settleFrames(tt)
+	const msg = "Kyokai is up to date."
+	a.mu.Lock()
+	a.toast, a.toastErr, a.toastAt = msg, true, time.Now()
+	a.mu.Unlock()
+	bumpSignal(a.toastRev)
+	settleFrames(tt)
+	shot(t, tt, "toast-over-settings")
+	r, ok := tt.Find(msg)
+	if !ok {
+		t.Fatal("no toast")
+	}
+	// In the card's padding, left of the text: the danger colour, not
+	// darkened by the scrim.
+	got := tt.Image().RGBAAt(int(r.X)-6, int(r.Y)+2)
+	if want := readableTheme(ui.LightTheme()).Danger; !near(got, want) {
+		t.Errorf("beside the toast's text %v, want its own colour %v, above the sheet", got, want)
+	}
 }

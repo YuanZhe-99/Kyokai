@@ -535,6 +535,11 @@ var noticesText = sync.OnceValue(func() string {
 	return sourceURL
 })
 
+// toastView is a passing message ("Kyokai is up to date.", an error in the
+// danger colour) for 4 seconds: a card at the bottom of the window, in an
+// overlay of its own made as it comes, so that it shows above Settings and
+// every other sheet open then. Regression: it sat at the bottom of the panes,
+// under the Settings sheet that had asked for it.
 func (a *App) toastView() {
 	a.ensureSigs()
 	ui.Dynamic(func() {
@@ -549,8 +554,13 @@ func (a *App) toastView() {
 		if isErr {
 			bg, fg = s.Palette.Danger, s.Hex("#ffffff")
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 16), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Text(msg).Style(s.TextColor(fg))
+		ui.Overlay(func() {
+			ui.Row().Key("toast").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(toastBottom), s.Justify(s.Center)).PassThrough(true).Children(func() {
+				ui.Row().Key("toast-card").Style(s.MaxWidth(toastMaxW), s.Padding(10, 16), s.Radius(paneRadius), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+					s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow})).Children(func() {
+					ui.Text(msg).Style(s.TextColor(fg))
+				})
+			})
 		})
 	})
 }

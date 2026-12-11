@@ -79,7 +79,8 @@ type Prefs struct {
 	// top-left pane's header; SidebarRail still says how it comes back.
 	SidebarHidden bool `json:"sidebar_hidden,omitempty"`
 	// NavLayout selects the main window navigation layout: "" or "sidebar" for
-	// the left sidebar, "top" for a horizontal top tab bar.
+	// the left sidebar, "top" for a horizontal top tab bar, which a new
+	// install starts with (loadPrefsWithStatus).
 	NavLayout string `json:"nav_layout,omitempty"`
 	// OthersInNetworks also shows on Home the Kyokai devices the joined
 	// networks reach that this one never connected to (off by default).
@@ -343,7 +344,10 @@ func loadPrefsWithStatus(stateDir string) (Prefs, bool) {
 		return defaultPrefs(), true
 	}
 	if !ok {
+		// A new install starts with the top tabs; a file from before keeps
+		// what it says, where "" is the sidebar.
 		p.SchemaVersion = currentPrefsSchema
+		p.NavLayout = "top"
 		return p, false
 	}
 	if p.SchemaVersion < currentPrefsSchema {

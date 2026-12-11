@@ -369,7 +369,7 @@ Input and AI commands queued while a session reconnected are dropped as it resum
 delivered late (the host sends its current AI task instead; the viewer's quality, codec, sound and
 clipboard choices among them are kept), and a resumed host session starts holding nothing: the
 connection it replaces let go of what it held as it ended. The GUI hears whether input is paused
-(media packet 15) and its toolbar says "Input paused — the connection is behind"; the viewer's
+(media packet 15) and its toolbar's path chip says Paused with a red light; the viewer's
 queue to the engine never drops a release either (a full queue keeps it aside and sends it once
 the queue drained). Neither side's session waits on the network: input, acknowledgements, pings
 and the host's stats go out ahead of the video's chunks waiting, and are read whatever the video

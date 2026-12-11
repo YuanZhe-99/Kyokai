@@ -43,7 +43,8 @@ login").
   Ed25519 seed or the PKCS#8 DER) to the engine once (`keys.add`); the engine checks it, keeps it
   in the secrets store and never returns it: `keys.list` answers names, types and public lines. A
   key is kept once: its id is the first 16 hex digits of the SHA-256 of its public key.
-- A controller offers keys only to a host that announces `key-login`, and never on a resume: every
+- A controller offers keys only to a host that announces `key-login`, a resume included (the host
+  tries the token first; one that restarted, as when its helper is updated, no longer knows it): every
   Ed25519 key (at most 8), the one the host admitted last first. The host admits with the first
   authorized key whose proof holds; keys it does not know, and keys turned off, are ignored (no
   failed login; the controller falls back to a password or to asking), and an authorized key whose

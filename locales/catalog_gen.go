@@ -11473,16 +11473,76 @@ func (msgs Messages) ViewerImplUnknown() string {
 	return Catalog.Format(msgs.locale, "ViewerImplUnknown", nil)
 }
 
-// ViewerInputPaused says "Input paused — the connection is behind"
+// ViewerPathDirect says "Direct"
 // in the language the app shows.
-func ViewerInputPaused() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerInputPaused() })
+func ViewerPathDirect() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathDirect() })
 }
 
-// ViewerInputPaused says "Input paused — the connection is behind"
+// ViewerPathDirect says "Direct"
 // in the language of msgs.
-func (msgs Messages) ViewerInputPaused() string {
-	return Catalog.Format(msgs.locale, "ViewerInputPaused", nil)
+func (msgs Messages) ViewerPathDirect() string {
+	return Catalog.Format(msgs.locale, "ViewerPathDirect", nil)
+}
+
+// ViewerPathRelay says "Relay"
+// in the language the app shows.
+func ViewerPathRelay() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathRelay() })
+}
+
+// ViewerPathRelay says "Relay"
+// in the language of msgs.
+func (msgs Messages) ViewerPathRelay() string {
+	return Catalog.Format(msgs.locale, "ViewerPathRelay", nil)
+}
+
+// ViewerPathIP says "IP"
+// in the language the app shows.
+func ViewerPathIP() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathIP() })
+}
+
+// ViewerPathIP says "IP"
+// in the language of msgs.
+func (msgs Messages) ViewerPathIP() string {
+	return Catalog.Format(msgs.locale, "ViewerPathIP", nil)
+}
+
+// ViewerPathPaused says "Paused"
+// in the language the app shows.
+func ViewerPathPaused() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathPaused() })
+}
+
+// ViewerPathPaused says "Paused"
+// in the language of msgs.
+func (msgs Messages) ViewerPathPaused() string {
+	return Catalog.Format(msgs.locale, "ViewerPathPaused", nil)
+}
+
+// ViewerPathTimeout says "T/O"
+// in the language the app shows.
+func ViewerPathTimeout() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathTimeout() })
+}
+
+// ViewerPathTimeout says "T/O"
+// in the language of msgs.
+func (msgs Messages) ViewerPathTimeout() string {
+	return Catalog.Format(msgs.locale, "ViewerPathTimeout", nil)
+}
+
+// ViewerInputPausedHint says "The connection is behind: presses are dropped until it catches up; releases still go."
+// in the language the app shows.
+func ViewerInputPausedHint() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerInputPausedHint() })
+}
+
+// ViewerInputPausedHint says "The connection is behind: presses are dropped until it catches up; releases still go."
+// in the language of msgs.
+func (msgs Messages) ViewerInputPausedHint() string {
+	return Catalog.Format(msgs.locale, "ViewerInputPausedHint", nil)
 }
 
 // ViewerHardwareCodec says "Hardware codec"

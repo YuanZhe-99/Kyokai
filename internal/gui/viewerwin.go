@@ -143,8 +143,9 @@ type viewerWindow struct {
 	pillSig  *ui.Signal[pillWidth]
 }
 
-// ctlWidths are the widths a pane's controls took where they last were, its
-// header or its top tab: each the same in either place.
+// ctlWidths are the widest a pane's controls have been, in its header or its
+// top tab (each the same in either place): a notice that comes and goes, as
+// "Input paused" does, moves them at most once, never back and forth.
 type ctlWidths struct {
 	extras  float32 // an AI session's Rename and state, after its title
 	bar     float32 // a desktop's, Remote Desktop's or VNC's toolbar
@@ -219,9 +220,9 @@ func inTab(v tab) bool {
 	return w.inTabSig.Get() == v.tabKey()
 }
 
-// measureCtl keeps one of pane key's controls' widths (set) as el is laid
-// out, wherever it is.
-func (vw *viewerWindow) measureCtl(el ui.Element, key string, set func(*ctlWidths, float32)) {
+// measureCtl keeps the widest of one of pane key's controls (part) as el is
+// laid out, wherever it is.
+func (vw *viewerWindow) measureCtl(el ui.Element, key string, part func(*ctlWidths) *float32) {
 	vw.ensureSigs()
 	sz := el.Size()
 	ui.Watch(sz.Get, func(s, _ ui.Size) {
@@ -233,11 +234,14 @@ func (vw *viewerWindow) measureCtl(el ui.Element, key string, set func(*ctlWidth
 			vw.ctlW = map[string]ctlWidths{}
 		}
 		cw := vw.ctlW[key]
-		before := cw
-		set(&cw, s.Width)
-		vw.ctlW[key] = cw
+		w := part(&cw)
+		wider := s.Width > *w
+		if wider {
+			*w = s.Width
+			vw.ctlW[key] = cw
+		}
 		vw.mu.Unlock()
-		if cw != before {
+		if wider {
 			bumpSignal(vw.ctlRev)
 		}
 	})
@@ -310,7 +314,7 @@ func (vw *viewerWindow) tabControls(v tab) {
 		if ai, ok := v.(*aiTab); ok {
 			tabRule()
 			ex := ui.Row().Key("tab-extras-"+key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
-			vw.measureCtl(ex, key, func(cw *ctlWidths, w float32) { cw.extras = w })
+			vw.measureCtl(ex, key, func(cw *ctlWidths) *float32 { return &cw.extras })
 			ex.Children(ai.titleExtras)
 		}
 		if hb, ok := v.(headToolbarTab); ok && hasToolbar(v) {
@@ -318,7 +322,7 @@ func (vw *viewerWindow) tabControls(v tab) {
 			hb.holdInHead()
 			tabRule()
 			bar := ui.Row().Key("tab-bar-"+key).Style(style.Align(style.Center), style.NoShrink(true))
-			vw.measureCtl(bar, key, func(cw *ctlWidths, w float32) { cw.bar = w })
+			vw.measureCtl(bar, key, func(cw *ctlWidths) *float32 { return &cw.bar })
 			bar.Children(hb.headBar)
 		}
 		tabRule()
@@ -342,7 +346,7 @@ func (vw *viewerWindow) paneButtons(d paneDraw, v tab, several bool, narrow func
 	a := vw.app
 	key := v.tabKey()
 	row := ui.Row().Key("pane-btns-"+key).Style(style.Height(style.Fill), style.Gap(4), style.Align(style.Center), style.NoShrink(true))
-	vw.measureCtl(row, key, func(cw *ctlWidths, w float32) { cw.buttons = w })
+	vw.measureCtl(row, key, func(cw *ctlWidths) *float32 { return &cw.buttons })
 	row.Children(func() {
 		if ai, ok := v.(*aiTab); ok {
 			ui.DynamicOn(narrow, func(isNarrow bool) {
@@ -2089,7 +2093,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 			})
 			if ai != nil {
 				ex := ui.Row().Key("head-extras-"+key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
-				vw.measureCtl(ex, key, func(cw *ctlWidths, w float32) { cw.extras = w })
+				vw.measureCtl(ex, key, func(cw *ctlWidths) *float32 { return &cw.extras })
 				ex.Children(ai.titleExtras)
 			}
 		})
@@ -2114,7 +2118,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 			})
 			ui.Show(inHeadSig.Get, func() {
 				bar := ui.Row().Key("head-bar-box-"+key).Style(style.Align(style.Center), style.NoShrink(true))
-				vw.measureCtl(bar, key, func(cw *ctlWidths, w float32) { cw.bar = w })
+				vw.measureCtl(bar, key, func(cw *ctlWidths) *float32 { return &cw.bar })
 				bar.Children(hb.headBar)
 				ui.Box().Key("head-drag-end-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
 			})

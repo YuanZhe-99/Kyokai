@@ -244,3 +244,74 @@ func TestRestartNetworkOffered(t *testing.T) {
 		t.Error("the hint does not name the network")
 	}
 }
+
+// TestPathChipKeepsItsWidth: the path chip says Direct, Relay or Paused over
+// a delay from 8ms to T/O in slots of a fixed width, so that nothing beside
+// it moves as they change: the controls stay in their top tab. Regression:
+// "Input paused" widened the toolbar each time it came, and the controls
+// jumped between the tab and the header with it.
+func TestPathChipKeepsItsWidth(t *testing.T) {
+	a, v := topTabsDesktop(t)
+	v.mu.Lock()
+	v.control = true
+	v.mu.Unlock()
+	tt := ui.NewTester(a.main.view, 1600, 900)
+	settleFrames(tt)
+	in := a.main.inTab
+	if in == "" {
+		t.Fatal("the controls are not in the tab to begin with")
+	}
+	states := []struct {
+		name               string
+		paused, recovering bool
+		path               string
+		delay              int
+	}{
+		{"direct", false, false, "direct", 8},
+		{"paused", true, false, "direct", 35},
+		{"relayed", false, false, "relay", 118},
+		{"slow", false, false, "direct", 1240},
+		{"timed out", false, true, "direct", 35},
+		{"direct again", false, false, "direct", 8},
+	}
+	width := float32(0)
+	for _, st := range states {
+		v.mu.Lock()
+		v.paused, v.recovering, v.host.DelayMS = st.paused, st.recovering, st.delay
+		v.mu.Unlock()
+		a.mu.Lock()
+		if a.status == nil {
+			a.status = &localapi.Status{}
+		}
+		a.status.Network.Devices = []localapi.NetworkDevice{{DeviceID: v.device, Path: st.path}}
+		a.mu.Unlock()
+		bumpSignal(v.rev)
+		bumpSignal(v.statsRev)
+		bumpSignal(a.statusRev)
+		settleFrames(tt)
+		b, _, _ := v.barState()
+		p := viewPath(b, st.recovering)
+		label := p.word + " " + p.delay
+		r, ok := tt.Find(label)
+		if !ok || r.W <= 0 {
+			t.Fatalf("%s: no chip %q (%+v)", st.name, label, r)
+		}
+		if width == 0 {
+			width = r.W
+		} else if r.W != width {
+			t.Errorf("%s: the chip %q is %v wide, want %v as in every state", st.name, label, r.W, width)
+		}
+		if a.main.inTab != in {
+			t.Errorf("%s: the controls left their tab", st.name)
+		}
+	}
+}
+
+// TestDelayLabel: a delay fits the path chip's five characters.
+func TestDelayLabel(t *testing.T) {
+	for ms, want := range map[int]string{0: "0ms", 8: "8ms", 118: "118ms", 999: "999ms", 1000: "1.0s", 1240: "1.2s", 9949: "9.9s", 9950: "10s", 12400: "12s", 99499: "99s", 99500: "99s+"} {
+		if got := delayLabel(ms); got != want || len(got) > 5 {
+			t.Errorf("delayLabel(%d) = %q, want %q", ms, got, want)
+		}
+	}
+}

@@ -545,6 +545,10 @@ const (
 	tabCtlInset     float32 = 5   // room round those controls' highlights inside the tab, above and below; its corners are theirs plus this, so the curves run alike
 	tabCtlH         float32 = 30  // the tallest of those controls: the viewer toolbar's buttons
 	tabCtlBarH      float32 = 46  // the top tab bar while a tab holds its pane's controls (else 40)
+	pathChipH       float32 = 28  // the path chip's capsule in the viewer toolbar: its word above its delay
+	pathLeading     float32 = 3   // of a line of it, the room above and below its letters that its two lines share
+	toastBottom     float32 = 24  // a passing message, from the window's bottom edge
+	toastMaxW       float32 = 560 // and at most this wide
 	barRadius       float32 = 10  // its corners
 	barIconSize     float32 = 16  // its icons
 	grabDot         float32 = 4   // a keyboard dot under the keyboard icon (grabDots)

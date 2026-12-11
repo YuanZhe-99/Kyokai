@@ -1728,7 +1728,12 @@
     }
   },
   "ViewerImplUnknown": "not known yet",
-  "ViewerInputPaused": "Input paused — the connection is behind",
+  "ViewerPathDirect": "Direct",
+  "ViewerPathRelay": "Relay",
+  "ViewerPathIP": "IP",
+  "ViewerPathPaused": "Paused",
+  "ViewerPathTimeout": "T/O",
+  "ViewerInputPausedHint": "The connection is behind: presses are dropped until it catches up; releases still go.",
   "ViewerHardwareCodec": "Hardware codec",
   "ViewerHiDPI": "High-DPI (Retina)",
   "ViewerHostResolution": "Host resolution",

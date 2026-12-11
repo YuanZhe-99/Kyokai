@@ -1296,7 +1296,8 @@ func (sc *screenClient) headBar(s *serviceTab) {
 	barEl := ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
 	barSize := barEl.Size()
 	ui.Watch(barSize.Get, func(sz ui.Size, _ ui.Size) {
-		if sz.Width > 0 && sz.Width != sc.headW {
+		// The widest it has been, as for the desktop's (viewer.headBar).
+		if sz.Width > sc.headW {
 			sc.headW = sz.Width
 			s.headWSig.Set(sz.Width)
 		}

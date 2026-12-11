@@ -156,7 +156,7 @@ Privacy & Security; on Linux under GNOME on Wayland, GNOME asks once whether Kyo
 shortcuts: allow it, so that the system's shortcuts reach the other computer. Your own input method is off inside the picture, in every mode (only there;
 elsewhere it works as usual): to type Chinese or Japanese, use **Map** and the other computer's own
 input method — switch it on there, for example with Win+Space. If the connection stalls, typing pauses
-("Input paused" in the toolbar) instead of arriving late, and your own keyboard keeps working. Between a Mac and Windows, **Swap Ctrl and Cmd** (on by default) makes
+(the toolbar's light turns red and says Paused) instead of arriving late, and your own keyboard keeps working. Between a Mac and Windows, **Swap Ctrl and Cmd** (on by default) makes
 your usual shortcuts work there: Cmd+C copies on a Windows PC, Ctrl+C on a Mac. Keys go there
 while the pointer is anywhere in the connection's pane, its toolbar too; with connections side by
 side, to the one under the pointer. Move the pointer out of the pane (to the sidebar, for example)

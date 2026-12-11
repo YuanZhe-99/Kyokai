@@ -86,7 +86,8 @@ requests skips frames 4 and 5: the host asks its user and sends the verdict as f
 
 ## Key login
 
-To a host that announces `key-login`, and never when resuming, the controller adds `keys` to its
+To a host that announces `key-login`, a resume included (the host tries the token first, and the key
+signs in again when the host no longer knows it, as after its engine restarted), the controller adds `keys` to its
 `client_hello`: for each key it offers, `{key, signature}`, the Ed25519 public key and its
 signature over `kyokai/key-login/v1` followed by h2, the host's device key and the controller's
 device key (32 bytes each), both base64. h2 is the Noise handshake hash after frame 2: the host
@@ -110,7 +111,10 @@ answers frame 3 with an accepting verdict at once (same permissions, no password
 confirmation, a new token) and ends the session it resumes, which the host may not have noticed
 dropping (it would keep its capture and encoder until its idle limit; as after any drop, an AI
 task that controller started pauses); a resume is never refused as busy, since it takes that
-session's place. Anything else falls back to the login. Nothing that was in flight is sent again.
+session's place. Anything else falls back to the login, which carries the controller's keys and the
+password it was given as its first attempt did: a host whose engine restarted (as when its helper is
+updated) knows no token, and the controller signs in again without anyone being asked, unless it got
+in by the host user's answer. Nothing that was in flight is sent again.
 
 To a host that announced `move`, a resuming controller adds `move: true` to its `client_hello`:
 the session moves to this connection, and the host does not pause that controller's AI task when

@@ -2118,8 +2118,8 @@ func (v *viewer) holdInHead() { v.inHead = true }
 // barStays is barInHead's rule for the desktop, Remote Desktop and VNC
 // toolbars alike.
 // Inputs: picturing, whether the picture shows; inHead, the last answer;
-// whole, empty and the widths as barInHead takes them; headW, the toolbar's
-// width in the header (0 before it was there), barW floating.
+// whole, empty and the widths as barInHead takes them; headW, the widest the
+// toolbar has been in the header (0 before it was there), barW floating.
 func barStays(picturing, inHead, whole bool, empty, headW, barW float32) bool {
 	switch {
 	case !picturing:
@@ -2147,7 +2147,9 @@ func (v *viewer) headBar() {
 	barEl := ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
 	barSize := barEl.Size()
 	ui.Watch(barSize.Get, func(sz ui.Size, _ ui.Size) {
-		if sz.Width > 0 && sz.Width != v.headW {
+		// The widest it has been: a notice that comes and goes moves it at
+		// most once (barStays).
+		if sz.Width > v.headW {
 			v.headW = sz.Width
 			v.headWSig.Set(sz.Width)
 		}
@@ -3351,14 +3353,87 @@ func (v *viewer) barControls() {
 	}
 }
 
-// pathChip is how the stream reaches this computer, after "Input paused"
-// while the engine refuses input: a dot and Direct or
-// Relayed (in the warning colour, with what to do about it) with the
-// latency, or a warning that the host sends its test pattern. Its tooltip
-// has the stream's numbers and where the time goes.
+// pathView is what the path chip says: its dot's colour (green direct or by
+// address, orange relayed, red while input is paused or nothing comes), its
+// word, the delay and the tooltip.
+type pathView struct {
+	dot   style.Color
+	word  string
+	delay string
+	tip   string
+}
+
+// delayLabel is a delay as the path chip's slot of five characters holds
+// it: 8ms, 118ms, 1.2s, 12s, then 99s+.
+func delayLabel(ms int) string {
+	switch {
+	case ms < 1000:
+		return fmt.Sprintf("%dms", max(ms, 0))
+	case ms < 9950:
+		return fmt.Sprintf("%.1fs", float64(ms)/1000)
+	case ms < 99500:
+		return fmt.Sprintf("%ds", (ms+500)/1000)
+	}
+	return "99s+"
+}
+
+// viewPath works out the path chip from the toolbar's state b; out: nothing
+// has come from the host for a while (recovering).
+func viewPath(b bar, out bool) pathView {
+	start := b.start
+	codec := codecLabel(start.Codec)
+	if start.I444 {
+		codec += " 4:4:4"
+	}
+	tip := fmt.Sprintf("%d×%d · %s · %.0f fps · %.0f kbit/s", start.Width, start.Height, codec, b.fps, b.kbps) + "\n" +
+		L.ViewerEncoding(codec, implLabel(codecImpl{start.Encoder, start.Hardware})) + "\n" +
+		L.ViewerDecoding(codec, implLabel(b.decoder)) + "\n" +
+		L.ViewerTimes(b.host.EncodeMS, b.host.DelayMS, int(b.decodeMS+0.5), int(b.drawMS+0.5), int(b.fps+0.5), b.host.FPS)
+	p := pathView{dot: style.Palette.Success, delay: delayLabel(b.host.DelayMS)}
+	// The session's own route: an address (shown only here), else the
+	// network's path.
+	switch {
+	case b.route != "":
+		p.word = L.ViewerPathIP()
+		tip = b.route + "\n" + L.ViewerByAddressHint() + "\n\n" + tip
+	case b.path.Path == "relay":
+		p.dot, p.word = style.Palette.Warning, L.ViewerPathRelay()
+		tip = L.ViewerRelayedHint() + "\n\n" + tip
+	default:
+		p.word = L.ViewerPathDirect()
+	}
+	if out {
+		p.dot, p.delay = style.Palette.Danger, L.ViewerPathTimeout()
+	}
+	// Presses are dropped while the connection is behind; releases still go.
+	if b.paused {
+		p.dot, p.word = style.Palette.Danger, L.ViewerPathPaused()
+		tip = L.ViewerInputPausedHint() + "\n\n" + tip
+	}
+	if b.connected && !b.local {
+		if b.pq {
+			tip += "\n\n" + L.ViewerPQActive()
+		} else {
+			tip = L.ViewerPQLegacyWarning() + "\n\n" + tip
+		}
+	}
+	p.tip = tip
+	return p
+}
+
+// pathChip is how the stream reaches this computer: a capsule with a dot,
+// a short word (Direct, Relay, IP, or Paused while the engine refuses
+// input) and the delay below it, both in slots of a fixed width, so that
+// nothing beside it moves as they change; a warning that the host sends its
+// test pattern instead; and before it, on a connection without
+// post-quantum encryption, a warning. The tooltip has the address, what to
+// do about a relayed path, the stream's numbers and where the time goes.
+// Notes: what it is made of changes rarely and what it says every second:
+// it is built again only for the first, so that its tooltip stays open
+// while the numbers change (regression: it blinked).
 func (v *viewer) pathChip() {
 	v.ensureSigs()
-	ui.Dynamic(func() {
+	read := func() (bar, bool) {
 		v.statsRev.Get()
 		v.rev.Get()
 		if v.app != nil {
@@ -3366,76 +3441,71 @@ func (v *viewer) pathChip() {
 			v.app.statusRev.Get()
 		}
 		b, _, _ := v.barState()
-		// Presses are dropped while the connection is behind; releases still go.
-		if b.paused {
-			ui.Row().Key("bar-paused").Style(style.Gap(6), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		v.mu.Lock()
+		out := v.recovering
+		v.mu.Unlock()
+		return b, out
+	}
+	type shape struct {
+		placeholder, stream, legacy bool
+	}
+	ui.DynamicOn(func() shape {
+		b, _ := read()
+		return shape{
+			placeholder: b.start.Codec == "raw-rgba",
+			stream:      b.start.Codec != "raw-rgba" && b.start.Width > 0,
+			legacy:      b.connected && !b.local && !b.pq,
+		}
+	}, func(sh shape) {
+		if sh.legacy && sh.stream {
+			ui.Row().Key("bar-pq-warn").Style(style.Gap(4), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Label(L.ViewerPQLegacyWarning()).Tooltip(L.ViewerPQLegacyWarning()).Children(func() {
 				ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(style.Palette.Warning))
-				ui.Text(L.ViewerInputPaused()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning), style.SingleLine(true))
+				ui.Text(L.ViewerPQLegacyChip()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning), style.SingleLine(true))
 			})
 		}
-		start := b.start
-		if start.Codec == "raw-rgba" {
+		switch {
+		case sh.placeholder:
 			// The host sends its placeholder: why, where it says (0.5.3 and
 			// later), else that it may not record its screen.
-			tip := L.ViewerPlaceholder()
-			if start.Placeholder != "" {
-				tip, _ = viewerWaitText("", start.Placeholder)
+			tip := func() string {
+				b, _ := read()
+				if b.start.Placeholder != "" {
+					t, _ := viewerWaitText("", b.start.Placeholder)
+					return t
+				}
+				return L.ViewerPlaceholder()
 			}
 			ui.Text("⚠").Key("bar-path").Style(toneTextColor(style.Palette.Warning)).Label(tip).Tooltip(tip)
-			return
-		}
-		if start.Width == 0 {
-			return
-		}
-		codec := codecLabel(start.Codec)
-		if start.I444 {
-			codec += " 4:4:4"
-		}
-		tip := fmt.Sprintf("%d×%d · %s · %.0f fps · %.0f kbit/s", start.Width, start.Height, codec, b.fps, b.kbps) + "\n" +
-			L.ViewerEncoding(codec, implLabel(codecImpl{start.Encoder, start.Hardware})) + "\n" +
-			L.ViewerDecoding(codec, implLabel(b.decoder)) + "\n" +
-			L.ViewerTimes(b.host.EncodeMS, b.host.DelayMS, int(b.decodeMS+0.5), int(b.drawMS+0.5), int(b.fps+0.5), b.host.FPS)
-		dot, way, delay := style.Palette.Success, "", fmt.Sprintf("%d ms", b.host.DelayMS)
-		// The session's own route: an address, else the network's path.
-		switch {
-		case b.route != "":
-			way = b.route + " ·\u00a0"
-			tip = L.ViewerByAddressHint() + "\n\n" + tip
-		case b.path.Path == "direct":
-			way = L.PathDirect() + " ·\u00a0"
-		case b.path.Path == "relay":
-			dot, way = style.Palette.Warning, L.PathRelay()+" ·\u00a0"
-			tip = L.ViewerRelayedHint() + "\n\n" + tip
-		}
-		// The delay keeps the room of three digits, so that its changes never
-		// move what is beside it (regression: the toolbar shook as it changed);
-		// the way ends in a no-break space, which a line keeps.
-		if b.connected && !b.local {
-			if b.pq {
-				tip += "\n\n" + L.ViewerPQActive()
-			} else {
-				tip = L.ViewerPQLegacyWarning() + "\n\n" + tip
-				ui.Row().Key("bar-pq-warn").Style(style.Gap(4), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Label(L.ViewerPQLegacyWarning()).Tooltip(L.ViewerPQLegacyWarning()).Children(func() {
-					ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(style.Palette.Warning))
-					ui.Text(L.ViewerPQLegacyChip()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning), style.SingleLine(true))
-				})
-			}
-		}
-		room := "000 ms"
-		if len(delay) > len(room) {
-			room = delay
-		}
-		ui.Row().Key("bar-path").Style(style.Gap(6), style.Padding(0, 6), style.Align(style.Center), style.NoShrink(true)).Label(way + delay).Tooltip(tip).Children(func() {
-			ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(dot))
-			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				if way != "" {
-					ui.Text(way).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-				}
-				ui.Box().Children(func() {
-					ui.Text(room).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Transparent), style.SingleLine(true))
-					ui.Text(delay).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Position(style.Absolute), style.Left(0), style.Top(0))
+		case sh.stream:
+			view := func() pathView { return viewPath(read()) }
+			ui.Row().Key("bar-path").Style(style.Height(pathChipH), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true),
+				style.Radius(pathChipH/2), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).
+				Label(func() string { p := view(); return p.word + " " + p.delay }).
+				Tooltip(func() string { return view().tip }).Children(func() {
+				ui.Column().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(func() style.Color { return view().dot }))
+				ui.Column().Children(func() {
+					pathSlot([]string{L.ViewerPathDirect(), L.ViewerPathRelay(), L.ViewerPathIP(), L.ViewerPathPaused()}, func() string { return view().word }, style.Palette.TextMuted)
+					pathSlot([]string{"000ms", "9.9s", L.ViewerPathTimeout()}, func() string { return view().delay }, style.Palette.Text)
 				})
 			})
+		}
+	})
+}
+
+// pathSlot is one line of the path chip: text, in a slot as wide as the
+// widest of room, so that its changes never move what is beside it, and as
+// tall as the line less the spare room above and below its letters
+// (pathLeading), so that two lines fit the capsule.
+func pathSlot(room []string, text func() string, col style.Color) {
+	ui.Box().Children(func() {
+		// The text, over the slot; the slot follows its height as laid out.
+		shown := ui.Text(text).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(col), style.SingleLine(true), style.Position(style.Absolute), style.Left(0), style.Top(-pathLeading/2)).Size()
+		ui.Column().Style(style.Height(func() float32 {
+			return max(shown.Get().Height-pathLeading, 0)
+		}), style.Overflow(style.Clip)).Children(func() {
+			for _, r := range room {
+				ui.Text(r).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Transparent), style.SingleLine(true))
+			}
 		})
 	})
 }

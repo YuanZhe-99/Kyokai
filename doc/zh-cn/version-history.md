@@ -1,5 +1,14 @@
 # 版本历史
 
+## 1.1.5（2026-12-11）
+
+- **更新助手后重新连接（`kyokai-core`）**：更新被控端的助手会重启其引擎，引擎随之忘掉恢复令牌，控制端的下一次尝试便退回不带登录密钥的登录，被控端于是询问它的用户——而远程的控制端无人可答。现在恢复时也带上密钥（被控端先检查令牌），密码也像以前一样随每次尝试发送：两者都会重新登录而不询问（`a_resume_the_host_forgot_signs_in_again_without_asking`，此前用密钥时会失败；[protocol.md](protocol.md)，“恢复会话”）。
+- **路径胶囊（`internal/gui`）**：一个胶囊，内有一盏灯（直连或按地址为绿色，中继为橙色，暂停或超时为红色），以及上下叠放的短词（直连、中继、IP、已暂停）与延迟（8ms、118ms、1.2s、12s、超时），两者各占固定宽度的位置；地址移到提示中。“输入已暂停——连接跟不上”每次出现都会使控制栏变宽，控件随之在顶栏选项卡与标题栏之间跳动；现在胶囊宽度不变，控件与标题栏中的控制栏都按迄今最宽时计算，时有时无的内容最多让它们移动一次。胶囊只在构成它的内容变化时才重建，提示不再随数字闪烁（`viewPath`、`delayLabel`、`pathSlot`；`TestPathChipKeepsItsWidth`、`TestDelayLabel`；[gui.md](gui.md)，“连接”）。
+- **提示消息位于“设置”之上（`internal/gui`）**：短暂的提示消息（“Kyokai 已是最新版本。”）曾位于小窗底部，被请求它的“设置”面板挡住；现在它以单独的叠加层浮在所有面板之上（`toastView`、`TestToastAboveSettings`）。
+- **默认使用顶栏选项卡（`internal/gui`）**：新安装默认使用顶栏选项卡；此前的安装保留侧边栏（`TestNewInstallStartsWithTopTabs`）。
+- **Android**：`versionCode = 10105`。
+- **上游与依赖**：已检查、未变化：MyGo `v1.0.0-beta.11`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5、Pi 1.9.1（2026-12-11 检查）。
+
 ## 1.1.4（2026-12-11）
 
 - **单向路由（`kyokai-core`）**：繁忙的被控端上，EasyTier 节点可能忘掉控制端的路由，而控制端仍保留着自己的，经该网络的每次拨号都会失败，直到某个节点重新启动（2026-12-11 持续约 20 分钟）。现在控制端按被控端与网络分别计数该网络公布了被控端、却没有承载其中任何连接的尝试（`net::Stale`）；连续两次后，没有其他会话在该网络上工作时，它自行重启该网络的节点（`session::network_busy`、`Network::restart_node`；每个会话一次，每个网络 10 分钟一次），并最多等待 30 秒直到被控端再次被列出（`await_routes`）；否则会话以 `broken` 失败并带 `sessions[].restart_network`，查看窗口提供“重启网络并重新连接”。新增：本地 API 的 `network.restart`、`kyokai network-restart`。日志保留 EasyTier 关于节点忘掉对端路由的记录（[networking.md](networking.md)，“单向路由”；`a_network_that_never_carries_is_taken_for_one_way`、`only_working_sessions_hold_a_network`、`a_restart_is_offered_on_a_broken_session`、`a_joined_network_restarts`、`the_log_keeps_only_easytiers_forgotten_peers`、`TestRestartNetworkOffered`）。

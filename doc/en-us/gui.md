@@ -15,7 +15,9 @@ when `SCREENSHOT_DIR` is set.
   user, a device connected here and an AI task here show as cards above the panes — each a pane
   of its own lined up with them (`noticeCard`), tinted in the accent for a decision the user makes
   (a request, an AI task waiting for approval), in the warning colour for someone at work on this
-  computer (a device connected here, a controller's AI task) — a toast at their foot. The window
+  computer (a device connected here, a controller's AI task). A passing message (a toast, 4
+  seconds) floats at the bottom of the window in an overlay of its own, above Settings and any other
+  sheet open as it comes (`toastView`). The window
   is named after the pane in focus, again whenever an AI session's title or device name changes.
 - **Sidebar** (`sidebarView`): at the top Hide the sidebar and + (the + picker, below), after the
   traffic lights on macOS; Home, with Kyokai's mark; "Open" with how
@@ -52,7 +54,7 @@ when `SCREENSHOT_DIR` is set.
   (`foldedButtons`). In a group the pane in focus has an
   accent edge; the focus follows the keyboard and clicks into a pane.
 - **Top tabs** (`topTabsView`; Settings › General › Navigation layout, `nav_layout` in
-  `gui.json`): instead of the sidebar, a bar across the window's top — Home, + (the + picker), a
+  `gui.json`; a new install starts with them, an install from before keeps its sidebar): instead of the sidebar, a bar across the window's top — Home, + (the + picker), a
   tab per entry (a pane alone by its name, its second line in the tooltip; a group by its devices'
   names) and the panes in windows of their own, scrolling sideways when they do not fit; then
   search, the appearance, the gear, the networks' state and, on Windows and Linux, the window's
@@ -68,8 +70,9 @@ when `SCREENSHOT_DIR` is set.
   (`tabsRoomMin`; the rest scroll), 48 points of empty bar to move the window by, and 48 more
   (`tabCtlSlack`); they stay until the room without those 48 more runs out, so they never go back
   and forth. Each width compared is the same whichever row holds the controls — the bar's room for
-  its tabs and its empty part, the tab's own width without them, the controls as they were last laid
-  out — and the networks' state counts at its widest yet. A toolbar goes there only once its width
+  its tabs and its empty part, the tab's own width without them, the controls at their widest yet —
+  and the networks' state counts at its widest yet, so that something in them that comes and goes
+  moves them at most once; a toolbar in a pane's header goes by its widest there too. A toolbar goes there only once its width
   is known from the header; back from the tab it goes to the header, not floating, while the header
   has room for it and 48 points each side. Nothing moves while a tab is dragged, while a menu, the
   picker, search or Settings is open, or while an AI session's title is typed; leaving the top tabs
@@ -567,10 +570,17 @@ when `SCREENSHOT_DIR` is set.
   This computer row, search's NanoKVM USB) is named This computer, and before its picture says
   Opening the NanoKVM USB…, or why it ended with Reconnect, or who is using it with Take over
   (`ownPanel`); what does not fit a
-  narrow window goes into the toolbar's » menu. Beside them the path: a dot and the address the session takes
-  (`sessions[].route`), else Direct or Relayed (Relayed in the warning colour, its tooltip with a
-  hint to turn on direct connections on both devices), with the host's measured delay, which
-  keeps the room of three digits so that its changes never move what is beside it, the tooltip also showing size, codec, frame rate and
+  narrow window goes into the toolbar's » menu. Beside them the path chip (`pathChip`, `viewPath`): a capsule with a light and, one
+  above the other, a short word and the host's measured delay. The light is green for a direct path
+  or a session by address, orange for a relayed one, red while input is paused or nothing has come
+  for 2 seconds; the text stays neutral. The word is Direct, Relay, IP for a session by address
+  (`sessions[].route`: the address itself only in the tooltip) or Paused; the delay is 8ms, 118ms,
+  1.2s, 12s, 99s+, or T/O when nothing has come (`delayLabel`). Each sits in a slot as wide as its
+  widest value (`pathSlot`), so the chip keeps one width and nothing beside it moves (regression:
+  "Input paused" widened the toolbar, and the controls jumped between a top tab and the header);
+  it is built again only when what it is made of changes, so its tooltip stays open while the
+  numbers change. The tooltip has the address, why input is paused, for a relayed path a hint to
+  turn on direct connections on both devices, and size, codec, frame rate and
   bitrate, what encodes and what decodes, each in hardware or software as it reports, and where
   the time goes (the host's encoding, the network, this computer's decoding and drawing, the frame
   rate against the host's target) — or, for the test pattern of a host that may not record its
@@ -586,8 +596,8 @@ when `SCREENSHOT_DIR` is set.
   shows while the host will not try again (no codec in common, a screen it cannot share) or no
   picture of its screen has shown for 10 seconds; it connects the pane again as its Reconnect
   after an end does. While the
-  engine refuses input as behind, the path is led by "Input paused — the connection is behind" in
-  the warning colour, and the keyboard grab steps aside after half a second
+  engine refuses input as behind, the path chip says Paused with a red light, and the keyboard grab
+  steps aside after half a second
   ([computer-use.md](computer-use.md), "Input"). After a choice in the toolbar the
   picture takes the keyboard again; the mouse, the wheel and the keyboard on the picture go to the
   host ([computer-use.md](computer-use.md)), a press on the toolbar never does. While the device's
