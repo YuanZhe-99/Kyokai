@@ -919,13 +919,12 @@ fn reachable_now(queued: bool, gate: Option<&Gate>) -> bool {
 /// Work for the X11 injector's thread.
 enum Job {
     /// An event, with whether it may reach Kyokai's windows and the display
-    /// pointer positions refer to; `done` hears whether it was injected.
+    /// pointer positions refer to.
     Event {
         e: Event,
         kyokai_ok: bool,
         gate: Option<Gate>,
         area: Option<Area>,
-        done: Option<std::sync::mpsc::SyncSender<bool>>,
     },
     /// Release every key and button held.
     Release,
@@ -967,17 +966,13 @@ impl Default for XInjector {
                             kyokai_ok,
                             gate,
                             area,
-                            done,
                         } => {
                             // The session ended (Disconnect, emergency
                             // stop, a revoked permission): nothing queued
                             // is injected any more.
-                            let injected = !gone.load(Ordering::Acquire) && {
+                            if !gone.load(Ordering::Acquire) {
                                 input.area = area;
-                                input.inject(&e, reachable_now(kyokai_ok, gate.as_ref()))
-                            };
-                            if let Some(done) = done {
-                                let _ = done.send(injected);
+                                let _ = input.inject(&e, reachable_now(kyokai_ok, gate.as_ref()));
                             }
                         }
                         Job::Release => input.release_all(),
@@ -1021,24 +1016,6 @@ impl XInjector {
     /// without an X server).
     /// Notes: waits only while the queue is full.
     pub fn inject(&mut self, e: &Event, kyokai_ok: bool) -> bool {
-        self.queue(e, kyokai_ok, None)
-    }
-
-    /// Injects an event as `inject` does and waits until the injector's
-    /// thread did it.
-    /// Returns: whether it was injected (false: it would have reached a
-    /// Kyokai window, or could not be).
-    pub fn inject_wait(&mut self, e: &Event, kyokai_ok: bool) -> bool {
-        let (done, answer) = std::sync::mpsc::sync_channel(1);
-        self.queue(e, kyokai_ok, Some(done)) && answer.recv().unwrap_or(false)
-    }
-
-    fn queue(
-        &self,
-        e: &Event,
-        kyokai_ok: bool,
-        done: Option<std::sync::mpsc::SyncSender<bool>>,
-    ) -> bool {
         let Some(jobs) = &self.jobs else {
             return false;
         };
@@ -1049,7 +1026,6 @@ impl XInjector {
                     kyokai_ok,
                     gate: self.gate.clone(),
                     area: self.area,
-                    done,
                 })
                 .is_ok()
     }
@@ -1450,22 +1426,10 @@ impl Injector {
     /// `kyokai_ok` is false, without waiting for it: both injectors work
     /// through a thread of their own, in order.
     /// Returns: whether it was taken (on X11, the guard decides on the
-    /// injector's thread; see `inject_wait`).
+    /// injector's thread).
     pub fn inject(&mut self, e: &Event, kyokai_ok: bool) -> bool {
         match self {
             Injector::X(i) => i.inject(e, kyokai_ok),
-            Injector::Wayland(i) => i.inject(e, kyokai_ok),
-            Injector::None => false,
-        }
-    }
-
-    /// Injects an event as `inject` does, waiting on X11 until it was
-    /// injected or refused (the AI learns that it aimed at Kyokai's own
-    /// window).
-    /// Returns: whether it was injected.
-    pub fn inject_wait(&mut self, e: &Event, kyokai_ok: bool) -> bool {
-        match self {
-            Injector::X(i) => i.inject_wait(e, kyokai_ok),
             Injector::Wayland(i) => i.inject(e, kyokai_ok),
             Injector::None => false,
         }

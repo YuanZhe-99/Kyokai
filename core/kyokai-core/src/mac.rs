@@ -640,14 +640,6 @@ fn larger(pixels: (u32, u32), filter: Option<(u32, u32)>) -> (u32, u32) {
 }
 
 impl Capture {
-    /// Starts a stream of `want` scaled to `w`×`h` pixels.
-    /// Returns: an error without the Screen Recording permission.
-    fn start(want: Display, w: u32, h: u32) -> Result<Capture, String> {
-        let id = display_id(want).ok_or("the display is gone")?;
-        let show = crate::video::show_kyokai();
-        Capture::run(filter(id, show)?, show, w, h)
-    }
-
     /// Starts a stream of `filter`'s display scaled to `w`×`h` pixels;
     /// `show` is whether the filter shows Kyokai's windows.
     fn run(
