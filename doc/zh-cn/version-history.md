@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.1.6（2026-12-11）
+
+- **顶栏选项卡上下空间一致（`internal/gui`）**：容纳小窗控件的选项卡离窗口边缘 3 点、离其小窗 7 点，因为小窗自身的半个外边距叠加在栏的下边距上；现在上下各 5 点，在 macOS 的红绿灯旁，栏在选项卡下方留出与上方相同的距离（`topBarMetrics`、`TestTopTabEvenRoom`；[gui.md](gui.md)，“顶栏选项卡”）。
+- **切换选项卡不再闪一下（`internal/gui`）**：切换后的第一帧先画出带标题栏的新小窗、浮在画面上的控制栏，栏也矮 6 点，下一帧才把控件移进选项卡；现在如果控件原本在选项卡中，并且新小窗的控件之前排布过，它们会立即跟过去（`watchTabControls`、`TestTabSwitchDrawsControlsInTabAtOnce`）。那一帧中路径胶囊的两行也不再叠在一起（`pathSlot`）。
+- **Android**：`versionCode = 10106`。
+- **上游与依赖**：Pi 1.9.1 → 1.10.0（三个 `@earendil-works` 包；它唯一的不兼容改动在 `codemode` 工具中，sidecar 并未使用；`bun test` 通过，包括完整执行一个任务的测试）。已检查、未变化：MyGo `v1.0.0-beta.11`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0、Bun 1.4.5（2026-12-11 检查）。
+
 ## 1.1.5（2026-12-11）
 
 - **更新助手后重新连接（`kyokai-core`）**：更新被控端的助手会重启其引擎，引擎随之忘掉恢复令牌，控制端的下一次尝试便退回不带登录密钥的登录，被控端于是询问它的用户——而远程的控制端无人可答。现在恢复时也带上密钥（被控端先检查令牌），密码也像以前一样随每次尝试发送：两者都会重新登录而不询问（`a_resume_the_host_forgot_signs_in_again_without_asking`，此前用密钥时会失败；[protocol.md](protocol.md)，“恢复会话”）。

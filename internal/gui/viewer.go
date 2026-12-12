@@ -3501,7 +3501,13 @@ func pathSlot(room []string, text func() string, col style.Color) {
 		// The text, over the slot; the slot follows its height as laid out.
 		shown := ui.Text(text).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(col), style.SingleLine(true), style.Position(style.Absolute), style.Left(0), style.Top(-pathLeading/2)).Size()
 		ui.Column().Style(style.Height(func() float32 {
-			return max(shown.Get().Height-pathLeading, 0)
+			h := shown.Get().Height
+			if h <= 0 {
+				// Not laid out yet: a line's usual height, so that the two
+				// lines never draw over each other in the first frame.
+				h = sizeSmall * pathLineH
+			}
+			return h - pathLeading
 		}), style.Overflow(style.Clip)).Children(func() {
 			for _, r := range room {
 				ui.Text(r).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.TextColor(style.Transparent), style.SingleLine(true))

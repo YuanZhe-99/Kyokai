@@ -12,7 +12,7 @@ both sides (let others in, and reach your other machines); on Android it acts as
 [User guide](doc/en-us/user-guide.md) · [Documentation](doc/en-us/README.md) ·
 [中文文档](doc/zh-cn/README.md)
 
-> **1.1.5** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
+> **1.1.6** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
 > and Wayland) and Android 8.0+ (`arm64-v8a`, controller only; merged from the archived
 > [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). Since
 > `1.0.0`: sound and quality presets for Apple Screen Sharing, upgraded VNC, RDP and SSH/SFTP
@@ -20,8 +20,9 @@ both sides (let others in, and reach your other machines); on Android it acts as
 > Mac hosts. `1.1` keeps sessions smooth on lossy paths, `1.1.1` fixes an abort on macOS when
 > EasyTier starts a helper program, `1.1.2` fixes severe crackling in Windows host sound,
 > `1.1.3` folds a pane's header into its top tab when there is room, `1.1.4` reconnects to a
-> device whose network lost its way back to this one, and `1.1.5` reconnects after a helper update
-> without asking and keeps the toolbar still. What was verified where,
+> device whose network lost its way back to this one, `1.1.5` reconnects after a helper update
+> without asking and keeps the toolbar still, and `1.1.6` evens the room round a top tab and switches
+> tabs without a flash. What was verified where,
 > and how, is in the [platform notes](doc/en-us/platform-notes.md).
 
 ## What it does

@@ -66,13 +66,18 @@ when `SCREENSHOT_DIR` is set.
   pane maximized in a group, whose tab has none, has its own last. The tab is dragged by its name
   then. Holding them, the tab keeps 5 points above and below their highlights (40 points tall,
   `tabCtlInset`), its corners theirs plus those 5 so that the curves run alike, and the bar grows
-  from 40 points to 46 (`tabCtlBarH`). They go there with room for the tab with them, at most 160 points of the other tabs
+  from 40 points to 46 (`tabCtlBarH`), with as much room above the tab, to the window's edge, as
+  below it, to its pane: 5 points, the panes' own half margin counted (`topBarMetrics`; by macOS's
+  traffic lights the top stays level with them and the bar ends as far below). They go there with room for the tab with them, at most 160 points of the other tabs
   (`tabsRoomMin`; the rest scroll), 48 points of empty bar to move the window by, and 48 more
   (`tabCtlSlack`); they stay until the room without those 48 more runs out, so they never go back
   and forth. Each width compared is the same whichever row holds the controls — the bar's room for
   its tabs and its empty part, the tab's own width without them, the controls at their widest yet —
   and the networks' state counts at its widest yet, so that something in them that comes and goes
-  moves them at most once; a toolbar in a pane's header goes by its widest there too. A toolbar goes there only once its width
+  moves them at most once; a toolbar in a pane's header goes by its widest there too. Switching to
+  another tab carries the controls along at once when they were in a tab and its own have been laid
+  out before, so that no frame shows the pane with its header between; a pane shown for the first
+  time lays them out in its header once. A toolbar goes there only once its width
   is known from the header; back from the tab it goes to the header, not floating, while the header
   has room for it and 48 points each side. Nothing moves while a tab is dragged, while a menu, the
   picker, search or Settings is open, or while an AI session's title is typed; leaving the top tabs

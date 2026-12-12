@@ -1,5 +1,25 @@
 # Version history
 
+## 1.1.6 (2026-12-11)
+
+- **Even room round a top tab (`internal/gui`)**: a tab holding its pane's controls sat 3 points
+  under the window's edge and 7 above its pane, the panes' own half margin coming on top of the
+  bar's; the room above and below it is now 5 points each, and beside macOS's traffic lights the
+  bar ends as far below the tabs as they sit from its top (`topBarMetrics`, `TestTopTabEvenRoom`;
+  [gui.md](gui.md), "Top tabs").
+- **Switching tabs without a flash (`internal/gui`)**: the first frame after a switch drew the
+  new pane with its header and its toolbar over the picture, and the bar 6 points lower, before
+  the next frame moved the controls into the tab; now they go along at once when they were in a
+  tab and the new pane's have been laid out before (`watchTabControls`,
+  `TestTabSwitchDrawsControlsInTabAtOnce`). In that first frame the path chip's two lines no
+  longer draw over each other (`pathSlot`).
+- **Android**: `versionCode = 10106`.
+- **Upstreams & dependencies**: Pi 1.9.1 → 1.10.0 (the three `@earendil-works` packages; its one
+  breaking change is in the `codemode` tool, which the sidecar does not use; `bun test` passes,
+  a task included). Checked, unchanged: MyGo `v1.0.0-beta.11`, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0, Bun 1.4.5
+  (checked 2026-12-11).
+
 ## 1.1.5 (2026-12-11)
 
 - **Reconnecting after a helper update (`kyokai-core`)**: updating a host's helper restarts its

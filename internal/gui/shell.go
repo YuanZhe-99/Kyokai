@@ -328,6 +328,26 @@ func controlsInTab(prev bool, f tabFit) bool {
 	return f.room >= need+tabCtlSlack
 }
 
+// topBarMetrics is titleBarMetrics for the top tab bar, with the room below
+// its tabs evened with the room above: the panes under it keep half a pane
+// margin of their own, which used to come on top of the bar's bottom padding,
+// so a tab sat 3 points under the window's edge and 7 above its pane.
+// Inputs: tb, baseH and controlH as for titleBarMetrics.
+// Returns: the bar's height and its top and bottom padding in DIPs.
+// Notes: by macOS's traffic lights the top stays where they put it and the
+// bar ends that far below the tabs; elsewhere the bar keeps its height and
+// the tabs move up.
+func topBarMetrics(tb ui.TitleBar, baseH, controlH float32) (height, topPad, bottomPad float32) {
+	height, topPad, bottomPad = titleBarMetrics(tb, baseH, controlH)
+	if tb.Bottom > 0 {
+		bottomPad = max(topPad-paneMargin/2, 0)
+		return topPad + controlH + bottomPad, topPad, bottomPad
+	}
+	room := topPad + bottomPad + paneMargin/2
+	topPad = room / 2
+	return height, topPad, max(room/2-paneMargin/2, 0)
+}
+
 // topTabsView renders the horizontal top tab bar navigation alternative to
 // sidebarView: Home pill, + connect picker, scrollable open session tabs with
 // drag-to-reorder and tear-off, full-bar window dragging, search, theme,
@@ -353,13 +373,13 @@ func (a *App) topTabsView(vw *viewerWindow) {
 	}
 	bar := ui.Row().Key("top-tabs-bar").Style(
 		s.Height(func() float32 {
-			h, _, _ := titleBarMetrics(c.TitleBar().Get(), barH(), inner())
+			h, _, _ := topBarMetrics(c.TitleBar().Get(), barH(), inner())
 			return h
 		}), s.NoShrink(true), s.Width(s.Fill),
 		s.Align(s.Center), s.Gap(4),
 		s.Padding(func() s.Edges {
 			tb := c.TitleBar().Get()
-			_, topP, botP := titleBarMetrics(tb, barH(), inner())
+			_, topP, botP := topBarMetrics(tb, barH(), inner())
 			left := float32(10)
 			if tb.Left > 0 {
 				left = tb.Left + 8
@@ -521,7 +541,9 @@ type tabCtlIn struct {
 // widths it goes by are the same whichever row holds the controls: the
 // tab's own width less the controls while they widen it, the room of the
 // scroll area and the empty part together (the rest of the bar does not
-// move), the controls as last laid out. Nothing changes while a tab is
+// move), the controls as last laid out. Switching to a pane whose tab is not
+// laid out yet carries the controls along when they were in a tab, its own
+// once known. Nothing changes while a tab is
 // dragged, a menu, the picker, search or Settings is open, or a width is not
 // laid out yet; leaving the top tab bar takes the controls back.
 // Inputs: the sizes of the tabs' scroll area, its list, the empty part after
@@ -579,6 +601,12 @@ func (vw *viewerWindow) watchTabControls(scrollSize, listSize, dragSize, chipSiz
 		switch {
 		case n.key == "":
 			vw.setInTab("")
+		case !n.frozen && !n.known && cur != "" && cur != n.key && n.fit.controls > 0:
+			// Another tab shown, not laid out yet: the controls that were in
+			// the tab before go along, and the next frames confirm it.
+			// Regression: the first frame after a switch drew the pane with
+			// its header and its toolbar over the picture.
+			vw.setInTab(n.key)
 		case n.frozen || !n.known:
 			if cur != n.key {
 				vw.setInTab("")

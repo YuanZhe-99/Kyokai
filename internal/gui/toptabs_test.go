@@ -315,3 +315,63 @@ func TestDelayLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestTabSwitchDrawsControlsInTabAtOnce: switching between tabs whose
+// controls have been laid out before draws them in the new tab from the
+// first frame. Regression: that frame showed the pane with its header and
+// its toolbar over the picture, and the next one moved them into the tab.
+func TestTabSwitchDrawsControlsInTabAtOnce(t *testing.T) {
+	a, v := topTabsDesktop(t)
+	tt := ui.NewTester(a.main.view, 1600, 900)
+	settleFrames(tt)
+	// Home once, so that its controls are known too.
+	a.main.showHome()
+	settleFrames(tt)
+	for i, to := range []struct {
+		tab
+		name string
+	}{{v, "Studio Mac"}, {a.home, "Home"}, {v, "Studio Mac"}} {
+		if to.tab == tab(a.home) {
+			a.main.showHome()
+		} else {
+			a.main.show(to.tab)
+		}
+		tt.Frame()
+		if a.main.inTab != to.tabKey() {
+			t.Fatalf("switch %d: first frame with the controls in the tab of %q, want %q", i, a.main.inTab, to.tabKey())
+		}
+		if r, ok := tt.Find(to.name); !ok || r.H != tabCtlH+2*tabCtlInset {
+			t.Errorf("switch %d: first frame's tab %q at %+v (shown %v), want laid out with the controls", i, to.name, r, ok)
+		}
+	}
+}
+
+// TestTopTabEvenRoom: a tab holding its pane's controls has as much room
+// above it, to the window's edge, as below it, to its pane. Regression: 3
+// points above and 7 below, the panes' own half margin on top of the bar's.
+func TestTopTabEvenRoom(t *testing.T) {
+	a, _ := topTabsDesktop(t)
+	tt := ui.NewTester(a.main.view, 1600, 900)
+	settleFrames(tt)
+	r, ok := tt.Find("Studio Mac")
+	if !ok || r.H != tabCtlH+2*tabCtlInset {
+		t.Fatalf("the tab with the controls: %+v (shown %v)", r, ok)
+	}
+	img := tt.Image()
+	border := readableTheme(ui.LightTheme()).Border
+	x := int(r.X + 40)
+	pane := -1
+	for y := int(r.Y + r.H); y < int(r.Y+r.H)+30; y++ {
+		if near(img.RGBAAt(x, y), border) {
+			pane = y
+			break
+		}
+	}
+	if pane < 0 {
+		t.Fatal("no pane's edge under the tab")
+	}
+	above, below := int(r.Y), pane-int(r.Y+r.H)
+	if above != below {
+		t.Errorf("room above the tab %d, below it %d, want them even", above, below)
+	}
+}
