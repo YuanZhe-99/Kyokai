@@ -2,9 +2,7 @@
 //!
 //! While someone is connected to this host, the computer and its displays
 //! stay awake, so a session is not cut by the idle timer and the captured
-//! display does not go dark. When the computer goes to sleep anyway (the
-//! user chose it, a lid closed), the AI task in progress pauses: it never
-//! carries on from a screen it saw before the sleep.
+//! display does not go dark.
 //!
 //! The hold is a power request on Windows and a pair of IOKit power
 //! assertions on macOS; in the helper modes the session agent, in the
@@ -190,8 +188,6 @@ fn busy_holders() -> usize {
 /// over D-Bus on threads of their own.
 #[cfg(target_os = "linux")]
 mod linux_impl {
-    use super::*;
-
     /// Why the hold is there, as `systemd-inhibit --list` and the desktop
     /// show it.
     const WHO: &str = "Kyokai";

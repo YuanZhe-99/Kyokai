@@ -26,8 +26,8 @@
   "Connecting").
 - **Android**: `versionCode = 10200`.
 - **Upstreams & dependencies**: removed Bun, Pi (`@earendil-works/*`), and AI-only Rust crates
-  (`reqwest`, `rustls-platform-verifier`, `xcap`, `uni-ocr`, `windows-capture`, `objc2-vision`,
-  `zbus`). Checked, unchanged: MyGo `v1.0.0-beta.11`, EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5
+  (`reqwest`, `rustls-platform-verifier`, `xcap`, `uni-ocr`, `windows-capture`, `objc2-vision`).
+  Checked, unchanged: MyGo `v1.0.0-beta.11`, EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5
   (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-12).
 
 ## 1.1.6 (2026-12-11)

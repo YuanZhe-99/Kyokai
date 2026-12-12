@@ -7,7 +7,6 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
 
 /// One input event from the controller (`{"type": "input", "event": …}`).
 /// Pointer positions are fractions of the shared picture (0–1).
@@ -454,6 +453,7 @@ mod windows_impl {
     use super::*;
     use crate::privacy::{self, Kind};
     use std::collections::BTreeSet;
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{CloseHandle, HWND, POINT};
     use windows::Win32::System::Shutdown::LockWorkStation;
     use windows::Win32::System::Threading::{

@@ -6,7 +6,7 @@
 - **Android Material 3 Expressive 悬浮胶囊导航、图标化操作区与设备详情页防回顶滚动（`internal/gui`）**：采用居中的悬浮胶囊底部导航岛（`mobileIsland` 与按压圆角形变 `m3Morph`）、64 dp 顶栏、48×48 图标按钮、88 dp 宽屏侧栏、带图标的设备详情操作区（全宽“打开桌面”主按钮 + 双列 `m3ActionTile` 图标操作瓷砖），以及稳定的 `DynamicOn` 滚动容器，定期状态刷新不再将设备详情页重置回顶部（`TestMobileFloatingIslandAndDeviceDetailActions`、`TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates`；[gui.md](gui.md)，“Android 控制端”）。
 - **相对鼠标（3D 游戏）按系统区分释放提示与自定义释放快捷键（`internal/gui`）**：在查看器“操作”菜单副标题及锁定期间的顶置点击穿透悬浮提示条中按当前操作系统显示释放快捷键（Windows / Linux 默认 `Ctrl+Alt+Shift+M`，macOS 默认 `Control+Option+Shift+M`，修饰键按系统显示 `Win`/`Super`/`Command`、`Alt`/`Option`、`Ctrl`/`Control`），在“设置 › 通用”新增点击录制自定义快捷键与恢复默认（持久化至 `gui.json` 的 `pointer_lock_release`）并在“操作”菜单提供直达入口，在 `Map`、`Translate`、`Legacy` 三种键盘模式下均可靠拦截并释放鼠标锁定（`takeGrabScan`、`sendInput`、`TestPointerLockReleaseShortcutAndHints`；[gui.md](gui.md)，“连接”）。
 - **Android**：`versionCode = 10200`。
-- **上游与依赖**：移除 Bun、Pi（`@earendil-works/*`）及仅 AI 使用的 Rust crate（`reqwest`、`rustls-platform-verifier`、`xcap`、`uni-ocr`、`windows-capture`、`objc2-vision`、`zbus`）。已检查、未变化：MyGo `v1.0.0-beta.11`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-12 检查）。
+- **上游与依赖**：移除 Bun、Pi（`@earendil-works/*`）及仅 AI 使用的 Rust crate（`reqwest`、`rustls-platform-verifier`、`xcap`、`uni-ocr`、`windows-capture`、`objc2-vision`）。已检查、未变化：MyGo `v1.0.0-beta.11`、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-12 检查）。
 
 ## 1.1.6（2026-12-11）
 

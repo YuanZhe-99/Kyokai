@@ -10,8 +10,8 @@
 use crate::input::{Area, Event, Guard, Mods, PointerAction, lock_for};
 use crate::video::{Display, Got, Grab, Take, order};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
@@ -878,8 +878,6 @@ pub(crate) const MODIFIERS: [(u8, Wanted); 4] = [
 /// Caps Lock and Num Lock (evdev).
 const CAPS_LOCK: u8 = 58;
 const NUM_LOCK: u8 = 69;
-/// Escape (evdev): the emergency stop is Ctrl+Alt+Shift+Esc.
-const ESCAPE: u8 = 1;
 /// The X buttons of the protocol's buttons (left, right, middle) and of the
 /// wheel (up, down, left, right).
 const BUTTONS: [u8; 3] = [1, 3, 2];
