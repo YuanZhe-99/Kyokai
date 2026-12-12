@@ -1,5 +1,18 @@
 # Version history
 
+## 1.2.2 (2026-12-12)
+
+- **Tabs' × back (`internal/gui`)**: 1.2.1 drew no × on a top tab with its name, the shown one's
+  included; each pane's tab has its × again while it has its name or its icon and ×, as its header
+  does (`topTabPill`; `TestTopTabsFit` counts them as the window narrows and widens again).
+- **× on the sidebar's rows (`internal/gui`)**: a pane's row in the sidebar ends in its ×, as its
+  top tab and its header do; Home's row, a group's and a window of its own's have none. The × sits
+  beside the row's button, not in it, so that assistive technology reaches it (`sbRow`;
+  `TestSidebarRowsClose`; [gui.md](gui.md), "Sidebar").
+- **Android**: `versionCode = 10202`.
+- **Upstreams**: checked, unchanged: MyGo v1.0.0-beta.12, EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5
+  (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-12).
+
 ## 1.2.1 (2026-12-12)
 
 - **Top tabs fit like a browser's (`internal/gui`)**: the top tabs no longer scroll sideways. The

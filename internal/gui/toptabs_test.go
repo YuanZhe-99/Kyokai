@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -440,7 +441,8 @@ func TestTopTabsFit(t *testing.T) {
 		w.home.Store(a.main)
 	}
 	a.main.show(v)
-	tt := ui.NewTester(a.main.view, 2600, 900)
+	const wide = 3400
+	tt := ui.NewTester(a.main.view, wide, 900)
 	settleFrames(tt)
 	shot(t, tt, "toptabs-fit-wide")
 	if f := a.main.stripSig.Peek(); f.form != tabsFull {
@@ -450,7 +452,7 @@ func TestTopTabsFit(t *testing.T) {
 	search := L.SidebarSearch(shortcutName("K"))
 	prev, wasIn := tabsFull, a.main.inTab != ""
 	seen := map[tabForm]bool{}
-	for w := float32(2600); w >= mainMinW; w -= 8 {
+	for w := float32(wide); w >= mainMinW; w -= 8 {
 		tt.Resize(w, 900)
 		settleFrames(tt)
 		f := a.main.stripSig.Peek()
@@ -468,8 +470,18 @@ func TestTopTabsFit(t *testing.T) {
 			t.Fatalf("width %v: tabs in the More menu with the controls in the shown tab", w)
 		}
 		prev, wasIn = f.form, in
-		if r, ok := tt.Find("Studio Mac"); !ok || r.W < 60 {
+		r, ok := tt.Find("Studio Mac")
+		if !ok || r.W < 60 {
 			t.Fatalf("width %v: the shown tab's name at %+v (shown %v)", w, r, ok)
+		}
+		// The shown tab keeps its ×; the others have theirs until they are
+		// drawn by their icons alone.
+		wantX := 1
+		if f.form <= tabsNoName {
+			wantX += len(names)
+		}
+		if got := barCloses(tt, r); got != wantX {
+			t.Fatalf("width %v (%+v): %d × in the bar, want %d", w, f, got, wantX)
 		}
 		end, ok := tt.Find(search)
 		if !ok {
@@ -519,5 +531,89 @@ func TestTopTabsFit(t *testing.T) {
 	settleFrames(tt)
 	if got := a.main.shown(); got == nil || got.head().title != last {
 		t.Errorf("chosen from More: %v shown, want %q", got, last)
+	}
+
+	// Widened again, every tab has its name and its × back.
+	tt.Resize(wide, 900)
+	settleFrames(tt)
+	if f := a.main.stripSig.Peek(); f.form != tabsFull {
+		t.Fatalf("widened again: other tabs %+v, want with their names", f)
+	}
+	r, ok := tt.Find(last)
+	if !ok {
+		t.Fatalf("widened again: no tab for %q", last)
+	}
+	if got, want := barCloses(tt, r), len(names)+1; got != want {
+		t.Errorf("widened again: %d × in the bar, want %d", got, want)
+	}
+}
+
+// barCloses counts the close buttons level with tab, a top tab's bounds.
+func barCloses(tt *ui.Tester, tab ui.Rect) int {
+	n := 0
+	mid := float64(tab.Y + tab.H/2)
+	for _, nd := range tt.Access().Nodes {
+		if nd.Label == L.PaneClose() && nd.Bounds.Y <= mid && mid <= nd.Bounds.Y+nd.Bounds.H {
+			n++
+		}
+	}
+	return n
+}
+
+// TestSidebarRowsClose checks that in the sidebar each pane's row has a ×, as
+// its top tab and its header do, Home's none, and that a row's × closes its
+// pane alone.
+func TestSidebarRowsClose(t *testing.T) {
+	a, v := topTabsDesktop(t)
+	a.prefs.NavLayout = "sidebar"
+	a.prefs.SidebarRail = false
+	id := "402118999"
+	a.status.Recent = append(a.status.Recent, localapi.RecentDevice{DeviceID: id, About: localapi.About{Name: "Build Server"}})
+	w := &viewer{app: a, device: id, title: "Build Server · " + groupDigits(id),
+		phase: localapi.SessionInfo{ID: 2, DeviceID: id, State: "connected"}}
+	a.viewers[id] = w
+	a.main.tabs = append(a.main.tabs, w)
+	a.main.placeLocked(w, nil, zoneMiddle)
+	w.home.Store(a.main)
+	a.main.show(v)
+	tt := ui.NewTester(a.main.view, 1200, 760)
+	settleFrames(tt)
+	shot(t, tt, "sidebar-rows-close")
+
+	rowClose := func(name string) (ui.Rect, int) {
+		r, ok := tt.Find(name)
+		if !ok || r.X > shellSidebarW {
+			t.Fatalf("no sidebar row for %q (%+v)", name, r)
+		}
+		var x ui.Rect
+		n := 0
+		mid := float64(r.Y + r.H/2)
+		for _, nd := range tt.Access().Nodes {
+			b := nd.Bounds
+			if nd.Label == L.PaneClose() && b.X < float64(shellSidebarW) && b.Y <= mid && mid <= b.Y+b.H {
+				x = ui.Rect{X: float32(b.X), Y: float32(b.Y), W: float32(b.W), H: float32(b.H)}
+				n++
+			}
+		}
+		return x, n
+	}
+	if _, n := rowClose(L.NavHome()); n != 0 {
+		t.Errorf("Home's row: %d ×, want none", n)
+	}
+	if _, n := rowClose("Studio Mac"); n != 1 {
+		t.Errorf("the shown pane's row: %d ×, want 1", n)
+	}
+	x, n := rowClose("Build Server")
+	if n != 1 {
+		t.Fatalf("the other pane's row: %d ×, want 1", n)
+	}
+	tt.ClickAt(x.Center())
+	settleFrames(tt)
+	a.main.mu.Lock()
+	left := slices.Contains(a.main.tabs, tab(w))
+	kept := slices.Contains(a.main.tabs, tab(v))
+	a.main.mu.Unlock()
+	if left || !kept {
+		t.Errorf("after the row's ×: Build Server open %v, Studio Mac open %v; want closed, open", left, kept)
 	}
 }

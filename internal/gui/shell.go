@@ -949,7 +949,7 @@ func (vw *viewerWindow) topTabPill(ctl tab, key string, mark tabMark, title stri
 		form = tabsFull
 	}
 	named := form == tabsFull
-	if form != tabsNoName {
+	if form > tabsNoName {
 		onClose = nil
 	}
 	if !named && tip == nil {
@@ -1235,7 +1235,7 @@ func (a *App) sidebarView(vw *viewerWindow) {
 				a.uiRev.Get()
 				entries := vw.entries()
 				homeShown := slices.ContainsFunc(entries, func(e sbEntry) bool { return e.shown && e.homeAlone() })
-				sbRow("sb-home", appMark, L.NavHome(), "", homeShown, false, homeShown).OnClick(func() {
+				sbRow("sb-home", appMark, L.NavHome(), "", homeShown, false, homeShown, nil).OnClick(func() {
 					vw.showHome()
 				})
 				open := 0
@@ -1287,7 +1287,7 @@ func (a *App) sidebarView(vw *viewerWindow) {
 						ownWin := w
 						h := ownWin.tab.head()
 						tk := ownWin.tab.tabKey()
-						row := sbRow("sb-own-"+tk, h.icon, h.title, h.kind, false, false, false).Tooltip(L.SidebarOwnWindow())
+						row := sbRow("sb-own-"+tk, h.icon, h.title, h.kind, false, false, false, nil).Tooltip(L.SidebarOwnWindow())
 						attachTabDrag(row, a, tk, ownWin.tab.tabTitle(), false)
 						row.OnClick(func() {
 							if ownWin.win.win != nil {
@@ -1369,7 +1369,7 @@ func (a *App) sbEntryView(vw *viewerWindow, e sbEntry, key string) {
 			ui.Show(func() bool { return dropSide.Get() < 0 }, func() {
 				ui.Box().Key("sb-ins-t-"+tk).Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(s.Palette.Accent))
 			})
-			row := sbRow("sb-"+tk, h.icon, h.title, h.kind, e.shown, false, e.shown)
+			row := sbRow("sb-"+tk, h.icon, h.title, h.kind, e.shown, false, e.shown, func() { vw.closeTab(v) })
 			attachTabDrag(row, a, tk, v.tabTitle(), false).OnDragMissed(tearOffOnMiss(tk))
 			row.OnClick(func() {
 				vw.showGroup(e.g, nil)
@@ -1390,14 +1390,14 @@ func (a *App) sbEntryView(vw *viewerWindow, e sbEntry, key string) {
 		ui.Show(func() bool { return dropSide.Get() < 0 }, func() {
 			ui.Box().Key("sb-ins-gt-"+key).Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(s.Palette.Accent))
 		})
-		sbRow("sb-group-head-"+key, paneSplitRight, groupName(e.tabs), "", false, false, e.shown).Drag(tabDrag{group: e.g}).OnClick(func() {
+		sbRow("sb-group-head-"+key, paneSplitRight, groupName(e.tabs), "", false, false, e.shown, nil).Drag(tabDrag{group: e.g}).OnClick(func() {
 			vw.showGroup(e.g, nil)
 		})
 		for _, v := range e.tabs {
 			h := v.head()
 			tk := v.tabKey()
 			sel := e.shown && v == e.focus
-			row := sbRow("sb-"+key+"-"+tk, h.icon, h.title, h.kind, sel, true, sel)
+			row := sbRow("sb-"+key+"-"+tk, h.icon, h.title, h.kind, sel, true, sel, func() { vw.closeTab(v) })
 			attachTabDrag(row, a, tk, v.tabTitle(), false).OnDragMissed(tearOffOnMiss(tk))
 			row.OnClick(func() {
 				vw.showGroup(e.g, v)
@@ -1411,8 +1411,10 @@ func (a *App) sbEntryView(vw *viewerWindow, e sbEntry, key string) {
 
 // sbRow is a row of the sidebar: an icon, a name (bold when strong) and a
 // kind in words; the row chosen stands out (in a group's card, in the
-// accent's tint), a row under a group's name is indented.
-func sbRow(key string, icon *ui.SVG, title, kind string, selected, child, strong bool) ui.Element {
+// accent's tint), a row under a group's name is indented. A pane's row ends
+// in its × (onClose; nil for Home's, a group's and a window of its own's), as
+// its top tab and its header do.
+func sbRow(key string, icon *ui.SVG, title, kind string, selected, child, strong bool, onClose func()) ui.Element {
 	left := float32(10)
 	if child {
 		left = 28
@@ -1429,8 +1431,7 @@ func sbRow(key string, icon *ui.SVG, title, kind string, selected, child, strong
 	default:
 		attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	}
-	row := ui.ButtonBase().Key(key).Style(attrs...).Label(title)
-	row.Children(func() {
+	inner := func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Center)).Children(func() {
 			ui.Icon(icon).Style(s.FontSize(navIconSize), s.TextColor(fg))
 			name := ui.Text(title).Style(s.SingleLine(true), s.MinWidth(0), s.NoShrink(true), s.MaxWidth(sbNameMaxW))
@@ -1441,6 +1442,21 @@ func sbRow(key string, icon *ui.SVG, title, kind string, selected, child, strong
 				ui.Text(kind).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 			}
 		})
+	}
+	if onClose == nil {
+		row := ui.ButtonBase().Key(key).Style(attrs...).Label(title)
+		row.Children(inner)
+		return row
+	}
+	// The × beside the row's button rather than in it, where it would be
+	// part of the button for assistive technology.
+	var row ui.Element
+	ui.Row().Key(key+"-row").Style(attrs...).Style(s.Padding(0, 2, 0, 0), s.Align(s.Center)).Children(func() {
+		row = ui.ButtonBase().Key(key).Label(title).Style(
+			s.Height(s.Fill), s.Grow(1), s.MinWidth(0), s.Padding(0, 4, 0, left), s.Overflow(s.Clip),
+		)
+		row.Children(inner)
+		iconButton(key+"-x", paneClose, L.PaneClose(), onClose)
 	})
 	return row
 }

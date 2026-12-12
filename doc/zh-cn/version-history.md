@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.2.2（2026-12-12）
+
+- **选项卡的 × 恢复（`internal/gui`）**：1.2.1 中带名称的顶栏选项卡（包括显示中的那个）不画 ×；现在每个小窗的选项卡在带名称或只剩图标与 × 时都重新有 ×，与它的标题栏一样（`topTabPill`；`TestTopTabsFit` 在窗口变窄与重新变宽时清点它们）。
+- **侧边栏的行带 ×（`internal/gui`）**：侧边栏中小窗的行以它的 × 结尾，与它的顶栏选项卡和标题栏一样；主页、分组与独立窗口的行没有。× 位于行按钮旁边而不在其中，以便辅助技术能访问到它（`sbRow`；`TestSidebarRowsClose`；[gui.md](gui.md)，“侧边栏”）。
+- **Android**：`versionCode = 10202`。
+- **上游**：已检查，未变：MyGo v1.0.0-beta.12、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-12 检查）。
+
 ## 1.2.1（2026-12-12）
 
 - **顶栏选项卡像浏览器一样适应宽度（`internal/gui`）**：顶栏选项卡不再横向滚动。显示中的选项卡保留名称；其他选项卡放不下时，它们一起去掉名称（剩图标与 ×），再去掉 ×（只剩图标，名称移到提示中），然后显示中选项卡里的控件回到小窗的标题栏，最后才把离显示中选项卡最远的那些收进栏末端的“更多”，它显示收了几个并列出它们。带名称时的宽度在一份看不见的副本上测量，因此形态不会来回跳动（`fitTabs`、`keptTabs`、`viewerWindow.watchTabs`；移除 `tabsRoomMin`：控件按图标计算其他选项卡；`TestFitTabs`、`TestKeptTabs`、`TestTopTabsFit`、`TestControlsInTab`；[gui.md](gui.md)，“顶栏选项卡”）。

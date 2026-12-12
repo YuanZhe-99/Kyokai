@@ -28,7 +28,7 @@ when `SCREENSHOT_DIR` is set.
   group of several as a card with its devices' names ("Studio Mac + NUC") over its panes' rows —
   and last the panes in windows of their own, which a click brings forward. The entry shown
   stands out, and in a group the pane in focus in the accent's tint; a row drags its pane as its
-  header does. At the bottom: search (below), the appearance (follow the system, light and dark in
+  header does, and a pane's row ends in its × (`sbRow`), as its top tab and its header do. At the bottom: search (below), the appearance (follow the system, light and dark in
   turn — a half-filled monitor, a sun, a moon), the gear (Settings), and the networks' state as a dot and a
   word (Online, Connecting…, Could not connect, Offline; before the engine answers, Starting… or
   Engine not running) that opens Settings at Network. Hide the sidebar folds it to a rail of
@@ -60,7 +60,7 @@ when `SCREENSHOT_DIR` is set.
   tab per entry (a pane alone by its name, its second line in the tooltip; a group by its devices'
   names) and the panes in windows of their own; then
   search, the appearance, the gear, the networks' state and, on Windows and Linux, the window's
-  buttons. The tabs never scroll: the shown one keeps its name, and when the others do not fit
+  buttons. The tabs never scroll: the shown one keeps its name and its ×, and a pane's tab has its × as its header does; when the others do not fit
   with theirs they all lose their names (their icon and × left, 56 points each, `tabIconXW`),
   then their × as well (their icon alone, 32 points, `tabIconW`), the name in their tooltip; when
   not even their icons fit, those nearest the shown tab keep theirs and the rest go into More at
