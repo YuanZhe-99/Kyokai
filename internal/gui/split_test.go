@@ -343,11 +343,10 @@ func TestPlacesWhereItFits(t *testing.T) {
 // at (regression guard: it must never go back and forth frame by frame).
 // TestControlsInTab checks the top tab's hysteresis: a slow sweep across
 // the threshold and back moves the controls exactly twice, jitter smaller
-// than tabCtlSlack never does, and the other tabs past tabsRoomMin change
-// nothing.
+// than tabCtlSlack never does, and the other tabs count by their icons.
 func TestControlsInTab(t *testing.T) {
 	base := tabFit{active: 180, controls: 520, others: 300}
-	need := base.active + base.controls + tabsRoomMin + barDragRoom
+	need := base.active + base.controls + base.others + barDragRoom
 	for _, st := range []struct {
 		name string
 		prev bool
@@ -359,7 +358,8 @@ func TestControlsInTab(t *testing.T) {
 		{"enter", false, tabFit{room: need + tabCtlSlack, active: 180, controls: 520, others: 300}, true},
 		{"stay", true, tabFit{room: need, active: 180, controls: 520, others: 300}, true},
 		{"leave", true, tabFit{room: need - 1, active: 180, controls: 520, others: 300}, false},
-		{"Home's tab", false, tabFit{room: 300 + tabsRoomMin + barDragRoom + tabCtlSlack, controls: 300, others: 900}, true},
+		{"Home's tab", false, tabFit{room: 300 + 900 + barDragRoom + tabCtlSlack, controls: 300, others: 900}, true},
+		{"Home's tab, a point short", false, tabFit{room: 300 + 900 + barDragRoom + tabCtlSlack - 1, controls: 300, others: 900}, false},
 		{"few other tabs", false, tabFit{room: 180 + 520 + 60 + barDragRoom + tabCtlSlack, active: 180, controls: 520, others: 60}, true},
 	} {
 		if got := controlsInTab(st.prev, st.f); got != st.want {
@@ -400,14 +400,13 @@ func TestControlsInTab(t *testing.T) {
 	if n := switches(jitter, nil); n != 0 {
 		t.Errorf("jitter inside the band: %d switches, want 0", n)
 	}
-	// Once in, the other tabs growing and shrinking past tabsRoomMin and a
-	// tab's title changing by a little never move the controls out.
+	// Once in, a tab's title changing by a little never moves the controls
+	// out.
 	in := append([]float32{need + tabCtlSlack}, make([]float32, 199)...)
 	for i := 1; i < len(in); i++ {
 		in[i] = need + 2
 	}
 	if n := switches(in, func(i int, f *tabFit) {
-		f.others = tabsRoomMin + float32(i%7)*40
 		f.active = base.active - float32(i%2)
 	}); n != 1 {
 		t.Errorf("content changing: %d switches, want 1 (in once)", n)

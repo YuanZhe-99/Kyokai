@@ -267,7 +267,7 @@ func (s *statusTab) tabTitle() string { return L.StatusPaneTitle(s.name) }
 // head is the pane's header: the status icon, the device's name, Status.
 func (s *statusTab) head() paneHead {
 	title, _ := splitTitle(s.name)
-	return paneHead{icon: rowPulse, title: title, sub: L.PaneStatus(), kind: L.PaneStatus()}
+	return paneHead{icon: rowPulse, title: title, sub: L.PaneStatus(), kind: L.PaneStatus(), device: s.device}
 }
 
 // tabWindow is the window the pane is in, or nil.

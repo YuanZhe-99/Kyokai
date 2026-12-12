@@ -536,7 +536,12 @@ const (
 	barDragRoom     float32 = 48      // in a pane's header, the least empty room it leaves either side to move the window
 	barHeadSlack    float32 = 16      // and the more it needs to go there than to stay, so that it never goes back and forth
 	tabCtlSlack     float32 = 48      // the more a pane's controls need to go into its top tab than to stay there (controlsInTab)
-	tabsRoomMin     float32 = 160     // the other top tabs' room kept beside a tab holding its pane's controls; more of them scroll
+	tabGap          float32 = 4       // between top tabs
+	tabIconW        float32 = 32      // a top tab drawn by its icon alone
+	tabIconXW       float32 = 56      // a top tab drawn by its icon and its ×
+	tabMoreW        float32 = 44      // the top tabs' More button: its chevron and how many it holds
+	tabMarkW        float32 = 16      // a top tab's icon: a logo, or the pane's kind
+	tabBadge        float32 = 9       // the pane's kind in a corner of a logo
 	tabCtlGap       float32 = 4       // between the parts of a tab holding its pane's controls
 	tabCtlRule      float32 = 13      // a rule between those parts: 1 point and its margins
 	tabCtlInset     float32 = 5       // room round those controls' highlights inside the tab, above and below; its corners are theirs plus this, so the curves run alike

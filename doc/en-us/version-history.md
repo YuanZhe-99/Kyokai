@@ -1,5 +1,26 @@
 # Version history
 
+## 1.2.1 (2026-12-12)
+
+- **Top tabs fit like a browser's (`internal/gui`)**: the top tabs no longer scroll sideways. The
+  shown tab keeps its name; when the others do not fit they all lose their names (icon and ×),
+  then their × (icon alone, the name in the tooltip), then the controls in the shown tab go to its
+  pane's header, and only then do the tabs farthest from the shown one go into More at the bar's
+  end, which says how many it holds and lists them. Widths with names are measured on a copy never
+  seen, so the form never goes back and forth (`fitTabs`, `keptTabs`, `viewerWindow.watchTabs`;
+  `tabsRoomMin` is gone: the controls count the other tabs by their icons; `TestFitTabs`,
+  `TestKeptTabs`, `TestTopTabsFit`, `TestControlsInTab`; [gui.md](gui.md), "Top tabs").
+- **Device logos in top tabs (`internal/gui`)**: a pane's tab shows its device's maker's or
+  system's logo, as its avatar does, with the pane's kind in its corner (none for a desktop), so
+  that tabs drawn by their icon alone tell apart (`tabMark`, `App.aboutLocked`; [gui.md](gui.md),
+  "Device names").
+- **Android**: `versionCode = 10201`.
+- **Upstreams**: MyGo `v1.0.0-beta.11` → `v1.0.0-beta.12` (`go tool mygo migrate-ui`
+  proposed reading the window with `ui.Current()` inside the Android palette's and navigation
+  inset's bindings; not taken, as a binding re-run outside a frame has no window current and
+  `TestMobileViewsResponsiveAndLocales` panicked with it). Checked, unchanged: EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust
+  1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-12).
+
 ## 1.2.0 (2026-12-12)
 
 - **Pure remote desktop & service tunnels; AI computer use removed (`kyokai-core`, `internal/*`, `cmd/*`)**:

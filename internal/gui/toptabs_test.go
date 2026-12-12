@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -349,5 +350,174 @@ func TestTopTabEvenRoom(t *testing.T) {
 	above, below := int(r.Y), pane-int(r.Y+r.H)
 	if above != below {
 		t.Errorf("room above the tab %d, below it %d, want them even", above, below)
+	}
+}
+
+// TestFitTabs: the top tabs besides the shown one lose their names first,
+// then their ×, then as few as need go into the More menu
+// (doc/en-us/gui.md, "Top tabs").
+func TestFitTabs(t *testing.T) {
+	const active = 200
+	full := float32(3*140 + 2*tabGap)
+	noName := 2*(tabIconXW+tabGap) + tabIconW // two panes of their own and a group
+	icons := iconsWidth(3)
+	with := func(room float32) tabStrip {
+		return tabStrip{room: active + tabGap + room, active: active, full: full, closable: 2, fixed: 1}
+	}
+	cases := []struct {
+		name string
+		f    tabStrip
+		want stripFit
+	}{
+		{"no other tabs", tabStrip{room: 10, active: active}, stripFit{}},
+		{"all with names", with(full), stripFit{form: tabsFull}},
+		{"a point short of the names", with(full - 1), stripFit{form: tabsNoName}},
+		{"icons and ×", with(noName), stripFit{form: tabsNoName}},
+		{"a point short of the ×", with(noName - 1), stripFit{form: tabsIconOnly}},
+		{"icons alone", with(icons), stripFit{form: tabsIconOnly}},
+		{"a point short of the icons", with(icons - 1), stripFit{form: tabsMenu, keep: 1}},
+		{"one icon and More", with(tabIconW + tabGap + tabMoreW), stripFit{form: tabsMenu, keep: 1}},
+		{"More alone", with(tabMoreW), stripFit{form: tabsMenu}},
+		{"not even More", with(0), stripFit{form: tabsMenu}},
+		{"Home shown: no shown tab among them", tabStrip{room: full, full: full, closable: 3}, stripFit{form: tabsFull}},
+	}
+	for _, c := range cases {
+		if got := fitTabs(c.f); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestKeptTabs: in the More menu's form the tabs nearest the shown one keep
+// their place, the one before it first.
+func TestKeptTabs(t *testing.T) {
+	cases := []struct {
+		name  string
+		n, at int
+		fit   stripFit
+		want  string
+	}{
+		{"names", 4, 2, stripFit{form: tabsFull}, "xxxx"},
+		{"icons", 4, 2, stripFit{form: tabsIconOnly}, "xxxx"},
+		{"two round the shown one", 5, 2, stripFit{form: tabsMenu, keep: 2}, ".xx.."},
+		{"three round it", 5, 2, stripFit{form: tabsMenu, keep: 3}, "xxx.."},
+		{"Home shown: the first", 5, 0, stripFit{form: tabsMenu, keep: 3}, "xxx.."},
+		{"shown last: the last", 5, 5, stripFit{form: tabsMenu, keep: 3}, "..xxx"},
+		{"none", 3, 1, stripFit{form: tabsMenu}, "..."},
+	}
+	for _, c := range cases {
+		got := ""
+		for _, k := range keptTabs(c.n, c.at, c.fit) {
+			if k {
+				got += "x"
+			} else {
+				got += "."
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// TestTopTabsFit sweeps a window with twelve top tabs from wide to narrow on a
+// real layout: the shown tab keeps its name throughout, the others narrow
+// step by step and never widen as the window does, nothing is cut off at
+// the bar's end, and the tabs that do not fit are in the More menu.
+// Regression: the tabs scrolled sideways.
+func TestTopTabsFit(t *testing.T) {
+	a, v := topTabsDesktop(t)
+	names := []string{"Intel NUC8i5BEH", "Build Server", "Living Room PC", "MacBook Air", "ThinkPad X1",
+		"Studio Linux", "Office PC", "Lab Server", "Media Box", "Spare Laptop", "Garage PC"}
+	for i, n := range names {
+		id := fmt.Sprintf("4021189%02d", i)
+		a.status.Recent = append(a.status.Recent, localapi.RecentDevice{DeviceID: id, About: localapi.About{Name: n}})
+		w := &viewer{app: a, device: id, title: n + " · " + groupDigits(id),
+			phase: localapi.SessionInfo{ID: uint64(i + 2), DeviceID: id, State: "connected"}}
+		a.viewers[id] = w
+		a.main.tabs = append(a.main.tabs, w)
+		a.main.placeLocked(w, nil, zoneMiddle)
+		w.home.Store(a.main)
+	}
+	a.main.show(v)
+	tt := ui.NewTester(a.main.view, 2600, 900)
+	settleFrames(tt)
+	shot(t, tt, "toptabs-fit-wide")
+	if f := a.main.stripSig.Peek(); f.form != tabsFull {
+		t.Fatalf("wide window: other tabs %+v, want with their names", f)
+	}
+
+	search := L.SidebarSearch(shortcutName("K"))
+	prev, wasIn := tabsFull, a.main.inTab != ""
+	seen := map[tabForm]bool{}
+	for w := float32(2600); w >= mainMinW; w -= 8 {
+		tt.Resize(w, 900)
+		settleFrames(tt)
+		f := a.main.stripSig.Peek()
+		in := a.main.inTab != ""
+		seen[f.form] = true
+		// The others widen only as the controls leave the shown tab for
+		// its pane's header, after they lost their names and their ×.
+		if f.form < prev && !(wasIn && !in) {
+			t.Fatalf("width %v: other tabs widened to %v from %v as the window narrowed", w, f.form, prev)
+		}
+		if wasIn && !in && prev < tabsIconOnly {
+			t.Fatalf("width %v: the controls left the shown tab with the others in form %v, want by their icons first", w, prev)
+		}
+		if in && f.form == tabsMenu {
+			t.Fatalf("width %v: tabs in the More menu with the controls in the shown tab", w)
+		}
+		prev, wasIn = f.form, in
+		if r, ok := tt.Find("Studio Mac"); !ok || r.W < 60 {
+			t.Fatalf("width %v: the shown tab's name at %+v (shown %v)", w, r, ok)
+		}
+		end, ok := tt.Find(search)
+		if !ok {
+			t.Fatalf("width %v: no search button", w)
+		}
+		_, at := a.main.otherTabs()
+		kept := keptTabs(len(names), at, f)
+		for i, n := range names {
+			if !kept[i] {
+				continue // in the More menu
+			}
+			r, ok := tt.Find(n)
+			if !ok {
+				t.Fatalf("width %v (%+v): no tab for %q", w, f, n)
+			}
+			if r.X+r.W > end.X {
+				t.Fatalf("width %v (%+v): %q's tab at %+v runs under search at %+v", w, f, n, r, end)
+			}
+			want := map[tabForm]float32{tabsNoName: tabIconXW, tabsIconOnly: tabIconW, tabsMenu: tabIconW}[f.form]
+			if want > 0 && r.W != want {
+				t.Errorf("width %v (%+v): %q's tab %v wide, want %v", w, f, n, r.W, want)
+			}
+		}
+	}
+	for _, form := range []tabForm{tabsFull, tabsNoName, tabsIconOnly, tabsMenu} {
+		if !seen[form] {
+			t.Errorf("sweep: other tabs never took form %v", form)
+		}
+	}
+	shot(t, tt, "toptabs-fit-narrow")
+
+	// The More menu shows a tab it holds.
+	f := a.main.stripSig.Peek()
+	_, at := a.main.otherTabs()
+	kept := keptTabs(len(names), at, f)
+	last := names[len(names)-1]
+	if kept[len(names)-1] {
+		t.Fatalf("narrowest (%+v): %q still in the bar", f, last)
+	}
+	if err := tt.Click(L.ActionMore()); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if err := tt.ChooseMenuItem(last); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := a.main.shown(); got == nil || got.head().title != last {
+		t.Errorf("chosen from More: %v shown, want %q", got, last)
 	}
 }

@@ -58,9 +58,16 @@ when `SCREENSHOT_DIR` is set.
 - **Top tabs** (`topTabsView`; Settings › General › Navigation layout, `nav_layout` in
   `gui.json`; a new install starts with them, an install from before keeps its sidebar): instead of the sidebar, a bar across the window's top — Home, + (the + picker), a
   tab per entry (a pane alone by its name, its second line in the tooltip; a group by its devices'
-  names) and the panes in windows of their own, scrolling sideways when they do not fit; then
+  names) and the panes in windows of their own; then
   search, the appearance, the gear, the networks' state and, on Windows and Linux, the window's
-  buttons. While the group shown shows one pane (alone, or maximized) and the bar has room, that
+  buttons. The tabs never scroll: the shown one keeps its name, and when the others do not fit
+  with theirs they all lose their names (their icon and × left, 56 points each, `tabIconXW`),
+  then their × as well (their icon alone, 32 points, `tabIconW`), the name in their tooltip; when
+  not even their icons fit, those nearest the shown tab keep theirs and the rest go into More at
+  the bar's end (`tabMoreW`), which says how many it holds and lists them (`fitTabs`,
+  `keptTabs`). Their widths with their names are measured on a copy never seen, so the form
+  depends only on the window, the tabs and the controls in the shown tab, never on itself, and
+  does not go back and forth. While the group shown shows one pane (alone, or maximized) and the bar has room, that
   pane's controls go into its tab and its header is not drawn (`controlsInTab`, `tabControls`):
   after its name, each after a rule, the toolbar (a desktop's,
   Remote Desktop's or VNC's, as in the header) and the pane's own buttons (Files,
@@ -70,10 +77,12 @@ when `SCREENSHOT_DIR` is set.
   `tabCtlInset`), its corners theirs plus those 5 so that the curves run alike, and the bar grows
   from 40 points to 46 (`tabCtlBarH`), with as much room above the tab, to the window's edge, as
   below it, to its pane: 5 points, the panes' own half margin counted (`topBarMetrics`; by macOS's
-  traffic lights the top stays level with them and the bar ends as far below). They go there with room for the tab with them, at most 160 points of the other tabs
-  (`tabsRoomMin`; the rest scroll), 48 points of empty bar to move the window by, and 48 more
+  traffic lights the top stays level with them and the bar ends as far below). They go there with room for the tab with them, the other tabs by their icons alone,
+  48 points of empty bar to move the window by, and 48 more
   (`tabCtlSlack`); they stay until the room without those 48 more runs out, so they never go back
-  and forth. Each width compared is the same whichever row holds the controls — the bar's room for
+  and forth. So as the window narrows the other tabs lose their names and their × first, then the
+  controls go to the header (and the other tabs may take their names back in the room they leave),
+  and only then do tabs go into More. Each width compared is the same whichever row holds the controls — the bar's room for
   its tabs and its empty part, the tab's own width without them, the controls at their widest yet —
   and the networks' state counts at its widest yet, so that something in them that comes and goes
   moves them at most once; a toolbar in a pane's header goes by its widest there too. Switching to
@@ -356,7 +365,10 @@ when `SCREENSHOT_DIR` is set.
   In your networks, Home's Others in my networks) — goes beside the Device ID, never instead of it,
   with a round avatar (`deviceAvatar`): the vendor's monochrome logo when the device's maker,
   model, name or system (tried in that order; whole words only, so `hp` does not match `php-dev`)
-  names a known maker or system (`deviceLogoName`), else the name's first letter. Vendor logos are
+  names a known maker or system (`deviceLogoName`), else the name's first letter. A pane's top tab
+  shows the same logo in place of its kind's icon, with the kind (SSH, Remote Desktop, VNC, the
+  NanoKVM USB, Status) in its corner, none for a desktop (`tabMark`); a device no logo matches
+  keeps its kind's icon. Vendor logos are
   trademarks of their owners, used only to identify a device's maker; their sources are listed in
   `internal/gui/assets/logos/SOURCES.md` (see [packaging.md](packaging.md), "Vendor logos").
 - **Access:** on macOS "Privacy permissions" first, each with Allow (ⓘ: what macOS asks and that a

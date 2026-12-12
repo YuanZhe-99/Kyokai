@@ -50,10 +50,11 @@ type tab interface {
 
 // paneHead is what a pane's header and its sidebar row show: the kind's
 // icon, the device's name (else its Device ID), a second line (the Device
-// ID beside a name, or the service) and the kind in words.
+// ID beside a name, or the service) and the kind in words; device is the
+// pane's Device ID ("" for Home), for its logo in a top tab (tabMark).
 type paneHead struct {
-	icon             *ui.SVG
-	title, sub, kind string
+	icon                     *ui.SVG
+	title, sub, kind, device string
 }
 
 // group is an entry of the main window's sidebar (doc/en-us/gui.md,
@@ -137,10 +138,12 @@ type viewerWindow struct {
 	areaSig *ui.Signal[size]
 	// inTabSig is inTab for the views; ctlRev bumps as ctlW changes;
 	// pillSig is the shown tab's width in the top tab bar and the key of the
-	// pane whose controls it may hold.
+	// pane whose controls it may hold; stripSig the form of the other top
+	// tabs (fitTabs).
 	inTabSig *ui.Signal[string]
 	ctlRev   *ui.Signal[uint64]
 	pillSig  *ui.Signal[pillWidth]
+	stripSig *ui.Signal[stripFit]
 }
 
 // ctlWidths are the widest a pane's controls have been, in its header or its
@@ -169,6 +172,7 @@ func (vw *viewerWindow) ensureSigs() {
 		vw.inTabSig = ui.NewSignal("")
 		vw.ctlRev = ui.NewSignal[uint64](0)
 		vw.pillSig = ui.NewSignal(pillWidth{})
+		vw.stripSig = ui.NewSignal(stripFit{})
 	})
 }
 
@@ -2398,7 +2402,7 @@ func (v *viewer) tabTitle() string { return v.title }
 func (v *viewer) head() paneHead {
 	title, sub := splitTitle(v.title)
 	if v.kvm {
-		return paneHead{icon: kindNanokvm, title: title, sub: sub, kind: L.ServiceNanokvm()}
+		return paneHead{icon: kindNanokvm, title: title, sub: sub, kind: L.ServiceNanokvm(), device: v.device}
 	}
 	kind := L.PaneDesktop()
 	if v.screen > 0 {
@@ -2406,7 +2410,7 @@ func (v *viewer) head() paneHead {
 		// device's panes tell apart.
 		kind = L.ViewerDisplayN(strconv.Itoa(v.screen))
 	}
-	return paneHead{icon: kindDesktop, title: title, sub: sub, kind: kind}
+	return paneHead{icon: kindDesktop, title: title, sub: sub, kind: kind, device: v.device}
 }
 
 // splitTitle parts a device's title (deviceTitle) into its name and its

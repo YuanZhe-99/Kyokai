@@ -341,13 +341,7 @@ func (a *App) openService(device, address, service string) string {
 		return s.key
 	}
 	a.mu.Lock()
-	about := a.prefs.named(device, localapi.About{})
-	for _, r := range a.statusRecent() {
-		if r.DeviceID == device {
-			about = a.prefs.named(device, r.About)
-		}
-	}
-	name := deviceTitle(about, device)
+	name := deviceTitle(a.aboutLocked(device), device)
 	kind := serviceName(service)
 	if n > 1 {
 		kind = L.ServiceNumbered(kind, n)
@@ -367,6 +361,20 @@ func (a *App) statusRecent() []localapi.RecentDevice {
 		return nil
 	}
 	return a.status.Recent
+}
+
+// aboutLocked is what a device says about itself as the engine's recent
+// devices last told it, with the name this device's user gave it (caller
+// holds a.mu).
+// Returns: an About with at most the given name for a device not among them.
+func (a *App) aboutLocked(device string) localapi.About {
+	about := a.prefs.named(device, localapi.About{})
+	for _, r := range a.statusRecent() {
+		if r.DeviceID == device {
+			about = a.prefs.named(device, r.About)
+		}
+	}
+	return about
 }
 
 // connect dials the service anew with the sign-in typed (nil: what is
@@ -544,7 +552,7 @@ func (s *serviceTab) head() paneHead {
 			sub += " · " + shown
 		}
 	}
-	return paneHead{icon: serviceIcon(s.service), title: title, sub: sub, kind: s.kind}
+	return paneHead{icon: serviceIcon(s.service), title: title, sub: sub, kind: s.kind, device: s.device}
 }
 func (s *serviceTab) tabWindow() *viewerWindow     { return s.home.Load() }
 func (s *serviceTab) setTabWindow(w *viewerWindow) { s.home.Store(w) }

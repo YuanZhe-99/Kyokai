@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.2.1（2026-12-12）
+
+- **顶栏选项卡像浏览器一样适应宽度（`internal/gui`）**：顶栏选项卡不再横向滚动。显示中的选项卡保留名称；其他选项卡放不下时，它们一起去掉名称（剩图标与 ×），再去掉 ×（只剩图标，名称移到提示中），然后显示中选项卡里的控件回到小窗的标题栏，最后才把离显示中选项卡最远的那些收进栏末端的“更多”，它显示收了几个并列出它们。带名称时的宽度在一份看不见的副本上测量，因此形态不会来回跳动（`fitTabs`、`keptTabs`、`viewerWindow.watchTabs`；移除 `tabsRoomMin`：控件按图标计算其他选项卡；`TestFitTabs`、`TestKeptTabs`、`TestTopTabsFit`、`TestControlsInTab`；[gui.md](gui.md)，“顶栏选项卡”）。
+- **顶栏选项卡显示设备标志（`internal/gui`）**：小窗的选项卡与它的头像一样显示设备厂商或系统的标志，并在角上标出小窗的类型（桌面不标），使只剩图标的选项卡也能区分（`tabMark`、`App.aboutLocked`；[gui.md](gui.md)，“设备名称”）。
+- **Android**：`versionCode = 10201`。
+- **上游**：MyGo `v1.0.0-beta.11` → `v1.0.0-beta.12`（`go tool mygo migrate-ui` 建议在 Android 调色板与导航栏留白的绑定函数中通过 `ui.Current()` 读取窗口；未采纳，因为绑定函数在帧之外重新运行时没有当前窗口，`TestMobileViewsResponsiveAndLocales` 因此崩溃）。已检查、未变化：EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-12 检查）。
+
 ## 1.2.0（2026-12-12）
 
 - **纯粹的远程桌面与加密服务隧道；移除 AI 计算机操作功能（`kyokai-core`、`internal/*`、`cmd/*`）**：移除了 AI 任务引擎、Bun/Pi `sidecar/`、CLI `ai*` 命令以及桌面端与移动端全部 AI 界面，同时保留 `1.x` 线路协议（`PROTOCOL = 10`）、FFI（`ABI_VERSION = 11`）与本地 API（`ProtocolVersion = 2`）兼容（忽略未知权限与入站 `ai-*` 消息；拒绝仅请求 `run-ai-task` 的旧客户端，允许空权限 `want: []`）。检测到旧版 AI 本地遗留文件的配置会显示停止支持提示与 **清理** 按钮（`kyokai legacy-ai-clear`；`TestLegacyAINoticeAndCleanup`）；`doc/*/computer-use.md` 重命名为 [remote-desktop.md](remote-desktop.md)。
