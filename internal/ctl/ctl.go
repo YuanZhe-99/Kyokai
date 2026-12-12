@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +37,6 @@ const (
 	permanentEnv  = "KYOKAI_PERMANENT_PASSWORD"
 	passwordEnv   = "KYOKAI_PASSWORD"
 	passphraseEnv = "KYOKAI_BACKUP_PASSPHRASE"
-	aiKeyEnv      = "KYOKAI_AI_KEY"
 )
 
 // Exit codes the command line ends with.
@@ -155,14 +153,8 @@ var requests = map[string]localapi.RequestType{
 	"trusted": localapi.RequestTrustedList, "untrust": localapi.RequestTrustedRemove,
 	"forget": localapi.RequestHostForget, "remove": localapi.RequestDeviceRemove, "identify": localapi.RequestIdentify, "backup": localapi.RequestIdentityExport,
 	"restore": localapi.RequestIdentityImport, "reset-identity": localapi.RequestIdentityReset,
-	"ai": localapi.RequestAISettingsGet, "ai-set": localapi.RequestAISettingsSet, "ai-key": localapi.RequestAIKeySet, "ai-models": localapi.RequestAIModels,
-	"ai-start": localapi.RequestAITaskStart, "ai-reply": localapi.RequestAITaskReply, "ai-tasks": localapi.RequestAITasks,
-	"ai-pause": localapi.RequestAITaskPause, "ai-resume": localapi.RequestAITaskResume, "ai-cancel": localapi.RequestAITaskCancel,
-	"ai-approve": localapi.RequestAITaskDecide, "ai-decline": localapi.RequestAITaskDecide,
-	"ai-clear": localapi.RequestAIHistoryClear, "ai-stop": localapi.RequestAIStop,
-	"route-add": localapi.RequestRoutesSet, "route-remove": localapi.RequestRoutesSet, "route-prefer": localapi.RequestRoutesSet,
-	"ai-rename": localapi.RequestAITaskRename, "ai-export": localapi.RequestAITaskExport, "ai-fork": localapi.RequestAITaskFork, "ai-compact": localapi.RequestAITaskCompact,
-	"ai-scope": localapi.RequestAIScopeSet, "ai-folders": localapi.RequestAIFoldersSet, "ai-beside": localapi.RequestAIBesideSet, "ai-apps": localapi.RequestAIApps,
+	"legacy-ai-clear": localapi.RequestLegacyAIClear,
+	"route-add":       localapi.RequestRoutesSet, "route-remove": localapi.RequestRoutesSet, "route-prefer": localapi.RequestRoutesSet,
 }
 
 // run sends one request to the user's engine and prints the answer.
@@ -198,7 +190,7 @@ func run(args []string) error {
 	byAddress := fs.String("by-address", "", "access: accept connections by address (true, false)")
 	ranges := fs.String("ranges", "", "access: the address ranges connections by address are accepted from (comma-separated; with --by-address)")
 	direct := fs.Bool("direct", false, "network-set: try direct (hole-punched) paths; omitted keeps the current choice")
-	name := fs.String("name", "", "network-set, network-profile: the network name; name-set: this device's friendly name; ai-rename: the task's name (empty: its instruction names it)")
+	name := fs.String("name", "", "network-set, network-profile: the network name; name-set: this device's friendly name")
 	network := fs.String("network", "", "network-profile, network-remove, network-restart: the network's id (network-profile: none adds one)")
 	label := fs.String("label", "", "network-profile: the name the network is shown by (empty: its network name)")
 	joined := fs.String("joined", "", "network-profile: join the network or leave it (true, false)")
@@ -208,7 +200,7 @@ func run(args []string) error {
 	device := fs.String("device", "", "connect, forget, remove, route-add, route-remove, route-prefer: the Device ID")
 	want := fs.String("want", localapi.PermViewScreen+","+localapi.PermControlInput, "connect: the permissions to ask for")
 	grant := fs.String("grant", "", "allow: the permissions to grant (default: all asked for); password-grants: what a correct password grants without asking (empty: none)")
-	id := fs.Uint64("id", 0, "close, allow, deny, screenshot, watch: the session or request id; ai-reply, ai-pause, ai-resume, ai-cancel, ai-approve, ai-decline, ai-rename, ai-export, ai-fork, ai-compact, ai-follow: the task")
+	id := fs.Uint64("id", 0, "close, allow, deny, screenshot, watch: the session or request id")
 	key := fs.String("key", "", "untrust: the device key")
 	remove := fs.Bool("remove", false, "permanent: remove the permanent password")
 	file := fs.String("file", "", "backup, restore: the backup file")
@@ -220,7 +212,7 @@ func run(args []string) error {
 	withoutAsking := fs.String("without-asking", "", "access: whether an accepted password admits without asking (true, false)")
 	requirePQ := fs.String("require-pq", "", "access: require hybrid post-quantum encryption for sessions (true, false)")
 	publish := fs.String("publish", "", "name-set: show the friendly name in the networks before any login (true, false)")
-	on := fs.Bool("on", false, "background: serve from boot (else only while a GUI is attached); ai-beside: the AI works in its granted window beside you; capture-show: captures show Kyokai's windows; no-logs: keep no logs or connection history; protect: protected mode; network-direct: try direct paths in every network")
+	on := fs.Bool("on", false, "background: serve from boot (else only while a GUI is attached); capture-show: captures show Kyokai's windows; no-logs: keep no logs or connection history; protect: protected mode; network-direct: try direct paths in every network")
 	seconds := fs.Int("seconds", 5, "watch: how long to count frames")
 	snapshot := fs.String("snapshot", "", "watch: decode the stream and save the last picture as PNG")
 	quality := fs.String("quality", "", "watch: ask for a preset first (speed, balanced, best)")
@@ -232,18 +224,8 @@ func run(args []string) error {
 	keysEvery := fs.Duration("keys-every", 0, "watch: press the --keys again at this interval until the watch ends (0: once)")
 	display := fs.Int("display", -1, "watch: show the host's display N (0 first) from the start")
 	actions := fs.String("action", "", "watch: session actions to send, 4 s apart from 2 s on (lock, ctrl-alt-del, block, unblock, privacy-on, privacy-off)")
-	source := fs.String("source", "", "ai-key, ai-models: the AI source's id")
-	model := fs.String("model", "", "ai-set: the model tasks use, as SOURCE:MODEL; ai-start: this task's model (none: the settings'); ai-reply: another model of the task's source")
-	thinking := fs.String("thinking", "", "ai-start, ai-reply: how much the model thinks: low, medium, high or max (none: the usual)")
-	pane := fs.String("pane", "", "ai-start: a pane this computer's GUI lets the AI work in, by the id `ai` lists (none: this computer's desktop)")
-	sourcesFile := fs.String("sources-file", "", "ai-set: a JSON list of AI sources replacing the current ones")
-	approval := fs.String("approval", "", "ai-set: auto or every-action")
-	text := fs.String("text", "", "ai-start, ai-reply, watch: what the AI should do (watch: on the host)")
-	folders := fs.String("folders", "", "ai-folders: the folders the AI may work in, full paths separated as PATH is (; on Windows, : elsewhere; empty: every folder)")
-	apps := fs.String("apps", "", "ai-scope: the programs the AI may work in, as ai-apps names them (comma-separated; empty: the whole desktop)")
 	route := fs.String("route", "auto", "route-prefer: auto, network, or one of the device's addresses")
-	run := fs.Int("run", 0, "ai-fork: the run to begin after, 1 first as ai-tasks lists them (none: the latest, a clone)")
-	out := fs.String("out", "", "screenshot: the PNG file to write; ai-export: the Markdown file to write (none: standard output)")
+	out := fs.String("out", "", "screenshot: the PNG file to write")
 	if err := parse(fs, args[1:]); err != nil {
 		return err
 	}
@@ -252,8 +234,6 @@ func run(args []string) error {
 		return screenshot(*socket, *id, *out, *display)
 	case "devices":
 		return devices(*socket)
-	case "ai-follow":
-		return follow(*socket, *id)
 	case "move":
 		dest := "user"
 		if *to == helper.SocketPath {
@@ -269,7 +249,7 @@ func run(args []string) error {
 		fmt.Println("moved: device", id, "is now served by", *to)
 		return nil
 	case "watch":
-		return watch(*socket, *id, time.Duration(*seconds)*time.Second, *snapshot, *quality, *fpsCap, *codec, *text, *click, *typed, *keys, *keysEvery, *actions, *display)
+		return watch(*socket, *id, time.Duration(*seconds)*time.Second, *snapshot, *quality, *fpsCap, *codec, *click, *typed, *keys, *keysEvery, *actions, *display)
 	}
 	req := localapi.Request{Type: requests[cmd], ID: *id, Key: *key, DeviceID: *device, Address: *address}
 	client := localapi.NewClient(*socket)
@@ -387,60 +367,6 @@ func run(args []string) error {
 			}
 			req.Backup.Document = string(doc)
 		}
-	case "ai-set":
-		req.AISettings = &localapi.AISettings{Approval: *approval}
-		if *model != "" {
-			s, id, ok := strings.Cut(*model, ":")
-			if !ok {
-				return errors.New("--model wants SOURCE:MODEL")
-			}
-			req.AISettings.Model = &localapi.AIModelRef{Source: s, ID: id}
-		}
-		if *sourcesFile != "" {
-			data, err := os.ReadFile(*sourcesFile)
-			if err != nil {
-				return err
-			}
-			if err := json.Unmarshal(data, &req.AISettings.Sources); err != nil {
-				return fmt.Errorf("%s: %w", *sourcesFile, err)
-			}
-		}
-	case "ai-models":
-		req.Source = *source
-	case "ai-scope":
-		if a := list(*apps); len(a) > 0 {
-			req.Apps = &a
-		}
-	case "ai-beside":
-		req.On = on
-	case "ai-folders":
-		if f := filepath.SplitList(*folders); len(f) > 0 {
-			req.Folders = &f
-		}
-	case "ai-key":
-		req.AIKey = &localapi.AIKey{Source: *source}
-		if !*remove {
-			k, ok := secret(aiKeyEnv)
-			if !ok {
-				return fmt.Errorf("set %s (or pass --remove)", aiKeyEnv)
-			}
-			req.AIKey.Key = &k
-		}
-	case "ai-start", "ai-reply":
-		req.AITask = &localapi.AITaskRequest{Thinking: *thinking}
-		if cmd == "ai-start" {
-			req.AITask.Key, req.AITask.Instruction = strconv.FormatInt(time.Now().UnixNano(), 36), *text
-			req.AITask.On = *pane
-		} else {
-			req.AITask.Text = *text
-		}
-		if *model != "" {
-			s, id, ok := strings.Cut(*model, ":")
-			if !ok {
-				return errors.New("--model wants SOURCE:MODEL")
-			}
-			req.AITask.Model = &localapi.AIModelRef{Source: s, ID: id}
-		}
 	case "route-add", "route-remove", "route-prefer":
 		req.Routes = &localapi.RoutesChange{DeviceID: *device}
 		switch cmd {
@@ -455,16 +381,6 @@ func run(args []string) error {
 			}
 			req.Routes.Prefer = &r
 		}
-	case "ai-rename":
-		req.AITask = &localapi.AITaskRequest{Name: *name}
-	case "ai-fork":
-		req.AITask = &localapi.AITaskRequest{}
-		if *run > 0 {
-			r := *run - 1
-			req.AITask.Run = &r
-		}
-	case "ai-approve", "ai-decline":
-		req.AITask = &localapi.AITaskRequest{Approve: cmd == "ai-approve"}
 	case "reset-identity":
 		if !*yes {
 			return errors.New("this gives the device a new Device ID; pass --yes")
@@ -532,62 +448,14 @@ func run(args []string) error {
 		return fmt.Errorf("no device there: %s", resp.Failure)
 	case resp.Password != "":
 		fmt.Println(resp.Password)
-	case resp.Document != "" && cmd == "ai-export":
-		if *out == "" {
-			fmt.Print(resp.Document)
-			return nil
-		}
-		if err := os.WriteFile(*out, []byte(resp.Document), 0o600); err != nil {
-			return err
-		}
-		fmt.Println("written to", *out)
 	case resp.Document != "":
 		// Owner-only: the file is encrypted, but it is still the identity.
 		if err := os.WriteFile(*file, []byte(resp.Document), 0o600); err != nil {
 			return err
 		}
 		fmt.Println("backup written to", *file)
-	case resp.ID != 0 && (cmd == "ai-start" || cmd == "ai-fork"):
-		fmt.Println("task", resp.ID)
 	case resp.ID != 0:
 		fmt.Println("session", resp.ID)
-	case resp.AISettings != nil:
-		s := resp.AISettings
-		if s.Model != nil {
-			fmt.Printf("model %s:%s\n", s.Model.Source, s.Model.ID)
-		}
-		fmt.Printf("approval %s\n", s.Approval)
-		if len(s.Scope) > 0 {
-			fmt.Printf("apps %s\n", strings.Join(s.Scope, ","))
-		}
-		for _, f := range s.Folders {
-			fmt.Printf("folder %s\n", f)
-		}
-		if s.Beside {
-			fmt.Println("beside on")
-		}
-		for _, p := range s.Panes {
-			fmt.Printf("pane %s %q  %s\n", p.ID, p.Name, p.Kind)
-		}
-		for _, src := range s.Sources {
-			ids := make([]string, len(src.Models))
-			for i, m := range src.Models {
-				ids[i] = m.ID
-			}
-			fmt.Printf("source %s %q  %s  %s  key %v  models %s\n", src.ID, src.Name, src.Protocol, src.URL, s.Keys[src.ID], strings.Join(ids, ","))
-		}
-	case req.Type == localapi.RequestAIApps:
-		for _, a := range resp.AIApps {
-			fmt.Println(a)
-		}
-	case req.Type == localapi.RequestAIModels:
-		for _, m := range resp.AIModels {
-			fmt.Printf("%s  %s\n", m.ID, m.Name)
-		}
-	case req.Type == localapi.RequestAITasks:
-		for _, t := range resp.AITasks {
-			printTask(t)
-		}
 	case req.Type == localapi.RequestTrustedList:
 		for _, t := range resp.Trusted {
 			fmt.Printf("%s %q  %s  %s\n", t.DeviceID, t.About.Name, strings.Join(t.Granted, ","), t.Key)
@@ -596,45 +464,6 @@ func run(args []string) error {
 		fmt.Println("ok")
 	}
 	return nil
-}
-
-// printTask writes one AI task: its state, its actions and the model's text.
-func printTask(t localapi.AITask) {
-	fmt.Printf("task %d  %s  %s:%s  %q\n", t.ID, t.State, t.Source, t.Model, t.Instruction)
-	if t.Thinking != "" {
-		fmt.Println("  thinking", t.Thinking)
-	}
-	if t.Name != "" {
-		fmt.Printf("  name %q\n", t.Name)
-	}
-	if t.Resumable {
-		fmt.Printf("  a reply continues it (%d tokens so far)\n", t.Context)
-	}
-	if t.Compacting {
-		fmt.Println("  compacting")
-	}
-	for i, r := range t.Runs {
-		fmt.Printf("  run %d  %q → %q\n", i+1, r.Message, r.Text)
-	}
-	if t.Paused != "" {
-		fmt.Println("  paused:", t.Paused)
-	}
-	if t.Error != "" {
-		fmt.Println("  error:", t.Error)
-	}
-	for _, s := range t.Steps {
-		fmt.Printf("  %s  %s", s.Outcome, s.Action)
-		if s.Detail != "" {
-			fmt.Printf("  (%s)", s.Detail)
-		}
-		fmt.Println()
-	}
-	if t.Approval != nil {
-		fmt.Printf("  waiting for approval: %s %v\n", t.Approval.Action, t.Approval.Flagged)
-	}
-	if t.Text != "" {
-		fmt.Println("  text:", t.Text)
-	}
 }
 
 // list splits a comma-separated flag value, dropping empty parts.
@@ -660,7 +489,7 @@ func printStatus(s *localapi.Status) {
 	}
 	fmt.Printf("name %q (chosen %q), %s %s, %s\n", s.About.Name, s.Name, s.About.Maker, s.About.Model, s.About.OS)
 	if p := s.Permissions; p != nil {
-		fmt.Printf("permissions screen %v, accessibility %v, input monitoring %v, keychain %v\n", p.Screen, p.Accessibility, p.InputMonitoring, p.Keychain)
+		fmt.Printf("permissions screen %v, accessibility %v, keychain %v\n", p.Screen, p.Accessibility, p.Keychain)
 	}
 	n := s.Network
 	fmt.Printf("network %s", n.State)
@@ -698,6 +527,9 @@ func printStatus(s *localapi.Status) {
 	}
 	if s.Protected {
 		fmt.Println("protected mode")
+	}
+	if s.LegacyAI {
+		fmt.Println("legacy AI data remains on disk (AI Computer Use is discontinued); run 'kyokai legacy-ai-clear' to remove it")
 	}
 	if b := s.ByAddress; b.On {
 		fmt.Printf("by address: from %s", strings.Join(b.Ranges, ", "))
@@ -752,12 +584,11 @@ func printStatus(s *localapi.Status) {
 }
 
 // watch reads a controller session's media like the GUI's viewer does and
-// prints what arrives: the stream, frames per second and bitrate, and the
-// host's AI task. With a snapshot path it also decodes the frames (the
-// viewer's decoder) and saves the last picture; with a text it first asks
-// the host's AI to do it (the viewer's AI panel); with actions it sends them
-// as the viewer's action bar does and prints the host's reports.
-func watch(socket string, id uint64, d time.Duration, snapshot, quality string, fpsCap int, codec, aiText, click, typed, keys string, keysEvery time.Duration, actions string, display int) error {
+// prints what arrives: the stream, frames per second and bitrate. With a
+// snapshot path it also decodes the frames (the viewer's decoder) and saves
+// the last picture; with actions it sends them as the viewer's action bar
+// does and prints the host's reports.
+func watch(socket string, id uint64, d time.Duration, snapshot, quality string, fpsCap int, codec, click, typed, keys string, keysEvery time.Duration, actions string, display int) error {
 	ctx, cancel := context.WithTimeout(context.Background(), d+10*time.Second)
 	defer cancel()
 	conn, err := localapi.NewClient(socket).Media(ctx, id)
@@ -866,12 +697,6 @@ func watch(socket string, id uint64, d time.Duration, snapshot, quality string, 
 			}
 		}()
 	}
-	if aiText != "" {
-		body, _ := json.Marshal(map[string]any{"type": "ai-start", "key": strconv.FormatInt(time.Now().UnixNano(), 36), "instruction": aiText})
-		if err := localapi.WritePacket(conn, append([]byte{3}, body...)); err != nil {
-			return err
-		}
-	}
 	_ = conn.SetReadDeadline(time.Now().Add(d))
 	var buf []byte
 	var dec *core.Decoder
@@ -964,8 +789,6 @@ func watch(socket string, id uint64, d time.Duration, snapshot, quality string, 
 			}
 		case len(p) > 0 && p[0] == 4:
 			fmt.Println("host", string(p[1:]))
-		case len(p) > 0 && (p[0] == 5 || p[0] == 6):
-			fmt.Println("ai", string(p[1:]))
 		case len(p) > 0 && (p[0] == 7 || p[0] == 8) && !printedDisplays[p[0]]:
 			printedDisplays[p[0]] = true
 			fmt.Printf("%s %s\n", map[byte]string{7: "pointer", 8: "displays"}[p[0]], p[1:])
@@ -1153,43 +976,4 @@ func devices(socket string) error {
 		fmt.Println()
 	}
 	return nil
-}
-
-// follow prints an AI task as it goes, a line per new step and per change
-// of state, until it is no longer working.
-func follow(socket string, id uint64) error {
-	if id == 0 {
-		return errors.New("pass --id")
-	}
-	client := localapi.NewClient(socket)
-	steps, state := 0, ""
-	for {
-		resp, err := client.Do(context.Background(), localapi.Request{Type: localapi.RequestAITasks})
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(resp.AITasks, func(t localapi.AITask) bool { return t.ID == id })
-		if i < 0 {
-			return errors.New("no such task")
-		}
-		t := resp.AITasks[i]
-		for _, s := range t.Steps[min(steps, len(t.Steps)):] {
-			fmt.Printf("%s  %s  %s\n", time.Unix(s.At, 0).Format(time.TimeOnly), s.Outcome, s.Action)
-		}
-		steps = len(t.Steps)
-		if t.State != state {
-			state = t.State
-			fmt.Println(state)
-		}
-		if t.State == "done" || t.State == "failed" || t.State == "cancelled" {
-			if t.Text != "" {
-				fmt.Println(t.Text)
-			}
-			if t.Error != "" {
-				return errors.New(t.Error)
-			}
-			return nil
-		}
-		time.Sleep(time.Second)
-	}
 }

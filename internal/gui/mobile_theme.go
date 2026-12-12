@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -8,14 +10,14 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/androidhost"
 )
 
-// Mobile Material Design 3 geometry and spacing tokens.
+// Mobile Material Design 3 Expressive geometry and spacing tokens.
 const (
 	mobileWideMinW          float32 = 600
 	mobileKeyboardThreshold float32 = 120
-	mobileBottomBarH        float32 = 76
-	mobileFloatDockH        float32 = 62
-	mobileRailW             float32 = 84
-	mobileTopBarH           float32 = 56
+	mobileIslandH           float32 = 64
+	mobileIslandBottom      float32 = 12
+	mobileRailW             float32 = 88
+	mobileTopBarH           float32 = 64
 	mobileCardRadius        float32 = 20
 	mobileSheetRadius       float32 = 28
 	mobileBtnRadius         float32 = 24
@@ -25,6 +27,23 @@ const (
 	mobileNavPillH          float32 = 32
 	mobileNavPillRadius     float32 = 16
 )
+
+// mobileIslandShadow adapts the floating navigation island's drop shadow for
+// light and dark appearances.
+var mobileIslandShadow = s.LightDark(s.RGBA(0, 0, 0, 0.18), s.RGBA(0, 0, 0, 0.50))
+
+// m3Morph gives Material 3 Expressive press-shape morphing: a pill or rounded
+// corner at rest that smoothly squares to 12 dp while pressed.
+func m3Morph(rest float32) s.Attr {
+	return s.Of(
+		s.Radius(rest),
+		s.Pressed(s.Radius(12)),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+			Radius:    true,
+		}),
+	)
+}
 
 // mobileColors holds the Material Design 3 tonal palette and keyboard surface
 // hierarchy used across Android controller views.
@@ -299,24 +318,25 @@ func m3TopBar(mc mobileColors, o mobile.TopBarOptions) {
 	})
 }
 
-// m3IconButton renders a circular 44dp Material 3 icon button with Ink ripple.
+// m3IconButton renders a circular 48dp Material 3 Expressive icon button with
+// press-shape morphing and Ink ripple.
 func m3IconButton(key string, icon *ui.SVG, label string, fg, bg s.Color) ui.Element {
-	b := ui.ButtonBase().Key(key).Style(s.Width(44), s.Height(44), s.Radius(22), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Width(48), s.Height(48), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), m3Morph(24)).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
-		ui.Icon(icon).Style(s.FontSize(20), s.TextColor(fg))
+		ui.Icon(icon).Style(s.Width(22), s.Height(22), s.TextColor(fg))
 	})
 	return b
 }
 
-// m3FilledButton renders a full-pill Material 3 primary filled button.
+// m3FilledButton renders a full-pill Material 3 Expressive primary filled button.
 func m3FilledButton(mc mobileColors, key, label string, disabled bool) ui.Element {
 	bg, fg := mc.Primary, mc.OnPrimary
 	if disabled {
 		bg = mc.OnSurface.Alpha(0.12)
 		fg = mc.OnSurface.Alpha(0.38)
 	}
-	b := ui.ButtonBase().Key(key).Style(s.Height(48), s.Padding(0, 20, 0, 20), s.Radius(mobileBtnRadius), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg)).Disabled(disabled).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Height(48), s.Padding(0, 20, 0, 20), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg), m3Morph(mobileBtnRadius)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
 		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
@@ -324,14 +344,60 @@ func m3FilledButton(mc mobileColors, key, label string, disabled bool) ui.Elemen
 	return b
 }
 
-// m3TonalButton renders a full-pill Material 3 secondary tonal button.
+// m3FilledIconButton renders a Material 3 Expressive primary filled action
+// button with a leading icon and bold label.
+func m3FilledIconButton(mc mobileColors, key string, icon *ui.SVG, label string, disabled bool) ui.Element {
+	bg, fg := mc.Primary, mc.OnPrimary
+	if disabled {
+		bg = mc.OnSurface.Alpha(0.12)
+		fg = mc.OnSurface.Alpha(0.38)
+	}
+	b := ui.ButtonBase().Key(key).Style(s.Height(52), s.Padding(0, 20, 0, 20), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg), m3Morph(26)).Disabled(disabled).Label(label)
+	mobile.Ink(b)
+	b.Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+			ui.Icon(icon).Style(s.Width(20), s.Height(20), s.TextColor(fg), s.NoShrink(true))
+			ui.Text(label).Style(s.FontSize(15), s.FontWeight(700), s.TextColor(fg), s.SingleLine(true))
+		})
+	})
+	return b
+}
+
+// m3ActionTile renders a Material 3 Expressive rounded action tile with a
+// leading icon and label for paired 2-column device actions (Wake, SSH, RDP,
+// VNC, NanoKVM).
+func m3ActionTile(mc mobileColors, key string, icon *ui.SVG, label string, tonal bool) ui.Element {
+	attrs := []s.Attr{
+		s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(52),
+		s.Padding(0, 14, 0, 14), s.Align(s.Center), s.Justify(s.Start),
+		s.Overflow(s.Clip), m3Morph(mobileTileRadius),
+	}
+	iconFg, textFg := mc.Primary, mc.OnSurface
+	if tonal {
+		attrs = append(attrs, s.Background(mc.SecondaryContainer))
+		iconFg, textFg = mc.OnSecondaryContainer, mc.OnSecondaryContainer
+	} else {
+		attrs = append(attrs, s.Background(mc.SurfaceContainerHigh), s.BorderWidth(1), s.BorderColor(mc.OutlineVariant.Alpha(0.55)))
+	}
+	b := ui.ButtonBase().Key(key).Style(attrs...).Label(label)
+	mobile.Ink(b)
+	b.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Icon(icon).Style(s.Width(18), s.Height(18), s.TextColor(iconFg), s.NoShrink(true))
+			ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(textFg), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+		})
+	})
+	return b
+}
+
+// m3TonalButton renders a full-pill Material 3 Expressive secondary tonal button.
 func m3TonalButton(mc mobileColors, key, label string, disabled bool) ui.Element {
 	bg, fg := mc.SecondaryContainer, mc.OnSecondaryContainer
 	if disabled {
 		bg = mc.OnSurface.Alpha(0.12)
 		fg = mc.OnSurface.Alpha(0.38)
 	}
-	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Radius(mobileBtnRadius), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg)).Disabled(disabled).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(bg), m3Morph(mobileBtnRadius)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
 		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
@@ -339,12 +405,12 @@ func m3TonalButton(mc mobileColors, key, label string, disabled bool) ui.Element
 	return b
 }
 
-// m3OutlinedButton renders a full-pill Material 3 outlined button.
+// m3OutlinedButton renders a full-pill Material 3 Expressive outlined button.
 func m3OutlinedButton(mc mobileColors, key, label string, fg s.Color, disabled bool) ui.Element {
 	if fg == (s.Color{}) {
 		fg = mc.Primary
 	}
-	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Radius(mobileBtnRadius), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(mc.SurfaceContainerLow), s.BorderWidth(1), s.BorderColor(mc.OutlineVariant)).Disabled(disabled).Label(label)
+	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(mc.SurfaceContainerLow), s.BorderWidth(1), s.BorderColor(mc.OutlineVariant), m3Morph(mobileBtnRadius)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
 		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))

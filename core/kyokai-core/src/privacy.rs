@@ -1,4 +1,4 @@
-//! Blocking the host's own input and privacy mode (doc/en-us/computer-use.md,
+//! Blocking the host's own input and privacy mode (doc/en-us/remote-desktop.md,
 //! "Session actions"), on Windows.
 //!
 //! Both are shared by every session that asks for them: the first hold
@@ -155,7 +155,6 @@ fn lift() {
             };
         }
     }
-    crate::input::emergency_stop();
 }
 
 /// The modifiers the host's keyboard holds, seen by the block's hook (which

@@ -70,18 +70,16 @@ login").
 
 ## Permissions
 
-`view-screen`, `control-input`, `run-ai-task`, `approve-ai-action`, `clipboard`, `files`
+`view-screen`, `control-input`, `clipboard`, `files`
 (copying files through the clipboard; `clipboard` does not include it), `hear-sound` (the host's
 sound; `view-screen` does not include it), `see-status` (a quiet watch of the host's status,
-[computer-use.md](computer-use.md), "Host status"), `use-ssh`, `use-rdp` and `use-vnc` (a tunnel to the
+[remote-desktop.md](remote-desktop.md), "Host status"), `use-ssh`, `use-rdp` and `use-vnc` (a tunnel to the
 host's own SSH, Remote Desktop or VNC, [remote-services.md](remote-services.md)) and `use-nanokvm`
 (the computer wired to the host's NanoKVM USB, [remote-services.md](remote-services.md), "NanoKVM
 USB"). A controller asks
 for a set; the host's user grants a subset; none implies another. Network membership grants none of
-them. `run-ai-task` lets a controller start AI tasks on the host, which run with the host's key, and
-steer the host's task whoever started it (the host keeps one AI record for every controller);
-`approve-ai-action` lets it answer that task's approvals
-([computer-use.md](computer-use.md)). Removing a trusted device revokes it at once: its live
+them. Unknown permission names from older peers are ignored on deserialization; a non-empty request
+whose permissions are all unknown is refused as `denied`. Removing a trusted device revokes it at once: its live
 sessions with this host end and its resume tokens are dropped.
 
 ## Admission
@@ -107,8 +105,8 @@ reading a stored `none` falls back to its default, both. "Connect without asking
 lets an accepted password or a key admit without confirmation, and off, every connection asks. What a password grants
 without asking is chosen there too ("With a correct password"),
 one switch per permission, kept in the secrets store: by default `view-screen`, `control-input`,
-`clipboard`, `files`, `hear-sound` (a controller asks for these by default too) and `see-status`; the AI
-permissions and the services always ask unless turned on there. A host whose grants an older version
+`clipboard`, `files`, `hear-sound` (a controller asks for these by default too) and `see-status`; the
+services always ask unless turned on there. A host whose grants an older version
 stored gets a new permission's default once, as it starts (`password_grants_known` records which
 permissions the stored grants were chosen over): `see-status` on, the services off.
 
@@ -178,17 +176,18 @@ again beside its Device ID.
 
 ## Protected mode
 
-Security, **Protected mode** (off by default) leaves this computer's Kyokai offering only the
-AI settings and AI tasks, for a computer whose local user should run AI tasks but change nothing
-else. It turns on only while a permanent password is set (after a confirmation) and off only with
-that password, entered in the card above its AI session: the core checks it on this computer by running both sides
-of an OPAQUE login against the permanent record (`Slots::check_permanent`; the temporary password
-does not count), and refuses removing the permanent password while the mode is on. The choice
-(`protected`) is kept in the secrets store, so it survives restarts and moves with the store. The
-engine enforces it on the local API, so `ctl` is held to it too: while on it serves only the status,
-the AI requests, answering confirmations, disconnecting, quitting, turning the mode off, and what the
-GUI sends as it attaches (capture, sound, No logs, privacy permissions, the helper's update). The
-host user stays in charge: confirmations and the devices connected here still show on every page.
+Security, **Protected mode** (off by default) locks this computer's Kyokai settings and outgoing
+connections behind the permanent password, for a computer whose local user should stay in charge of
+incoming host connections but change nothing else. It turns on only while a permanent password is
+set (after a confirmation) and off only with that password, entered in the Protected mode unlock
+card: the core checks it on this computer by running both sides of an OPAQUE login against the
+permanent record (`Slots::check_permanent`; the temporary password does not count), and refuses
+removing the permanent password while the mode is on. The choice (`protected`) is kept in the
+secrets store, so it survives restarts and moves with the store. The engine enforces it on the local
+API, so `ctl` is held to it too: while on it serves only the status, answering confirmations,
+disconnecting, quitting, turning the mode off, and what the GUI sends as it attaches (capture,
+sound, No logs, privacy permissions, the helper's update). The host user stays in charge:
+confirmations and the devices connected here still show on every page.
 
 ## Identity backup, restore and reset
 

@@ -17,7 +17,6 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
 	"github.com/YuanZhe-99/Kyokai/internal/core"
-	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
@@ -145,11 +144,6 @@ type screenClient struct {
 	// held are the keys sent down in Legacy mode, so each release goes
 	// exactly when its press did.
 	held map[ui.Key]remoteKey
-	// aiAt and aiButtons are where the AI's pointer is and the buttons it
-	// holds when the pane is served to it (aipane.go); ai the serving.
-	aiAt      image.Point
-	aiButtons uint8
-	ai        *paneServe
 	// clip is the text last exchanged with the other desktop's clipboard;
 	// pendingRemote holds remote text that arrived while the tab was behind.
 	clip          string
@@ -738,7 +732,6 @@ func (sc *screenClient) scan(ev core.KeyEvent) {
 }
 
 func (sc *screenClient) close() {
-	sc.serveAI(nil)
 	sc.mu.Lock()
 	alreadyClosed := sc.closed
 	sc.closed = true
@@ -761,29 +754,12 @@ func (sc *screenClient) close() {
 	}
 }
 
-// serveAI lets this computer's AI work in the pane as s names it, or stops
-// it with nil (doc/en-us/computer-use.md, "AI on a pane").
-// Notes: call on the main thread.
-func (sc *screenClient) serveAI(s *serviceTab) {
-	if sc.ai != nil {
-		sc.ai.stop()
-		sc.ai = nil
-	}
-	if s != nil {
-		sc.ai = s.app.servePane(localapi.AIPane{ID: s.key, Name: s.title, Kind: s.service}, sc)
-	}
-}
-
 // input passes an event on the picture to the other desktop: the pointer
 // and the wheel in its pixels, keys by name and text in Legacy mode (the
 // grab takes keys in Map and Translate).
 func (sc *screenClient) input(ev remoteEv) bool {
 	if ev.kind == evPointerMove || ev.kind == evPointerDown {
 		sc.s.app.menuClosed() // a native menu takes the pointer while it is open
-	}
-	if sc.ai != nil {
-		// The host user always wins: their input on the pane takes over.
-		sc.ai.local(ev.kind == evPointerMove)
 	}
 	sc.mu.Lock()
 	box, fb := sc.box, sc.fb
@@ -1615,16 +1591,6 @@ func (sc *screenClient) barControls(s *serviceTab) {
 		})
 		m.Item(L.ViewerCtrlAltDel()).OnClick(func() {
 			go sc.ctrlAltDel()
-			back()
-		})
-		m.Separator()
-		m.Item(L.AIPaneServe()).Checked(sc.ai != nil).OnClick(func() {
-			if sc.ai != nil {
-				sc.serveAI(nil)
-			} else {
-				sc.serveAI(s)
-			}
-			sc.bump()
 			back()
 		})
 	})

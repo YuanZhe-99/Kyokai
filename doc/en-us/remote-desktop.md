@@ -1,7 +1,6 @@
-# Computer use
+# Remote desktop
 
-How a controller sees and operates a host, and how the host's AI operates it (Phase 3 manual
-control, Phase 4 AI tasks).
+How a controller sees and operates a host over Kyokai's encrypted session transport.
 
 ## Video
 
@@ -80,7 +79,7 @@ of its own: a session of its own, each with its own capture, input and pointer, 
 displays may show in two panes or three; no two panes of one device show the same display (one
 shown elsewhere is not offered, and a pane that opens on one moves to the first free display).
 Since a new or resumed session starts on the primary display, each pane asks for its display again
-when the host's list says it shows another. AI tasks always use the primary display.
+when the host's list says it shows another.
 
 From 0.8.4, to a host that announces `multi-display`, a drag may cross panes on the desktop: a
 press in one pane that moves into another pane of the same host — beside it in the same window, or
@@ -350,10 +349,10 @@ Kyokai's (`dwExtraInfo`) so local input can be told apart. Nothing is injected i
 window: pointer presses and moves are dropped when the window under the point is Kyokai's, the
 wheel when the window under the pointer is, keys and text when Kyokai's window has the focus;
 releases always pass. Only a person's input passes there too, and only while the host user turned
-Security's Hide Kyokai from capture off (`input.kyokai`) and neither a controller waits for the
-host user's answer nor the AI for an approval; the session decides per event and the helper's
+Security's Hide Kyokai from capture off (`input.kyokai`) and no controller waits for the
+host user's answer; the session decides per event and the helper's
 agent follows what it is told with each event. Kyokai's windows are left out of capture, so a check by focus alone refused
-clicks on windows the viewer and the model do see while Kyokai's unseen window was in front.
+clicks on windows the viewer does see while Kyokai's unseen window was in front.
 Whatever a session holds is released when it ends. Malformed events are dropped without ending the session.
 
 **Input is a stream.** When the path stalls, input that waited would arrive late, as a burst
@@ -365,8 +364,8 @@ the session holds on the host, and a release it cannot deliver it owes. Once the
 the queue is empty, it reconciles: to a host that announced `input-sync` ([protocol.md](protocol.md))
 one `{"kind": "sync", held}` event with what is held now, and the host lets go of whatever else
 this session holds; to a 0.4.0 host the releases themselves (those pressed again since left out).
-Input and AI commands queued while a session reconnected are dropped as it resumes, never
-delivered late (the host sends its current AI task instead; the viewer's quality, codec, sound and
+Input queued while a session reconnected is dropped as it resumes, never
+delivered late (the viewer's quality, codec, sound and
 clipboard choices among them are kept), and a resumed host session starts holding nothing: the
 connection it replaces let go of what it held as it ended. The GUI hears whether input is paused
 (media packet 15) and its toolbar's path chip says Paused with a red light; the viewer's
@@ -507,14 +506,13 @@ menu sends it in the helper modes.
 
 ### Session actions
 
-With `control-input` the viewer also offers RustDesk's session actions; each takes over from the
-host's AI task, like input:
+With `control-input` the viewer also offers RustDesk's session actions:
 
 | Action | On the host |
 |---|---|
 | Lock screen | `LockWorkStation` in the user's session (the agent's, in the helper modes) |
 | Ctrl+Alt+Del | only in the helper modes: the helper, a SYSTEM service, calls `SendSAS`; the policy that lets services do that (`SoftwareSASGeneration`) is switched on for the call and put back as it was |
-| Block their keyboard and mouse | low-level hooks swallow the host's own keyboard and mouse while any session holds the block; Kyokai's injected input passes. The host user lifts it with Ctrl+Alt+Shift+Esc (which also stops an AI task) or Ctrl+Alt+Del, which no hook sees; it ends with the session |
+| Block their keyboard and mouse | low-level hooks swallow the host's own keyboard and mouse while any session holds the block; Kyokai's injected input passes. The host user lifts it with Ctrl+Alt+Shift+Esc or Ctrl+Alt+Del, which no hook sees; it ends with the session |
 | Privacy mode | RustDesk's privacy mode: a black, click-through, topmost window over the whole virtual desktop, left out of capture (`WDA_EXCLUDEFROMCAPTURE`), so the people at the host see black while the picture shows the screen; it blocks their keyboard and mouse too and is lifted the same way. Refused where Windows cannot leave the window out of capture |
 
 **Lock when the session ends.** The Actions menu's Lock when the session ends, from a Windows host
@@ -535,8 +533,7 @@ power request, on macOS an idle system sleep and an idle display sleep power ass
 `org.freedesktop.ScreenSaver` inhibitor, named "Kyokai: Someone is connected", over D-Bus; taken when the first session connects and released with the
 last; in the helper modes the session agent, in the user's session, holds one for the displays
 while it streams video, since Windows ignores a display request from session 0), so the idle
-timer neither cuts the session nor darkens the captured display. When the computer goes to sleep anyway (on Linux, logind's `PrepareForSleep`), the AI task in progress pauses
-("the computer went to sleep") and waits for a person to resume it; after waking, sessions
+timer neither cuts the session nor darkens the captured display. When the computer goes to sleep anyway and later wakes, sessions
 resume through the network as after any drop.
 
 While a host session sends video, and while a controller session runs, the system does not slow
@@ -562,7 +559,7 @@ the main display sleeps or no display is active while one is connected
 as Windows' display state. A viewer whose host says its display is dark or asleep (an older
 host: after 3 seconds without a picture) says so and, with `control-input`, offers
 **Wake it**: the `wake` session action, which wakes the displays the same way at once and asks
-for a key frame; it takes nothing over from the host's AI and is not stopped by the guard that
+for a key frame; it is not stopped by the guard that
 keeps remote input off Kyokai's windows. A host without `wake` (0.5.1 and older) gets a Shift
 press and release instead. A computer that sleeps or hibernates (Modern Standby too) has left the
 network, which Windows cuts, as Tailscale and RustDesk find too: waking it needs Wake-on-LAN or
@@ -683,7 +680,6 @@ watcher as a `system` message:
 | `uptime_s`, `at` | `GetTickCount64`; the host's clock (Unix milliseconds) | `kern.boottime` | `/proc/uptime` |
 | `services` | which of SSH, Remote Desktop and VNC accept a connection on its loopback on the ports its user set, looked at every 30 seconds ([remote-services.md](remote-services.md)) | the same | the same |
 | `offers` | per watcher: the permissions its password or key grants without asking (the password grants while Connect without asking is on, else none), so the controller offers only what will work | the same | the same |
-| `ai` | per watcher: whether the host's AI could start a task now (a model chosen and, unless its server is on the host, its provider's key present) | the same | the same |
 
 The controller's GUI holds a lease on the hosts it shows (`watch.set` `{devices, slow}`, at most
 8, `slow` those of them at the slow pace; renewed every 10 seconds while the main window is open
@@ -701,370 +697,16 @@ where `state` is `connecting`, `watching`, `no-credential`, `unsupported`, `refu
 and `received_at` (Unix milliseconds) when the sample arrived here, so that an old sample is never
 shown as current.
 
-## AI tasks
-
-A task runs on the host, with the host's provider key, on the host's primary display. The host's
-user starts it in an AI session's pane ([gui.md](gui.md), "AI sessions"; or with
-`kyokai-svc ctl ai-start`). A controller granted `run-ai-task` starts tasks and steers the
-host's task, whoever started it (the host keeps one AI record for every controller), from an AI
-session's pane for the host, over a session of its own asking only for `run-ai-task` and
-`approve-ai-action`; the draft of the next instruction is shared live with the host's user and
-every other controller ([protocol.md](protocol.md), "AI tasks"); with `approve-ai-action` it
-also answers their approvals, which the host's user can always answer too. One task holds the
-desktop at a time, and starting twice with one idempotency key starts one task.
-
-### Providers
-
-The host's user sets up **sources** (Settings › AI; `ai.json`): each has an id, a name,
-the template it came from, a protocol, a base URL and the models used from it, and the task uses one
-chosen model of one source. A new host has two: Claude (`https://api.anthropic.com/v1`) and OpenAI
-(`https://api.openai.com/v1`). Templates add OpenRouter, Google Gemini, Groq, Together, Fireworks,
-Deep Infra, Mistral, xAI, Moonshot, Z.ai / BigModel, Alibaba Cloud Model Studio, SiliconFlow,
-Volcengine Ark, MiniMax, StepFun, Baidu Qianfan, Tencent Hunyuan, NVIDIA NIM, Hugging Face,
-GitHub Models, Ollama, LM Studio and llama.cpp server (MyApps-AI's catalog, keeping the APIs that
-take images and tool calls; sites with several endpoints offer them by name); Custom takes any
-address and protocol. A base URL is HTTPS, or plain HTTP only to this computer (`localhost`,
-`127.0.0.0/8`, `::1`), because screenshots go there; such a local chat server needs no key. Each
-source's key is `ai.<id>.key` in the secrets store, and removing a source removes its key.
-**List models** asks a source for its models (`GET <base>/models`; OpenAI-style, Ollama's and
-OpenRouter's lists, without embedding, speech, image and moderation models) only when the user
-asks; nothing is fetched by itself.
-
-| Protocol | Used by | Request |
-|---|---|---|
-| `anthropic` | Claude | Messages API with the computer toolset (below) |
-| `openai-responses` | OpenAI | Responses API with the `computer` tool (below) |
-| `openai-chat` | every other template, Custom | chat completions with Kyokai's actions as function tools named and shaped like the computer toolset's members (`left_click` with `coordinate`, `key` with `text`, `scroll` with `scroll_direction` and `scroll_amount`, …), so one parser checks all three; the screen goes in user messages as an image, each call is answered with a `tool` message and the screen after the batch follows; old screenshots leave the history 5 at a time once there are more than 8 (3 to 7 stay), so the request's prefix, which a provider's prompt cache reads back, changes once every 5 screenshots rather than every turn. The model must accept images and call tools |
-
-Models are shown as OpenRouter writes them, `Vendor: Model` (`Anthropic: Claude Opus 5.5`,
-`Qwen: Qwen2.5 VL 72B Instruct`), with the source after a model reached through another one; the
-name comes from the provider's own list or, by rule, from the id (MyApps-AI's naming rules, ported
-in `internal/gui/modelname.go`).
-
-| | Claude | OpenAI |
-|---|---|---|
-| Request | Messages API with `computer_toolset_20260801`, adaptive thinking with progress notes, effort `high`, server-side fallbacks, cached for an hour (the tools and system prompt by their own breakpoint, the conversation by the automatic one; an hour outlasts approvals and pauses), old tool results cleared by the server after 100,000 input tokens, the newest 5 staying and at least 20,000 tokens at a time so the cached prefix changes seldom | Responses API with the `computer` tool, `previous_response_id`, `truncation: "disabled"` (a conversation past the context fails with the provider's reason instead of losing history unseen), the instructions on every request |
-| Answer | one `tool_result` per action; the history is append-only | one `computer_call_output` per call with the screen after its batch, and a note naming the actions that failed or did not run; safety checks acknowledged only after the host user approved them |
-| Default model | `claude-opus-5-5` | `gpt-6.1-sol` |
-
-Requests go out from the agent sidecar ([architecture.md](architecture.md#the-agent-sidecar)) over HTTPS,
-five minutes at most each, retried three times on overload and server errors; the engine hands it
-the key for one request at a time. Errors shown to the user never contain the key.
-
-### Coordinates
-
-Kyokai's own unit is screenshot pixels. Claude's and OpenAI's computer tools always answer in
-them; a model reached through `openai-chat` may have been trained on another unit, and an answer on
-a 0–999 grid taken as pixels passes the bounds check and clicks elsewhere. Each model of an
-`openai-chat` source therefore has a coordinate mode (`coordinates` in `ai.json`, chosen per model
-in Settings › AI):
-
-| Mode | The model is told | Its answers |
-|---|---|---|
-| Automatic (the default) | by the model's id: `gemini` → 0–999; `qwen3` with `vl`, and Qwen 3.5 and later (`qwen3.5` to `qwen3.9`) → 0–1000; `qwen2.5` or `qwen2-` with `vl` → smart resize 28; anything else → pixels | |
-| `pixels` | the screenshot's size in pixels | as they are |
-| `0-999`, `0-1000` | a grid over the latest full screenshot, whatever its size | mapped onto its pixels (`v × side / 1000`, rounded); a value past the grid stays past the screenshot, so the bounds check refuses it |
-| `smart-resize-28`, `smart-resize-32` | the screenshot's size in pixels, its sides rounded down to multiples of 28 or 32 so that the model's own resize leaves it as it is | as they are |
-
-The mapping happens before anything checks, asks for approval, runs or records an action, so the
-approval and the history show screenshot pixels; the cursor's position goes back in the model's
-unit. The system prompt says which unit is used, and the tools' descriptions refer to it.
-
-### Screenshots and actions
-
-The host captures its primary display with RustDesk's GDI capturer at the display's pixel size
-(the capturing thread is per-monitor DPI aware), scales it to fit 1366×768 by averaging, and sends
-it as PNG. A zoom crops a fresh capture and is never scaled up. Coordinates refer to the latest full
-screenshot; the host maps them onto the display and injects through the input service above, with
-the same Kyokai-window guard and tag, which the AI never passes.
-
-| Action (`kind`) | Fields | Runs as |
-|---|---|---|
-| `screenshot`, `zoom` | `region` for a zoom | a capture, returned to the model |
-| `cursor-position` | — | the pointer in screenshot pixels, as text |
-| `move` | `to`, `held` keys | modifiers pressed, the pointer moved |
-| `click` | `at` (or the pointer), `button`, `count`, `modifiers` | moves, then presses and releases (40 ms apart when repeated) |
-| `mouse-down`, `mouse-up` | `button` | a press or release where the pointer is |
-| `drag` | `path` of points, `modifiers` | press, eight moves per segment 10 ms apart, release |
-| `scroll` | `at`, `dx`, `dy` (120 per notch), `modifiers` | wheel notches |
-| `type` | `text` | Unicode text, one character every 30 ms (apps such as Windows 11 Notepad garble a faster burst); each line break presses Enter |
-| `key-combo` | `keys`, `repeat` | the keys pressed with the combination's modifiers |
-| `hold-key` | `keys`, `duration_ms` | pressed, held, released |
-| `wait` | `duration_ms` | a pause |
-
-Before each action the host checks that it parsed, that its points lie inside the latest
-screenshot, its limits (text up to 16 KiB, up to 100 repeats, waits and holds up to 300 s, up to
-100 notches, up to 256 drag points), that the screen still has the size it had in that screenshot
-(otherwise the action is stale and rejected), and whether the host user must approve it. The first
-failure stops the turn: the actions after it are answered "not executed". Every action ends by
-releasing whatever it holds.
-
-### Element list
-
-Beside each full screenshot a task may also get the **element list** (`ai::elements`): the
-foreground window's visible controls on the primary display, read from the system's accessibility
-tree. The screenshot stays the only observation required; the list is a help for models that
-place clicks poorly. It is on by default for `openai-chat` sources and off for Claude and OpenAI,
-where it is an experiment (`elements` on a source in `ai.json`, true or false).
-
-- **What it holds**: Windows: one cached UI Automation query of the window's control view; the
-  controls people act on (buttons, edits, links, check boxes, list, menu, tab and tree items, …)
-  and named text and images, not off screen, at most 150, in the tree's order. Each line is its
-  number, role, name, its value (an edit's text) and bounds in the model's unit on that screenshot
-  (`1 button "Save" [560,400,719,449]`); names and values are cut at 80 characters. A password
-  field's value is never read. Kyokai's own windows are never listed, nor, with apps granted ([AI
-  scope](#ai-scope)), a window of another program, which the screenshot dims. On macOS the front
-  window's controls come from the Accessibility API (with Accessibility allowed; a secure text
-  field's value never read); on Linux (X11) the focused window's come from AT-SPI, the
-  accessibility bus (Wayland names no focused window's process, so none there; a password
-  field's text never read); Remote Desktop and VNC windows are pixels to the tree.
-- **Text read from the screen**: where the tree gives fewer than three elements (a Remote Desktop
-  or VNC window, a lent pane, a game, an app without one), the system's OCR reads the screenshot's
-  frame and its text lines join the list as `text` elements, bounds and all (`ai::ocr`: Windows.Media.Ocr
-  in the user's languages; Vision on macOS; none on Linux). Not while apps are granted, since text
-  the screenshot dims can still be read, and not beside the host user, where actions go through the
-  tree.
-- **How the model sees it**: as text right after its screenshot — Claude in the same message or
-  tool result, OpenAI as a message after the screenshot output (which carries no text), chat after
-  "The screen now:". It leaves with its screenshot: the kept history and `openai-chat`'s dropped
-  screenshots take their lists with them.
-- **Acting on it**: with the list on, a chat source's click tools also take `"element": N` instead
-  of `coordinate`. The number becomes the element's centre before anything checks the action, so the
-  bounds check, the policy and the guards see an ordinary position. Numbers hold only for the latest
-  list: after any action that may change the screen (anything but a screenshot, a zoom, the
-  pointer's position and a wait) they are refused as stale until the next screenshot.
-
-### Approvals
-
-A task's approval mode is **Auto** (the default; `auto` in `ai.json`, which reads the first
-versions' `flagged` as Auto) or **Every action**. There is no mode that asks nothing and no
-"always allow": an approval covers the one action it shows. The policy (`ai::policy`) decides each
-action from the action itself and facts the system gives about what it would reach — never from
-what the model says — and the model cannot change it. The order is fixed, and the first row that
-applies decides:
-
-| Order | When | Then |
-|---|---|---|
-| 1 | the session is locked or the sign-in screen shows, or a secure desktop this process cannot open has the input | the task pauses (`locked`) |
-| 2 | a credential prompt (UAC's or the system's password sheet) | refused, in every mode |
-| 3 | a UAC consent prompt (helper modes) | asks, in every mode |
-| 4 | typing (text or keys) into a password field | asks, in every mode |
-| 5 | the provider flagged the turn | asks, once, before its first action |
-| 6 | Every action | asks |
-| 7 | Auto, a shortcut: Ctrl+Alt+Del or Windows / Command + L (power and session), Ctrl+Shift+Esc (process control), any other with the Windows / Command key | asks |
-| 8 | Auto, nothing known about the program the action reaches | asks (it fails closed) |
-| 9 | Auto, a class of the table below | asks |
-| 10 | anything else (and screenshots, zooms, waits and the cursor's position, which reach nothing; a pointer move alone) | runs |
-
-| Class | The action reaches |
-|---|---|
-| Remote Desktop and VNC | a Remote Desktop, VNC, RustDesk, AnyDesk or TeamViewer window, or a pane lent to the AI (pixels only, no element tree) |
-| Password vault | a password manager (1Password, Bitwarden, KeePass(XC), Keychain Access, Passwords) |
-| Installing | an installer (Windows Installer, App Installer, Installer, pkexec, the software centres) |
-| Settings | system or security settings (Settings, Control Panel, MMC, the registry, Windows Security, System Settings, the desktops' control centres) |
-| Process control | Task Manager, Process Explorer, Activity Monitor, the system monitors |
-| Terminal | typing into a terminal (Command Prompt, PowerShell, Windows Terminal, Terminal, iTerm, and the common others); clicking one is not |
-| Uploading | a file dialog (open or save) |
-| Deleting | Delete in a file manager (Explorer, Finder, Files, Dolphin, …) |
-| Sending | Enter, or a click on a control named Send, in a mail or chat app |
-| Payments | a click on a control named Pay, Buy, Place order, … in a browser |
-| Consent | a click on a control named Allow, Accept, Agree, … in a browser or a system permission dialog |
-
-Words count only within a known app: a control named Send elsewhere is just a control. Programs are
-known by their executable's file name on Windows and Linux and by their app's name on macOS. What is
-known about a target:
-
-| | Windows | macOS | Linux |
-|---|---|---|---|
-| The program | the window at the point (the focused one for keys), its process's executable | the window at the point (the frontmost for keys), its app | X11: the window's process (X-Resource or `_NET_WM_PID`); Wayland: nothing, so Auto asks for every action that acts |
-| The control | UI Automation at the point or the focus: password field, text, button, its name | a password field: Secure Event Input is on while one has the focus | — |
-| A file dialog | the common dialog (`#32770` holding the shell's item view) | — | — |
-| Secure surfaces | the session's lock state (`WTSSessionInfoEx`), the input desktop's name, LogonUI and consent running | the session's screen-locked key | — |
-
-In the helper modes the agent reads these on the user's desktop for the helper (`ai.target`); an
-agent that cannot answer leaves the target unknown, so Auto asks. Each approval says why it asks,
-in Kyokai's words for its class (the task's `approval.class`), beside the action and any provider
-notes. A declined action fails with "The host user declined this action", a refused one with
-"Refused by the host" and the reason, and the model continues from there; after three refusals or
-declines in one task it asks before every action.
-
-### AI scope
-
-The host user may grant the AI only some apps (the AI pane's apps chip, or `ai.scope.set`) and
-only some folders (its folders chip, or `ai.folders.set`) for the session; each is kept in memory,
-not saved, and neither implies the other. With apps granted:
-
-- **What the AI sees**: every screenshot and zoom is dimmed to a dark grey wherever the granted
-  programs' windows do not show — other windows, the desktop, and the parts of a granted window
-  that another one covers — from the system's window list and stacking order (Windows: the visible,
-  uncloaked top-level windows with DWM's frame bounds; macOS: the on-screen window list; X11: the
-  window manager's stacking list). Where no window list is known (Wayland), everything is dimmed.
-- **What it may do**: right before each action, after class 0 and before anything else, the policy
-  ([Approvals](#approvals)) refuses an action that acts on a window of another program (or of a
-  program it cannot tell), and app switching (Alt+Tab, Alt+Esc, Windows / Command + Tab or a digit);
-  a system picker, notification or the Start and search panels ask instead. Pointer moves alone and
-  screenshots stay free. Dialogs of a granted app's own process are its windows.
-- Programs are named as the policy names them (an executable's file name, a macOS app's name; a
-  Store app's by its own process, not the ApplicationFrameHost frame around it: Settings is
-  `systemsettings.exe`);
-  `ai.apps` lists the programs with windows on the screen now, for choosing.
-
-With folders granted (full paths; a folder grants what is inside it), the folders are **checked,
-not enforced** — the AI acts as the host user, with their access to every file, and only a separate
-account, container or virtual machine could hold it to some folders; the folders chip says so:
-
-- **A file view's folder**: a File Explorer window's folder (from the shell's window list; with
-  several tabs, the tab whose name starts the window's title) and a file chooser's (from its
-  address bar). In a file view showing another folder, or one not on disk (This PC, Libraries,
-  Desktop as a place), an action asks (class "outside folders") unless it scrolls, clicks into a
-  text field (the address bar, a name box) or types paths that are all in the granted folders —
-  the way back in. Finder and Linux file managers' folders are not read yet, so there everything
-  but those asks.
-- **Typed paths**: text the AI types that names a path outside the folders is refused, wherever it
-  goes: drives and shares (`C:\…`, `\server\…`), `/…` at the start or after a space or quote, the
-  home folder and variables (`~/…`, `%USERPROFILE%\…`, `$HOME/…`, an unknown variable counting as
-  outside) and `../…` taken against the file view's folder; `.` and `..` are resolved, so a path
-  climbing out is outside.
-- **Changes seen while the AI acts**: while folders are granted, the engine watches the home
-  folder of the account it runs as (`notify`: ReadDirectoryChangesW, FSEvents, inotify) for files
-  created, written, renamed or removed. A change outside the folders while a task runs (not while
-  it is paused: those are the host user's) pauses it before its next action ("Paused: files
-  changed outside the granted folders"), the step noting the first paths; the task keeps up to 20
-  of them (`outside`), shown under it, also when it finished. Bookkeeping is left out: hidden files
-  and folders, AppData and Library, the temporary folder and Kyokai's own state. A change is not
-  known to be the AI's: another program may have made it.
-
-Granting is the host user's; a controller cannot widen it.
-
-### Beside the host user
-
-With apps granted, the host user may let the AI work in its window while they work in another:
-"Work beside me" in the apps chip (`ai.beside.set`, `kyokai ai-beside --on`; for the session,
-not saved; granting no apps turns it off). It is best effort, on Windows for now:
-
-- **What it sees**: the topmost window of a granted program on its own (PrintWindow, its full
-  content), also where other windows cover it, and that window's element list, always given
-  beside the host user ([Element list](#element-list)).
-- **What it does without the pointer or keyboard**: a left click on an element runs its default
-  action through UI Automation (invoke, toggle, select, expand or collapse, else the legacy
-  default action); typing adds to the value of the element clicked last (no line breaks); a
-  scroll on an element scrolls it; a zoom looks at the window again; a pointer move alone does
-  nothing. Before acting it checks the element is still the one listed (else "the window
-  changed; take a new screenshot").
-- **When it cannot**: any other step (keys, right and double clicks, drags, an element with no
-  such pattern, a read-only value) pauses the task, "Paused: this step needs your screen", with
-  the reason on its step. Resuming brings its window to the front and runs that step with the
-  pointer and keyboard (after a short wait for the window to take the keyboard), then it works
-beside the host user again. The element clicked last keeps taking the typing across screenshots
-while it is still listed. Where no window can be worked
-  beside (macOS, Linux, a pane, the helper modes), the first step that acts says so the same way,
-  and after the resume the task works with the screen as usual.
-- **The host user always wins**: their input in the AI's window still takes over at once; input
-  in their own windows does not pause it. The emergency stop, approvals and the lease hold.
-
-### AI on a pane
-
-The host's AI may also work in a pane of this computer's GUI that shows another computer: a
-Remote Desktop or VNC pane ([remote-services.md](remote-services.md)), or this computer's own
-NanoKVM USB pane. The host user lends it: "Let this computer's AI work here" in the pane's Actions
-menu (off by default; until turned off or the pane closes; never implied by `run-ai-task`). The AI
-pane's place chip then lists the pane under This computer, and a task started there
-(`AITaskRequest.on`, `kyokai ai-start --pane ID`) works in it:
-
-- **What it sees and what it does**: the pane's picture (the client's framebuffer, or the NanoKVM
-  picture as the pane shows it), and its input goes to that client or the NanoKVM's keyboard and
-  mouse — never to this computer's desktop. The GUI serves the pane over the local API
-  (`ai.pane.serve`) and the engine relays to the core (`ai.pane.*`): the core asks for the size, a
-  picture (a PNG), an input event (`input::Event`, as a viewer sends a person's) or a release, and a
-  task's desktop there is `ai::pane::PaneDesk`. A NanoKVM types for the wired computer's keyboard layout, as the pane does.
-- **The same rules**: the executor, the lease, the approvals and pause hold; the host user's input
-  on the pane takes over at once, this computer's emergency stop stops it, and a pane closed or no
-  longer lent fails the task at its next look or action.
-- **Pixels only**: the policy takes the pane for a Remote Desktop and VNC window (`kyokai pane`), so
-  in Auto every action that acts asks; there is no element list, and this computer's AI scope (its
-  apps and folders) does not apply there: the pane itself is the grant.
-- Only this computer's own user starts a task on a pane; a controller cannot, whatever its
-  permissions.
-
-### States
-
-| Event | From | To |
-|---|---|---|
-| pause (the host user, local input, the controller, a take-over, the controller's session ending) | running, approval | paused |
-| resume | paused | running |
-| cancel (also the emergency stop) | running, approval, paused | cancelled |
-| an action needs approval | running | approval |
-| the host user decides | approval | running |
-| the model finishes | running, paused | done |
-| an error | running, approval, paused | failed |
-| the host user replies | done | running |
-
-### The host user always wins
-
-While a task runs, low-level keyboard and mouse hooks watch for local input: any event that Kyokai
-did not inject, after the task was last given the desktop (started, resumed or an action
-approved). A key, a button or the wheel counts at once; a pointer move after 1.5 seconds, so a hand
-leaving the mouse after clicking Resume or Allow is not a take-over; while the task waits for
-approval, local input does not count. Local input pauses a running task at once, whether the model
-is thinking or an action is running; a held key or button is released. A person at a controller
-who uses the keyboard or mouse in the viewer takes over the same way: the task pauses before their
-input is injected, and pointer moves alone are not injected while the task acts. Every pause and
-cancel moves the task's lease on: a model response that arrives afterwards is recorded but none of
-its actions run, and its answer goes out only after a resume, telling the model that nothing ran
-and that it should take a new screenshot. A cancel also drops the request in flight.
-Ctrl+Alt+Shift+Esc (the emergency stop, while a task runs), the tray's Stop AI task item and
-`ai.stop` cancel the task, and so does stopping the engine.
-
-### History and settings
-
-`ai.json` in the state directory holds the sources, the chosen model and the approval policy (a
-file from the first versions, with one provider and a model each for Claude and OpenAI, is read
-into the two default sources); the keys live in the secrets store (`ai.<source>.key`) and are never
-shown again or sent anywhere but to their source. `ai-tasks.json` keeps the finished tasks — the instruction,
-the model's text and progress notes, the actions and what became of them, the tokens its turns took
-(`tokens`: input, the part read from the provider's cache, output, as the provider reports them), never a
-screenshot — up
-to 100; Settings › AI clears it (Recent tasks), with the AI sessions the GUI keeps in `gui.json`.
-A task runs with the model chosen for it when it starts (`ai.task.start` `model`; none: the
-settings') and its thinking (`thinking`: `low`, `medium`, `high` or `max`; none: the usual — Claude's
-`high` effort, OpenAI's default; OpenAI is sent `max` as `high`; chat sources take none). A reply
-may move it to another model of its source or change its thinking (`ai.task.reply`); the
-conversation then goes on in a new sidecar from the kept one. Another source is refused: the
-conversation lives with its provider.
-
-Each task keeps its runs (`runs`: the instruction, then each reply, with the model's answer to each),
-and may be given a name (`ai.task.rename`; empty gives it back its instruction's) and exported as
-Markdown (`ai.task.export`: the runs with their steps and answers, never a screenshot). After a run
-that finished, the sidecar hands the engine the conversation as it stands, which the engine keeps in
-`ai-conversations/<id>.json` (screenshots replaced by a note, Claude's thinking dropped; for OpenAI
-only the last response's id, the provider holding the rest) — in memory only while No logs is on.
-A reply continues the task in its sidecar while that lives, and otherwise, after the engine
-restarted, in a new one that resumes the kept conversation with the reply and the screen as it is
-now (`resumable` says a reply can). A task can be forked after any of its finished runs, or cloned as
-it is (`ai.task.fork`): a new finished task with the runs, steps and answer up to there and the
-conversation as it stood then (the kept file notes where each run left it: the history's length,
-or OpenAI's response id), which a reply continues; the original is untouched. Compaction (`ai.task.compact`, by hand on a
-finished task; automatically before a reply once the task's latest request took 150,000 input
-tokens, `context`) has the model summarise the conversation with its tools off, in a sidecar of its
-own that never takes the screen or the input lease and sends the instructions the task ran with,
-so the provider's cached prefix is read back; the summary replaces the kept conversation, and the
-next reply starts a new one from it, the reply and the screen as it is now. Its tokens count to the
-task's; while it runs the task shows `compacting` and takes no reply; a failure is the task's
-`error`, the task staying done; afterwards a fork can begin only after the latest run. Clearing the history, or a task leaving it, deletes its
-conversation. A task takes at most 200 runs.
-
 ## macOS
 
 | Part | How |
 |---|---|
-| Permissions | Screen Recording for capture, Accessibility for input, Input Monitoring for the local-input watch, and the Keychain item of the secrets store ([security.md](security.md)); the engine reports them (`permissions` in the status); the GUI asks for them on its first start per version and through Allow on its permissions card — the privacy permissions in its own process (`kyokai_privacy_request`), so that a prompt belongs to the app, whose grant covers the engine (macOS counts the engine as part of it), and the Keychain through the engine (`permission.request` `keychain`). macOS 27 shows no prompt for either process: Allow opens the pane, where Kyokai is switched on (Accessibility's pane is called Device Control and Data Access there), which also opens the pane in System Settings. A Screen Recording grant counts once Kyokai restarts, which the card's Reopen Kyokai does (it stops the engine first) |
+| Permissions | Screen Recording for capture, Accessibility for input, and the Keychain item of the secrets store ([security.md](security.md)); the engine reports them (`permissions` in the status); the GUI asks for them on its first start per version and through Allow on its permissions card — the privacy permissions in its own process (`kyokai_privacy_request`), so that a prompt belongs to the app, whose grant covers the engine (macOS counts the engine as part of it), and the Keychain through the engine (`permission.request` `keychain`). macOS 27 shows no prompt for either process: Allow opens the pane, where Kyokai is switched on (Accessibility's pane is called Device Control and Data Access there), which also opens the pane in System Settings. A Screen Recording grant counts once Kyokai restarts, which the card's Reopen Kyokai does (it stops the engine first) |
 | Displays | Core Graphics' active displays in points, the unit of its global coordinates (a Retina display is half its pixels), without a display that mirrors another listed one; the main display is the primary |
-| Capture | a ScreenCaptureKit stream of the display at its pixel size scaled to the stream's size (Resolution, above), BGRA, without the pointer (the viewer draws it from the pointer messages) and, while Security's Hide Kyokai from capture is on (the default), without the windows of Kyokai's processes and app: the GUI tells the engine the setting as it attaches and whenever it changes (`capture.show`; in the helper modes the helper passes it to its agent, again whenever an agent starts), a running stream opens again on the new filter (half a second without pictures; updating its filter in place was tried once, and Kyokai stayed hidden when that did not take), and AI screenshots follow it too; an unchanged screen sends no picture; a program without a bundle identifier is never taken for Kyokai. Without the permission (checked before any ScreenCaptureKit call, so nothing waits on a prompt) the host shows the placeholder (the screen not capturable) and sends no sound at once. A stream that stops logs ScreenCaptureKit's error domain and code. A stream ends by removing its output and stopping, waiting up to 2 s; its completion keeps the stream alive until ScreenCaptureKit answers, and a start that did not answer in time is stopped the same way. Every callback from the system frameworks (pictures, sound, VideoToolbox, the event taps, the audio queue) catches its own panic, which the engine log records |
+| Capture | a ScreenCaptureKit stream of the display at its pixel size scaled to the stream's size (Resolution, above), BGRA, without the pointer (the viewer draws it from the pointer messages) and, while Security's Hide Kyokai from capture is on (the default), without the windows of Kyokai's processes and app: the GUI tells the engine the setting as it attaches and whenever it changes (`capture.show`; in the helper modes the helper passes it to its agent, again whenever an agent starts), a running stream opens again on the new filter (half a second without pictures; updating its filter in place was tried once, and Kyokai stayed hidden when that did not take); an unchanged screen sends no picture; a program without a bundle identifier is never taken for Kyokai. Without the permission (checked before any ScreenCaptureKit call, so nothing waits on a prompt) the host shows the placeholder (the screen not capturable) and sends no sound at once. A stream that stops logs ScreenCaptureKit's error domain and code. A stream ends by removing its output and stopping, waiting up to 2 s; its completion keeps the stream alive until ScreenCaptureKit answers, and a start that did not answer in time is stopped the same way. Every callback from the system frameworks (pictures, sound, VideoToolbox, the event taps, the audio queue) catches its own panic, which the engine log records |
 | Encode | VideoToolbox's H.264 and HEVC (above), then the software codecs (`vp9-sw`, `av1`, `vp8`) |
 | Decode | the viewer decodes `h264` and `hevc` through VideoToolbox and the software codecs through libvpx and libaom |
 | Input | Core Graphics events posted at the HID level and tagged as Kyokai's: pointer events in points with click counts for double and triple clicks, wheel notches as lines, named keys and modifiers (`ctrl` → Control, `alt` → Option, `meta` → Command) with the held modifiers' flags, text as Unicode, scan codes through a table to Mac key codes (Caps Lock follows the controller's; a Mac has no NumLock). The guard looks up the owner of the window under the point (or the frontmost normal window for keys) and drops events for any of Kyokai's processes — the app, the engine, Kyokai Helper — told by their executable as on Windows (before 0.4.0 it matched this engine and its parent, which missed the app in the helper modes, where launchd starts the agent) |
-| Local input | a listen-only event tap (Input Monitoring) notes the host user's presses and moves, skips Kyokai's tagged events and watches for Ctrl+Option+Shift+Esc; the tap is switched off and invalidated with its thread, which ends even when the watch is dropped before its run loop runs |
-| AI tasks | the main display at full resolution through a short ScreenCaptureKit stream per screenshot, the same input and watch |
 
 ## Linux
 
@@ -1073,15 +715,13 @@ conversation. A task takes at most 200 runs.
 | Session | the environment tells the session: Wayland when `$WAYLAND_DISPLAY` is set or `$XDG_SESSION_TYPE` says so, else X11 when `$DISPLAY` is set, else none (a service or an SSH login: the placeholder, the screen not capturable) |
 | Wayland portal | one portal session for the engine, opened when a capture, an input or the display list first needs it and closed 10 seconds after the last use: Kyokai registers as `com.yuanzhe.kyokai` with the portal's host registry, then asks for RemoteDesktop with ScreenCast (keyboard and pointer, every monitor, the pointer drawn into the picture), else ScreenCast alone (no input); each first kept (persist mode "until revoked", the restore token in the state folder's `portal-token`, so the host user is asked once), then not where the portal keeps nothing; the host user declining ends it (the placeholder) |
 | Displays | X11: RandR's monitors, the primary first (the leftmost when none is marked), the whole screen as one without RandR; Wayland: the portal's streams in its logical coordinates, the first taken for the primary |
-| Capture (Wayland) | the display's PipeWire stream on the portal's remote, BGRx, BGRA, RGBx or RGBA in shared memory (RGB turned into BGR), copied tight; the compositor sends pictures only when the screen changes. Wayland tells no program where others' windows are, so Kyokai's windows can be neither blacked out nor kept from input: the GUI hides them while the host is controlled and says when one shows anyway (`kyokai.shown`), and while one does the picture holds still and no remote or AI input is injected (releases still are), unless Hide Kyokai from capture is off |
+| Capture (Wayland) | the display's PipeWire stream on the portal's remote, BGRx, BGRA, RGBx or RGBA in shared memory (RGB turned into BGR), copied tight; the compositor sends pictures only when the screen changes. Wayland tells no program where others' windows are, so Kyokai's windows can be neither blacked out nor kept from input: the GUI hides them while the host is controlled and says when one shows anyway (`kyokai.shown`), and while one does the picture holds still and no remote input is injected (releases still are), unless Hide Kyokai from capture is off |
 | Capture | the display's rectangle of the root window through MIT-SHM into a System V segment that only this user can read and that is removed as soon as the X server attached it, BGRA at the display's pixel size, without the pointer; a picture identical to the last is no picture (still screen), looked at up to 60 times a second; a display that moved or changed size is lost and opened again. While Hide Kyokai from capture is on, the parts of Kyokai's windows the screen shows (each Kyokai window less other programs' windows above it, from the window manager's stacking list, else the root's children, read every 250 ms) are blacked out before the picture leaves the capture; a window's process comes from the X-Resource extension, else `_NET_WM_PID`, and is Kyokai's by its executable as on the other systems |
 | Encode | VA-API where the GPU's driver encodes it (`core/kyokai-core/src/va.rs`; probed once per process), both low delay (P frames only, one reference), constant bitrate with the quantizer capped at 38 (uncapped, Intel's driver squeezed a busy screen's key frame into a few frames' bits and sent noise; capped, a key frame goes over the bitrate for a moment), key frames only on request (an interval limit of 65 535 frames), its rate control planned by the frame rate, Annex B with the parameter sets on each key frame. **H.264** through `cros-codecs`' stateless encoder (High, else Main, else Constrained Baseline; the full entry point before the low-power one); a key frame asked for opens it again (about 9 ms at 1080p), as `cros-codecs` 0.0.6 answers a forced one with an I frame that is not an IDR; the picture is copied into a new surface of the driver's for each frame (the encoder takes each surface it is given and destroys it). **HEVC** Main on libva directly (`va/hevc.rs`), as `cros-codecs` has no HEVC encoder and `cros-libva` passes no packed headers, which Intel's driver needs: Kyokai writes the VPS, SPS, PPS and every slice header (FFmpeg `hevc_vaapi`'s choices: coding tree blocks of 32, coding blocks from 8, transforms 4 to 32, AMP, no SAO or temporal motion vector prediction, the picture order count in 12 bits, each slice carrying its own one-picture reference set; the driver's block-size and feature attributes where it reports them), the driver codes the slices; one input and two reconstructed surfaces made once, the coded buffer 3 × width × height + 64 KB (FFmpeg's size). The picture is converted into NV12 of its own first. HEVC goes before H.264 when the driver has it. Then the software codecs (`vp9-sw`, `av1`, `vp8`) |
 | Decode | H.264 and HEVC through the system's FFmpeg (`core/kyokai-core/src/ff.rs`: libavcodec 58 to 62, loaded at run time as Firefox does, on one thread with low delay, 4:2:0 into RGBA), offered only where it loads and has the decoder; the software codecs always. Not the GPU: `cros-codecs` decodes into GBM buffers, and Mesa allocates no NV12 buffers through GBM; buffers of Kyokai's own came back in the driver's tiled layout (Intel, 2026-10-30) |
-| Input | XTest: pointer moves and buttons on the root window, the wheel as buttons 4–7 by whole notches, named keys and scan codes through evdev codes (the X keycode is the evdev code plus 8, so the host's layout decides what a key types, as Map mode wants), Caps Lock and Num Lock following the controller's before a key they change; text through spare keycodes (those with no keysym), each run of characters mapped at once, one code per character, given 50 ms before its keys and before the codes change again (X programs read a changed mapping only when they next look a key up). The guard drops presses over Kyokai's windows (the topmost window at the point, looked up alone, the active window for keys) as on the other systems. Everything is injected in order on a thread of its own (`kyokai-x11-input`, a queue of 256), so the 50 ms waits never hold up the session; whether an event may reach Kyokai's windows is decided again just before it is injected, and once the session ends nothing queued is injected (held keys and buttons are released); the AI's actions wait for the result, so it learns when one reached Kyokai |
+| Input | XTest: pointer moves and buttons on the root window, the wheel as buttons 4–7 by whole notches, named keys and scan codes through evdev codes (the X keycode is the evdev code plus 8, so the host's layout decides what a key types, as Map mode wants), Caps Lock and Num Lock following the controller's before a key they change; text through spare keycodes (those with no keysym), each run of characters mapped at once, one code per character, given 50 ms before its keys and before the codes change again (X programs read a changed mapping only when they next look a key up). The guard drops presses over Kyokai's windows (the topmost window at the point, looked up alone, the active window for keys) as on the other systems. Everything is injected in order on a thread of its own (`kyokai-x11-input`, a queue of 256), so the 50 ms waits never hold up the session; whether an event may reach Kyokai's windows is decided again just before it is injected, and once the session ends nothing queued is injected (held keys and buttons are released) |
 | Input (Wayland) | the RemoteDesktop portal on the portal thread: absolute moves on the display's stream, evdev buttons and keys (scan codes by place; the compositor keeps its own lock state), the wheel by whole notches, text as keysyms |
-| Local input | X11: XInput 2 raw key, button and motion events of the master devices, XTest's virtual devices (Kyokai's own input) left out; Wayland: the input devices themselves (`/dev/input/event*`; Kyokai's input goes through the compositor and never shows there), which only Kyokai Helper or a member of the `input` group may read, so without them no AI task starts on Wayland; Ctrl+Alt+Shift+Esc is the emergency stop on both |
 | Display power | DPMS tells whether the display is off; waking turns DPMS on and resets the screen saver |
-| AI tasks | the primary display at full resolution through one MIT-SHM picture (X11) or the stream's newest picture (Wayland) per screenshot, the same input and watch; on Wayland the cursor is where the task last put it |
 
 ## Not yet
 

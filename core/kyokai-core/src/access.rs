@@ -20,8 +20,6 @@ use tokio::sync::oneshot;
 pub enum Permission {
     ViewScreen,
     ControlInput,
-    RunAiTask,
-    ApproveAiAction,
     Clipboard,
     /// Copying files through the clipboard; `Clipboard` does not include it.
     Files,
@@ -125,8 +123,8 @@ const SERVICE_PORTS_NAME: &str = "service_ports";
 const NANOKVM_NAME: &str = "nanokvm";
 /// Set while this device keeps no connection history (Settings, No logs).
 pub(crate) const NO_HISTORY_NAME: &str = "no_history";
-/// Set while the host is in protected mode: its interface offers only the
-/// AI settings and tasks until the permanent password turns it off.
+/// Set while the host is in protected mode: its interface hides settings and
+/// outgoing connections until the permanent password turns it off.
 const PROTECTED_NAME: &str = "protected";
 /// The connection history: whom this host let in, whom this device
 /// connected to.
@@ -279,8 +277,7 @@ impl PasswordMode {
     }
 }
 /// What a correct password grants without asking until the host's user
-/// changes it: the manual session and the status; AI tasks and the
-/// services ask.
+/// changes it: the manual session and the status; the services ask.
 const DEFAULT_PASSWORD_GRANTS: [Permission; 6] = [
     Permission::ViewScreen,
     Permission::ControlInput,
@@ -291,11 +288,9 @@ const DEFAULT_PASSWORD_GRANTS: [Permission; 6] = [
 ];
 /// Every permission this build knows: the password grants a host's user
 /// chose were chosen over these (`password_grants_known`).
-const ALL_PERMISSIONS: [Permission; 12] = [
+const ALL_PERMISSIONS: [Permission; 10] = [
     Permission::ViewScreen,
     Permission::ControlInput,
-    Permission::RunAiTask,
-    Permission::ApproveAiAction,
     Permission::Clipboard,
     Permission::Files,
     Permission::HearSound,
@@ -333,6 +328,7 @@ pub struct Trusted {
     /// Unix seconds.
     pub first: u64,
     pub last: u64,
+    #[serde(default, deserialize_with = "crate::access::known_permissions")]
     pub granted: Vec<Permission>,
     /// What the controller last said about itself.
     #[serde(default)]
@@ -937,7 +933,13 @@ impl Access {
     pub fn password_grants(&self) -> Vec<Permission> {
         self.secrets
             .get(PASSWORD_GRANTS_NAME)
-            .and_then(|t| serde_json::from_str(&t).ok())
+            .and_then(|t| {
+                serde_json::from_str::<Vec<Value>>(&t).ok().map(|v| {
+                    v.into_iter()
+                        .filter_map(|p| serde_json::from_value(p).ok())
+                        .collect()
+                })
+            })
             .unwrap_or_else(|| DEFAULT_PASSWORD_GRANTS.to_vec())
     }
 
@@ -966,13 +968,19 @@ impl Access {
                         .collect()
                 })
                 .unwrap_or_default(),
-            // 0.4.0 and older knew the first seven.
-            None => ALL_PERMISSIONS[..7].to_vec(),
+            // 0.4.0 and older knew the first five non-AI permissions.
+            None => ALL_PERMISSIONS[..5].to_vec(),
         };
         if ALL_PERMISSIONS.iter().all(|p| known.contains(p)) {
             return Ok(());
         }
-        let mut grants: Vec<Permission> = serde_json::from_str(&stored).unwrap_or_default();
+        let mut grants: Vec<Permission> = serde_json::from_str::<Vec<Value>>(&stored)
+            .map(|v| {
+                v.into_iter()
+                    .filter_map(|p| serde_json::from_value(p).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         grants.extend(
             DEFAULT_PASSWORD_GRANTS
                 .iter()
@@ -1737,11 +1745,8 @@ mod tests {
             .err(),
             Some(Refusal::Busy)
         );
-        a.decide(
-            id,
-            Some(vec![Permission::ControlInput, Permission::RunAiTask]),
-        )
-        .unwrap();
+        a.decide(id, Some(vec![Permission::ControlInput, Permission::UseSsh]))
+            .unwrap();
         assert_eq!(rx.try_recv().unwrap(), Some(vec![Permission::ControlInput]));
         assert!(a.decide(id, None).is_err(), "answered once");
         assert!(!a.asking(), "answered");
@@ -1759,7 +1764,7 @@ mod tests {
                 &[ViewScreen, ControlInput, Clipboard, Files],
                 true,
             ),
-            ("key-A", "100000002", &[ViewScreen, RunAiTask], false),
+            ("key-A", "100000002", &[ViewScreen, UseSsh], false),
             ("key-A", "100000002", &[], true),
         ];
         for (key, id, want, expected) in cases {
@@ -1777,9 +1782,9 @@ mod tests {
         assert!(a.password_grants().contains(&HearSound));
         assert!(a.admits_by_password("key-A", "100000002", &[ViewScreen, HearSound]));
         assert_eq!(serde_json::to_value(HearSound).unwrap(), "hear-sound");
-        a.set_password_grants(vec![RunAiTask, ViewScreen, ViewScreen])
+        a.set_password_grants(vec![UseSsh, ViewScreen, ViewScreen])
             .unwrap();
-        assert_eq!(a.password_grants(), vec![ViewScreen, RunAiTask]);
+        assert_eq!(a.password_grants(), vec![ViewScreen, UseSsh]);
         assert!(!a.admits_by_password("key-A", "100000002", &[ControlInput]));
         a.set_password_grants(Vec::new()).unwrap();
         assert!(
@@ -1787,6 +1792,31 @@ mod tests {
             "an empty set still admits a login that asks for nothing"
         );
         assert!(!a.admits_by_password("key-A", "100000002", &[ViewScreen]));
+    }
+
+    #[test]
+    fn legacy_ai_permissions_in_store_are_filtered_cleanly() {
+        use Permission::*;
+        let a = access();
+        a.secrets
+            .set(
+                PASSWORD_GRANTS_NAME,
+                r#"["view-screen","run-ai-task","approve-ai-action","use-ssh"]"#,
+            )
+            .unwrap();
+        assert_eq!(a.password_grants(), vec![ViewScreen, UseSsh]);
+        a.secrets
+            .set(
+                TRUSTED_NAME,
+                r#"{"key-1":{"device_id":"100000009","first":1,"last":2,"granted":["view-screen","run-ai-task","approve-ai-action","clipboard"]}}"#,
+            )
+            .unwrap();
+        let trusted = a.trusted();
+        assert_eq!(
+            trusted["key-1"].granted,
+            vec![ViewScreen, Clipboard],
+            "legacy AI permissions are ignored while known permissions stay intact"
+        );
     }
 
     #[test]

@@ -536,10 +536,6 @@ func permissionLabel(p string) string {
 		return L.PermViewScreen()
 	case localapi.PermControlInput:
 		return L.PermControlInput()
-	case localapi.PermRunAITask:
-		return L.PermRunAITask()
-	case localapi.PermApproveAIAction:
-		return L.PermApproveAIAction()
 	case localapi.PermClipboard:
 		return L.PermClipboard()
 	case localapi.PermFiles:
@@ -774,7 +770,7 @@ func (a *App) byAddressRows(r *rows) {
 // allPermissions are the permissions in the order the Permissions page lists them.
 var allPermissions = []string{
 	localapi.PermViewScreen, localapi.PermControlInput, localapi.PermClipboard,
-	localapi.PermFiles, localapi.PermHearSound, localapi.PermRunAITask, localapi.PermApproveAIAction,
+	localapi.PermFiles, localapi.PermHearSound,
 	localapi.PermSeeStatus, localapi.PermUseSSH, localapi.PermUseRDP, localapi.PermUseVNC,
 }
 

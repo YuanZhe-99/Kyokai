@@ -1,5 +1,5 @@
 //! VideoToolbox (macOS): H.264 and HEVC encoding and decoding in the Mac's
-//! media engine (doc/en-us/computer-use.md, "Video"). Pictures cross as NV12
+//! media engine (doc/en-us/remote-desktop.md, "Video"). Pictures cross as NV12
 //! (BT.601, limited range), converted by `video` as on the Media Foundation
 //! path, so colours match whichever side decodes; the stream is Annex B
 //! (`annexb`), so a Mac decodes a Windows host's stream and the other way

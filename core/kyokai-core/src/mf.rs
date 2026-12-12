@@ -1,4 +1,4 @@
-//! Video codecs through Windows Media Foundation (doc/en-us/computer-use.md,
+//! Video codecs through Windows Media Foundation (doc/en-us/remote-desktop.md,
 //! "Video"): the system's encoder on the host and its decoder on the
 //! controller, so the OS vendor's codec licences cover them. H.264 is on
 //! every Windows edition with Media Foundation; HEVC and VP9 come with the

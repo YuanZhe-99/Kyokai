@@ -1,4 +1,4 @@
-//! The controller's keyboard (doc/en-us/computer-use.md, "Keyboard
+//! The controller's keyboard (doc/en-us/remote-desktop.md, "Keyboard
 //! modes"): while a viewer window is in front, a low-level keyboard hook
 //! takes the physical keys, by scan code, for that viewer's session —
 //! RustDesk's Map and Translate modes. Legacy mode grabs nothing and leaves

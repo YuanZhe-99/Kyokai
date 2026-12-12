@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,7 +144,7 @@ func TestViewsRender(t *testing.T) {
 		},
 		"home-sessions": func(a *App) {
 			a.status.Network.State = "online"
-			a.status.Permissions = &localapi.Permissions{Accessibility: true, InputMonitoring: true, Keychain: true}
+			a.status.Permissions = &localapi.Permissions{Accessibility: true, Keychain: true}
 			a.status.Requests = []localapi.HostRequest{{ID: 3, DeviceID: "213559601", NewKey: true, Want: []string{localapi.PermViewScreen, localapi.PermControlInput},
 				About: localapi.About{Name: "Office laptop", Maker: "LENOVO", Model: "ThinkPad X1 Carbon", OS: "windows"}}}
 			a.status.Recent = []localapi.RecentDevice{
@@ -192,9 +191,7 @@ func TestViewsRender(t *testing.T) {
 				About: localapi.About{Name: "Studio Mac", Maker: "Apple", Model: "Mac14,13", OS: "macos"}}}
 		},
 		"protected": func(a *App) {
-			// Security was open: protected mode shows the AI page only.
 			a.page, a.status.Protected, a.status.PermanentPassword = pageSecurity, true, true
-			a.ai = aiState{loaded: true, settings: demoAISettings(true)}
 		},
 		"security-no-logs": func(a *App) {
 			a.page, a.prefs.NoLogs, a.status.LogsOff = pageSecurity, true, true
@@ -204,28 +201,6 @@ func TestViewsRender(t *testing.T) {
 			a.status.ByAddress = localapi.ByAddress{On: true, Ranges: []string{"10.0.0.0/8"}}
 			edited := "10.0.0.0/8\n172.16.0.0/12"
 			a.access = accessForm{loaded: true, ranges: &edited}
-		},
-		"home-remote-ai": func(a *App) {
-			a.status.AI = &localapi.AIActive{ID: 4, State: "running", Origin: "213559601"}
-		},
-		"ai-new": func(a *App) {
-			a.page = pageAI
-			s := demoAISettings(false)
-			a.ai = aiState{loaded: true, settings: s, edit: &aiEdit{src: s.Sources[2]}}
-			a.ai.edit.fetched = []localapi.AIModel{{ID: "qwen/qwen2.5-vl-72b-instruct"}}
-			a.ai.edit.labels = modelLabels(a.ai.edit.fetched, s.Sources[2].Name)
-		},
-		"ai-approval": func(a *App) {
-			a.page = pageAI
-			a.status.AI = &localapi.AIActive{ID: 2, State: "approval"}
-			s := demoAISettings(true)
-			a.ai = aiState{loaded: true, settings: s, tasks: []localapi.AITask{
-				{ID: 2, Instruction: "Save the open document", Source: "claude", Model: "claude-opus-5-5", State: "approval",
-					Text: "I will press Save.", Progress: []string{"Pressing Save."},
-					Steps:    []localapi.AIStep{{Action: []byte(`{"kind":"screenshot"}`), Outcome: "ok"}},
-					Approval: &localapi.AIApproval{Action: []byte(`{"kind":"key-combo","keys":["meta","r"],"repeat":1}`)}},
-				{ID: 1, Instruction: "Open the settings", Source: "claude", Model: "claude-opus-5-5", State: "done", Created: 1797400000},
-			}}
 		},
 		// Three networks: one online, one that failed, one not joined.
 		"network-online": demoNetworks,
@@ -292,34 +267,6 @@ func demoNetworks(a *App) {
 		{ID: "b2", Name: "office-et", Servers: []string{"wss://et.example.com/et"}, HasSecret: true, Joined: true},
 		{ID: "c3", Name: "lab", Servers: []string{"tcp://10.0.0.2:11010"}},
 	}}
-}
-
-func TestDescribeAction(t *testing.T) {
-	i18n.SetLocaleFunc(func() string { return "en" })
-	defer i18n.SetLocaleFunc(nil)
-	meta := "Win"
-	if runtime.GOOS == "darwin" {
-		meta = "Command"
-	}
-	cases := []struct{ action, want string }{
-		{`{"kind":"click","at":{"x":640,"y":425},"button":"left","count":1,"modifiers":[]}`, "Click at 640, 425"},
-		{`{"kind":"click","at":{"x":1,"y":2},"button":"left","count":2,"modifiers":["shift"]}`, "Double-click at 1, 2, holding Shift"},
-		{`{"kind":"click","at":null,"button":"right","count":1,"modifiers":[]}`, "Click where the pointer is"},
-		{`{"kind":"drag","path":[{"x":1,"y":2},{"x":3,"y":4},{"x":5,"y":6}],"modifiers":[]}`, "Drag from 1, 2 to 5, 6"},
-		{`{"kind":"scroll","at":null,"dx":0,"dy":-240,"modifiers":[]}`, "Scroll up"},
-		{`{"kind":"type","text":"hello"}`, "Type “hello”"},
-		{`{"kind":"key-combo","keys":["ctrl","shift","t"],"repeat":1}`, "Press Ctrl+Shift+T"},
-		{`{"kind":"key-combo","keys":["meta","page-up"],"repeat":1}`, "Press " + meta + "+Page Up"},
-		{`{"kind":"hold-key","keys":["shift"],"duration_ms":1500}`, "Hold Shift for 1.5 s"},
-		{`{"kind":"wait","duration_ms":2000}`, "Wait 2 s"},
-		{`{"kind":"teleport"}`, "An action that could not be read"},
-		{`null`, "An action that could not be read"},
-	}
-	for _, c := range cases {
-		if got := describeAction([]byte(c.action)); got != c.want {
-			t.Errorf("%s → %q, want %q", c.action, got, c.want)
-		}
-	}
 }
 
 func TestLines(t *testing.T) {
@@ -884,22 +831,6 @@ func TestWindowsArg(t *testing.T) {
 	}
 }
 
-// demoAISettings are the AI settings the screenshots show: the two default
-// sources and an OpenRouter one.
-func demoAISettings(keys bool) *localapi.AISettings {
-	return &localapi.AISettings{
-		Sources: []localapi.AISource{
-			{ID: "claude", Name: "Claude", Template: "anthropic", Protocol: "anthropic", URL: "https://api.anthropic.com/v1", Models: []localapi.AIModel{{ID: "claude-opus-5-5"}}},
-			{ID: "openai", Name: "OpenAI", Template: "openai", Protocol: "openai-responses", URL: "https://api.openai.com/v1", Models: []localapi.AIModel{{ID: "gpt-6.1-sol"}}},
-			{ID: "openrouter", Name: "OpenRouter", Template: "openrouter", Protocol: "openai-chat", URL: "https://openrouter.ai/api/v1",
-				Models: []localapi.AIModel{{ID: "anthropic/claude-opus-5-5", Name: "Anthropic: Claude Opus 5.5"}, {ID: "google/gemini-3-pro"}}},
-		},
-		Model:    &localapi.AIModelRef{Source: "claude", ID: "claude-opus-5-5"},
-		Approval: "auto",
-		Keys:     map[string]bool{"claude": keys, "openrouter": keys},
-	}
-}
-
 // The main window (doc/en-us/gui.md, "Windows"), in every language and both
 // themes: the sidebar lists Home and the connections (none, one, or a
 // group of several as one entry); the pane shown has its header and its
@@ -923,7 +854,7 @@ func TestShellRenders(t *testing.T) {
 		{DeviceID: "647222040", Last: 1797200000},
 	}
 	a.status.Watching = []localapi.Watched{
-		{DeviceID: "657365333", ReceivedAt: time.Now().UnixMilli(), Sample: &localapi.SystemSample{Services: []string{serviceSSH}, Offers: []string{localapi.PermUseSSH, localapi.PermRunAITask}, AI: true}},
+		{DeviceID: "657365333", ReceivedAt: time.Now().UnixMilli(), Sample: &localapi.SystemSample{Services: []string{serviceSSH}, Offers: []string{localapi.PermUseSSH}}},
 		{DeviceID: "402118905", ReceivedAt: time.Now().UnixMilli(), Sample: &localapi.SystemSample{Services: []string{serviceSSH}}},
 	}
 	a.home = &homeTab{app: a}
@@ -992,7 +923,6 @@ func TestShellRenders(t *testing.T) {
 		{name: "shell-settings", cur: -1, settings: true},
 		{name: "shell-picker", cur: -1, pick: "sidebar"},
 		{name: "shell-picker-ssh", cur: -1, pick: "sidebar", kind: serviceSSH},
-		{name: "shell-picker-ai", cur: -1, pick: "sidebar", kind: actionAI},
 		{name: "shell-picker-typed", cur: -1, pick: "sidebar", query: "192.168.1.20"},
 		{name: "shell-picker-rail", cur: -1, rail: true, pick: "rail"},
 		{name: "shell-picker-split", pick: "split-2-213559601"},
@@ -2076,7 +2006,7 @@ func TestMacOSTrafficLightAlignment(t *testing.T) {
 	wantMidY := float32(macTitleBarBottom) - macTrafficLightDia/2 // 26pt
 	macTB := ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom}
 
-	a := aiDemoApp(t)
+	a := demoApp(t)
 	a.prefs.NavLayout = "top"
 	tt := ui.NewTester(a.main.view, 1200, 760)
 	tt.SetTitleBar(macTB)
@@ -2152,7 +2082,7 @@ func TestTopTabsBarWindowDragRegions(t *testing.T) {
 			ownWindowButtons = !tc.mac
 			defer func() { ownWindowButtons = prevOwn }()
 
-			a := aiDemoApp(t)
+			a := demoApp(t)
 			a.window = &mygo.Window{}
 			a.prefs.NavLayout = "top"
 			dev1 := a.newViewer("111222333", localapi.About{Name: "Studio Mac"}, desktopWant, false, 0)
@@ -2225,7 +2155,7 @@ func TestTopTabsBarWindowDragRegions(t *testing.T) {
 // own ordered slot, and docking a detached viewerWindow tab back into a chosen
 // position in the main window.
 func TestTopTabsDragReorderAndTearOff(t *testing.T) {
-	a := aiDemoApp(t)
+	a := demoApp(t)
 	a.window = &mygo.Window{}
 	a.prefs.NavLayout = "top"
 	v1 := a.newViewer("100000001", localapi.About{Name: "Alpha"}, desktopWant, false, 0)

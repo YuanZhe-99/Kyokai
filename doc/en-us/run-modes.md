@@ -108,8 +108,8 @@ and members of a local `kyokai` group, by uid and gid ([security.md](security.md
 ## The helper (Linux)
 
 `kyokai-svc helper install --from BIN --operator-uid N` (root, through `pkexec`, which asks through
-the desktop's polkit agent: the one administrator prompt) copies the app's `kyokai-svc`,
-`libkyokai_core.so` and `kyokai-agent` (the agent sidecar) into `/usr/local/lib/kyokai/helper`, writable by root only, records the
+the desktop's polkit agent: the one administrator prompt) copies the app's `kyokai-svc`
+and `libkyokai_core.so` into `/usr/local/lib/kyokai/helper`, writable by root only, records the
 operator's uid and the app's folder in `/var/lib/kyokai/helper.json` (root only), and writes two
 systemd units: the system service `kyokai-helper.service` (`run --host helper` as root, from
 boot, started again when it ends; systemd makes `/run/kyokai` for its sockets, which every local
@@ -140,16 +140,16 @@ SYSTEM in the active console session (`kyokai-svc agent`, started with its own t
 session on `winsta0\default`), checks the console session every 2 seconds and replaces the agent
 when it changes. The agent follows the desktop that receives input — the user's, the UAC secure
 desktop or the lock screen — on every request and whenever its capture loses the display, and does
-the desktop's work there: capture and encoding, input, the pointer, the clipboard and the AI's
-desktop calls. The helper's video, input, pointer, clipboard and AI desktop send their work to it
-(`agent::link`); the session and AI code are the same in every mode.
+the desktop's work there: capture and encoding, input, the pointer and the clipboard.
+The helper's video, input, pointer and clipboard send their work to it
+(`agent::link`); the session code is the same in every mode.
 
 A capture compares the input desktop with its own every half second, whatever it captured, and
-follows a change as a lost display ([computer-use.md](computer-use.md), "Video", has the lock
+follows a change as a lost display ([remote-desktop.md](remote-desktop.md), "Video", has the lock
 screen's details). A thread that cannot move to the input desktop (Windows refuses
 `SetThreadDesktop` to one that owns a window or a hook) logs it once per desktop; a capture thread
 that cannot then ends, the agent tells the helper (`{"ended": stream}`), the session's frames end
-and it opens the video again on a fresh thread ([computer-use.md](computer-use.md), "Video"). The
+and it opens the video again on a fresh thread ([remote-desktop.md](remote-desktop.md), "Video"). The
 helper passes the session's room for frames to the agent with the frame rate and bitrate
 (`video.targets`), so the agent captures only what the session can send; its channel from the agent
 holds as many frames as the host keeps ahead. The agent writes its log — the core's lines and
@@ -168,7 +168,7 @@ kind (JSON request or reply, a video frame, a screenshot) and the body. A person
 the agent without waiting for an answer, and the pointer is asked for on a thread of the session's
 own, so neither holds up the network's threads. Only encoded video, input
 events, clipboard text, clipboard images (as PNG: encoded by the agent on the host, or forwarded
-opaquely by the helper toward the agent), the paths of copied files and the AI's screenshots cross.
+opaquely by the helper toward the agent) and the paths of copied files cross.
 The privileged helper itself never decodes remote media: on macOS and Linux the unprivileged user
 session agent decodes and writes incoming clipboard images (refusing to do so if running as root),
 while on Windows the SYSTEM agent spawns its protected `kyokai-svc clip-image` binary under the
@@ -177,9 +177,9 @@ active console user's non-elevated limited token (`WTSQueryUserToken` / `TokenLi
 decoded in a privileged process. Files on the clipboard are read
 and written by the Windows helper while it impersonates the console's signed-in user; the macOS and
 Linux helpers, which run as root, send and receive none
-([computer-use.md](computer-use.md), "Files"). Without an agent, video shows the
-placeholder (Kyokai Helper getting ready) while the session tries again ([computer-use.md](computer-use.md),
-"Video"), input is refused, and an AI task reads it as the host user taking over. An open that
+([remote-desktop.md](remote-desktop.md), "Files"). Without an agent, video shows the
+placeholder (Kyokai Helper getting ready) while the session tries again ([remote-desktop.md](remote-desktop.md),
+"Video"), and input is refused. An open that
 the agent answers too late is closed there again, a wake asked for while no agent is attached
 reaches the next one, and only the newest agent's connection ending takes the link down.
 
@@ -197,7 +197,7 @@ Helper** (`helper.agent_restart`: the agent exits and launchd starts it again).
 ## Updates
 
 Release builds sign the helper's files: `scripts/build.sh` writes `bundle.json` (the version and the
-SHA-256 of `kyokai-svc.exe`, `kyokai_core.dll` and `kyokai-agent.exe`) and `bundle.sig` (Ed25519, `KYOKAI_SIGNING_KEY`)
+SHA-256 of `kyokai-svc.exe` and `kyokai_core.dll`) and `bundle.sig` (Ed25519, `KYOKAI_SIGNING_KEY`)
 next to them. When the helper is older than the app, General, Run mode, offers **Update the
 helper** (`helper.update`): the helper reads the bundle **once**, checks the signature against the
 key embedded in it (`internal/bundlesig/release.pub`), every hash, that it holds both files and is

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -152,6 +153,87 @@ func (a *App) generalView() {
 			r.row("nav-layout", tile(shellSidebar), setting{title: L.SettingsNavLayout(), about: L.SettingsNavLayoutAbout()}, func() {
 				ui.Segmented(navIdx, L.SettingsNavSidebar(), L.SettingsNavTop()).Key("nav-layout-seg").OnChange(func() {
 					a.setNavLayout(navLayouts[navIdx.Peek()])
+				})
+			})
+			recSig := ui.NewSignal(false)
+			r.row("pointer-lock-release", tile(barPointer), setting{title: L.SettingsPointerLockRelease(), about: L.SettingsPointerLockReleaseAbout()}, func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					rec := ui.ButtonBase().Key("pointer-lock-record").Focusable().
+						Label(L.SettingsPointerLockRelease()).
+						Style(
+							s.Padding(5, 12), s.Radius(8), s.BorderWidth(1),
+							s.BorderColor(func() s.Color {
+								if recSig.Get() {
+									return s.Palette.Accent
+								}
+								return s.Palette.Border
+							}),
+							s.Background(func() s.Color {
+								if recSig.Get() {
+									return s.Palette.Accent.Alpha(0.14)
+								}
+								return s.Palette.Surface
+							}),
+						)
+					rec.Children(func() {
+						ui.Text(func() string {
+							a.prefsRev.Get()
+							if recSig.Get() {
+								return L.PointerLockPressKeys()
+							}
+							return a.pointerLockReleaseKeysFor(runtime.GOOS)
+						}).Style(s.FontSize(sizeSmall), s.FontWeight(s.Medium), s.NoWrap(true), s.TextColor(func() s.Color {
+							if recSig.Get() {
+								return s.Palette.Accent
+							}
+							return s.Palette.Text
+						}))
+					})
+					rec.OnClick(func() {
+						recSig.Set(!recSig.Peek())
+						if recSig.Peek() {
+							rec.Focus()
+						}
+					})
+					rec.OnFocusLeave(func() {
+						recSig.Set(false)
+					})
+					rec.OnKey(func(ev ui.KeyEvent) bool {
+						if !recSig.Peek() {
+							return false
+						}
+						if ev.Key == ui.KeyEscape && ev.Mods&(ui.Ctrl|ui.Alt|ui.Shift|ui.Super) == 0 {
+							recSig.Set(false)
+							return true
+						}
+						if spec, ok := recordPointerReleaseSpec(ev.Key, ev.Mods); ok {
+							a.mu.Lock()
+							p := a.prefs
+							a.mu.Unlock()
+							p.PointerLockRelease = spec
+							_ = a.setPrefs(p)
+							a.bumpPrefs()
+							recSig.Set(false)
+							return true
+						}
+						return true
+					})
+					ui.Show(func() bool {
+						a.prefsRev.Get()
+						a.mu.Lock()
+						custom := a.prefs.PointerLockRelease != ""
+						a.mu.Unlock()
+						return custom
+					}, func() {
+						ui.Button(L.PointerLockReset()).Key("pointer-lock-reset").OnClick(func() {
+							a.mu.Lock()
+							p := a.prefs
+							a.mu.Unlock()
+							p.PointerLockRelease = ""
+							_ = a.setPrefs(p)
+							a.bumpPrefs()
+						})
+					})
 				})
 			})
 		})

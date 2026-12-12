@@ -227,26 +227,19 @@ func (a *App) attachedStatus(ctx context.Context) func(*localapi.Status) error {
 // statusPushed takes a status the engine pushed: the state changes under
 // the lock, then what they announce outside it — a notification and the
 // window for a controller waiting for this user (even with the window
-// hidden), a notification for an AI step waiting for approval — and the
-// connections' tabs on the main thread.
+// hidden) — and the connections' tabs on the main thread.
 // Notes: MyGo's notifications and window calls wait for the main thread,
 // which takes a.mu to draw: made under the lock they froze the app for good
 // (the first connection to a Mac host, where the first notification of a
 // run waits for macOS to answer whether Kyokai may show them).
 func (a *App) statusPushed(st *localapi.Status) {
 	var asking string
-	var approval bool
 	a.updateStatus(func() {
 		if a.status == nil || a.status.PasswordSerial != st.PasswordSerial {
 			a.password, a.showPassword = "", false
 		}
 		if fresh := newRequests(a.status, st); len(fresh) > 0 {
 			asking = fresh[0].DeviceID
-		}
-		approval = a.aiStatusChanged(a.status, st)
-		// The shared draft as typed elsewhere, unless this user is typing.
-		if (a.status == nil || a.status.AIDraft != st.AIDraft) && time.Since(a.ai.draftAt) > draftQuiet {
-			a.ai.draft = st.AIDraft
 		}
 		a.permissionsChanged(st)
 		a.helperChanged(st)
@@ -257,9 +250,6 @@ func (a *App) statusPushed(st *localapi.Status) {
 	if asking != "" {
 		go a.notify("request", L.RequestTitle(groupDigits(asking)), L.RequestNotify())
 		go a.Focus()
-	}
-	if approval {
-		go a.notify("ai-approval", L.AINotifyApprovalTitle(), L.AINotifyApprovalBody())
 	}
 	// The connections' tabs follow the sessions (main thread), with or
 	// without the main window.

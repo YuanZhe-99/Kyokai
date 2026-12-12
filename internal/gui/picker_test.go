@@ -28,8 +28,8 @@ func TestPickRows(t *testing.T) {
 		{id: "647222040"},
 	}
 	watched := map[string]*localapi.SystemSample{
-		"657365333": {Services: []string{serviceSSH, serviceRDP}, Offers: []string{localapi.PermUseSSH, localapi.PermRunAITask}, AI: true},
-		"402118905": {Services: []string{serviceSSH}, AI: true},
+		"657365333": {Services: []string{serviceSSH, serviceRDP}, Offers: []string{localapi.PermUseSSH}},
+		"402118905": {Services: []string{serviceSSH}},
 	}
 	others := []networkOther{
 		{id: "100000002", network: "lab", path: localapi.NetworkDevice{Path: "relay", LatencyMS: 40}},
@@ -45,8 +45,6 @@ func TestPickRows(t *testing.T) {
 		{serviceSSH, "", []string{"657365333", no + "402118905", "647222040"}},
 		{serviceRDP, "", []string{no + "657365333", no + "402118905", "647222040"}},
 		{serviceVNC, "", []string{no + "657365333", no + "402118905", "647222040"}},
-		{actionAI, "", []string{selfID, "657365333", no + "402118905", "647222040"}},
-		{actionAI, "this", []string{selfID}},
 		{"", "studio", []string{"657365333"}},
 		{"", "657 365", []string{"657365333"}},
 		{"", "657365333", []string{"657365333"}},
@@ -144,16 +142,6 @@ func TestPickerByKeyboard(t *testing.T) {
 	tt.Frame()
 	if a.picker.at != "" {
 		t.Fatalf("Escape left the picker open: %+v", a.picker)
-	}
-	a.openPicker("sidebar", false, "", zoneMiddle)
-	a.picker.kind = actionAI
-	a.bumpUI()
-	tt.Frame()
-	tt.Frame()
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
-	if a.picker.chosen != selfID || !tt.HasText(L.PickStartAI()) {
-		t.Fatalf("for an AI task ↓ chose %q", a.picker.chosen)
 	}
 }
 

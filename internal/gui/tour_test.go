@@ -24,8 +24,8 @@ func TestTourSteps(t *testing.T) {
 		goos string
 		want []tourStep
 	}{
-		{"windows", []tourStep{tourWelcome, tourNetwork, tourConnect, tourLetIn, tourAI, tourAway, tourAwake, tourReady}},
-		{"darwin", []tourStep{tourWelcome, tourNetwork, tourConnect, tourLetIn, tourAI, tourPrivacy, tourAway, tourAwake, tourReady}},
+		{"windows", []tourStep{tourWelcome, tourNetwork, tourConnect, tourLetIn, tourAway, tourAwake, tourReady}},
+		{"darwin", []tourStep{tourWelcome, tourNetwork, tourConnect, tourLetIn, tourPrivacy, tourAway, tourAwake, tourReady}},
 	} {
 		if got := tourSteps(c.goos); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.goos, got, c.want)

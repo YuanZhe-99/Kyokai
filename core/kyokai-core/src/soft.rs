@@ -1,4 +1,4 @@
-//! Software video codecs (doc/en-us/computer-use.md, "Video"): VP8 and VP9
+//! Software video codecs (doc/en-us/remote-desktop.md, "Video"): VP8 and VP9
 //! through libvpx and AV1 through libaom, by RustDesk's wrappers
 //! (`core/third_party/rustdesk-codec`), linked statically into the core on
 //! every platform. They need no GPU or OS codec, so every host can send and

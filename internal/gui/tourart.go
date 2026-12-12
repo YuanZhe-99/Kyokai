@@ -28,7 +28,6 @@ const (
 
 	artFlowTime = 900 * time.Millisecond
 	artPointer  = 6 * time.Second // a pointer's round on a screen
-	artPause    = 8 * time.Second // the AI working, then paused
 	artBob      = 5 * time.Second
 	artSleep    = 8 * time.Second // awake, asleep and back
 )
@@ -63,7 +62,7 @@ type artState struct {
 	ask     float32    // letting others in: 1 without a password
 	kind    int        // connecting: the Open as choice shown (openAs)
 	reach   [3]float32 // when nobody is here: each screen others reach, 0 to 1
-	granted [4]bool    // the privacy permissions allowed (macOS)
+	granted [3]bool    // the privacy permissions allowed (macOS)
 	pop     float32    // the ready step's check, 0 to 1
 	mode    int        // the run mode chosen (modeUser…)
 	device  string     // this computer's Device ID, grouped, or ""
@@ -100,8 +99,6 @@ func drawArt(p *ui.Painter, r ui.Rect, s artState, col artColors) {
 			d.connectScene()
 		case tourLetIn:
 			d.letInScene()
-		case tourAI:
-			d.aiScene()
 		case tourPrivacy:
 			d.privacyScene()
 		case tourAway:
@@ -299,8 +296,8 @@ func (d artPainter) connectScene() {
 	pane := ui.Rect{X: 20, Y: 100, W: 280, H: 300}
 	d.p.Fill(pane, c.card, paneRadius)
 	d.p.Border(pane, c.edge, 1.5, paneRadius)
-	icons := []*ui.SVG{kindDesktop, kindSSH, kindRDP, kindVNC, navAI}
-	names := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI()}
+	icons := []*ui.SVG{kindDesktop, kindSSH, kindRDP, kindVNC}
+	names := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC()}
 	k := min(max(d.st.kind, 0), len(icons)-1)
 	d.p.Icon(icons[k], ui.Rect{X: 34, Y: 112, W: 16, H: 16}, c.muted)
 	d.text(58, 112, L.TourArtOther(), 13, 600, c.text, 0, 0)
@@ -342,22 +339,6 @@ func (d artPainter) connectScene() {
 		d.bar(r.X+62, r.Y+66, 110, artBar)
 		d.bar(r.X+62, r.Y+80, 80, artBar)
 		d.pointer(r.X+170, r.Y+170, artWhite)
-	case 4:
-		d.p.Fill(ui.Rect{X: r.X + 96, Y: r.Y + 8, W: 160, H: 40}, c.accent.Alpha(0.16), 12)
-		d.bar(r.X+110, r.Y+20, 120, c.text.Alpha(0.5))
-		d.bar(r.X+110, r.Y+32, 80, c.text.Alpha(0.5))
-		d.bar(r.X+8, r.Y+64, 180, c.muted.Alpha(0.6))
-		d.bar(r.X+8, r.Y+78, 130, c.muted.Alpha(0.6))
-		card := ui.Rect{X: r.X + 8, Y: r.Y + 100, W: 248, H: 66}
-		d.p.Fill(card, c.surface, 10)
-		d.p.Border(card, c.edge, 1, 10)
-		d.bar(card.X+12, card.Y+14, 120, c.muted.Alpha(0.6))
-		d.p.Fill(ui.Rect{X: card.X + 140, Y: card.Y + 38, W: 46, H: 20}, c.card, 6)
-		d.p.Border(ui.Rect{X: card.X + 140, Y: card.Y + 38, W: 46, H: 20}, c.edge, 1, 6)
-		d.p.Fill(ui.Rect{X: card.X + 192, Y: card.Y + 38, W: 46, H: 20}, c.accent, 6)
-		box := ui.Rect{X: r.X + 8, Y: r.Y + 186, W: 248, H: 32}
-		d.p.Fill(box, c.card, 9)
-		d.p.Border(box, c.edge, 1, 9)
 	default:
 		d.p.Fill(r, c.accent.Alpha(0.14), 6)
 		d.window(ui.Rect{X: r.X + 16, Y: r.Y + 18, W: 130, H: 96}, c.card, c.surface)
@@ -381,13 +362,9 @@ func (d artPainter) letInScene() {
 		d.p.StrokePath(shield, 1.6, c.good.Alpha(with))
 		check := (&ui.Path{}).MoveTo(152, 185).LineTo(158, 191).LineTo(169, 179)
 		d.p.StrokePath(check, 2.2, c.good.Alpha(with))
-		for i, icon := range []*ui.SVG{rowEye, rowMouse, barClipboard, rowFolder, navAI} {
-			x := float32(48 + 48*i)
-			lit := i < 4
+		for i, icon := range []*ui.SVG{rowEye, rowMouse, barClipboard, rowFolder} {
+			x := float32(72 + 48*i)
 			face, ink := c.accent.Alpha(0.14*with), c.accent.Alpha(with)
-			if !lit {
-				face, ink = c.card.Alpha(with), c.muted.Alpha(0.5*with)
-			}
 			d.p.Fill(ui.Rect{X: x, Y: 226, W: 40, H: 40}, face, 10)
 			d.p.Border(ui.Rect{X: x, Y: 226, W: 40, H: 40}, c.edge.Alpha(with), 1, 10)
 			d.p.Icon(icon, ui.Rect{X: x + 11, Y: 237, W: 18, H: 18}, ink)
@@ -423,38 +400,6 @@ func (d artPainter) letInScene() {
 	d.thisComputer(400)
 }
 
-// aiScene: an AI task working on this computer's screen, paused when the
-// mouse moves; the provider's key stays on this computer.
-func (d artPainter) aiScene() {
-	c := d.col
-	d.peer(60, 96, navAI)
-	d.text(60, 56, L.TourArtProvider(), sizeSmall, 400, c.muted, 1, 120)
-	d.flow(106, 330, 66, 122, c.flow, true)
-	screen := ui.Rect{X: 100, Y: 124, W: 200, H: 124}
-	d.p.Fill(screen, c.card, artScreenR)
-	d.p.Border(screen, c.edge, 1.5, artScreenR)
-	d.p.Fill(ui.Rect{X: screen.X, Y: screen.Y, W: screen.W, H: 20}, c.surface, artScreenR)
-	d.p.Fill(ui.Rect{X: screen.X + 14, Y: screen.Y + 32, W: 88, H: 58}, c.surface, 5)
-	d.p.Fill(ui.Rect{X: screen.X + 112, Y: screen.Y + 32, W: 74, H: 80}, c.accent.Alpha(0.16), 5)
-	ph := d.phase(artPause)
-	paused := ph >= 0.5
-	t := min(ph/0.25, 1)
-	if paused {
-		t = 1
-	}
-	px, py := screen.X+46+56*t, screen.Y+56+20*t
-	d.pointer(px, py, c.accent)
-	spark := (&ui.Path{}).MoveTo(px+20, py-6).LineTo(px+21.4, py-2.4).LineTo(px+25, py-1).LineTo(px+21.4, py+0.4).LineTo(px+20, py+4).LineTo(px+18.6, py+0.4).LineTo(px+15, py-1).LineTo(px+18.6, py-2.4).Close()
-	d.p.FillPath(spark, c.accent)
-	if paused {
-		d.chip(200, 268, aiPause, L.TourArtPaused(), c.warn.Alpha(0.16), textToneOn(c.warn, c.text))
-	} else {
-		d.chip(200, 268, navAI, L.TourArtWorking(), c.accent.Alpha(0.14), c.accent)
-	}
-	d.thisComputer(392)
-	d.chip(250, 342, rowLock, L.TourArtKeyHere(), c.card, c.text)
-}
-
 // textToneOn is a status colour for words, darker over a light text
 // colour's page, lighter over a dark one (as textTone does for the theme).
 func textToneOn(col, text style.Color) style.Color {
@@ -464,14 +409,17 @@ func textToneOn(col, text style.Color) style.Color {
 	return col.Mix(style.RGB(0, 0, 0), 0.3)
 }
 
-// privacyScene: this Mac and the four permissions macOS asks for, each
+// privacyScene: this Mac and the three permissions macOS asks for, each
 // allowed or locked.
 func (d artPainter) privacyScene() {
 	c := d.col
-	names := []string{L.TourArtScreen(), L.TourArtControl(), L.TourArtYourInput(), L.TourArtKeychain()}
+	names := []string{L.TourArtScreen(), L.TourArtControl(), L.TourArtKeychain()}
 	n := 0
 	for i, name := range names {
 		x, y := float32(90+140*(i%2)), float32(120+60*(i/2))
+		if i == 2 {
+			x = 160
+		}
 		face, ink, icon := c.card, c.muted, rowLock
 		if d.st.granted[i] {
 			face, ink, icon = c.good.Alpha(0.16), textToneOn(c.good, c.text), rowCheck

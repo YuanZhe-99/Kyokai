@@ -27,7 +27,7 @@ Output is for people by default. `--json` prints the engine's answer as the loca
 response instead (`screenshot`: the file and its size; `move`: the device and the socket); the
 commands that print as things arrive (`watch`, `watch-status`, `tunnel`, `logs`) do not take it.
 `backup --json` still writes the identity only to its file. The JSON is the local API's, which changes only by
-adding fields within version 2; golden tests (`internal/ctl/testdata`) hold it for the AI commands.
+adding fields within version 2.
 
 | Code | Meaning |
 |---|---|
@@ -49,7 +49,6 @@ standard input instead of its variable.
 | `KYOKAI_PERMANENT_PASSWORD` | `permanent`; `protect` when turning protected mode off |
 | `KYOKAI_NETWORK_SECRET` | `network-set`, `network-profile` (unset keeps the stored one) |
 | `KYOKAI_BACKUP_PASSPHRASE` | `backup`, `restore` |
-| `KYOKAI_AI_KEY` | `ai-key` |
 | `KYOKAI_SERVICE_PASSWORD` | `credentials-set` |
 
 ## Commands
@@ -59,9 +58,8 @@ standard input instead of its variable.
 | This device | `status`, `password`, `regenerate`, `permanent`, `name-set`, `access`, `password-grants`, `trusted`, `untrust`, `backup`, `restore`, `reset-identity` |
 | Networks | `network`, `network-set`, `networks`, `network-profile`, `network-remove`, `network-direct`, `network-restart`, `network-backend`, `cores`, `core-install` |
 | Sessions and devices | `connect`, `identify`, `close`, `allow`, `deny`, `forget`, `remove`, `devices`, `route-add`, `route-remove`, `route-prefer`, `screenshot`, `watch`, `watch-status` |
-| AI | `ai`, `ai-set`, `ai-key`, `ai-models`, `ai-start`, `ai-reply`, `ai-tasks`, `ai-follow`, `ai-rename`, `ai-fork`, `ai-compact`, `ai-export`, `ai-pause`, `ai-resume`, `ai-cancel`, `ai-approve`, `ai-decline`, `ai-apps`, `ai-scope`, `ai-folders`, `ai-beside`, `ai-clear`, `ai-stop` |
 | Keys, tunnels and sign-ins | `keys`, `keys-generate`, `keys-remove`, `authorized`, `authorized-add`, `authorized-remove`, `tunnel`, `credentials-set`, `credentials-get`, `credentials-forget` |
-| The engine | `background`, `helper-update`, `move`, `capture-show`, `no-logs`, `protect`, `clipboard-mine`, `logs`, `shutdown` |
+| The engine | `background`, `helper-update`, `move`, `capture-show`, `no-logs`, `protect`, `clipboard-mine`, `legacy-ai-clear`, `logs`, `shutdown` |
 | Itself | `help`, `version` |
 
 `devices` lists the devices this one connected to with their kept addresses; the names the GUI
@@ -69,7 +67,7 @@ gives devices are the GUI's own and stay there. `tunnel --listen PORT` serves a 
 Desktop or VNC on this computer's loopback (never another address), a tunnel per connection;
 without it the tunnel is standard input and output, as OpenSSH's `ProxyCommand` wants, which also
 carries files: `sftp` and `scp` with `-o ProxyCommand="kyokai tunnel --device ID --service ssh"`.
-`ai-follow --id N` prints a task's steps and states as they come, until it ends.
+`legacy-ai-clear` removes leftover local files and secrets from versions that included the discontinued AI feature.
 
 `watch` is for testing the stream (frames per second, gaps, the host's reports, injected input); the
 others are what the GUI does, one request each.
@@ -88,15 +86,3 @@ line shows a host's screen: nothing is followed or written unless a command asks
 path it names. It needs the session's `view-screen` grant, as the viewer does; it asks the host
 for a key frame and decodes it with the viewer's decoder, so a still screen still gives a picture,
 and ten seconds without one is a failure.
-
-## AI scope
-
-`kyokai ai-apps` lists the programs with windows on this device's screen, by the names the AI scope
-uses; `kyokai ai-scope --apps A,B` grants the AI only those programs' windows for this session, and
-`kyokai ai-scope` with no apps gives it the whole desktop again ([computer-use.md](computer-use.md#ai-scope));
-`kyokai ai-folders --folders "C:\Work;D:\Shared"` (separated as `PATH` is: `;` on Windows, `:` elsewhere)
-grants only those folders, checked, not enforced, and with no folders every folder again. `ai` shows both,
-and the panes the GUI lends the AI; `kyokai ai-beside --on` lets the AI work in its granted window beside
-you ([computer-use.md](computer-use.md#beside-the-host-user)), `--on=false` stops it; `ai-start --pane ID` starts a task in one of them
-([computer-use.md](computer-use.md#ai-on-a-pane)).
-The scope is the host user's to set, so these commands speak to this device's own engine only.

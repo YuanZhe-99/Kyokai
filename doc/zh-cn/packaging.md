@@ -11,9 +11,9 @@ x64）；macOS 目标需要 Mac；Linux 目标需要同架构的 Linux 主机，
 
 | 平台 | 文件 |
 |---|---|
-| Windows（x64、ARM64） | `Kyokai.exe` 与 `bin/kyokai-svc.exe`、`bin/kyokai.exe`（命令行，[cli.md](cli.md)）、`bin/kyokai_core.dll`、`bin/kyokai-agent.exe`（agent sidecar，内含 Bun 的运行时）、`licenses/`；按用户安装的 NSIS 安装包（`%LOCALAPPDATA%\Programs\Kyokai`，无需管理员权限）；便携 zip |
-| macOS（Apple 芯片、Intel） | `Kyokai.app`，其中有 `Contents/Resources/bin/kyokai-svc`（应用的引擎）、`kyokai`（命令行）与 `kyokai-agent`（agent sidecar，助手 bundle 中其引擎旁也有一份）与 `bin/Kyokai Helper.app`（核心库与助手自己的引擎，[run-modes.md](run-modes.md)），以及 `.dmg` |
-| Linux（x64、ARM64） | `kyokai`，其中有 `bin/kyokai-svc`、`bin/kyokai`（命令行）、`bin/libkyokai_core.so`、`bin/kyokai-agent` 与 `licenses/`；安装到 `/opt/kyokai` 的 Debian 包（依赖 GTK 3、`libayatana-appindicator3-1`、`libpipewire-0.3-0t64`、`libva2`、`libva-drm2` 以及 libavcodec 62、61 或 60；它不能自行更新，又没有软件包仓库，需手动在其上安装更新的 `.deb`）、带 `install.sh` 的归档（安装到 `~/.local`，无需 root，自动更新），以及 AppImage（相同的文件；不自动更新，从它安装的助手不监视应用文件夹，[run-modes.md](run-modes.md)） |
+| Windows（x64、ARM64） | `Kyokai.exe` 与 `bin/kyokai-svc.exe`、`bin/kyokai.exe`（命令行，[cli.md](cli.md)）、`bin/kyokai_core.dll`、`licenses/`；按用户安装的 NSIS 安装包（`%LOCALAPPDATA%\Programs\Kyokai`，无需管理员权限）；便携 zip |
+| macOS（Apple 芯片、Intel） | `Kyokai.app`，其中有 `Contents/Resources/bin/kyokai-svc`（应用的引擎）、`kyokai`（命令行）与 `bin/Kyokai Helper.app`（核心库与助手自己的引擎，[run-modes.md](run-modes.md)），以及 `.dmg` |
+| Linux（x64、ARM64） | `kyokai`，其中有 `bin/kyokai-svc`、`bin/kyokai`（命令行）、`bin/libkyokai_core.so` 与 `licenses/`；安装到 `/opt/kyokai` 的 Debian 包（依赖 GTK 3、`libayatana-appindicator3-1`、`libpipewire-0.3-0t64`、`libva2`、`libva-drm2` 以及 libavcodec 62、61 或 60；它不能自行更新，又没有软件包仓库，需手动在其上安装更新的 `.deb`）、带 `install.sh` 的归档（安装到 `~/.local`，无需 root，自动更新），以及 AppImage（相同的文件；不自动更新，从它安装的助手不监视应用文件夹，[run-modes.md](run-modes.md)） |
 | Android（`arm64-v8a`，Android 8.0+） | `Kyokai-<version>-android-arm64.apk`（`com.yuanzhe.kyokai`，仅控制端，16 KB 页大小对齐，内含 `libmygoapp.so`、`scripts/build-android-core.sh` 构建的 `libkyokai_core.so` 与 `assets/resources/licenses/`） |
 | 全部 | 设置 `MYGO_UPDATER_PRIVATE_KEY` 时：签名的更新归档、增量包与 `update-<target>.json`（桌面端） |
 
@@ -22,7 +22,7 @@ x64）；macOS 目标需要 Mac；Linux 目标需要同架构的 Linux 主机，
 ## 签名
 
 - **更新：** Ed25519（MyGo 更新器）；归档覆盖整个应用，包括核心库。
-- **macOS 代码签名：** 发布版本使用维护者的 Apple Development 证书（免费的 Personal Team，因此带 Team ID），在 runner 上导入临时钥匙串；工作流按该身份的 SHA-1 签名（在本地由 `MYGO_SIGN` 指定它）。有 Team ID 时，屏幕录制、辅助功能与输入监控的授权以及钥匙串的“始终允许”都会跨构建与更新保留（已在 macOS 27 上确认）。应用未经公证，因此首次启动时 Gatekeeper 仍会要求“仍要打开”。证书有效期一年：在 Xcode 中续期，导出 `.p12` 并替换两个密钥。`packaging/macos/app.entitlements` 与
+- **macOS 代码签名：** 发布版本使用维护者的 Apple Development 证书（免费的 Personal Team，因此带 Team ID），在 runner 上导入临时钥匙串；工作流按该身份的 SHA-1 签名（在本地由 `MYGO_SIGN` 指定它）。有 Team ID 时，屏幕录制与辅助功能的授权以及钥匙串的“始终允许”都会跨构建与更新保留（已在 macOS 27 上确认）。应用未经公证，因此首次启动时 Gatekeeper 仍会要求“仍要打开”。证书有效期一年：在 Xcode 中续期，导出 `.p12` 并替换两个密钥。`packaging/macos/app.entitlements` 与
   `packaging/macos/engine.entitlements`（`bin/kyokai-svc` 与 `bin/Kyokai Helper.app` 的 `macos.helperEntitlements`）在 hardened runtime 下关闭库验证，并允许麦克风与摄像头（NanoKVM USB 的采集卡，`mygo.json` 与
   `scripts/build.sh` 中带有 `NSCameraUsageDescription`）。没有证书时应用为 ad-hoc 签名。
 - **Windows：** 没有代码签名；首次启动时 SmartScreen 会警告。设置 `KYOKAI_SIGNING_KEY` 时，`bin` 文件夹中还有 `bundle.json` 与 `bundle.sig`，

@@ -73,10 +73,10 @@ func (s Settings) AppGone() bool {
 	return s.AppDir != "" && !fileExists(filepath.Join(s.AppDir, exeName("kyokai-svc")))
 }
 
-// binaries are the files the helper runs, copied from the app: the engine,
-// the core, and the agent sidecar its AI tasks run through.
+// binaries are the files the helper runs, copied from the app: the engine
+// and the core library.
 func binaries() []string {
-	return []string{exeName("kyokai-svc"), core.LibraryName(), exeName("kyokai-agent")}
+	return []string{exeName("kyokai-svc"), core.LibraryName()}
 }
 
 // svcPath is the installed engine.

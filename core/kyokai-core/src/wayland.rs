@@ -1,4 +1,4 @@
-//! Linux on Wayland (doc/en-us/computer-use.md, "Linux"): the screen through
+//! Linux on Wayland (doc/en-us/remote-desktop.md, "Linux"): the screen through
 //! the ScreenCast portal and PipeWire, input through the RemoteDesktop
 //! portal, and the host user's own input from the input devices.
 //!
@@ -12,7 +12,7 @@
 //! still and no remote or AI input is injected.
 
 use crate::clipboard::{self, Item};
-use crate::input::{Area, Event, LocalInput, Mods, PointerAction};
+use crate::input::{Area, Event, Mods, PointerAction};
 use crate::video::{Display, Got, Take, order};
 use ashpd::desktop::PersistMode;
 use ashpd::desktop::clipboard::{
@@ -919,23 +919,6 @@ impl Capture {
         take(&l.bytes, l.width, l.height, l.width * 4);
         Got::Picture
     }
-
-    /// The newest picture at once, waiting for one at most `timeout`.
-    pub fn grab(&mut self, timeout: Duration) -> Result<crate::ai::desktop::Frame, String> {
-        let mut out = None;
-        self.seen = 0;
-        if self.frame(timeout, &mut |bgra, w, h, _| {
-            out = Some(crate::ai::desktop::Frame {
-                bgra: bgra.to_vec(),
-                width: w as u32,
-                height: h as u32,
-            })
-        }) != Got::Picture
-        {
-            return Err("the shared screen gave no picture".into());
-        }
-        out.ok_or_else(|| "the shared screen gave no picture".into())
-    }
 }
 
 impl Drop for Capture {
@@ -1323,165 +1306,6 @@ impl Drop for Injector {
     }
 }
 
-/// What the evdev watch's thread and its readers share.
-#[derive(Default)]
-struct Watched {
-    press: Mutex<Option<Instant>>,
-    moved: Mutex<Option<Instant>>,
-    stop: AtomicBool,
-    ended: AtomicBool,
-}
-
-/// Watches the host user's own keyboard and mouse straight from the input
-/// devices (`/dev/input/event*`), which only the `input` group and root may
-/// read: Wayland lets no program see input meant for others. Kyokai's own
-/// input goes through the compositor and never shows there.
-pub struct Evdev {
-    watched: Arc<Watched>,
-}
-
-impl Evdev {
-    /// Opens every input device it may read and watches them.
-    /// Returns: an error when it may read none.
-    pub fn start() -> Result<Evdev, String> {
-        let mut fds = Vec::new();
-        for entry in std::fs::read_dir("/dev/input")
-            .map_err(|e| e.to_string())?
-            .flatten()
-        {
-            let name = entry.file_name();
-            if !name.to_string_lossy().starts_with("event") {
-                continue;
-            }
-            let path = std::ffi::CString::new(entry.path().as_os_str().as_encoded_bytes())
-                .map_err(|e| e.to_string())?;
-            // SAFETY: a zero-terminated path; the descriptor is owned below.
-            let fd = unsafe {
-                libc::open(
-                    path.as_ptr(),
-                    libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
-                )
-            };
-            if fd >= 0 {
-                // SAFETY: a descriptor just opened and owned by no one else.
-                fds.push(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) });
-            }
-        }
-        if fds.is_empty() {
-            return Err(
-                "on Wayland, watching the host user's own input needs Kyokai Helper or the input group"
-                    .into(),
-            );
-        }
-        let watched = Arc::new(Watched::default());
-        let shared = watched.clone();
-        std::thread::spawn(move || watch_evdev(fds, &shared));
-        Ok(Evdev { watched })
-    }
-
-    pub fn input(&self) -> LocalInput {
-        LocalInput {
-            press: self.watched.press.lock().ok().and_then(|p| *p),
-            moved: self.watched.moved.lock().ok().and_then(|m| *m),
-        }
-    }
-
-    pub fn stop_requested(&self) -> bool {
-        self.watched.stop.swap(false, Ordering::Relaxed)
-    }
-}
-
-impl Drop for Evdev {
-    fn drop(&mut self) {
-        self.watched.ended.store(true, Ordering::Release);
-    }
-}
-
-/// The evdev event types the watch reads.
-const EV_KEY: u16 = 1;
-const EV_REL: u16 = 2;
-const EV_ABS: u16 = 3;
-
-/// One `struct input_event`: what the watch reads of it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Input {
-    pub kind: u16,
-    pub code: u16,
-    pub value: i32,
-}
-
-/// Reads the events in a buffer of `struct input_event` (a 64-bit time,
-/// then type, code and value).
-pub(crate) fn parse_events(buf: &[u8]) -> Vec<Input> {
-    const SIZE: usize = 24;
-    buf.as_chunks::<SIZE>()
-        .0
-        .iter()
-        .map(|e| Input {
-            kind: u16::from_ne_bytes([e[16], e[17]]),
-            code: u16::from_ne_bytes([e[18], e[19]]),
-            value: i32::from_ne_bytes([e[20], e[21], e[22], e[23]]),
-        })
-        .collect()
-}
-
-/// The watch's loop: notes presses and moves until the watch drops.
-fn watch_evdev(fds: Vec<OwnedFd>, watched: &Watched) {
-    use std::os::fd::AsRawFd;
-    let mut polls: Vec<libc::pollfd> = fds
-        .iter()
-        .map(|f| libc::pollfd {
-            fd: f.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        })
-        .collect();
-    let mut held = BTreeSet::new();
-    let mut buf = [0u8; 24 * 64];
-    while !watched.ended.load(Ordering::Acquire) {
-        // SAFETY: `polls` holds valid descriptors owned by `fds`.
-        let n = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, 200) };
-        if n <= 0 {
-            continue;
-        }
-        for p in &mut polls {
-            if p.revents & libc::POLLIN == 0 {
-                continue;
-            }
-            // SAFETY: reads into a buffer of its length from an owned
-            // descriptor.
-            let got = unsafe { libc::read(p.fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if got <= 0 {
-                continue;
-            }
-            for e in parse_events(&buf[..got as usize]) {
-                let slot = match e.kind {
-                    EV_KEY if e.value != 2 => {
-                        if e.code < 248
-                            && crate::linux::stop_shortcut(
-                                &mut held,
-                                e.code as u8 + 8,
-                                e.value == 1,
-                            )
-                        {
-                            watched.stop.store(true, Ordering::Relaxed);
-                        }
-                        if e.value != 1 {
-                            continue;
-                        }
-                        &watched.press
-                    }
-                    EV_REL | EV_ABS => &watched.moved,
-                    _ => continue,
-                };
-                if let Ok(mut t) = slot.lock() {
-                    *t = Some(Instant::now());
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1498,33 +1322,6 @@ mod tests {
         assert_eq!(dst, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
         copy_rows(&src, 12, &mut dst, 2, 2, true);
         assert_eq!(dst[..8], [3, 2, 1, 4, 7, 6, 5, 8]);
-    }
-
-    #[test]
-    fn input_events_are_read() {
-        let mut buf = vec![0u8; 48];
-        buf[16..18].copy_from_slice(&1u16.to_ne_bytes());
-        buf[18..20].copy_from_slice(&30u16.to_ne_bytes());
-        buf[20..24].copy_from_slice(&1i32.to_ne_bytes());
-        buf[24 + 16..24 + 18].copy_from_slice(&2u16.to_ne_bytes());
-        buf[24 + 20..24 + 24].copy_from_slice(&(-3i32).to_ne_bytes());
-        assert_eq!(
-            parse_events(&buf),
-            [
-                Input {
-                    kind: 1,
-                    code: 30,
-                    value: 1
-                },
-                Input {
-                    kind: 2,
-                    code: 0,
-                    value: -3
-                },
-            ]
-        );
-        // A torn event at the end is not read.
-        assert_eq!(parse_events(&buf[..40]).len(), 1);
     }
 
     /// A Kyokai window pauses the picture only while capture hides Kyokai.

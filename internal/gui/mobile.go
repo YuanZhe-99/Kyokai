@@ -74,10 +74,6 @@ type mobileState struct {
 
 	// Sheets and dialogs.
 	clipSheetOpen bool
-	aiSheetOpen   bool
-	aiSheetDevice string
-	aiHistOpen    bool
-	aiHistDevice  string
 	typeTextOpen  bool
 	typeTextValue string
 	menuSheetOpen bool
@@ -99,8 +95,6 @@ type mobileState struct {
 	sigOnce      sync.Once
 	rev          *ui.Signal[uint64]
 	clipSheetSig *ui.Signal[bool]
-	aiSheetSig   *ui.Signal[bool]
-	aiHistSig    *ui.Signal[bool]
 	typeTextSig  *ui.Signal[bool]
 	menuSheetSig *ui.Signal[bool]
 }
@@ -111,8 +105,6 @@ func (ms *mobileState) ensureSigs() {
 	ms.sigOnce.Do(func() {
 		ms.rev = ui.NewSignal[uint64](0)
 		ms.clipSheetSig = ui.NewSignal(ms.clipSheetOpen)
-		ms.aiSheetSig = ui.NewSignal(ms.aiSheetOpen)
-		ms.aiHistSig = ui.NewSignal(ms.aiHistOpen)
 		ms.typeTextSig = ui.NewSignal(ms.typeTextOpen)
 		ms.menuSheetSig = ui.NewSignal(ms.menuSheetOpen)
 	})
@@ -124,12 +116,6 @@ func (ms *mobileState) syncSheetSigs() {
 	ms.ensureSigs()
 	if ms.clipSheetSig.Peek() != ms.clipSheetOpen {
 		ms.clipSheetSig.Set(ms.clipSheetOpen)
-	}
-	if ms.aiSheetSig.Peek() != ms.aiSheetOpen {
-		ms.aiSheetSig.Set(ms.aiSheetOpen)
-	}
-	if ms.aiHistSig.Peek() != ms.aiHistOpen {
-		ms.aiHistSig.Set(ms.aiHistOpen)
 	}
 	if ms.typeTextSig.Peek() != ms.typeTextOpen {
 		ms.typeTextSig.Set(ms.typeTextOpen)
@@ -399,8 +385,8 @@ func (a *App) mobileEnterForeground() {
 	a.mobileSyncSessions()
 }
 
-// mobileDisconnectAllSessions closes every open desktop, service, SSH and
-// AI-link controller session on mobile and clears session-bound sheets.
+// mobileDisconnectAllSessions closes every open desktop, service, and SSH
+// controller session on mobile and clears session-bound sheets.
 func (a *App) mobileDisconnectAllSessions() {
 	ms := a.mobile
 	a.mu.Lock()
@@ -412,11 +398,6 @@ func (a *App) mobileDisconnectAllSessions() {
 	for _, s := range a.services {
 		services = append(services, s)
 	}
-	links := make([]*aiLink, 0, len(a.aiLinks))
-	for k, l := range a.aiLinks {
-		links = append(links, l)
-		delete(a.aiLinks, k)
-	}
 	var termKeys []string
 	if ms != nil {
 		for k := range ms.terms {
@@ -424,7 +405,6 @@ func (a *App) mobileDisconnectAllSessions() {
 		}
 		ms.activeSession = ""
 		ms.clipSheetOpen = false
-		ms.aiSheetOpen = false
 		ms.typeTextOpen = false
 		ms.menuSheetOpen = false
 	}
@@ -440,18 +420,6 @@ func (a *App) mobileDisconnectAllSessions() {
 	}
 	for _, k := range termKeys {
 		a.mobileCloseSSH(k)
-	}
-	for _, l := range links {
-		l.mu.Lock()
-		conn := l.conn
-		l.mu.Unlock()
-		if conn != nil {
-			_ = conn.Close()
-		}
-		if id := l.sid.Load(); id != 0 {
-			a.dropSession(id)
-			go a.closeSession(id)
-		}
 	}
 	if connected && !quitting {
 		go func() {
@@ -634,7 +602,7 @@ func collectShareFiles(paths []string) []string {
 var mobileKeepAwake = func() func() { return mygo.Power.KeepAwake("Remote session", true) }
 
 // mobileSyncSessions updates the Android foreground service notification and
-// records any observed AI task summaries into MobileAIHistory.
+// display wake lock for active controller sessions.
 func (a *App) mobileSyncSessions() {
 	if a.mobile == nil {
 		return
@@ -650,11 +618,6 @@ func (a *App) mobileSyncSessions() {
 	visible := a.visible
 	viewing := a.mobile.activeSession != "" && visible
 	quitting := a.quitting
-	noLogs := a.prefs.NoLogs
-	links := make([]*aiLink, 0, len(a.aiLinks))
-	for _, l := range a.aiLinks {
-		links = append(links, l)
-	}
 	var text string
 	if keep && count > 0 {
 		text = fmt.Sprintf("%d active session(s)", count)
@@ -698,65 +661,6 @@ func (a *App) mobileSyncSessions() {
 			}
 		}
 	}
-	if !noLogs {
-		for _, l := range links {
-			snap := l.snapshot()
-			if snap.task != nil {
-				a.recordMobileAIHistory(l.device, snap.task)
-			}
-		}
-	}
-}
-
-func (a *App) recordMobileAIHistory(device string, task *localapi.AITask) {
-	if device == "" || task == nil {
-		return
-	}
-	a.mu.Lock()
-	if a.prefs.NoLogs {
-		a.mu.Unlock()
-		return
-	}
-	p := a.prefs
-	a.mu.Unlock()
-
-	sum := MobileAITaskSummary{
-		ID:          task.ID,
-		Instruction: task.Instruction,
-		State:       task.State,
-		Steps:       len(task.Steps),
-		InputTokens: int(task.Tokens.Input),
-		OutTokens:   int(task.Tokens.Output),
-		Updated:     task.Updated,
-	}
-	if sum.Updated == 0 {
-		sum.Updated = time.Now().Unix()
-	}
-
-	a.mu.Lock()
-	cur := slices.Clone(p.MobileAIHistory[device])
-	idx := slices.IndexFunc(cur, func(x MobileAITaskSummary) bool { return x.ID == sum.ID })
-	if idx >= 0 && cur[idx] == sum {
-		a.mu.Unlock()
-		return
-	}
-	if idx >= 0 {
-		cur[idx] = sum
-	} else {
-		cur = append([]MobileAITaskSummary{sum}, cur...)
-	}
-	slices.SortStableFunc(cur, func(x, y MobileAITaskSummary) int { return cmp.Compare(y.Updated, x.Updated) })
-	if len(cur) > 100 {
-		cur = cur[:100]
-	}
-	hist := make(map[string][]MobileAITaskSummary, len(p.MobileAIHistory)+1)
-	for k, v := range p.MobileAIHistory {
-		hist[k] = v
-	}
-	hist[device] = cur
-	p.MobileAIHistory = hist
-	a.mu.Unlock()
-	a.setPrefs(p)
 }
 
 func (a *App) addMobileRecentTarget(target string) {
@@ -779,7 +683,7 @@ func (a *App) addMobileRecentTarget(target string) {
 func (a *App) mobileOpenSessionCount() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	n := len(a.viewers) + len(a.services) + len(a.aiLinks)
+	n := len(a.viewers) + len(a.services)
 	if a.mobile != nil {
 		n += len(a.mobile.terms)
 	}

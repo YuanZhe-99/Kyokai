@@ -1,7 +1,7 @@
 # User guide
 
-Kyokai lets you see and operate another computer, and lets an AI operate a computer for its user —
-always on the computer being operated, with that computer's own AI provider key. This guide is
+Kyokai lets you see and operate another computer over an end-to-end encrypted connection, and
+reach its SSH, Remote Desktop, VNC or NanoKVM USB without opening ports. This guide is
 for the people using it; how it works is in the other pages of this folder.
 
 ## Install and start
@@ -15,11 +15,11 @@ running there (**General** can make the close button quit instead). Kyokai does 
 with Windows unless you switch on "Open at login"; started at login, it opens no window and waits
 in the notification area (the menu bar on a Mac), unless you switch off "Start in the tray when opened
 at login". **About & updates** can install updates on its own — when the computer is idle, or every
-day at an hour you choose — but only while nothing is connected, no request waits and no AI task
-runs; Kyokai restarts into the new version as it was, in the tray if it was there.
+day at an hour you choose — but only while nothing is connected and no request waits;
+Kyokai restarts into the new version as it was, in the tray if it was there.
 
 The first time Kyokai starts, a short tour shows what it does, step by step: networks, connecting,
-letting others in, AI, how far others reach while nobody is at the computer, and keeping it awake
+letting others in, how far others reach while nobody is at the computer, and keeping it awake
 (on Windows, that a computer needs a monitor or a dummy plug to show a picture, else Remote
 Desktop or a virtual display driver). **Skip** asks first, then starts with No privileges, which
 needs no administrator. **General**, **Show the tour again**, shows it later; closing it then
@@ -27,7 +27,7 @@ changes nothing.
 
 The window is a sidebar and, beside it, panes: Home, and each connection. The gear at the bottom of
 the sidebar opens **Settings** over the whole window: **General**, **Access**, **Network**,
-**Security & privacy**, **Run mode**, **AI providers** and **About & updates**; Escape or × closes it.
+**Security & privacy**, **Run mode** and **About & updates**; Escape or × closes it.
 Beside the gear, the appearance follows the system or stays light or dark, and the networks'
 state opens Network. The magnifier there, or Ctrl+K (⌘K on a Mac), searches the devices, the open
 panes, the settings and a few actions: type a few letters, choose with ↑ and ↓, and press Enter.
@@ -35,9 +35,8 @@ panes, the settings and a few actions: type a few letters, choose with ↑ and �
 On macOS, open the disk image and drag Kyokai to Applications. Kyokai is signed but not notarized
 by Apple, so macOS may call the downloaded app damaged: run
 `xattr -dr com.apple.quarantine /Applications/Kyokai.app` in Terminal once, then open it.
-Its first-run tour asks for **Screen Recording** (so others can see this screen),
-**Accessibility** (so they can use the mouse and keyboard) and **Input Monitoring** (so your own
-keyboard and mouse pause an AI task, and Control+Option+Shift+Esc stops it). Allow them in System
+Its first-run tour asks for **Screen Recording** (so others can see this screen) and
+**Accessibility** (so they can use the mouse and keyboard). Allow them in System
 Settings, Privacy & Security; **Privacy permissions** on Home and in Access shows what is still
 missing and opens the right page of System Settings with **Allow…**. A permission you allow counts only after Kyokai
 starts again: click **Reopen Kyokai** on its row. Allow Kyokai to use its
@@ -89,12 +88,11 @@ Under **Connect to a device** on Home, enter the other device's Device ID and ch
 (or press Enter), or choose **Connect** on its card under **Devices** (a green dot means it is on
 your network; **Online** shows only those). By default you ask to see the screen, use the mouse
 and keyboard, share the clipboard and copy files. **Open as** chooses what Connect opens: the
-**Desktop**, its **SSH**, **Remote Desktop** or **VNC** (see below), or an **AI task**, which asks
-for the AI permissions as well, as **Connect with AI** in a device's ⋯ menu does. Switch on
+**Desktop**, its **SSH**, **Remote Desktop**, **VNC** or **NanoKVM USB** (see below). Switch on
 **Others in my networks** to also see the Kyokai devices your networks reach that you never
 connected to, each with Connect. The connection opens as a pane of its own, listed in the sidebar.
 The **+** at the top of the sidebar opens one from anywhere: choose what to open — **Desktop**,
-**SSH**, **Remote Desktop**, **VNC** or **AI task** —, then the device (type to find it by name,
+**SSH**, **Remote Desktop** or **VNC** —, then the device (type to find it by name,
 Device ID or address; a device that does not offer that kind is greyed and says so), whether it
 opens **On its own** or **Beside current**, and open it.
 While the other computer's user is asked, the pane offers to enter its password instead; with
@@ -109,8 +107,6 @@ anything more its user is asked. The other computer's user chooses what to allow
 | Use the mouse and keyboard | operate it from the picture |
 | Share the clipboard | copy text on one side and paste it on the other |
 | Copy files | copy files or folders on one side and paste them on the other (up to 1000 items and 1 GiB at a time) |
-| Run AI tasks | give the other computer's AI a task and steer it |
-| Approve AI actions | answer the approvals of those tasks |
 
 Once connected, the pane shows the other screen; click a connection in the sidebar to show it, and
 **Hide the sidebar** at its top keeps only its icons; double-click it to hide the sidebar
@@ -143,7 +139,7 @@ When the connection is relayed although the other computer is on your local netw
 offers **Connect directly**, which turns on Try direct connections, or **Not now**.
 **Full screen** fills the display.
 Click the picture to use the mouse and keyboard there; Kyokai's own windows on the other computer take your input only
-where its user turned off **Hide Kyokai from screen capture**, and not while a connection request or an AI approval waits
+where its user turned off **Hide Kyokai from screen capture**, and not while a connection request waits
 there. **Actions** can **Lock screen**, send **Ctrl+Alt+Del** (when the other computer runs
 Kyokai as a helper) and **Block their keyboard and mouse** while you work, or turn on **Privacy mode**, which also
 blacks out their screen while you still see it; its user can always lift both with
@@ -297,8 +293,7 @@ service's sign-in — or **Forget all**.
 ## Let someone control this device
 
 Someone with your password gets in at once with what Access, **With a correct password**,
-allows — the tiles turned on (by default seeing the screen, the mouse and keyboard, the clipboard and files, but no AI
-tasks). Otherwise — they ask for more, ask without a password, or a known Device ID arrives with a
+allows — the tiles turned on (by default seeing the screen, the mouse and keyboard, the clipboard and files). Otherwise — they ask for more, ask without a password, or a known Device ID arrives with a
 new key — a request appears above the panes with their Device ID, a warning in the last
 two cases, and a tile for each permission they asked for, all on at first: turn off what you do not want to give, then **Allow**, or **Deny**. Devices you allowed are listed in
 Access; **Remove** revokes one at once and ends its connections. There, **Ways to sign in**
@@ -307,7 +302,7 @@ connect, each with its own switch, in any combination; with none on, every conne
 you. **Connect without asking** (on by default) lets a way that is on in without asking you; switched
 off, you are always asked. With nobody at the computer (Background service), only the permanent
 password or a key gets in. Your own use
-of the keyboard and mouse always wins over theirs and over any AI.
+of the keyboard and mouse always wins over theirs.
 
 ## Run Kyokai as a helper
 
@@ -328,63 +323,22 @@ Recording and Accessibility (Device Control and Data Access) permissions: after 
 opens, then click **Restart Kyokai Helper**. Switching back to No privileges on a Mac needs no
 password.
 
-## AI on this computer
-
-In Settings, **AI providers**, add a provider from its template (Claude and OpenAI
-are there already; OpenRouter, Gemini, Qwen, Ollama and many more are a click away, or **Custom**
-for any other), enter your API key, add models by id or with **List models**, and choose the
-**Model** tasks use. Other providers need a model that accepts images and calls tools. Choose also and when to be asked: **Risky steps (Auto)** (the default: it asks before terminals,
-password managers, settings, installers, sending, paying and the like, and whenever it cannot tell
-what an action reaches; [computer-use.md](computer-use.md#approvals)) or **Every action**. The key stays in this computer's secrets store and is never shown again or sent anywhere
-but to the provider.
-
-Then open an AI task: **+** at the top of the sidebar, **AI task**, **This computer** (or search
-for **New AI task**). Describe the task in the box and press Enter, or pick one of the
-suggestions. Each AI task is a pane of its own, named after its first instruction; **Rename** in
-its header gives it another name, and you can open several, though one computer runs one task at
-a time. While the task works you see what the model says and each action it takes; an action that
-needs your approval waits in the conversation with **Allow** and **Deny**, and a card above the
-panes and a notification tell you when its pane is not in view. **Pause**, **Resume** and **Stop**
-sit where Send was. When the task is done, write again to continue it. A new task's pane lists
-your recent tasks, here and on other computers (never screenshots); Settings, **AI providers**, clears
-them, and chooses whether Enter or Shift+Enter sends.
-
-The AI sends screenshots of this computer's screen to the provider you chose. Kyokai's own windows
-are left out of them, and out of screen sharing and other remote-desktop tools too. To see and
-change Kyokai through another remote-desktop tool, for example on a computer nobody sits at, turn
-off **Hide Kyokai from screen capture** in Security & privacy (Kyokai asks first): the AI then sees Kyokai's
-windows as well, and people controlling this computer through Kyokai can use them too. The AI never
-can, and nobody can while a connection request or an AI approval waits for you.
-
-## AI on another computer
-
-Open an AI task on another computer from **+** (**AI task**, then the device), from **Open as**
-**AI task** on Home, from **AI** on its card, or with **AI** in its desktop's toolbar, which puts
-the task beside the desktop. Kyokai asks that computer for **Run AI tasks** and **Approve AI
-actions** only — its user is asked as for any connection — and the task runs there with that
-computer's provider and key. **Watch its screen** in the task's header opens its desktop beside
-the task. Everyone connected to that computer sees the same task and the same draft as it is
-typed, and so does its own user. With **Approve AI actions** you can answer its approvals; the
-other computer's user can always answer them too, and sees a card above its panes while your task works there,
-with **Stop** at hand. Closing the task's pane pauses the task there.
-
 ## Safety
 
-- Using the keyboard or mouse on a computer pauses its AI task at once; moving the mouse just after
-  clicking Resume or Allow does not.
-- **Ctrl+Alt+Shift+Esc** stops a running AI task, as does **Stop AI task** in the tray menu. It also
-  gives you your keyboard and mouse back when a controlling person blocked them.
-- A person at the controlling device who uses the mouse or keyboard in the viewer takes over: the
-  AI task pauses first.
-- When the controlling device disconnects, its AI task pauses.
+- **Ctrl+Alt+Shift+Esc** gives you your keyboard and mouse back when a controlling person blocked
+  them or turned on Privacy mode.
 - Network membership alone grants nothing; every session needs your password or your confirmation.
-- **Protected mode** (Security & privacy; needs a permanent password) leaves only the AI settings and
-  AI tasks in Kyokai on this computer, for someone who should use the AI here but change nothing
-  else. To turn it off, enter the permanent password in the card above the AI task.
+- **Protected mode** (Security & privacy; needs a permanent password) locks Kyokai's settings and
+  outgoing connections on this computer behind the permanent password while keeping incoming host
+  confirmations and Disconnect available. To turn it off, enter the permanent password in the unlock
+  card.
 - **No logs** (Security & privacy) keeps Kyokai from writing logs or crash reports and from keeping a
   record of connections: trusted devices and Home's devices last only until Kyokai quits, and the logs
   already written are deleted. It is a trade-off: afterwards you can't find out who connected to
   this computer or which devices it connected to, so Kyokai asks before turning it on.
+- If you upgraded from an older version that included the discontinued AI feature, Kyokai detects
+  any leftover local AI configuration files or keys and shows a notice with a **Clean up** button
+  so you can remove them (or run `kyokai legacy-ai-clear`).
 
 ## Back up your identity
 
@@ -405,8 +359,6 @@ warning and can choose **Forget old identity**.
   network, Kyokai restarts its own part in it once and tries again; otherwise the failed connection
   offers **Restart network and reconnect**, which briefly drops your other connections over that
   network ([networking.md](networking.md), "One-way routes").
-- An AI task stops with an error: the reason (an unaccepted key, a provider that did not answer)
-  is shown with the task.
 - Kyokai stops answering or closes: with logs on, `gui-crash.log` and `engine.log` in the logs
   folder (About & updates, Diagnostics) say where it was — a frozen window writes its state there after 10
   seconds. On a Mac, `kill -QUIT` and the Kyokai process number write it at once, the system keeps a

@@ -44,9 +44,8 @@ SSH 风格的 Ed25519 密钥可以不用密码登录 Kyokai（[protocol.md](prot
 
 ## 权限
 
-`view-screen`、`control-input`、`run-ai-task`、`approve-ai-action`、`clipboard`、`files`（通过剪贴板复制文件；`clipboard` 不包含它）、`hear-sound`（被控端的声音；`view-screen` 不包含它）、`see-status`（静默查看被控端的状态，[computer-use.md](computer-use.md)，“被控端状态”），`use-ssh`、`use-rdp` 与 `use-vnc`（通往被控端自身 SSH、远程桌面或 VNC 的隧道，[remote-services.md](remote-services.md)），以及 `use-nanokvm`（经被控端的 NanoKVM USB 有线连接的电脑，[remote-services.md](remote-services.md)，“NanoKVM USB”）。控制端请求一组权限；被控端用户授予其中
-的子集；任何权限都不隐含另一个。加入网络本身不授予任何权限。`run-ai-task` 允许控制端在被控端上启动 AI 任务（使用被控端的密钥运行），并控制被控端的任务，无论由谁发起（被控端为所有控制端保留同一份 AI 记录）；
-`approve-ai-action` 允许它答复该任务的批准请求（[computer-use.md](computer-use.md)）。移除受信任设备会立即撤销它：它与本机的进行中会话结束，续接令牌被丢弃。
+`view-screen`、`control-input`、`clipboard`、`files`（通过剪贴板复制文件；`clipboard` 不包含它）、`hear-sound`（被控端的声音；`view-screen` 不包含它）、`see-status`（静默查看被控端的状态，[remote-desktop.md](remote-desktop.md)，“被控端状态”），`use-ssh`、`use-rdp` 与 `use-vnc`（通往被控端自身 SSH、远程桌面或 VNC 的隧道，[remote-services.md](remote-services.md)），以及 `use-nanokvm`（经被控端的 NanoKVM USB 有线连接的电脑，[remote-services.md](remote-services.md)，“NanoKVM USB”）。控制端请求一组权限；被控端用户授予其中
+的子集；任何权限都不隐含另一个。加入网络本身不授予任何权限。来自旧对端的未知权限名在反序列化时会被忽略；若非空请求中的权限全部未知，则以 `denied` 拒绝。移除受信任设备会立即撤销它：它与本机的进行中会话结束，续接令牌被丢弃。
 
 ## 准入
 
@@ -64,7 +63,7 @@ SSH 风格的 Ed25519 密钥可以不用密码登录 Kyokai（[protocol.md](prot
 | 给出被控端不接受的那类正确密码 | 按密码错误拒绝 |
 
 哪些密码可以打开被控端，在“访问”的“登录方式”下选择：临时密码一个开关，固定密码一个开关，可任意组合（`password_mode`：`temporary`、`permanent`、`both` 或 `none`；默认两者）。为 `none` 时两种密码都不能打开被控端：只有可连接的密钥，或询问被控端用户。0.5.1 及更早的引擎读到保存的 `none` 时退回其默认值，即两者。“无需确认即可连接”（默认开启）让被接受的密码或密钥无需确认即可接入，关闭后每次连接都会询问。密码无需确认即可授予哪些权限也在那里选择（“使用正确密码时”），每个权限一个开关，保存在机密存储中：默认是 `view-screen`、
-`control-input`、`clipboard`、`files`、`hear-sound`（控制端默认也请求这些）与 `see-status`；AI 权限与各项服务始终需要确认，除非在那里打开。旧版本保存了授予的权限的被控端，会在启动时一次性获得新权限的默认值（`password_grants_known` 记录所保存的授予是基于哪些权限选择的）：`see-status` 打开，各项服务关闭。
+`control-input`、`clipboard`、`files`、`hear-sound`（控制端默认也请求这些）与 `see-status`；各项服务始终需要确认，除非在那里打开。旧版本保存了授予的权限的被控端，会在启动时一次性获得新权限的默认值（`password_grants_known` 记录所保存的授予是基于哪些权限选择的）：`see-status` 打开，各项服务关闭。
 
 ## 被控端确认
 
@@ -108,10 +107,10 @@ ML-KEM-1024 握手的会话：作为控制端时不登录这样的被控端，�
 
 ## 保护模式
 
-“安全”中的**保护模式**（默认关闭）让这台电脑上的 Kyokai 只提供 AI 设置和 AI 任务，适用于本地用户应当运行 AI 任务但不能更改其他任何内容的电脑。
-只有设置了固定密码时才能打开（需确认），也只能用该密码关闭（在其 AI 会话上方的卡片中输入）：核心在本机上对固定密码记录运行 OPAQUE 登录的双方来检查它
+“安全”中的**保护模式**（默认关闭）用固定密码锁定这台电脑上的 Kyokai 设置与对外连接，适用于本地用户应当继续掌控连入本机的连接、但不能更改其他任何内容的电脑。
+只有设置了固定密码时才能打开（需确认），也只能用该密码关闭（在保护模式解锁卡片中输入）：核心在本机上对固定密码记录运行 OPAQUE 登录的双方来检查它
 （`Slots::check_permanent`；临时密码不算），并且在此模式打开时拒绝移除固定密码。这一选择（`protected`）保存在机密存储中，因此重启后仍然有效，
-并随存储迁移。引擎在本地 API 上强制执行它，所以 `ctl` 也同样受限：打开期间只服务状态、AI 请求、答复确认、断开连接、退出、关闭此模式，以及界面
+并随存储迁移。引擎在本地 API 上强制执行它，所以 `ctl` 也同样受限：打开期间只服务状态、答复确认、断开连接、退出、关闭此模式，以及界面
 在连接时发送的内容（采集、声音、完全无日志、隐私权限、助手更新）。被控端用户仍然掌控一切：确认请求与已连接到本机的设备仍显示在每个页面上。
 
 ## 身份备份、恢复与重置

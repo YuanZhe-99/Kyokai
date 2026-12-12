@@ -1,4 +1,4 @@
-//! Quiet status watchers (doc/en-us/computer-use.md, "Host status"): the
+//! Quiet status watchers (doc/en-us/remote-desktop.md, "Host status"): the
 //! host's side, which sends its samples to a watcher admitted for
 //! `see-status`, and the controller's, which keeps the latest samples of up
 //! to MAX_WATCHED hosts while its GUI holds a lease, in memory only.
@@ -83,16 +83,14 @@ fn reader<R: AsyncRead + Unpin + Send + 'static>(
 
 /// Serves an admitted watcher until either side ends, as the host: a
 /// `system` message with each sample (with what the watcher's password
-/// grants without asking and whether the host's AI is ready) at the pace it
-/// asks for, the heartbeat, and the end when `see-status` leaves the
-/// password grants.
+/// grants without asking) at the pace it asks for, the heartbeat, and the
+/// end when `see-status` leaves the password grants.
 /// Notes: no capture, no input, no awake request.
 pub async fn host<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     mut noise: Transport,
     stop: &Notify,
     access: &crate::access::Access,
-    ai: &crate::ai::Ai,
 ) -> Result<(), Failure> {
     let (rd, mut wr) = tokio::io::split(stream);
     let (mut frames, reading) = reader(rd);
@@ -128,7 +126,6 @@ pub async fn host<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if let Some(s) = sample {
                         let mut s = (*s).clone();
                         s.offers = if access.without_asking() { access.password_grants() } else { Vec::new() };
-                        s.ai = ai.ready();
                         if probed.is_none_or(|t| t.elapsed() >= crate::system::PROBE_EVERY) {
                             services = crate::system::listening(access.service_ports()).await;
                             probed = Some(Instant::now());

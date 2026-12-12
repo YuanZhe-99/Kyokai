@@ -55,10 +55,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # kyokai-agent is compiled by Bun (scripts/build.sh).
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: sidecar/package.json
       - name: Install NSIS, for the installers
         run: sudo apt-get update && sudo apt-get install -y nsis zip
       # Packages ship every Rust crate's license text (scripts/build.sh).
@@ -108,10 +104,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # kyokai-agent is compiled by Bun (scripts/build.sh).
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: sidecar/package.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: "1.100.1"
@@ -211,10 +203,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # kyokai-agent is compiled by Bun (scripts/build.sh).
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: sidecar/package.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: "1.100.1"
@@ -269,9 +257,6 @@ jobs:
           key: gradle-android-${{ hashFiles('go.sum') }}
           restore-keys: |
             gradle-android-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: sidecar/package.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: "1.100.1"
@@ -289,7 +274,6 @@ jobs:
           mkdir -p resources/licenses
           cp LICENSE THIRD_PARTY_NOTICES.md third_party/licenses/*.txt resources/licenses/
           cargo about generate --manifest-path core/Cargo.toml -c core/about.toml -o resources/licenses/RUST_LICENSES.txt core/about.hbs
-          (cd sidecar && bun install --frozen-lockfile >/dev/null && bun licenses.ts ../resources/licenses/SIDECAR_LICENSES.txt)
       - name: Core library (Android arm64-v8a)
         run: scripts/build-android-core.sh arm64-v8a
       - name: Build APK

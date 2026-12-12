@@ -117,10 +117,10 @@ func TestRecordSamples(t *testing.T) {
 }
 
 // A card offers a service only when it answers and the saved sign-in
-// grants it without asking, and the AI only when it is also ready there;
-// the most used come first.
+// TestCardActions: a device card shows a service only when the saved sign-in
+// grants it without asking; the most used come first.
 func TestCardActions(t *testing.T) {
-	all := []string{"use-ssh", "use-rdp", "use-vnc", "run-ai-task"}
+	all := []string{"use-ssh", "use-rdp", "use-vnc"}
 	for _, c := range []struct {
 		name    string
 		sample  *localapi.SystemSample
@@ -129,14 +129,12 @@ func TestCardActions(t *testing.T) {
 		want    []string
 	}{
 		{"no status", nil, true, nil, nil},
-		{"all granted, default order", &localapi.SystemSample{Services: []string{"ssh", "rdp", "vnc"}, Offers: all, AI: true}, true, nil, []string{"rdp", "ssh", "vnc", "ai"}},
-		{"AI not granted", &localapi.SystemSample{Services: []string{"rdp"}, Offers: []string{"use-rdp"}, AI: true}, true, nil, []string{"rdp"}},
-		{"AI granted but not ready", &localapi.SystemSample{Offers: all}, true, nil, nil},
+		{"all granted, default order", &localapi.SystemSample{Services: []string{"ssh", "rdp", "vnc"}, Offers: all}, true, nil, []string{"rdp", "ssh", "vnc"}},
 		{"service not answering", &localapi.SystemSample{Services: []string{"ssh"}, Offers: all}, true, nil, []string{"ssh"}},
 		{"service needs the host's user", &localapi.SystemSample{Services: []string{"ssh", "vnc"}, Offers: []string{"use-vnc"}}, true, nil, []string{"vnc"}},
-		{"host without tunnels", &localapi.SystemSample{Services: []string{"ssh"}, Offers: all, AI: true}, false, nil, []string{"ai"}},
-		{"most used first", &localapi.SystemSample{Services: []string{"ssh", "rdp", "vnc"}, Offers: all, AI: true}, true,
-			map[string]int{"vnc": 2, "ai": 5, "ssh": 2}, []string{"ai", "ssh", "vnc", "rdp"}},
+		{"host without tunnels", &localapi.SystemSample{Services: []string{"ssh"}, Offers: all}, false, nil, nil},
+		{"most used first", &localapi.SystemSample{Services: []string{"ssh", "rdp", "vnc"}, Offers: all}, true,
+			map[string]int{"vnc": 2, "ssh": 5}, []string{"ssh", "vnc", "rdp"}},
 		// A NanoKVM is no tunnel: it comes with its own flag.
 		{"NanoKVM offered and granted", &localapi.SystemSample{Nanokvm: true, Offers: []string{"use-nanokvm"}}, false, nil, []string{"nanokvm"}},
 		{"NanoKVM needs the host's user", &localapi.SystemSample{Nanokvm: true, Offers: all}, true, nil, nil},
@@ -249,9 +247,9 @@ func demoHome(a *App) {
 		Disk: localapi.Usage{Used: 470_000_000_000, Total: 512_000_000_000}, Net: localapi.NetRates{RxBps: 1_200_000, TxBps: 80_000, RxTotal: 1_520_000_000, TxTotal: 2_510_000_000},
 		DiskIO:  &localapi.DiskIO{ReadBps: 4_420_000, WriteBps: 1_250_000},
 		Battery: &localapi.Battery{Percent: 82, Charging: true}, Services: []string{"ssh", "vnc"},
-		Offers: []string{"view-screen", "control-input", "see-status", "use-ssh", "use-vnc", "run-ai-task"}, AI: true}
+		Offers: []string{"view-screen", "control-input", "see-status", "use-ssh", "use-vnc"}}
 	desktop := *sample
-	desktop.GPU, desktop.Battery, desktop.Services, desktop.Offers, desktop.AI = nil, nil, []string{"rdp", "ssh"}, []string{"see-status", "use-rdp"}, false
+	desktop.GPU, desktop.Battery, desktop.Services, desktop.Offers = nil, nil, []string{"rdp", "ssh"}, []string{"see-status", "use-rdp"}
 	a.status.Watching = []localapi.Watched{
 		{DeviceID: "657365333", State: "watching", Sample: sample, ReceivedAt: now.Add(-time.Second).UnixMilli()},
 		{DeviceID: "213559601", State: "watching", Sample: &desktop, ReceivedAt: now.Add(-25 * time.Second).UnixMilli()},

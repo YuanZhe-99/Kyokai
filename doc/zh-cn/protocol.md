@@ -78,10 +78,9 @@ OPAQUE（`opaque-ke` 4：Ristretto255、使用 SHA-512 的 TripleDH、Argon2id�
 意外断开的连接（不是 `bye`）可在断开后的 60 秒内恢复（恢复后再次断开的会话重新有 60 秒）：控制端立即重新拨号，之后每 3 秒一次，并发送上一次结果中的令牌。令牌只能使用一次，与控制端的
 设备密钥绑定，只保存在被控端内存中，在其会话存续期间以及被控端发现断开后的 60 秒内有效；告别、被控端的“断开连接”、撤销权限或会话被取代都会使它作废，
 即使那个会话还在关闭中。有效的令牌会让被控端对第 3 帧立即回以接受的结果（相同权限，无需密码与确认，
-并附新令牌），并结束它所恢复的会话——被控端可能还没发现那个会话已断开（否则它会一直占着采集与编码器，直到空闲时限；与任何断开之后一样，该控制端启动的 AI 任务会暂停）；恢复从不会因繁忙被拒绝，因为它取代的是那个会话的位置。其他情况回到正常登录，它与第一次尝试一样带着控制端的密钥与给定的密码：引擎重新启动过的被控端（例如更新了助手）不认得任何令牌，控制端会重新登录而不询问任何人，除非它当初是靠被控端用户的回应进入的。断开时正在传输的内容不会重发。
+并附新令牌），并结束它所恢复的会话——被控端可能还没发现那个会话已断开（否则它会一直占着采集与编码器，直到空闲时限）；恢复从不会因繁忙被拒绝，因为它取代的是那个会话的位置。其他情况回到正常登录，它与第一次尝试一样带着控制端的密钥与给定的密码：引擎重新启动过的被控端（例如更新了助手）不认得任何令牌，控制端会重新登录而不询问任何人，除非它当初是靠被控端用户的回应进入的。断开时正在传输的内容不会重发。
 
-对声明了 `move` 的被控端，恢复会话的控制端在 `client_hello` 中加上 `move: true`：会话迁移到这条连接，旧会话结束时被控端不会暂停该控制端的
-AI 任务。除此之外，这与其他恢复一样：它的视频重新开始（采集与编码器），旧连接上的任何东西都不会移交过来。隧道的恢复方式不同（见“隧道”）。
+对声明了 `move` 的被控端，恢复会话的控制端在 `client_hello` 中加上 `move: true`：会话迁移到这条连接。除此之外，这与其他恢复一样：它的视频重新开始（采集与编码器），旧连接上的任何东西都不会移交过来。隧道的恢复方式不同（见“隧道”）。
 
 ## 会话消息
 
@@ -89,7 +88,7 @@ AI 任务。除此之外，这与其他恢复一样：它的视频重新开始�
 [networking.md](networking.md)，“切换路径”），以及 `bye`。结束会话的一方（会话被关闭，或其引擎停止：
 引擎停止前结束所有会话，最多等待一秒）发送 `bye`，并保持连接打开，直到另一方据此结束会话并关闭连接，或 500 毫秒过去：若先关闭，
 另一方的下一次写入会失败，它会把连接当作丢失并尝试恢复。15 秒内没有任何帧的会话会被关闭。
-视频与输入见“媒体”，AI 任务见其单独一节。
+视频与输入见“媒体”。
 
 运行中的会话把明文交给它自己的写入器，从不等待网络。写入器先发送紧急的内容——视频分片与文件内容以外的一切——并在其间穿插视频分片；
 视频流的说明（`video-start` 与显示器消息）在视频分片中保持其位置，位于旧视频流的帧之后、新视频流的帧之前；排队的视频与文件明文
@@ -105,24 +104,24 @@ AI 任务。除此之外，这与其他恢复一样：它的视频重新开始�
 被控端回复 `{"type": "codec-offer", codecs}`：它能发送且控制端能解码的编码，按它的顺序；控制端可以用 `{"type": "codec", codec}`
 选择其中之一（`auto`，或清单中的名称；其他名称不改变任何东西），并用 `{"type": "audio", on}` 请求被控端的声音（被控端只发给获得 `hear-sound` 的
 控制端，以字节 `0x04` 开头的明文，后接一个 48 kHz 立体声、10 毫秒的 Opus 数据包，静音时不发送，发送某帧的一个分片时已在等待的数据包在
-该帧下一个分片之前发出，[computer-use.md](computer-use.md)“声音”）；恢复的控制端
+该帧下一个分片之前发出，[remote-desktop.md](remote-desktop.md)“声音”）；恢复的控制端
 会在发送其 `codecs` 之前再次发送查看者的 `quality`、`codec`、`audio` 与 `lock-after`。
 查看窗口切换硬件编解码时，控制端再次发送 `codecs`（关闭期间只列软件编解码器）；被控端改用其中最好的一个。
-被控端在第一帧之前发送 `{"type": "video-start", codec, width, height, i444, encoder, hardware}`（`i444` 与 `hardware` 仅在为真时出现；`encoder`：`videotoolbox`、`media-foundation`、`libvpx` 或 `libaom`，由编码器自己报告，测试图案不带此字段；声明了 `recovery` 的被控端会在测试图案的 `video-start` 中加上 `placeholder`：`asleep`、`no-display`、`agent`、`no-encoder`、`retrying`、`no-codec`、`cannot-capture` 或 `nanokvm`；声明了 `resolution` 的被控端加上 `size`，即正在生效的分辨率选择：`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。每帧的最后一个分片到达时，控制端发送 `{"type": "received", frame}`（该帧的编号）；被控端只在未确认的帧少于其窗口允许的数量时发送新帧（3 至 12，由帧率与路径的往返时间决定，[computer-use.md](computer-use.md)“视频”），只接受对它已发送且尚未确认的帧的确认，并且无论确认多久才到都等待：每个控制端（协议 10）都通过有序、可靠的流确认每一帧，因此确认迟到意味着路径慢，而不是帧丢失（断开的连接会在空闲时限时结束）。控制端可以发送
+被控端在第一帧之前发送 `{"type": "video-start", codec, width, height, i444, encoder, hardware}`（`i444` 与 `hardware` 仅在为真时出现；`encoder`：`videotoolbox`、`media-foundation`、`libvpx` 或 `libaom`，由编码器自己报告，测试图案不带此字段；声明了 `recovery` 的被控端会在测试图案的 `video-start` 中加上 `placeholder`：`asleep`、`no-display`、`agent`、`no-encoder`、`retrying`、`no-codec`、`cannot-capture` 或 `nanokvm`；声明了 `resolution` 的被控端加上 `size`，即正在生效的分辨率选择：`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。每帧的最后一个分片到达时，控制端发送 `{"type": "received", frame}`（该帧的编号）；被控端只在未确认的帧少于其窗口允许的数量时发送新帧（3 至 12，由帧率与路径的往返时间决定，[remote-desktop.md](remote-desktop.md)“视频”），只接受对它已发送且尚未确认的帧的确认，并且无论确认多久才到都等待：每个控制端（协议 10）都通过有序、可靠的流确认每一帧，因此确认迟到意味着路径慢，而不是帧丢失（断开的连接会在空闲时限时结束）。控制端可以发送
 `{"type": "key-frame"}`（被控端随后重新说明视频流、其显示器与编码清单，并发送关键帧，除非它上一个发出的关键帧尚未确认：那时等待那一个，这个请求既不强制再发一个，也不开始计算应有画面的时间）——即其界面的请求（打开时、丢失某帧或解码失败之后，以及在关键帧到达之前每秒一次），以及控制端在其队列丢弃帧期间自己的请求
-（最多每秒一次，用它自己的计时器，因此没有帧到达时也会请求），以及发给声明了 `recovery` 的被控端的 `{"type": "no-picture", for_ms, why}`，即其查看窗口已 5 秒没有显示画面（`why`：`decode-error`、`waiting` 或 `stale`；最多每秒一次；被控端把它视为故障，除非其上一个关键帧尚未确认，或画面应到但未满 5 秒，[computer-use.md](computer-use.md)“视频”）——在拥有 `control-input` 时还可发送 `{"type": "input", event}`；发给声明了 `input-sync` 的被控端时，事件可以是 `{"kind": "sync", held: {scans, keys, buttons}}`，即控制端在停顿或恢复之后按住的按键（按扫描码与按名称）与按钮，被控端随即松开该会话按住的其他一切（最多 64 项，且都必须是已知的，否则丢弃）。发送视频期间，被控端每秒发送一次 `{"type": "test-delay"}`，控制端以 `reply: true`
-回传；被控端还会发送 `{"type": "stats", delay_ms, fps, bitrate, encode_ms, frames}`（`encode_ms`：上一秒各帧从画面到编码完成的平均时间；`frames`：它在这一秒发送的帧数，0.4.0 不带此字段；声明了 `recovery` 的被控端加上 `video`：`live`、`dark`、`recovering` 或 `placeholder`）（[computer-use.md](computer-use.md)）；控制端可用
+（最多每秒一次，用它自己的计时器，因此没有帧到达时也会请求），以及发给声明了 `recovery` 的被控端的 `{"type": "no-picture", for_ms, why}`，即其查看窗口已 5 秒没有显示画面（`why`：`decode-error`、`waiting` 或 `stale`；最多每秒一次；被控端把它视为故障，除非其上一个关键帧尚未确认，或画面应到但未满 5 秒，[remote-desktop.md](remote-desktop.md)“视频”）——在拥有 `control-input` 时还可发送 `{"type": "input", event}`；发给声明了 `input-sync` 的被控端时，事件可以是 `{"kind": "sync", held: {scans, keys, buttons}}`，即控制端在停顿或恢复之后按住的按键（按扫描码与按名称）与按钮，被控端随即松开该会话按住的其他一切（最多 64 项，且都必须是已知的，否则丢弃）。发送视频期间，被控端每秒发送一次 `{"type": "test-delay"}`，控制端以 `reply: true`
+回传；被控端还会发送 `{"type": "stats", delay_ms, fps, bitrate, encode_ms, frames}`（`encode_ms`：上一秒各帧从画面到编码完成的平均时间；`frames`：它在这一秒发送的帧数，0.4.0 不带此字段；声明了 `recovery` 的被控端加上 `video`：`live`、`dark`、`recovering` 或 `placeholder`）（[remote-desktop.md](remote-desktop.md)）；控制端可用
 `{"type": "quality", preset, fps, i444, size, custom}` 设置画质，其中 `preset` 为 `speed`、`balanced`、`best`，
 或发给声明了 `custom-quality` 的被控端时为 `custom`，`custom` 即其百分比（10 至 2000，同 RustDesk）；`fps` 是查看窗口的上限，解码不了那么多帧时更低；`i444` 表示在双方都支持时要求全彩（4:4:4）；
 `size` 发给声明了 `resolution` 的被控端，用于选择分辨率（`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。控制端可向声明了 `lock-after` 的被控端发送
 `{"type": "lock-after", on}`：拥有 `control-input` 时，被控端在会话结束时锁定屏幕。有多个显示器时，被控端还会发送 `{"type": "displays", list, current}`（各显示器的位置与尺寸，主显示器在前），控制端可以用
 `{"type": "display", index}` 请求另一个显示器。向声明了 `dynamic-display` 的被控端，拥有 `control-input` 的控制端可发送 `{"type": "display-config", width, height, scale, restore, virtual_display}` 动态调整分辨率或创建 macOS 虚拟 Retina 显示器（`CGVirtualDisplay`），`restore` 为真时恢复原状。发送视频期间，被控端还会在指针移动时发送 `{"type": "cursor", x, y, visible}`，即以画面比例表示的指针位置；`visible` 表示它是否在所显示的显示器上。拥有 `control-input` 时，被控端在会话开始时发送
 `{"type": "actions", ctrl_alt_del, blocked, privacy}`（阻止或隐私模式变化时也会发送），控制端可以发送 `{"type": "action", action}`，其值为 `lock`、`ctrl-alt-del`、`block`、`unblock`、
-`privacy-on`、`privacy-off`，或在被控端声明了 `wake` 时为 `wake`（较旧的被控端改由控制端引擎发送一次 Shift 按下与松开）（[computer-use.md](computer-use.md)）。拥有 `clipboard` 时，任一端都会为本端复制的文本发送 `{"type": "clipboard", text}`（最大 1 MiB），为图片发送
+`privacy-on`、`privacy-off`，或在被控端声明了 `wake` 时为 `wake`（较旧的被控端改由控制端引擎发送一次 Shift 按下与松开）（[remote-desktop.md](remote-desktop.md)）。拥有 `clipboard` 时，任一端都会为本端复制的文本发送 `{"type": "clipboard", text}`（最大 1 MiB），为图片发送
 `{"type": "clipboard-image", png}`（8 位 RGBA PNG 的 base64，最多 3 MiB、3840×2160）。拥有 `files` 时，任一端用 `{"type": "clipboard-files", id,
 files}` 提供本端复制的文件，每个文件为 `{path, size, dir}`（名称之间用 `/` 分隔的相对路径；最多 1000 项、1 GiB）；
 另一端用 `{"type": "files-get", id}` 接受，之后可以用 `{"type": "files-stop", id}` 请发送方停止，发送方用
-`{"type": "files-cancel", id}` 放弃已被接受的提供（[computer-use.md](computer-use.md)，“文件”）。内容随后以明文发送：以字节 `0x03`
+`{"type": "files-cancel", id}` 放弃已被接受的提供（[remote-desktop.md](remote-desktop.md)，“文件”）。内容随后以明文发送：以字节 `0x03`
 和提供的 id（u64，大端）开头，然后是字节：按顺序依次为该提供的每个文件，每个恰好 `size` 字节；较新的提供取代较旧的。只有在控制端可以查看屏幕时，被控端才发送视频：它的屏幕（以从 `codecs` 中选定的编解码器），或在它无法采集期间发送
 320×180 的原始 RGBA 测试图案（编解码器 `raw-rgba`），声明了 `recovery` 的被控端从不把这种情况视为最终状态。
 
@@ -161,37 +160,23 @@ flags, time u64, data]`，[architecture.md](architecture.md)）。
 的被控端，而是在第 2 帧之后就停下（`unsupported`）。被控端没有提供它的 NanoKVM（在询问任何人之前）或串口打不开时以 `service-down` 拒绝，
 另一个已连接时以 `busy` 拒绝；否则像对待任何权限一样准入它，不带续接令牌。此后会话像桌面会话一样运行——带有 `codecs`、`codec-offer`
 与确认的视频、输入事件、`actions`——作用于有线连接的电脑：被控端能发送采集卡自己的画面且控制端能解码时，编码清单加上 `mjpeg`
-（每帧一个 JPEG，都是关键帧），被控端提供 `ctrl-alt-del` 与 `wake`（按一下 Shift）两个操作，没有声音、剪贴板、文件、显示器列表、指针或 AI。
+（每帧一个 JPEG，都是关键帧），被控端提供 `ctrl-alt-del` 与 `wake`（按一下 Shift）两个操作，没有声音、剪贴板、文件、显示器列表或指针。
 
 ## 状态查看者
 
-会话可以不承载桌面，而查看被控端的状态（[computer-use.md](computer-use.md)，“被控端状态”）。对声明了 `status` 的被控端，控制端在
+会话可以不承载桌面，而查看被控端的状态（[remote-desktop.md](remote-desktop.md)，“被控端状态”）。对声明了 `status` 的被控端，控制端在
 `client_hello` 中发送 `watch: true`，并只请求 `see-status`；控制端从不把它发给没有声明 `status` 的被控端，而是在第 2 帧之后就停下
 （`unsupported`）。被控端只在“无需确认即可连接”开启、且正确的密码或密钥在其密码授予的权限之内时才准入查看者，从不询问其用户：其他情况一律以
 `denied` 拒绝。查看者的结果不带续接令牌。此后被控端每次采样都发送 `{"type": "system", at, uptime_s, cpu, memory, gpu, disk, disk_io,
-net, battery, services, offers, ai}`，每 2 秒一次，此外只有 `ping`、`pong` 与 `bye`；没有视频、输入或其他消息。查看者在查看开始时以及每当速度改变时以
+net, battery, services, offers}`，每 2 秒一次，此外只有 `ping`、`pong` 与 `bye`；没有视频、输入或其他消息。查看者在查看开始时以及每当速度改变时以
 `{"type": "pace", "slow": bool}` 说明它要的速度，所有查看者都要求 `slow` 时被控端每 5 秒采样一次；0.6.3 以前的被控端忽略它（每个声明了 `status`
 的被控端都忽略它不认识的消息类型），仍为 2 秒。`see-status` 离开密码授予的权限时，被控端以 `bye` 结束查看；15 秒内没有任何帧时，任一方都会关闭它。
-
-## AI 任务
-
-| 消息 | 方向 | 需要 | 作用 |
-|---|---|---|---|
-| `{"type": "ai-start", key, instruction, thinking?}` | 控制端 → 被控端 | `run-ai-task` | 为该控制端在被控端上启动任务；重复的 key 只启动一个任务；`thinking`（`ai-sessions`）：`low`、`medium`、`high` 或 `max` |
-| `{"type": "ai-command", id, command, text, run?, thinking?}` | 控制端 → 被控端 | `run-ai-task` | 对被控端的任务执行 `pause`、`resume`、`cancel` 或 `reply`（带 `text`，有 `ai-sessions` 时还可带 `thinking`），无论由谁发起；有 `ai-sessions` 时还有 `fork`（在第 `run` 次运行之后，没有则为复制；副本属于被控端自己，并成为它最新的任务）、`compact`、`rename`（`text` 为名称）与 `export`（[computer-use.md](computer-use.md#历史与设置)） |
-| `{"type": "ai-decide", id, approve}` | 控制端 → 被控端 | `approve-ai-action` | 答复被控端任务的批准请求 |
-| `{"type": "ai-draft", text}` | 双向 | `run-ai-task`（控制端 → 被控端） | 下一条指令的草稿：控制端的草稿发给被控端，被控端把共享草稿（任何人最后输入的内容）发给每个控制端 |
-| `{"type": "ai-task", task}` | 被控端 → 控制端 | — | 被控端最新的任务，无论由谁发起，每个控制端看到的都相同；在它变化时以及会话（重新）开始时发送；带最近 20 个操作与 3 条进度说明 |
-| `{"type": "ai-error", error}` | 被控端 → 控制端 | — | 请求被拒绝的原因 |
-| `{"type": "ai-export", id, markdown}` | 被控端 → 控制端 | — | 以 Markdown 表示的任务，`export` 的回答（`ai-sessions`） |
-
-重新连接后命令绝不会重发；被控端改为发送当前的任务。拥有 `control-input` 的控制端发来的输入会在注入之前暂停正在占用桌面的任务（接管）；
-任务执行期间，单纯的指针移动会被丢弃。控制端的引擎把 `ai-task`、`ai-error` 与 `ai-draft` 作为媒体包 5、6 与 10 交给界面；与统计（包 4）一样，较新的任务会替换仍在等待的那个。
 
 ## 兼容性
 
 线路协议保持为 10；0.4.0 之后新增的能力通过声明告知，从不假定。`host_hello` 与 `client_hello` 携带 `features`，
-即一组标记；发送这一列表（即使为空）的版本会忽略它不认识的消息类型、权限名称、会话操作与 AI 命令，而 0.4.0 及更早
+即一组标记；发送这一列表（即使为空）的版本会忽略它不认识的消息类型、权限名称与会话操作（包括来自旧版 1.x 对端的旧 `ai-*`
+消息；若非空的 `want` 中的权限全部未知，则以 `denied` 拒绝，而空的 `want: []` 仅登录会话仍正常准入），而 0.4.0 及更早
 的版本不发送该列表，遇到这些就会结束会话。因此较新的版本只向声明了相应标记的对端发送新的消息类型、新的权限（在
 `want` 或 `granted` 中）或新的拒绝原因；没有该列表即表示 0.4.0 的能力集合。两条问候消息其余部分不变，0.4.0
 也会忽略它不认识的字段，所以双方以共同具备的能力通信。`host_hello` 的 `name`（0.6.11）不需要标记：不认识它的版本会忽略它。协议版本不在本版本所支持范围（10 至 10）内的对端会被当作
@@ -209,8 +194,7 @@ net, battery, services, offers, ai}`，每 2 秒一次，此外只有 `ping`、`
 | `resolution` | 控制端的分辨率选择（`quality` 的 `size`）；被控端 `video-start` 中的 `size` |
 | `custom-quality` | `quality` 的 `custom` 预设与百分比 |
 | `lock-after` | `lock-after`：被控端在会话结束时锁定屏幕（Windows 被控端） |
-| `ai-sessions` | `ai-start` 与 `reply` 的 `thinking`；AI 命令 `fork`、`compact`、`rename` 与 `export`；`ai-export` |
-| `move` | 迁移会话的恢复（`client_hello` 的 `move`：控制端的 AI 任务继续）；可恢复的隧道与 `got`；健康的会话迁移到更好的路径（[networking.md](networking.md)，“切换路径”） |
+| `move` | 迁移会话的恢复（`client_hello` 的 `move`）；可恢复的隧道与 `got`；健康的会话迁移到更好的路径（[networking.md](networking.md)，“切换路径”） |
 | `pq-kem` | 混合 X25519 + ML-KEM-1024 握手与传输（`host_hello` 的 `pq_kem`、第 3 帧的信封；见后量子加密） |
 | `pq-identity` | ML-DSA-65 设备签名（`pq_device_key`、`pq_signature`）及其固定 |
 | `multi-display` | `displays-watch`、以 `0x06` 标记的流、流消息上的 `stream` 与 `display`、指针的 `display` |

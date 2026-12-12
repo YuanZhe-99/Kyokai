@@ -15,9 +15,9 @@ the Linux build with the pinned `appimagetool` (1.9.1, checked against its SHA-2
 
 | Platform | Files |
 |---|---|
-| Windows (x64, ARM64) | `Kyokai.exe` with `bin/kyokai-svc.exe`, `bin/kyokai.exe` (the command line, [cli.md](cli.md)), `bin/kyokai_core.dll`, `bin/kyokai-agent.exe` (the agent sidecar, Bun's runtime inside) and `licenses/`; a per-user NSIS installer (`%LOCALAPPDATA%\Programs\Kyokai`, no administrator rights); a portable zip |
-| macOS (Apple silicon, Intel) | `Kyokai.app` with `Contents/Resources/bin/kyokai-svc` (the app's engine), `kyokai` (the command line) and `kyokai-agent` (the agent sidecar, also in the helper bundle beside its engine) and `bin/Kyokai Helper.app` (the core library and the helper's own engine, [run-modes.md](run-modes.md)), and a `.dmg` |
-| Linux (x64, ARM64) | `kyokai` with `bin/kyokai-svc`, `bin/kyokai` (the command line), `bin/libkyokai_core.so`, `bin/kyokai-agent` and `licenses/`; a Debian package into `/opt/kyokai` (depends on GTK 3, `libayatana-appindicator3-1`, `libpipewire-0.3-0t64`, `libva2`, `libva-drm2` and libavcodec 62, 61 or 60; it cannot update itself, and with no package repository a newer `.deb` is installed over it by hand), an archive with `install.sh` (into `~/.local`, no root, updating itself), and an AppImage (the same files; not updating itself, and a helper installed from it watches no app folder, [run-modes.md](run-modes.md)) |
+| Windows (x64, ARM64) | `Kyokai.exe` with `bin/kyokai-svc.exe`, `bin/kyokai.exe` (the command line, [cli.md](cli.md)), `bin/kyokai_core.dll` and `licenses/`; a per-user NSIS installer (`%LOCALAPPDATA%\Programs\Kyokai`, no administrator rights); a portable zip |
+| macOS (Apple silicon, Intel) | `Kyokai.app` with `Contents/Resources/bin/kyokai-svc` (the app's engine), `kyokai` (the command line) and `bin/Kyokai Helper.app` (the core library and the helper's own engine, [run-modes.md](run-modes.md)), and a `.dmg` |
+| Linux (x64, ARM64) | `kyokai` with `bin/kyokai-svc`, `bin/kyokai` (the command line), `bin/libkyokai_core.so` and `licenses/`; a Debian package into `/opt/kyokai` (depends on GTK 3, `libayatana-appindicator3-1`, `libpipewire-0.3-0t64`, `libva2`, `libva-drm2` and libavcodec 62, 61 or 60; it cannot update itself, and with no package repository a newer `.deb` is installed over it by hand), an archive with `install.sh` (into `~/.local`, no root, updating itself), and an AppImage (the same files; not updating itself, and a helper installed from it watches no app folder, [run-modes.md](run-modes.md)) |
 | Android (`arm64-v8a`, Android 8.0+) | `Kyokai-<version>-android-arm64.apk` (`com.yuanzhe.kyokai`, controller only, 16 KB page-size aligned, packing `libmygoapp.so`, `libkyokai_core.so` from `scripts/build-android-core.sh` and `assets/resources/licenses/`) |
 | All | with `MYGO_UPDATER_PRIVATE_KEY`: the signed update archive, deltas and `update-<target>.json` (desktop) |
 
@@ -30,7 +30,7 @@ Built files under `resources/<goos>-<goarch>/` and `resources/licenses/` are not
 - **macOS code signing:** release builds use the maintainer's Apple Development certificate (a
   free Personal Team, so a Team ID), imported into a temporary keychain on the runner; the workflow
   signs with the identity's SHA-1 (locally: `MYGO_SIGN` names it). With a Team ID the Screen
-  Recording, Accessibility and Input Monitoring grants and the Keychain's Always Allow hold across
+  Recording and Accessibility grants and the Keychain's Always Allow hold across
   builds and updates (checked on macOS 27). The apps are not notarized, so Gatekeeper still asks
   "Open Anyway" on first launch. The certificate lasts a year: renew it in Xcode, export the
   `.p12` and replace both secrets. `packaging/macos/app.entitlements` and

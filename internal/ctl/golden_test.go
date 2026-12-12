@@ -3,8 +3,6 @@ package ctl
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,8 +12,6 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden files from this run")
 
 // fakeEngine answers each request type with a canned response and records
 // what it was asked.
@@ -94,78 +90,34 @@ func stdout(t *testing.T, fn func()) string {
 	return <-out
 }
 
-// TestJSONGolden: each command's arguments become the local API request it
-// names, and its --json output is the engine's answer, stable as the
-// golden files hold it (go test -run JSONGolden -update rewrites them).
-func TestJSONGolden(t *testing.T) {
-	folders := strings.Join([]string{filepath.FromSlash("/work/report"), filepath.FromSlash("/shared")}, string(os.PathListSeparator))
-	settings := &localapi.AISettings{
-		Approval: "auto",
-		Model:    &localapi.AIModelRef{Source: "claude", ID: "claude-opus-5-5"},
-		Scope:    []string{"code.exe"},
-		Folders:  []string{"/work/report"},
-		Panes:    []localapi.AIPane{{ID: "rdp-1", Name: "Remote Desktop · NUC", Kind: "rdp"}},
-		Keys:     map[string]bool{"claude": true},
-	}
+// TestLegacyAIClearCommand: legacy-ai-clear sends RequestLegacyAIClear and
+// status reports leftover legacy AI files with the cleanup command hint.
+func TestLegacyAIClearCommand(t *testing.T) {
 	f := &fakeEngine{answers: map[localapi.RequestType]localapi.Response{
-		localapi.RequestAISettingsGet: {OK: true, AISettings: settings},
-		localapi.RequestAIFoldersSet:  {OK: true, AISettings: settings},
-		localapi.RequestAIScopeSet:    {OK: true, AISettings: settings},
-		localapi.RequestAITaskStart:   {OK: true, ID: 7},
-		localapi.RequestAIApps:        {OK: true, AIApps: []string{"code.exe", "explorer.exe"}},
-		localapi.RequestAITasks: {OK: true, AITasks: []localapi.AITask{{
-			ID: 7, Instruction: "Save the report", Source: "claude", Model: "claude-opus-5-5", State: "paused",
-			Paused: "folders", Outside: []string{"/home/me/secret.txt"}, Pane: &localapi.AIPane{ID: "rdp-1", Name: "Remote Desktop · NUC", Kind: "rdp"},
-			Steps: []localapi.AIStep{{At: 1, Action: json.RawMessage(`{"kind":"screenshot"}`), Outcome: "ok"}}, Created: 1, Updated: 2,
-		}}},
+		localapi.RequestStatus: {OK: true, Status: &localapi.Status{
+			Version: "1.1.6", ABI: 11, DeviceID: "100000001", LegacyAI: true,
+		}},
+		localapi.RequestLegacyAIClear: {OK: true},
 	}}
 	sock := serveFake(t, f)
-	for _, c := range []struct {
-		name string
-		args []string
-		// check looks at the request the command made.
-		check func(localapi.Request) bool
-	}{
-		{"ai", []string{"ai"}, func(r localapi.Request) bool { return r.Type == localapi.RequestAISettingsGet }},
-		{"ai-folders", []string{"ai-folders", "--folders", folders}, func(r localapi.Request) bool {
-			return r.Type == localapi.RequestAIFoldersSet && r.Folders != nil && len(*r.Folders) == 2
-		}},
-		{"ai-folders-none", []string{"ai-folders"}, func(r localapi.Request) bool {
-			return r.Type == localapi.RequestAIFoldersSet && r.Folders == nil
-		}},
-		{"ai-scope", []string{"ai-scope", "--apps", "code.exe,notepad.exe"}, func(r localapi.Request) bool {
-			return r.Type == localapi.RequestAIScopeSet && r.Apps != nil && len(*r.Apps) == 2
-		}},
-		{"ai-apps", []string{"ai-apps"}, func(r localapi.Request) bool { return r.Type == localapi.RequestAIApps }},
-		{"ai-start", []string{"ai-start", "--text", "Save the report", "--pane", "rdp-1", "--thinking", "high"}, func(r localapi.Request) bool {
-			return r.Type == localapi.RequestAITaskStart && r.AITask.On == "rdp-1" && r.AITask.Thinking == "high" && r.AITask.Instruction == "Save the report"
-		}},
-		{"ai-tasks", []string{"ai-tasks"}, func(r localapi.Request) bool { return r.Type == localapi.RequestAITasks }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			args := append(append([]string{}, c.args...), "--json", "--socket", sock)
-			var code int
-			got := stdout(t, func() { code = Main("kyokai", args) })
-			if code != ExitOK {
-				t.Fatalf("exit %d", code)
-			}
-			if !c.check(f.last()) {
-				t.Errorf("request: %+v", f.last())
-			}
-			path := filepath.Join("testdata", c.name+".json")
-			if *update {
-				if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			want, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != strings.ReplaceAll(string(want), "\r\n", "\n") {
-				t.Errorf("--json changed:\n%s\nwant:\n%s", got, want)
-			}
-		})
+
+	var code int
+	out := stdout(t, func() { code = Main("kyokai", []string{"status", "--socket", sock}) })
+	if code != ExitOK {
+		t.Fatalf("status exit %d", code)
+	}
+	if !strings.Contains(out, "legacy-ai-clear") {
+		t.Errorf("status output missing legacy-ai-clear hint:\n%s", out)
+	}
+
+	out = stdout(t, func() { code = Main("kyokai", []string{"legacy-ai-clear", "--socket", sock}) })
+	if code != ExitOK {
+		t.Fatalf("legacy-ai-clear exit %d", code)
+	}
+	if f.last().Type != localapi.RequestLegacyAIClear {
+		t.Errorf("request type = %q, want %q", f.last().Type, localapi.RequestLegacyAIClear)
+	}
+	if strings.TrimSpace(out) != "ok" {
+		t.Errorf("legacy-ai-clear output = %q, want ok", out)
 	}
 }

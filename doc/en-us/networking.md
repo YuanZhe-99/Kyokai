@@ -198,10 +198,9 @@ EasyTier nor TCP notices quickly, so a session watches for silence itself.
   current one is relayed and no slower — the connection is let go and the session redials there;
   at most once a minute.
 - **What moves.** A desktop session resumes ([protocol.md](protocol.md), "Resuming"): to a host
-  that announced `move` the controller says `move`, and the host does not pause that controller's
-  AI task as the old session ends; the video starts again (capture and encoder), and nothing
-  else of the old connection is handed over. A tunnel to a controller that announced `move`
-  carries on over the new connection with no byte lost or repeated ([protocol.md](protocol.md),
+  that announced `move` the controller says `move`; the video starts again (capture and encoder),
+  and nothing else of the old connection is handed over. A tunnel to a controller that announced
+  `move` carries on over the new connection with no byte lost or repeated ([protocol.md](protocol.md),
   "Tunnels"): the host keeps the service's connection open meanwhile. Between older peers
   sessions resume and tunnels end as before.
 

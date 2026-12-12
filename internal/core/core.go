@@ -154,10 +154,8 @@ type Status struct {
 	// Watching and Watchers are the status watches, decoded by the host.
 	Watching json.RawMessage `json:"watching"`
 	Watchers json.RawMessage `json:"watchers"`
-	// AI is the task in progress or null.
-	AI json.RawMessage `json:"ai"`
-	// AIDraft is the shared draft of the next AI instruction.
-	AIDraft string `json:"ai_draft"`
+	// LegacyAI reports whether legacy AI files or API keys remain on disk.
+	LegacyAI bool `json:"legacy_ai"`
 	// Name is the chosen friendly name; PublishName: it shows in the
 	// networks before any login; About is decoded by the host.
 	Name        string          `json:"name"`

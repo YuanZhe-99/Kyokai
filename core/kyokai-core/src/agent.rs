@@ -4,14 +4,13 @@
 //! desktop. It starts a copy of kyokai-svc as SYSTEM in the console session
 //! (`kyokai-svc agent`), which follows the input desktop (also the UAC
 //! secure desktop and the lock screen) and does the desktop's work there:
-//! capture and encoding, input, the pointer, the clipboard and the AI's
-//! desktop calls. Only encoded video, input events, clipboard text, images
-//! this computer copied, the paths of copied files and the AI's screenshots
-//! cross between them; nothing decodes remote media.
+//! capture and encoding, input, the pointer and the clipboard. Only encoded
+//! video, input events, clipboard text, images this computer copied and the
+//! paths of copied files cross between them; nothing decodes remote media.
 //!
 //! This module is both ends: [`Link`] in the helper, [`serve`] in the agent.
-//! Video, input, the pointer, the clipboard and the AI's desktop check
-//! [`link`] and send their work through it when it is set.
+//! Video, input, the pointer and the clipboard check [`link`] and send their
+//! work through it when it is set.
 //!
 //! On macOS the helper is a root LaunchDaemon and the agent a LaunchAgent
 //! in the signed-in user's session (and at the login window); they meet on
@@ -19,8 +18,7 @@
 //! and most of this module has no caller.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use crate::ai::desktop::Frame;
-use crate::input::{Area, Event, LocalInput};
+use crate::input::{Area, Event};
 use crate::media::VideoStart;
 use crate::video::{Choice, Display, Encoded, Targets};
 use serde::{Deserialize, Serialize};
@@ -37,8 +35,6 @@ const JSON: u8 = 0;
 /// A video frame: stream u32, flags u8, presentation time u64, capture to
 /// frame in µs u32, bytes.
 const VIDEO: u8 = 1;
-/// A screenshot reply: request id u64, width u32, height u32, BGRA.
-const SCREEN: u8 = 2;
 /// A sound packet: stream u32, Opus bytes.
 const AUDIO: u8 = 3;
 
@@ -110,7 +106,6 @@ fn read_message(r: &mut impl Read) -> std::io::Result<(u8, Vec<u8>)> {
 /// A reply the link waits for.
 enum Reply {
     Json(Result<Value, String>),
-    Screen(Frame),
 }
 
 /// A video stream the agent produces for one session.
@@ -297,20 +292,6 @@ impl Link {
                     let _ = tx.try_send(body);
                 }
             }
-            SCREEN if body.len() >= 16 => {
-                let id = u64::from_le_bytes(body[0..8].try_into().expect("8 bytes"));
-                let width = u32::from_le_bytes(body[8..12].try_into().expect("4 bytes"));
-                let height = u32::from_le_bytes(body[12..16].try_into().expect("4 bytes"));
-                body.drain(..16);
-                let frame = Frame {
-                    bgra: body,
-                    width,
-                    height,
-                };
-                if let Some(w) = self.waiting.lock().expect("agent link").remove(&id) {
-                    let _ = w.send(Reply::Screen(frame));
-                }
-            }
             _ => {}
         }
     }
@@ -352,7 +333,6 @@ impl Link {
     ) -> Result<T, String> {
         match self.request(op, params)? {
             Reply::Json(r) => serde_json::from_value(r?).map_err(|e| e.to_string()),
-            Reply::Screen(_) => Err("unexpected screenshot".into()),
         }
     }
 
@@ -609,16 +589,6 @@ impl Link {
     pub fn clipboard(self: &Arc<Self>) -> Box<dyn crate::clipboard::Clipboard> {
         Box::new(RemoteClipboard(self.clone()))
     }
-
-    /// The AI's desktop in the agent.
-    pub fn desktop(self: &Arc<Self>) -> Result<RemoteDesktop, String> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.call::<()>("ai.open", json!({"desk": id}))?;
-        Ok(RemoteDesktop {
-            link: self.clone(),
-            id,
-        })
-    }
 }
 
 /// A clipboard item on the pipe: text, an image as PNG (encoded by the
@@ -671,102 +641,6 @@ impl crate::clipboard::Clipboard for RemoteClipboard {
         self.0
             .call("clip.set", json!({ "item": item }))
             .unwrap_or(false)
-    }
-}
-
-/// The AI's desktop in the agent, seen from the helper.
-pub struct RemoteDesktop {
-    link: Arc<Link>,
-    id: u64,
-}
-
-/// How long ago the host user last used the keyboard or mouse, in
-/// milliseconds (Instants do not cross processes).
-#[derive(Serialize, Deserialize)]
-struct InputAges {
-    press: Option<u64>,
-    moved: Option<u64>,
-}
-
-impl crate::ai::desktop::Desktop for RemoteDesktop {
-    fn size(&mut self) -> Result<(u32, u32), String> {
-        self.link.call("ai.size", json!({"desk": self.id}))
-    }
-
-    fn capture(&mut self) -> Result<Frame, String> {
-        match self.link.request("ai.capture", json!({"desk": self.id}))? {
-            Reply::Screen(f) => Ok(f),
-            Reply::Json(r) => Err(r.err().unwrap_or_else(|| "no screenshot".into())),
-        }
-    }
-
-    fn inject(&mut self, e: &Event) -> bool {
-        self.link
-            .call("ai.inject", json!({"desk": self.id, "event": e}))
-            .unwrap_or(false)
-    }
-
-    fn release(&mut self) {
-        let _ = self.link.send("ai.release", json!({"desk": self.id}));
-    }
-
-    fn cursor(&mut self) -> Option<(f32, f32)> {
-        self.link
-            .call("ai.cursor", json!({"desk": self.id}))
-            .ok()
-            .flatten()
-    }
-
-    fn local_input(&mut self) -> LocalInput {
-        let now = Instant::now();
-        let ago = |ms: Option<u64>| ms.and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
-        match self
-            .link
-            .call::<InputAges>("ai.local", json!({"desk": self.id}))
-        {
-            Ok(a) => LocalInput {
-                press: ago(a.press),
-                moved: ago(a.moved),
-            },
-            // Without the agent the desktop is gone: treat it as the host
-            // user taking over, so a task never acts blind.
-            Err(_) => LocalInput {
-                press: Some(now),
-                moved: Some(now),
-            },
-        }
-    }
-
-    fn stop_requested(&mut self) -> bool {
-        self.link
-            .call("ai.stop", json!({"desk": self.id}))
-            .unwrap_or(true)
-    }
-
-    fn windows(&mut self) -> Vec<crate::ai::desktop::Shown> {
-        // None known: a scoped screenshot is dimmed all over.
-        self.link
-            .call("ai.windows", json!({"desk": self.id}))
-            .unwrap_or_default()
-    }
-
-    fn target(&mut self, at: Option<(f32, f32)>) -> crate::ai::policy::Target {
-        // An agent that cannot tell answers nothing usable: the policy asks.
-        self.link
-            .call("ai.target", json!({"desk": self.id, "at": at}))
-            .unwrap_or_default()
-    }
-
-    fn elements(&mut self) -> Option<crate::ai::elements::Listed> {
-        self.link
-            .call("ai.elements", json!({"desk": self.id}))
-            .unwrap_or_default()
-    }
-}
-
-impl Drop for RemoteDesktop {
-    fn drop(&mut self) {
-        let _ = self.link.send("ai.close", json!({"desk": self.id}));
     }
 }
 
@@ -826,7 +700,6 @@ pub fn serve(input: Box<dyn Read + Send>, out: Box<dyn Write + Send>) {
         display_modes: HashMap::new(),
         clipboard: None,
         last_clip_image: None,
-        desks: HashMap::new(),
         awake: None,
         busy: None,
         work,
@@ -872,7 +745,6 @@ struct Agent {
     /// hash, wire base64 PNG)`), so `clip.item` returns the exact wire PNG
     /// without re-encoding or echoing it back to the controller.
     last_clip_image: Option<(u32, u32, u64, String)>,
-    desks: HashMap<u64, Box<dyn crate::ai::desktop::Desktop>>,
     /// Keeps the console session's displays awake while video streams: a
     /// display request from the helper in session 0 does not count.
     awake: Option<crate::power::Awake>,
@@ -976,7 +848,6 @@ impl Agent {
     fn handle(&mut self, id: u64, req: &Value) -> Result<Option<Value>, String> {
         let stream = req["stream"].as_u64().unwrap_or(0) as u32;
         let injector = req["injector"].as_u64().unwrap_or(0);
-        let desk = req["desk"].as_u64().unwrap_or(0);
         let area: Option<Area> = serde_json::from_value(req["area"].clone()).unwrap_or(None);
         Ok(Some(match req["op"].as_str().unwrap_or_default() {
             "displays" => json!(crate::video::displays()),
@@ -1308,61 +1179,7 @@ impl Agent {
                 }
                 Err(_) => json!(false),
             },
-            "ai.open" => {
-                let d = crate::ai::open_screen()?;
-                self.desks.insert(desk, d);
-                json!(null)
-            }
-            "ai.close" => {
-                self.desks.remove(&desk);
-                return Ok(None);
-            }
-            op => {
-                let Some(d) = self.desks.get_mut(&desk) else {
-                    return Err("no such desktop".into());
-                };
-                match op {
-                    "ai.size" => json!(d.size()?),
-                    "ai.capture" => {
-                        let f = d.capture()?;
-                        let head = [
-                            &id.to_le_bytes()[..],
-                            &f.width.to_le_bytes(),
-                            &f.height.to_le_bytes(),
-                        ]
-                        .concat();
-                        let mut w = self.out.lock().expect("agent out");
-                        let _ = write_message(&mut *w, SCREEN, &[&head, &f.bgra]);
-                        return Ok(None);
-                    }
-                    "ai.inject" => match serde_json::from_value::<Event>(req["event"].clone()) {
-                        Ok(e) => json!(d.inject(&e)),
-                        Err(_) => json!(false),
-                    },
-                    "ai.release" => {
-                        d.release();
-                        return Ok(None);
-                    }
-                    "ai.cursor" => json!(d.cursor()),
-                    "ai.windows" => json!(d.windows()),
-                    "ai.elements" => json!(d.elements()),
-                    "ai.target" => {
-                        let at = serde_json::from_value::<Option<(f32, f32)>>(req["at"].clone())
-                            .unwrap_or(None);
-                        json!(d.target(at))
-                    }
-                    "ai.local" => {
-                        let l = d.local_input();
-                        let age = |t: Option<Instant>| t.map(|t| t.elapsed().as_millis() as u64);
-                        json!(InputAges {
-                            press: age(l.press),
-                            moved: age(l.moved),
-                        })
-                    }
-                    "ai.stop" => json!(d.stop_requested()),
-                    _ => return Err("unknown request".into()),
-                }
-            }
+            _ => return Err("unknown request".into()),
         }))
     }
 
@@ -1484,14 +1301,6 @@ pub fn follow_input_desktop() -> Desk {
 #[cfg(not(windows))]
 pub fn follow_input_desktop() -> Desk {
     Desk::Same
-}
-
-/// The name of the desktop that receives input ("Default", "Winlogon"), or
-/// None when this process may not open it (a secure desktop, No
-/// privileges).
-#[cfg(windows)]
-pub fn input_desktop_name() -> Option<String> {
-    windows_impl::input_desktop_name()
 }
 
 /// What following the input desktop did (`follow_input_desktop`).
@@ -1998,15 +1807,6 @@ mod windows_impl {
         // SAFETY: the handle opened above, not kept.
         let _ = unsafe { CloseDesktop(input) };
         moved
-    }
-
-    /// The input desktop's name (`super::input_desktop_name`).
-    pub fn input_desktop_name() -> Option<String> {
-        let input = input_desktop().ok()?;
-        let n = name(input);
-        // SAFETY: the handle opened above, not kept.
-        let _ = unsafe { CloseDesktop(input) };
-        Some(n)
     }
 
     /// A desktop's name ("Default", "Winlogon", …).
@@ -2674,7 +2474,6 @@ mod tests {
         let link = Arc::new(Link::new());
         assert_eq!(link.displays(), Vec::new());
         assert!(!link.inject(1, &Event::Text { text: "x".into() }, None, false));
-        assert!(link.desktop().is_err());
         // An agent that goes away mid-session: calls answer at once.
         let (down_r, down_w) = std::io::pipe().unwrap();
         let (up_r, up_w) = std::io::pipe().unwrap();
@@ -2687,16 +2486,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(link.pointer(None).is_none());
-    }
-
-    #[test]
-    fn a_remote_desktop_without_its_agent_reads_as_the_user_taking_over() {
-        use crate::ai::desktop::Desktop;
-        let link = Arc::new(Link::new());
-        let mut d = RemoteDesktop { link, id: 1 };
-        let l = d.local_input();
-        assert!(l.press.is_some(), "a task never acts without the desktop");
-        assert!(d.stop_requested());
     }
 
     /// Regression: in helper modes, `RemoteClipboard::set` rejected images and

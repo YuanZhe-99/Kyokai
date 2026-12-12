@@ -10,15 +10,17 @@ when `SCREENSHOT_DIR` is set.
   material on macOS, the theme's background elsewhere — and beside it the panes: rounded boxes
   (rounded per "Corners at the window's" below, a border and a faint shadow) floating 8 points from the window's edges and
   from each other (`shellView`). Home, each device's desktop and each of its services (SSH, Remote
-  Desktop, VNC), a host's status and each AI session is a pane (`tab`: `homeTab`, `viewer`,
-  `serviceTab`, `statusTab`, `aiTab`). Requests waiting for the
-  user, a device connected here and an AI task here show as cards above the panes — each a pane
+  Desktop, VNC) and a host's status is a pane (`tab`: `homeTab`, `viewer`,
+  `serviceTab`, `statusTab`). Requests waiting for the
+  user and a device connected here show as cards above the panes — each a pane
   of its own lined up with them (`noticeCard`), tinted in the accent for a decision the user makes
-  (a request, an AI task waiting for approval), in the warning colour for someone at work on this
-  computer (a device connected here, a controller's AI task). A passing message (a toast, 4
+  (a request), in the warning colour for someone at work on this
+  computer (a device connected here); when leftover local files or secrets from an earlier version's
+  discontinued AI feature exist, a notice banner (`legacyAIBanner`) offers a **Clean up** button.
+  A passing message (a toast, 4
   seconds) floats at the bottom of the window in an overlay of its own, above Settings and any other
   sheet open as it comes (`toastView`). The window
-  is named after the pane in focus, again whenever an AI session's title or device name changes.
+  is named after the pane in focus, again whenever a device name changes.
 - **Sidebar** (`sidebarView`): at the top Hide the sidebar and + (the + picker, below), after the
   traffic lights on macOS; Home, with Kyokai's mark; "Open" with how
   many panes are open, then one entry per group in the order they opened — a pane alone as a row
@@ -38,8 +40,8 @@ when `SCREENSHOT_DIR` is set.
   brings the sidebar back as it was before the double click, whole or the rail. Search's Show
   the sidebar does the same.
 - **A pane's header** (44 points): the kind's icon, the device's name (at most 200 points) and
-  its Device ID (or the service, or an AI session's title), which drag the pane — with room
-  running short the second line gives way first, then the name, never an AI session's pill, and
+  its Device ID (or the service), which drag the pane — with room
+  running short the second line gives way first, then the name, and
   what still does not fit is cut at its end rather than drawn under the buttons; an empty part
   that moves the window, a double click maximizing it, with a desktop's toolbar in its middle
   while it has room (see [Connections](#connections)); in the main window Open in a window of
@@ -60,8 +62,8 @@ when `SCREENSHOT_DIR` is set.
   search, the appearance, the gear, the networks' state and, on Windows and Linux, the window's
   buttons. While the group shown shows one pane (alone, or maximized) and the bar has room, that
   pane's controls go into its tab and its header is not drawn (`controlsInTab`, `tabControls`):
-  after its name, each after a rule, an AI session's Rename and state, the toolbar (a desktop's,
-  Remote Desktop's or VNC's, as in the header) and the pane's own buttons (Files, Watch its screen,
+  after its name, each after a rule, the toolbar (a desktop's,
+  Remote Desktop's or VNC's, as in the header) and the pane's own buttons (Files,
   Open in a window of its own, the splits, Maximize or Restore); the tab's × closes the pane, and a
   pane maximized in a group, whose tab has none, has its own last. The tab is dragged by its name
   then. Holding them, the tab keeps 5 points above and below their highlights (40 points tall,
@@ -79,8 +81,8 @@ when `SCREENSHOT_DIR` is set.
   out before, so that no frame shows the pane with its header between; a pane shown for the first
   time lays them out in its header once. A toolbar goes there only once its width
   is known from the header; back from the tab it goes to the header, not floating, while the header
-  has room for it and 48 points each side. Nothing moves while a tab is dragged, while a menu, the
-  picker, search or Settings is open, or while an AI session's title is typed; leaving the top tabs
+  has room for it and 48 points each side. Nothing moves while a tab is dragged, or while a menu, the
+  picker, search or Settings is open; leaving the top tabs
   gives every pane its header back. A Dynamic resize host is asked once per move for the 38 points
   the picture gains or loses (the header's 44, less the 6 the bar grows).
 - **Groups.** Each pane opened gets an entry of its own and shows. A pane from elsewhere —
@@ -102,8 +104,8 @@ when `SCREENSHOT_DIR` is set.
   the zones that fit, each named (Left, Right, Above, Below, In its place), the middle taking the
   room of the sides that do not, and a pill says which way there is no room (`dropZonesFor`; a
   pane from elsewhere only);
-  anything else that puts a pane beside another (the + picker's Beside current, an AI session's
-  Watch its screen) takes the other way, or an entry of its own (`sideLocked`). The main window's
+  anything else that puts a pane beside another (the + picker's Beside current)
+  takes the other way, or an entry of its own (`sideLocked`). The main window's
   minimum follows the group shown: the sidebar or the rail, the panes' least room and the margins,
   never below 760 × 520 (`windowNeed`) — about 990 for two side by side, about 800 beside the
   rail. A window smaller than that, as when the sidebar comes back, grows on its display; when its
@@ -117,20 +119,20 @@ when `SCREENSHOT_DIR` is set.
   entry of its own and brings the main window forward (`backToMain`); dropped on the main window's
   sidebar or panes, it comes back too. Its header keeps the room of the traffic lights on macOS.
 - **The + picker** (`pickerView`): a popover under the sidebar's + (the rail's), or under a pane
-  header's split button. First the kind — Desktop, SSH, Remote Desktop, VNC or AI task, the one
+  header's split button. First the kind — Desktop, SSH, Remote Desktop or VNC, the one
   chosen last kept —, then a search by name, Device ID (spaces aside) or address, then the devices
   (`pickRows`) under Devices, a heading left out when only devices of the networks are listed:
-  for an AI task This computer first (a new session with its AI); a Device ID typed that no
+  a Device ID typed that no
   device has (Connect by Device ID), or an address typed — with a dot or a colon, or a word that
   nothing else matches — (Connect by address); the devices this one
   connected to, each with its way (direct or relayed and its delay, connected, or when it was last
   connected), greyed with "… isn't available" when its status of the last minute says it does not
   open the kind (`kindOffered`: the service does not answer or the saved sign-in does not grant
-  it; its AI is not ready or not granted), never for want of a status; for the desktop, last, the
+  it), never for want of a status; for the desktop, last, the
   Kyokai devices the joined networks reach and this one never connected to, with a dashed icon
   and the name each shows in its networks, if it does, under In your networks. At its foot, where it opens — On its own (an entry of its own) or Beside
   current (a split with the pane in focus, or on its side with the pane whose split button opened
-  the picker, which then starts at Beside current) — and Open (Open SSH, Start AI task…). The
+  the picker, which then starts at Beside current) — and Open (Open SSH, …). The
   search takes the keys as it opens, and again once a kind is chosen; ↑ and ↓ choose among the
   devices that open the kind, Enter opens the one chosen or else the first, Escape or a click
   outside closes it, and Tab reaches the kinds and the rest.
@@ -178,11 +180,11 @@ when `SCREENSHOT_DIR` is set.
 ## Settings
 
 - Settings opens from the gear at the sidebar's bottom, and from what leads there — the networks'
-  state, Review on an AI banner, a device card's Saved passwords and keys… —, never in a split
+  state, a device card's Saved passwords and keys… —, never in a split
   (`settingsSheet`): the top layer, a sheet over the whole window, the sidebar included, 64 points
   from its sides, 48 from its top and 32 from its bottom, over the window dimmed. Its header says
   Settings, with × (and the window's buttons on Windows); on the left its sections — Preferences:
-  General; This computer: Access, Network, Security & privacy, Run mode; AI: Providers; Kyokai: About &
+  General; This computer: Access, Network, Security & privacy, Run mode; Kyokai: About &
   updates — and beside them the page chosen ([Structure](#structure)). Escape, a click outside
   it or × closes it; while it is up, no picture takes the keyboard (`covered`).
 - **Search** sits above the sections: while it holds words, the settings whose title or words
@@ -210,9 +212,7 @@ when `SCREENSHOT_DIR` is set.
   page's form to add one, or later); **Connect to a device** (Open as's five kinds, the pane in the
   illustration following); **Let others in** (this Device ID with Copy and the temporary password
   with Show, Copy and New password; with the right password or without one; the person here always
-  wins); **AI on this computer** (the key stays here, approvals, input pauses a task, the stop
-  shortcut; Open AI providers when I finish, on by default; no key is typed in the tour);
-  **Privacy permissions**, macOS only (Access's rows, asked here rather than at the first status);
+  wins); **Privacy permissions**, macOS only (Access's rows, asked here rather than at the first status);
   **When nobody is at this computer** (the three run modes by what others reach — the desktop;
   also administrator prompts and the lock screen; also the sign-in screen — chosen here, applied
   on finishing; Open at login, applied at once); **Keep it awake** (asleep, a computer is offline
@@ -233,8 +233,8 @@ when `SCREENSHOT_DIR` is set.
   `tour` in `gui.json` is `pending` until it is finished or skipped, then `done`; a profile from
   before the tour never sees it.
 - Settings › General's Show the tour again (search finds it) shows it as a sheet over the window,
-  as Settings is (`tourSheet`): each step shows the current state, with Open Network settings or
-  Open AI providers in place of the inline changes; Close, Escape or a click outside goes back to
+  as Settings is (`tourSheet`): each step shows the current state, with Open Network settings
+  in place of the inline changes; Close, Escape or a click outside goes back to
   Settings and changes nothing; only the last step may switch to the run mode looked at.
 
 ## Structure
@@ -249,10 +249,10 @@ when `SCREENSHOT_DIR` is set.
   identity kept from then on; `secrets.start_over`). **Connect to a device** — a Device ID or an
   address (an IP address or domain name, for a device that accepts connections by address;
   "Looking for the device…" while it is asked who it is) and Connect (Enter too; a Device ID needs
-  a network), and **Open as**: Desktop, SSH, Remote Desktop, VNC, AI task or NanoKVM USB (the desktop asking to
-  run AI tasks there), what Connect opens (`connectAs`) — six segments, or a menu where the card
+  a network), and **Open as**: Desktop, SSH, Remote Desktop, VNC or NanoKVM USB,
+  what Connect opens (`connectAs`) — five segments, or a menu where the card
   is narrower than they need in the widest language (560 points). On macOS, while Screen
-  Recording, Accessibility, Input Monitoring or the Keychain is missing, **Privacy permissions**
+  Recording, Accessibility or the Keychain is missing, **Privacy permissions**
   under its title as Home's sections have one: a card of the rows Settings › Access lists them in
   (`privacyList`) — each its tile, one sentence and Allow, or Allowed; the longer explanation
   behind ⓘ —; a permission asked for in this run also offers "Reopen Kyokai", since macOS counts
@@ -271,10 +271,10 @@ when `SCREENSHOT_DIR` is set.
   ([networking.md](networking.md), "Routes"); its live status; and its actions: Open while
   connected or connecting, else Connect (the primary button while the device is online), then as
   icons only what will work without the other device's user (`cardActions`): Remote Desktop, SSH
-  and VNC for the services its status reports answering, and AI (Connect with AI) while its AI is
-  ready, each only when its status says the saved password or key grants it (`offers`); the most
+  and VNC for the services its status reports answering, each only when its status says the saved
+  password or key grants it (`offers`); the most
   used for that device first (`Prefs.Uses`, counted on this device only), else in that order.
-  Everything else stays in the ⋯ menu, which has Connect, Connect with AI, Open Remote Desktop /
+  Everything else stays in the ⋯ menu, which has Connect, Open Remote Desktop /
   SSH / VNC / NanoKVM USB for what the host's current status says it offers, granted or not (the
   services that answer, its NanoKVM; without a status, what its version does: `menuServices`),
   Addresses… (an editor card of Home's above the devices, like Rename: the device's
@@ -323,21 +323,6 @@ when `SCREENSHOT_DIR` is set.
 - **Connected here:** while another device is connected to this one (or resuming), a card above
   the panes, in the warning colour, names it, gives its Device ID and what it may do, and has
   Disconnect.
-- **AI providers** (`aiProviders`): Defaults for new tasks — the model (every model of every source by its
-  `Vendor: Model` name) and Ask before acting (the approval policy); Providers, a template's
-  choice and Add provider beside the title, each source by its letter with its template, model
-  count and key state (key stored, no key, none needed), Edit and Remove; the editor, under its
-  row (a new one's on top), has the name, the address (a template's sites by name), the format
-  for Custom, a write-only key, the models with Remove (and, for an `openai-chat` source, each one's Screen positions:
-  its coordinate mode, [computer-use.md](computer-use.md#coordinates)), an id to add and List
-  models (a saved source); Other devices, which leads to Access (not in protected mode); AI sessions: Send a
-  prompt with (Enter, Shift+Enter or the send button only; `send_key` in `gui.json`) and Recent
-  tasks with Clear history (this computer's history and the sessions kept here, but those open
-  in a pane). The tasks themselves are AI sessions' panes ([AI sessions](#ai-sessions)). While
-  this computer's task waits for approval, a card above the panes in the accent has Review (its
-  session's pane), and a notification announces it; while a controller's task works here, one in
-  the warning colour names that device and has Review and Stop; neither shows while a session
-  following that task shows.
 - **Network:** first how the networks are doing (`networkSummary`): online, connecting, could not
   connect or offline, and how many of those joined are connected. Then **Networks**, the ones kept
   (up to 8; Add a network beside the title), with a note behind ⓘ that this device has the same
@@ -387,7 +372,7 @@ when `SCREENSHOT_DIR` is set.
   asking, on by default, which admits a way that is on without asking — with nobody at the
   computer only the permanent password or a key —; while it is on, "With a correct password"
   shows what a password grants without asking as tiles (See the screen, Mouse & keyboard,
-  Clipboard, Copy files, Hear sound, Run AI tasks, Approve AI actions, See status, SSH, Remote
+  Clipboard, Copy files, Hear sound, See status, SSH, Remote
   Desktop, VNC; See status on and the services off by default), "Anything else waits for your OK"
   beside the title. **Ports of this computer's services**: a port each for SSH, Remote Desktop and
   VNC, empty for the standard one, with Save and Cancel while edited. **NanoKVM USB**: Capture card
@@ -415,7 +400,7 @@ when `SCREENSHOT_DIR` is set.
   **Privacy**: Hide Kyokai from screen capture — on by default, applied to the main window and
   every viewer at once and told to the engine, whose macOS capture follows it; turned off (after
   a warning), Kyokai's windows also take the input of the people controlling this device, never
-  the AI's and nobody's while a request or an approval waits —, No logs — off by default, turning
+  while a request waits —, No logs — off by default, turning
   it on after a warning that nobody can tell any more who connected or whom this device connected
   to, with a note when the engine in use cannot do it yet —, how secrets are kept, and Protected
   mode (only with a permanent password, after a confirmation).
@@ -440,11 +425,9 @@ when `SCREENSHOT_DIR` is set.
   Open folder and **Save logs…** (the engine's logs through `logs.read`, the helper's and its
   agent's in the helper modes, which only administrators open, and this GUI's own, into one text
   file), or "Off" with No logs.
-- **Protected mode:** the main window is one pane, with no sidebar: a card — its shield, what
+- **Protected mode:** the main window is one pane, with no sidebar: a lock card — its shield, what
   protected mode is, and across from them the permanent password's field and Turn off (Enter too;
-  a wrong password says so) — over this computer's AI session ([AI sessions](#ai-sessions)); its
-  header's gear opens Settings with only its AI page. Confirmations and the devices connected here
-  still show.
+  a wrong password says so). Confirmations and the devices connected here still show.
 - Until the engine's session is attached, pages that need it show in their place, centred,
   "Starting…" or that the engine is not running and why (`emptyState`); a profile whose identity
   moved to Kyokai Helper while the helper is gone says so the same way, with Install Kyokai
@@ -454,8 +437,8 @@ when `SCREENSHOT_DIR` is set.
   and relaunches. Development builds say they cannot update themselves. Install updates
   automatically (off by default) installs a found update without asking, checked each minute
   (`autoInstallNow`): when the computer is idle (nobody has used it for 15 minutes) or within the
-  chosen hour of every day (03:00 by default), and only while no session, connection request, AI
-  task or live pane is open; the daily check then runs even with its own switch off. A failed
+  chosen hour of every day (03:00 by default), and only while no session, connection request or
+  live pane is open; the daily check then runs even with its own switch off. A failed
   automatic install is not tried again until the next start; a relaunch from the tray comes back in
   the tray (`Prefs.ResumeInTray`).
 
@@ -463,7 +446,7 @@ when `SCREENSHOT_DIR` is set.
 
 - From 0.8.4 the Display menu also offers **All displays** and **Select & arrange displays…**
   when the host announces `multi-display`: the pane then shows the chosen displays on one canvas
-  ([computer-use.md](computer-use.md), "Video"). On the desktop the choice opens as a card over the
+  ([remote-desktop.md](remote-desktop.md), "Video"). On the desktop the choice opens as a card over the
   picture, on Android inside the session's menu sheet: a pill per display (number, Primary, size),
   the layouts Host layout, Side by side, Stacked and Grid, a preview whose tiles can be dragged into
   an arrangement of the person's own, and Reset to host layout. A drag can also leave one pane for
@@ -471,7 +454,7 @@ when `SCREENSHOT_DIR` is set.
   session without post-quantum encryption; the connection's tooltip names the encryption in use.
 - One connection per device, shown as a pane from the start, as RustDesk shows a tab; a host with
   several displays may have one desktop pane per display, opened from the Display menu's "Open
-  Display 2 in a new pane" (its header names the display; [computer-use.md](computer-use.md),
+  Display 2 in a new pane" (its header names the display; [remote-desktop.md](remote-desktop.md),
   "Video"). Connecting
   opens its pane in the main window, in an entry of its own, a card of Home's in its middle with
   the device's avatar and name: Connecting…; while the device's user
@@ -488,7 +471,7 @@ when `SCREENSHOT_DIR` is set.
   keys go to the pane under the pointer (anywhere in it: header, toolbar or picture), whose picture
   takes the focus with them, a pane's menu or split list taking them while open, and in
   every mode a picture (a Remote Desktop or VNC screen's too) keeps the controller's input method
-  off ([computer-use.md](computer-use.md), "Keyboard modes"). A pane is a desktop or one of a
+  off ([remote-desktop.md](remote-desktop.md), "Keyboard modes"). A pane is a desktop or one of a
   device's services (SSH, Remote Desktop, VNC; `viewer`, `serviceTab`), one per device and kind (a
   desktop one per display, SSH any number), and every kind drags, moves and closes alike.
 - A service pane ([remote-services.md](remote-services.md), "Clients") is headed by the device's
@@ -552,25 +535,29 @@ when `SCREENSHOT_DIR` is set.
   preset, Custom with its percentages for a host that takes it (0.7.0 and later), Frame rate with
   the cap such as "30 fps", Resolution — Dynamic resize when supported, then Auto, Native, 4K,
   1440p, 1080p, 720p — only for a host whose stream says which applies (0.6.15 and later,
-  [computer-use.md](computer-use.md), "Quality and bandwidth"), Codec with Auto and what both
+  [remote-desktop.md](remote-desktop.md), "Quality and bandwidth"), Codec with Auto and what both
   computers do, by codec name only, when there is a choice, Full colour and Hardware codec), Keyboard (with `control-input`, on
   Windows, macOS and Linux: the keyboard mode Map, Translate or Legacy, remembered for every viewer, and
   Swap Ctrl and Cmd where a Mac is on either side and on every NanoKVM pane (off there until chosen: the wired computer's system is not known); on a Mac without Kyokai's Accessibility
   permission the icon takes the warning colour and its tooltip says to allow it; in Map and
   Translate two dots under the icon, the first green while Kyokai holds the keyboard, the second
   green while the keys reach it and amber when they do not, both grey without a grab, the tooltip
-  saying why: `grabDots`, `grabHint`, [computer-use.md](computer-use.md), "Keyboard modes"), Actions (with
+  saying why: `grabDots`, `grabHint`, [remote-desktop.md](remote-desktop.md), "Keyboard modes"), Actions (with
   `control-input`: Type the clipboard — this computer's clipboard text typed on the host as keys
   would type it, in text events of at most 4,096 bytes, for a field that refuses pasting or a
-  computer behind a NanoKVM, which has no clipboard (`typeClipboard`); then, when the host offers
+  computer behind a NanoKVM, which has no clipboard (`typeClipboard`); Relative mouse (3D games) —
+  confines the local pointer to send raw relative deltas (`pointer-rel`), showing the OS-specific
+  release shortcut (`Ctrl+Alt+Shift+M` on Windows and Linux, `Control+Option+Shift+M` on macOS, or
+  the custom shortcut set in Settings › General / `gui.json`'s `pointer_lock_release`) in the
+  Actions menu subtitle, in a floating pass-through HUD pill while locked, and via a "Customize
+  release shortcut…" item that jumps straight to that setting; then, when the host offers
   them, a Windows host: Lock screen, Lock when the session ends (0.7.0 and later), Ctrl+Alt+Del in the
   helper modes, Block their keyboard and mouse and Privacy mode, checked as the host reports),
   then toggles for Sound (plays the host's sound; on unless chosen, kept for each device), Pointer
   (shows or hides the ring, remembered for every viewer), Clipboard (pulls out the clipboard panel,
-  with `clipboard` or `files`), AI (the device's AI session in a pane beside the desktop: the
-  newest one open, else a new one) and Full screen; a NanoKVM USB's pane (`connectNanokvm`, keyed
+  with `clipboard` or `files`) and Full screen; a NanoKVM USB's pane (`connectNanokvm`, keyed
   `<Device ID>/nanokvm` beside the device's desktop) has Actions with Ctrl+Alt+Del and Wake only, and
-  no Sound, Clipboard or AI, and its Codec adds Raw (MJPEG) when the host offers it; this computer's
+  no Sound or Clipboard, and its Codec adds Raw (MJPEG) when the host offers it; this computer's
   own (`openOwnNanokvm`: Home's This device row NanoKVM USB with Open, Access's Open, the + picker's
   This computer row, search's NanoKVM USB) is named This computer, and before its picture says
   Opening the NanoKVM USB…, or why it ended with Reconnect, or who is using it with Take over
@@ -597,15 +584,15 @@ when `SCREENSHOT_DIR` is set.
   to show, Kyokai Helper getting ready, the picture starting again, no codec in common, or a screen
   it cannot share. A session with `control-input` offers **Wake it** when the host says its
   display is dark or asleep — an older host, which does not say, after 3 seconds of waiting or
-  recovering ([computer-use.md](computer-use.md), "Sleep"). Under that status, **Reconnect**
+  recovering ([remote-desktop.md](remote-desktop.md), "Sleep"). Under that status, **Reconnect**
   shows while the host will not try again (no codec in common, a screen it cannot share) or no
   picture of its screen has shown for 10 seconds; it connects the pane again as its Reconnect
   after an end does. While the
   engine refuses input as behind, the path chip says Paused with a red light, and the keyboard grab
   steps aside after half a second
-  ([computer-use.md](computer-use.md), "Input"). After a choice in the toolbar the
+  ([remote-desktop.md](remote-desktop.md), "Input"). After a choice in the toolbar the
   picture takes the keyboard again; the mouse, the wheel and the keyboard on the picture go to the
-  host ([computer-use.md](computer-use.md)), a press on the toolbar never does. While the device's
+  host ([remote-desktop.md](remote-desktop.md)), a press on the toolbar never does. While the device's
   path is relayed yet it is on this device's LAN (`lan` in the status,
   [networking.md](networking.md), "Status") and Try direct connections is off, the viewer offers
   over the picture, where "Recovering the picture…" goes and never with it, "This device is on your
@@ -623,10 +610,9 @@ when `SCREENSHOT_DIR` is set.
   device (the host) or from this computer (the controller) — and time, then the text with Copy,
   the image as a thumbnail with its size, or the files' names, count and size; Clear empties it.
   Only the pane in front — the one in focus in the Kyokai window used last; none while that is
-  Home — exchanges the clipboard ([computer-use.md](computer-use.md), "Clipboard"); the panel
+  Home — exchanges the clipboard ([remote-desktop.md](remote-desktop.md), "Clipboard"); the panel
   says so when its pane is behind.
-- A desktop's connection asks for viewing, input, the clipboard, files and sound. Its AI is a
-  session's pane beside it (the toolbar's AI) over a link of its own ([AI sessions](#ai-sessions)).
+- A desktop's connection asks for viewing, input, the clipboard, files and sound.
 
 ## Terminal look
 
@@ -643,93 +629,26 @@ connection. A preview shows the look in light and dark mode side by side in Sett
 other in the files panel's Settings tab: a prompt, a listing, an error and a warning in the program
 colors a shell uses most, and the cursor (`termPreview`).
 
-## AI sessions
-
-- An AI session is a pane (`aiTab`): a conversation with this computer's AI or a host's, its
-  tasks running on that device ([computer-use.md](computer-use.md), "AI tasks"). A device may
-  have several sessions; its tasks run one at a time, so a session that would start one while
-  another works there says so ("Studio Mac is working on another task.") with Show it. Sessions
-  open from the + picker (AI task, This computer first), search's New AI task, Home's Open as AI
-  task and a card's AI, a desktop's toolbar (beside it) and the recent tasks.
-- **Header**, as any pane's: the AI icon in the accent, the device's name ("This computer" or
-  the host's), and where other panes say their kind, the session's title — its first
-  instruction until renamed ("New AI task" before) —, then Rename (the title typed in place:
-  Enter keeps it, Escape leaves it as it was; on this computer it names the task too, which the
-  command line and an export show) and, while the task waits for an approval or is paused,
-  "Waiting for you" or "Paused" as a pill, or "Compacting" while its conversation is summarised;
-  a host's session adds Watch its screen (its icon alone in a narrow pane), which opens the
-  host's desktop on the session's left. A finished task adds ⋯ (`moreMenu`) on this computer, and
-  on a host that announced `ai-sessions` (where a fork opens a session of its own that takes the
-  host's copy when it comes, the export is saved where chosen once the host sends it, and Rename
-  names the host's task too):
-  Duplicate (a clone, opened in a session of its own), Continue from an earlier reply (a submenu
-  of its earlier replies, "After “…”", each a fork after that reply's run), Compact conversation
-  and Export as Markdown… (a save dialog; [computer-use.md](computer-use.md#history-and-settings)).
-- **A new session** centres, at most 680 points wide: the AI's round mark, "What should the AI
-  do on this computer?" (or on the host) and how it works there ("It sees this screen and uses
-  the mouse and keyboard. Moving your mouse pauses it at once."), the box, three suggestions
-  that fill it (Tidy up the Downloads folder, Rename these photos by date, Find last month's
-  invoice and print it), and Recent tasks — this computer's tasks and the sessions kept here
-  with other devices, newest first, six at most (`recentAI`), each a row with its title, where
-  it ran, and its state: "Waiting for you" as a pill, else the state in a word with when (the
-  time today, "yesterday", else the date; `aiWhen`) — which open their session.
-- **The conversation**, at most 720 points wide: your instruction on the right on the pane's
-  quiet face; the task's latest 20 steps in groups between the replies sent from the pane, each
-  group headed by its count ("4 steps"), which folds it; each step a round mark (a check when
-  it ran, a cross in the warning colour when it failed or was declined, a dash when it was not
-  run), what it did in words, what became of it when not done as asked, and its time; each
-  reply after the answer it was sent to, which the pane keeps though the task keeps only its
-  newest, and that newest answer last; its progress note while it works; a step waiting for approval inline, framed
-  in the accent with a shield — what it would do, the provider's notes, Allow and Deny and
-  "Moving the mouse on NUC pauses the AI at once." (where the session may not approve, that the
-  host's user decides); the state in words with the model, and why it failed. It follows its
-  end as it grows. Steps show no thumbnails: the task's record keeps no screenshots, and 0.6.0
-  keeps the wire protocol.
-- **The box** at the bottom takes the keys as it shows: a text area that grows to about seven
-  lines; under it, inside, what sends it ("Enter to start", "Enter to send · Shift+Enter for a
-  new line", the reverse, or nothing when only Send sends: Settings › AI providers;
-  `OnTextKey`, `sendsOnEnter`, `aiSendHint`), and the round Send — or, while the task works,
-  Pause or Resume and a round Stop. It starts the session's task, replies to it once done
-  (the engine continues only a finished task), or starts again after a stop or a failure. The
-  draft of a device's next task is shared live as typed (this computer's with its controllers,
-  a host's through the host with its user and other controllers; typing here wins for a
-  second). Above it what keeps it from sending: another task working there (Show it), this
-  computer without a model with a key (Settings), or a host's link connecting, waiting for its
-  user to allow AI tasks, refused or not allowing them (Reconnect).
-- **Chips** under the box (`chips`): on this computer the apps the AI may use (All apps, or the ones checked from those with windows now: [AI scope](computer-use.md#ai-scope); with apps granted, "Work beside me": [Beside the host user](computer-use.md#beside-the-host-user), a task paused for a step that needs the screen saying so under it), the place it runs (This computer, a pane lent to the AI by "Let this computer's AI work here" in a Remote Desktop, VNC or this computer's NanoKVM pane's Actions menu: [AI on a pane](computer-use.md#ai-on-a-pane), or a connected device), the folders it may work in (All folders, the granted ones to uncheck, Add a folder… with the system's folder picker, and the line "Kyokai checks folders but cannot enforce them"; a task paused for files changed outside them says so, and the files show under it), Ask before acting and the model, menus
-  that change this computer's AI settings, and "This computer"; then, where the source takes it
-  (not an `openai-chat` one), "Thinking: High" — Low, Medium, High or Max for the next start or
-  reply, a running or finished task showing its own —; a finished task's model chip lists its
-  source's models for the next reply instead of changing the settings; on a host (with the
-  thinking chip too when it announced `ai-sessions`) "Approvals as set on
-  NUC", "Runs on NUC" with the link's dot, and the task's model with whose key ("Claude Opus
-  5.5 · NUC's key"; "NUC's model and key" before a task says it). A new session's where-chip is
-  a menu of this computer and the devices this one connected to, moving the session there
-  (`moveTo`).
-- **A host's link** (`aiLink`): one per host, shared by its sessions' panes and ended with the
-  last, is a session of its own asking only for `run-ai-task` and `approve-ai-action`, so the
-  host sends no picture; its media connection brings the host's task (the one record every
-  controller sees), the shared draft and refusals, and takes the requests. A pane holding a live
-  link counts as a connection when its window closes; ending the link pauses the host's task it
-  started, as any controller's leaving does.
-- **Kept on this computer** (`ai_sessions` in `gui.json`, the newest 50): each session's id,
-  device, the task it follows, title, state and times — never a screenshot; with No logs on,
-  only in memory. A session that never started a task is not kept once its pane closes.
-
 ## Android controller
 
-- **Material Design 3 shell and navigation**: `MobileView` renders a tonal Material 3 interface
-  (`mobile_theme.go`), sourcing Android 12+ Material You system colors via `DynamicPalette()` and
-  falling back to Kyokai's jade-teal (`#04342C` seed) light/dark tonal surface ladder
-  (`resolveMobileColors`), verified to meet WCAG AA 4.5:1 contrast (`TestMobileMaterialContrast`).
-  Compact phones use a bottom `NavigationBar` with animated pill indicators and `mobile.Ink`
-  ripples; Settings › Appearance lets the person pick `Bottom`, `Side on wide` (default), or `Side`
-  for the navigation position, rendering a centered floating capsule dock on wide unfolded
-  foldables/tablets when `Bottom` is chosen (`mobileFloatingBottomBar`).
-- **Host telemetry**: Devices cards embed the 4-metric compact progress strip (`compactFigures`),
-  while Device Detail renders the full Pulse telemetry tiles with `dotHistory`
-  (`mobileDeviceStatusSection`), prioritizing the open detail device in `statusHosts()` and
-  honouring the same freshness and staleness rules as desktop Home.
+- **Material 3 Expressive shell and floating navigation island**: `MobileView` renders a tonal Material 3
+  Expressive interface (`mobile_theme.go`), sourcing Android 12+ Material You system colors via
+  `DynamicPalette()` and falling back to Kyokai's jade-teal (`#04342C` seed) light/dark tonal surface
+  ladder (`resolveMobileColors`), verified to meet WCAG AA 4.5:1 contrast (`TestMobileMaterialContrast`).
+  Compact phones and wide screens set to `Bottom` navigation render a centered floating stadium
+  navigation island (`mobileIsland`, 64 dp tall, active item expanding into a tinted icon+label pill,
+  inactive items icon-only, with press-radius morphing via `m3Morph` and `mobile.Ink` ripples), paired
+  with a 64 dp top bar, 48×48 icon buttons, and an 88 dp navigation rail when `Side on wide` (default)
+  or `Side` is active in Settings › Appearance.
+- **Host telemetry and icon-backed actions**: Devices cards embed the 4-metric compact progress strip
+  (`compactFigures`), and display a discontinued notice with a **Clean up** button at the top when
+  leftover legacy AI data is detected. Device Detail renders an icon-backed actions card (full-width
+  `Open desktop` primary button above a 2-column grid of `m3ActionTile` buttons for Wake, SSH, RDP,
+  VNC, and NanoKVM) alongside the full Pulse telemetry tiles with `dotHistory`
+  (`mobileDeviceStatusSection`), prioritizing the open detail device in `statusHosts()` and honouring
+  the same freshness and staleness rules as desktop Home. Steady `DynamicOn` boundaries keep outer
+  `ScrollView` containers mounted across periodic status updates so scroll position is never reset to
+  the top (`TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates`).
 - **Floating viewer toolbar**: the translucent pill bar (`mobileFloatingToolbar`) collapses into a
   44×44 edge-snapping handle persisted across sessions (`barOffset`, `ToolbarHandle`). Window-dp
   exclusion rectangles (`barRect` computed directly from `stageBounds + DragOffset`, plus
@@ -757,7 +676,7 @@ colors a shell uses most, and the cursor (`termPreview`).
   `keep_background_sessions` in `gui.json` is `false`, toggleable under Settings › This device),
   moving Kyokai to the background (`mobileEnterBackground` on `Power.OnSuspend`) releases any screen
   wake lock, stops host status watches, and disconnects all active controller sessions (desktops,
-  NanoKVM, RDP, VNC, SSH, and AI links) via `mobileDisconnectAllSessions`, without starting
+  NanoKVM, RDP, VNC and SSH) via `mobileDisconnectAllSessions`, without starting
   `SessionService` or holding a foreground wake lock. Enabling **Keep connections in background**
   keeps sessions open in the background with `SessionService`'s ongoing notification. Swiping Kyokai
   away from Android's Recents screen triggers `onTaskRemoved` on `SessionService` and the lightweight
@@ -798,15 +717,14 @@ colors a shell uses most, and the cursor (`termPreview`).
 
 ## Tray
 
-- Menu: the Device ID (disabled), Stop AI task while one is in progress (the emergency stop), Show
-  Kyokai, Quit Kyokai. It never shows the password.
-- Kyokai's windows are excluded from screen capture, so neither a viewer nor an AI task sees them,
-  and remote input never reaches them, unless Security's Hide Kyokai from capture is off (the AI
-  never reaches them). On a Wayland desktop, which cannot leave a window out of the picture,
+- Menu: the Device ID (disabled), Show Kyokai, Quit Kyokai. It never shows the password.
+- Kyokai's windows are excluded from screen capture, so a viewer does not see them,
+  and remote input never reaches them, unless Security's Hide Kyokai from capture is off.
+  On a Wayland desktop, which cannot leave a window out of the picture,
   Kyokai minimizes its windows when this computer starts being controlled (a connected session
-  with control-input) or its AI starts a task, and tells the engine every half second whether one
+  with control-input), and tells the engine every half second whether one
   shows anyway (`guardWayland`, `kyokai.shown`); while one does, the picture holds still and no
-  remote or AI input arrives.
+  remote input arrives.
 - The main window exists only while it is shown: started in the tray Kyokai makes none, and
   closing it to the tray ends it (its place and size are kept for the next one); Show Kyokai, a
   second launch, a connection request, a connection's pane or the Dock make it anew. A hidden

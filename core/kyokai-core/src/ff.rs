@@ -2,7 +2,7 @@
 //! (libavcodec 58 to 62, FFmpeg 4 to 8), loaded at run time as Firefox does:
 //! Kyokai ships no H.264 or HEVC decoder of its own, and a system without
 //! FFmpeg, or with one built without them, offers neither
-//! (doc/en-us/computer-use.md, "Linux").
+//! (doc/en-us/remote-desktop.md, "Linux").
 //!
 //! Only the leading fields of `AVFrame` and `AVPacket` are read or written;
 //! they have kept their places since FFmpeg 2.

@@ -174,10 +174,6 @@ type viewer struct {
 	// to move off a display another of the device's panes shows. On the
 	// main thread.
 	screen int
-	// ai serves this computer's own NanoKVM pane to its AI (aipane.go),
-	// nil while it is not; aiX and aiY are where the AI's pointer is.
-	ai       *paneServe
-	aiX, aiY float32
 	// inUse: this computer's own NanoKVM is in a controller's use, and
 	// takeOver asks the next connection to end that session; guarded by mu.
 	inUse, takeOver bool
@@ -307,8 +303,10 @@ type viewer struct {
 	// volume: controller playback level in percent (1..100, default 100).
 	volume int
 	// ptrLocked: OS relative pointer lock is active for 3D gaming mouse input.
-	ptrLocked bool
-	ptrStop   chan struct{}
+	ptrLocked   bool
+	ptrStop     chan struct{}
+	grabMods    map[uint32]bool
+	swallowScan uint32
 	// dynamicResize, disableHiDPI, noVirtualDisplay, hostResolution, scalePref:
 	// adaptive dynamic resolution & macOS Virtual Retina Display settings when
 	// the host announces `dynamic-display`.
@@ -753,9 +751,23 @@ func (a *App) closeSession(id uint64) {
 // syncViewers follows the engine's sessions in the tabs: each connection
 // takes its session's progress, starts its stream once connected, and a
 // connection made elsewhere (another window, ctl) gets a tab of its own;
-// one this GUI closed gets none (dropSession), nor an AI link's
-// (syncAILinks).
+// one this GUI closed gets none (dropSession).
 // Notes: call on the main thread.
+// hostHas reports whether a host announced feature in its last session.
+func (a *App) hostHas(device, feature string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status == nil {
+		return false
+	}
+	for _, r := range a.status.Recent {
+		if r.DeviceID == device {
+			return slices.Contains(r.Features, feature)
+		}
+	}
+	return false
+}
+
 func (a *App) syncViewers() {
 	a.mu.Lock()
 	var sessions []localapi.SessionInfo
@@ -772,12 +784,9 @@ func (a *App) syncViewers() {
 	}
 	closed := maps.Clone(a.closed)
 	a.mu.Unlock()
-	// The AI links' sessions are theirs, a dialing link's too: no desktop
-	// opens for them.
-	owned, dialing := a.syncAILinks(sessions)
 	for _, s := range sessions {
 		kvm := s.Role == "controller" && s.Service == serviceNanokvm
-		if !desktopController(s) && !kvm || closed[s.ID] || owned[s.ID] || dialing[s.DeviceID] && a.viewerFor(s.DeviceID) == nil {
+		if !desktopController(s) && !kvm || closed[s.ID] {
 			continue
 		}
 		// A session a pane follows stays with it: a device's further
@@ -852,7 +861,6 @@ func (a *App) syncViewers() {
 // close ends the viewer's stream as its tab closes: the keyboard grab, the
 // media connection and its place among the open viewers. The session goes on.
 func (v *viewer) close() {
-	v.serveAI(false)
 	v.endGrab()
 	v.home.Store(nil)
 	v.app.mu.Lock()
@@ -2035,6 +2043,32 @@ func (v *viewer) view() {
 				ui.Show(func() bool { return !v.inHeadSig.Get() && !inTab(v) }, func() {
 					v.toolbar(stageSize)
 				})
+				ui.Show(func() bool {
+					v.rev.Get()
+					return v.isPointerLocked()
+				}, func() {
+					ui.Row().Key("pointer-lock-hint").Style(
+						style.Position(style.Absolute),
+						style.Top(func() float32 {
+							if !v.inHeadSig.Get() && !inTab(v) {
+								return 52
+							}
+							return 12
+						}),
+						style.Left(0), style.Right(0), style.Justify(style.Center),
+					).PassThrough(true).Children(func() {
+						notice(func() {
+							ui.Icon(barPointer).Style(style.Width(14), style.Height(14), style.TextColor(style.Hex("#ffffff")), style.NoShrink(true))
+							ui.Text(func() string {
+								if v.app != nil {
+									v.app.ensureSigs()
+									v.app.prefsRev.Get()
+								}
+								return L.ViewerPointerLockExitHint(v.releaseKeysLabel(runtime.GOOS))
+							}).Style(style.FontSize(sizeSmall), style.TextColor(style.Hex("#ffffff")), style.SingleLine(true))
+						})
+					})
+				})
 				v.clipNote.view()
 				ui.Show(func() bool {
 					v.rev.Get()
@@ -3199,10 +3233,21 @@ func (v *viewer) barControls() {
 			v.mu.Lock()
 			a, lockAfter, ptrLocked := v.actions, v.lockAfter, v.ptrLocked
 			v.mu.Unlock()
-			m.Item(L.ViewerPointerLock()).Checked(ptrLocked).OnClick(func() {
-				v.setPointerLock(!ptrLocked)
-				back()
-			})
+			m.Item(L.ViewerPointerLock()).
+				Subtitle(L.ViewerPointerLockMenuHint(v.releaseKeysLabel(runtime.GOOS))).
+				Checked(ptrLocked).
+				OnClick(func() {
+					v.setPointerLock(!ptrLocked)
+					back()
+				})
+			if v.app != nil {
+				m.Item(L.ViewerPointerLockCustomize()).OnClick(func() {
+					v.app.mu.Lock()
+					v.app.settingsOpen = true
+					v.app.mu.Unlock()
+					v.app.showSetting(settingsHit{page: pageGeneral, title: L.SettingsPointerLockRelease()})
+				})
+			}
 			m.Item(L.ViewerTypeClipboard()).OnClick(func() {
 				go v.typeClipboard()
 				back()
@@ -3216,14 +3261,6 @@ func (v *viewer) barControls() {
 				m.Item(L.ViewerWake()).OnClick(func() {
 					action("wake")
 				})
-				// This computer's own NanoKVM may be lent to its AI.
-				if v.own {
-					m.Separator()
-					m.Item(L.AIPaneServe()).Checked(v.ai != nil).OnClick(func() {
-						v.serveAI(v.ai == nil)
-						back()
-					})
-				}
 				return
 			}
 			if a == nil {
@@ -3326,13 +3363,6 @@ func (v *viewer) barControls() {
 			v.bump()
 		})
 	})
-	// The device's AI: a session's pane beside this one (not the wired
-	// computer's: AI through a NanoKVM is not there yet).
-	if v.app != nil && !v.kvm {
-		barButton("bar-ai", navAI, L.ViewerAITitle()).OnClick(func() {
-			v.app.openAIBeside(v)
-		})
-	}
 	if w := v.home.Load(); w != nil {
 		w.ensureSigs()
 		ui.DynamicOn(func() bool {

@@ -87,7 +87,7 @@ const maxDisplayRequest = 4096
 // mode, a mirroring) for the session agent or engine that started it, and
 // exits: Core Graphics lists a virtual display's modes only to processes
 // other than its maker, and a display its maker configured cannot be removed
-// until the maker exits (doc/en-us/computer-use.md, "Displays").
+// until the maker exits (doc/en-us/remote-desktop.md, "Displays").
 //
 //	kyokai-svc display-mode < request.json
 //

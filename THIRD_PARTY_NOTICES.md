@@ -49,8 +49,7 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 | windows, winapi (Windows: Media Foundation, DXGI) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs, https://github.com/retep998/winapi-rs |
 | snow, opaque-ke | Apache-2.0 OR MIT; MIT | https://github.com/mcginty/snow, https://github.com/facebook/opaque-ke |
 | rand_core | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
-| reqwest (AI providers' HTTPS) | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest |
-| rustls, with ring | Apache-2.0 OR ISC OR MIT; ring: Apache-2.0 AND ISC | https://github.com/rustls/rustls, https://github.com/briansmith/ring |
+| rustls, with ring (transitive via EasyTier) | Apache-2.0 OR ISC OR MIT; ring: Apache-2.0 AND ISC | https://github.com/rustls/rustls, https://github.com/briansmith/ring |
 | png | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | arboard (clipboard) | MIT OR Apache-2.0; its Windows crates `clipboard-win` and `error-code` are BSL-1.0 | https://github.com/1Password/arboard |
 | FFmpeg static AAC-ELD lookup tables (`core/kyokai-core/src/aac_eld_tables.rs`, extracted from `libavcodec/aactab.c`) | LGPL-2.1+ (compatible with AGPL-3.0-only) | https://ffmpeg.org |

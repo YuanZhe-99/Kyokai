@@ -37,8 +37,8 @@ var releasePub string
 var releasePQPub string
 
 // Files a bundle manifest covers (those present in the folder: Windows'
-// and Linux's): the engine, the core and the agent sidecar.
-var Files = []string{"kyokai-svc.exe", "kyokai_core.dll", "kyokai-agent.exe", "kyokai-svc", "libkyokai_core.so", "kyokai-agent"}
+// and Linux's): the engine and the core library.
+var Files = []string{"kyokai-svc.exe", "kyokai_core.dll", "kyokai-svc", "libkyokai_core.so"}
 
 // ErrNoKey reports a build without a release public key (development).
 var ErrNoKey = errors.New("this build has no release key; bundles cannot be verified")

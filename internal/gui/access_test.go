@@ -122,10 +122,9 @@ func TestNothingWaitsForTheMainThreadUnderTheLock(t *testing.T) {
 
 	a.statusPushed(&localapi.Status{
 		Requests: []localapi.HostRequest{{ID: 1, DeviceID: "482916735"}},
-		AI:       &localapi.AIActive{ID: 3, State: "approval"},
 	})
 	a.revealPassword(func(p string) { clipboardWrite(p) })
-	want := map[string]bool{"request": true, "ai-approval": true, "clipboard": true}
+	want := map[string]bool{"request": true, "clipboard": true}
 	for len(want) > 0 {
 		select {
 		case w := <-called:

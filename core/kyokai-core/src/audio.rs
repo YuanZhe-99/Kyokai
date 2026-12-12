@@ -1,4 +1,4 @@
-//! The host's sound (doc/en-us/computer-use.md, "Sound"): what the
+//! The host's sound (doc/en-us/remote-desktop.md, "Sound"): what the
 //! computer plays, captured (ScreenCaptureKit on macOS, WASAPI loopback on
 //! Windows, the default output's monitor through PipeWire on Linux), turned
 //! into 48 kHz stereo and sent as 10 ms Opus packets, none

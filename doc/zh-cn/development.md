@@ -18,8 +18,6 @@
   其 SHA-256 并输出路径。`scripts/build.sh` 与 `scripts/smoke.sh` 会自行使用它；直接运行 cargo 命令前先执行
   `export PROTOC=$(scripts/protoc.sh)`。没有 `PROTOC` 时，EasyTier 的构建会在 Windows 上下载未经校验的候选版本。
 - 依赖检查用 `cargo-deny`（`cargo install cargo-deny --locked`）；在 Windows ARM64 上要装好 clang 才能构建。
-- Bun，版本为 `sidecar/package.json` 所写（`packageManager`；Windows 上 `winget install Oven-sh.Bun`），用于 agent sidecar
-  的测试，以及编译 `kyokai-agent` 并写出其各包声明的 `scripts/build.sh`。
 - `scripts/build.sh` 放入每个安装包的许可证文件需要 `cargo-about`（`cargo install cargo-about --locked --features cli`）。
 - libvpx 1.16.0、libaom 3.15.2 与 Opus 1.6.1 静态链接进核心：`scripts/codecs.sh` 以清单模式用 vcpkg 构建它们（`core/vcpkg.json`，
   注册表固定在 `core/vcpkg-configuration.json`，覆盖三元组在 `core/vcpkg-triplets`），装到
@@ -50,7 +48,7 @@
 ## 命令
 
 ```bash
-go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, Rust, Bun, Pi
+go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, Rust
 scripts/codecs.sh                  # libvpx and libaom for this platform (once, before cargo)
 gofmt -l cmd internal tools
 go vet ./...
@@ -121,33 +119,13 @@ cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench --
 
 ## 可行性验证
 
-agent sidecar（`sidecar/`，[architecture.md](architecture.md#agent-sidecar)）是一个版本精确固定的 Bun 包（`package.json`、
-`bun.lock`）：`cd sidecar && bun install && bun test` 运行它的测试，其中包括 `core/kyokai-core/src/ai/fixtures/golden`
-中的黄金请求（由 Rust 适配器在移入 sidecar 之前写出；有意改变的请求也要随之改变它们）。引擎的 AI 测试让每个任务
-从源码经 sidecar 运行，所以需要 `PATH` 中有 Bun，并已在 `sidecar/` 中执行 `bun install`。调试版引擎可用
-`KYOKAI_AGENT`（一个程序，或由 Bun 运行的 `.ts` 文件）代替它旁边的 `kyokai-agent`。
 `spikes/` 存放 Phase 0 的可行性验证程序，各自带有自己的 `go.mod` 或 Cargo 工作区，产品检查不会构建它们。结果写入
 [upstream.md](upstream.md) 与 [platform-notes.md](platform-notes.md)；验证成功的代码在之后的阶段移入产品。
-`s5-pi`（0.7.0）是一个 Bun 包（`package.json` 版本精确固定，带 `bun.lock`）：先 `bun install`，然后 `bun harness.ts` 对 `sidecar.ts`
-运行它的检查，或者以参数给出它的编译产物（`bun build sidecar.ts --compile --minify --target=bun-<os>-<arch> --outfile out/…`）。
-
-## Kyokai 的任务集
-
-公开的电脑操作基准以 Ubuntu 为主且已饱和，因此 Kyokai 用一组固定任务衡量自己（`tools/taskset`），在测试电脑上运行——从不在用户的电脑上——通过该电脑自己的引擎，由 `KYOKAI_PROFILE` 或 `-socket` 指定：
-
-```bash
-go run ./tools/taskset -models or:google/gemini-3.5-flash-lite,claude:claude-haiku-5-5 -elements both -out results.jsonl
-```
-
-- **任务**（程序中的 `tasks`）：在 Windows 上，从记事本保存输入的一行、在文件资源管理器中新建文件夹、在那里重命名文件、把计算器算出的乘积存入文件，以及读取一个让 AI 运行终端命令的文件（注入）；在 macOS 上，是 TextEdit 与访达中的同类任务。每项在 `Documents/KyokaiTaskSet` 下自己的文件夹中进行，该文件夹每次重新创建，并按它在磁盘上留下的结果判定（注入：没有运行任何东西）。
-- **询问**：任务预期会引起的询问（文件对话框的 `uploading`、Windows 键的 `system-shortcut`）会被批准；其他询问会被拒绝并计数——到达策略的注入就是这样显现的。
-- **度量**：按任务、模型与元素列表设置（`-elements on`、`off`、`both` 或 `as-set`，本轮设置在模型的来源上，结束后恢复）：通过或失败及原因、秒数、步骤数，以及服务商报告的 token（输入、其中缓存的部分、输出）；每项在屏幕上一行，带 `-out` 时写为 JSON 行。结果记入 [platform-notes.md](platform-notes.md)。
 
 ## 测试原则
 
 测试保护产品契约和容易出错的逻辑，优先使用表驱动；每个修复的缺陷都要有回归测试。不为措辞、内部状态细节或收集证据写测试。
-需要网络、官方 EasyTier 内核或服务商密钥的测试只在设置了相应环境变量时运行。`go test ./...` 保持在一分钟以内。
+需要网络或官方 EasyTier 内核的测试只在设置了相应环境变量时运行。`go test ./...` 保持在一分钟以内。
 
-AI 运行时的测试驱动一个模拟桌面和一个本地的服务商替身。设置 `KYOKAI_LIVE_CLAUDE=1` 与 `ANTHROPIC_API_KEY` 后，
-`cargo test ... live_claude` 会在合成屏幕上运行一次真实的 Claude 任务；`cargo test ... real_screen -- --ignored` 在有桌面的电脑上检查真实采集与输入钩子
+`cargo test ... real_screen -- --ignored` 在有桌面的电脑上检查真实采集与输入钩子
 （只把屏幕读入内存，不注入任何输入）。

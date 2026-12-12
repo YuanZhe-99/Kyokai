@@ -190,9 +190,6 @@ func (vw *viewerWindow) ctlCandidate() tab {
 	if len(shown) != 1 {
 		return nil
 	}
-	if t, ok := shown[0].(*aiTab); ok && t.renaming != nil {
-		return nil
-	}
 	return shown[0]
 }
 
@@ -275,12 +272,6 @@ func (vw *viewerWindow) controlsWidth(v tab) float32 {
 	if several {
 		w += tabCtlGap + paneButton
 	}
-	if _, ok := v.(*aiTab); ok {
-		if cw.extras <= 0 {
-			return 0
-		}
-		w, parts = w+cw.extras, parts+1
-	}
 	if hasToolbar(v) {
 		if cw.bar <= 0 {
 			return 0
@@ -295,8 +286,8 @@ func tabRule() {
 	ui.Box().Style(style.Width(1), style.Height(16), style.NoShrink(true), style.Margin(0, (tabCtlRule-1)/2), style.Background(style.Palette.Border))
 }
 
-// tabControls are pane v's controls in its top tab: an AI session's Rename
-// and state, the toolbar, then the pane's own buttons, each after a rule.
+// tabControls are pane v's controls in its top tab: the toolbar, then the
+// pane's own buttons, each after a rule.
 // The tab's × closes the pane; a pane maximized in a group, whose tab has
 // none, has its own last.
 // Side effects: keeps the toolbar meant for the header (holdInHead), so that
@@ -311,12 +302,6 @@ func (vw *viewerWindow) tabControls(v tab) {
 	vw.mu.Unlock()
 	several := g.split.root != nil && g.split.root.first != nil
 	ui.Row().Key("tab-ctl-"+key).Style(style.Height(style.Fill), style.Gap(tabCtlGap), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		if ai, ok := v.(*aiTab); ok {
-			tabRule()
-			ex := ui.Row().Key("tab-extras-"+key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
-			vw.measureCtl(ex, key, func(cw *ctlWidths) *float32 { return &cw.extras })
-			ex.Children(ai.titleExtras)
-		}
 		if hb, ok := v.(headToolbarTab); ok && hasToolbar(v) {
 			hb.ensureBarSigs()
 			hb.holdInHead()
@@ -337,22 +322,17 @@ func (vw *viewerWindow) tabControls(v tab) {
 	})
 }
 
-// paneButtons are pane v's own buttons, in its header or its top tab: an AI
-// session's Watch its screen, an SSH session's Files; in the main window Open
-// in a window of its own (not for Home), split right and split down, and in a
-// group of several maximize or restore — folded into ⋯ while narrow; in a
-// window of its own Back to the main window while that is open.
+// paneButtons are pane v's own buttons, in its header or its top tab: an SSH
+// session's Files; in the main window Open in a window of its own (not for
+// Home), split right and split down, and in a group of several maximize or
+// restore — folded into ⋯ while narrow; in a window of its own Back to the
+// main window while that is open.
 func (vw *viewerWindow) paneButtons(d paneDraw, v tab, several bool, narrow func() bool) {
 	a := vw.app
 	key := v.tabKey()
 	row := ui.Row().Key("pane-btns-"+key).Style(style.Height(style.Fill), style.Gap(4), style.Align(style.Center), style.NoShrink(true))
 	vw.measureCtl(row, key, func(cw *ctlWidths) *float32 { return &cw.buttons })
 	row.Children(func() {
-		if ai, ok := v.(*aiTab); ok {
-			ui.DynamicOn(narrow, func(isNarrow bool) {
-				ai.headButtons(isNarrow)
-			})
-		}
 		if svc, ok := v.(*serviceTab); ok {
 			svc.headButtons()
 		}
@@ -1336,18 +1316,15 @@ func (a *App) tabFor(key string) tab {
 			return s
 		}
 	}
-	if t := a.aiTabs[key]; t != nil {
-		return t
-	}
 	return nil
 }
 
-// allTabs are every open pane but Home: desktops, services, hosts' status
-// and AI sessions, in no order.
+// allTabs are every open pane but Home: desktops, services, and hosts'
+// status, in no order.
 func (a *App) allTabs() []tab {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]tab, 0, len(a.viewers)+len(a.services)+len(a.statuses)+len(a.aiTabs))
+	out := make([]tab, 0, len(a.viewers)+len(a.services)+len(a.statuses))
 	for _, v := range a.viewers {
 		out = append(out, v)
 	}
@@ -1356,9 +1333,6 @@ func (a *App) allTabs() []tab {
 	}
 	for _, s := range a.statuses {
 		out = append(out, s)
-	}
-	for _, t := range a.aiTabs {
-		out = append(out, t)
 	}
 	return out
 }
@@ -2036,7 +2010,6 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		return w > 0 && w < paneNarrowW
 	})
 	hb, _ := v.(headToolbarTab)
-	ai, _ := v.(*aiTab)
 	head.Children(func() {
 		ui.Show(sidebarOn, func() {
 			b := iconButtonBase("head-sidebar", shellSidebar, L.SidebarShow())
@@ -2056,11 +2029,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		}).OnClick(func() {})
 		attachTabDrag(title, a, key, v.tabTitle(), v != tab(a.home))
 		title.Children(func() {
-			iconCol := style.Palette.TextMuted
-			if ai != nil {
-				iconCol = style.Palette.Accent
-			}
-			ui.Icon(h.icon).Style(style.FontSize(navIconSize), style.TextColor(iconCol))
+			ui.Icon(h.icon).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
 			// Room running short, the second line gives way first — it only
 			// grows into what is left, so the name loses nothing to it —
 			// then the name; the pill never does. Each is cut in a box of its
@@ -2071,31 +2040,17 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 					return v.head().title
 				}).Style(style.FontSize(sizeBody), style.FontWeight(style.Bold), style.SingleLine(true))
 			})
-			ui.DynamicOn(func() bool {
+			ui.Show(func() bool {
 				a.uiRev.Get()
-				return ai != nil && ai.renaming != nil
-			}, func(renaming bool) {
-				if renaming {
-					ai.renameField()
-					return
-				}
-				ui.Show(func() bool {
-					a.uiRev.Get()
-					return v.head().sub != ""
-				}, func() {
-					ui.Box().Style(style.MinWidth(0), style.Basis(0), style.Grow(1), style.Overflow(style.Clip)).Children(func() {
-						ui.Text(func() string {
-							a.uiRev.Get()
-							return v.head().sub
-						}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-					})
+				return v.head().sub != ""
+			}, func() {
+				ui.Box().Style(style.MinWidth(0), style.Basis(0), style.Grow(1), style.Overflow(style.Clip)).Children(func() {
+					ui.Text(func() string {
+						a.uiRev.Get()
+						return v.head().sub
+					}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
 			})
-			if ai != nil {
-				ex := ui.Row().Key("head-extras-"+key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
-				vw.measureCtl(ex, key, func(cw *ctlWidths) *float32 { return &cw.extras })
-				ex.Children(ai.titleExtras)
-			}
 		})
 		// The empty part moves the window; a desktop/RDP/VNC toolbar sits in its
 		// middle while both sides keep barDragRoom (barInHead).

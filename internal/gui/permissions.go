@@ -13,16 +13,15 @@ import (
 // permissionPanes are System Settings' Privacy & Security panes per
 // permission (macOS).
 var permissionPanes = map[string]string{
-	"screen":           "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-	"accessibility":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-	"input-monitoring": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
-	"microphone":       "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+	"screen":        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+	"accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+	"microphone":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
 }
 
 // permissionsMissing reports whether a privacy permission Kyokai needs is
 // missing (macOS); false where the system has none.
 func permissionsMissing(p *localapi.Permissions) bool {
-	return p != nil && !(p.Screen && p.Accessibility && p.InputMonitoring && p.Keychain)
+	return p != nil && !(p.Screen && p.Accessibility && p.Keychain)
 }
 
 // permissionsCard shows on Home, while one is missing, the system's privacy
@@ -123,7 +122,7 @@ func (a *App) permissionsChanged(st *localapi.Status) {
 	a.prefs.AskedPermissions = version.Version
 	a.prefsChangedLocked()
 	for name, granted := range map[string]bool{"screen": st.Permissions.Screen,
-		"accessibility": st.Permissions.Accessibility, "input-monitoring": st.Permissions.InputMonitoring} {
+		"accessibility": st.Permissions.Accessibility} {
 		if !granted {
 			a.markAsked(name)
 			a.askPermission(name, false)

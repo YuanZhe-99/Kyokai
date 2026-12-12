@@ -1,7 +1,7 @@
 {
   "name": "Kyokai",
   "identifier": "com.yuanzhe.kyokai",
-  "version": "1.1.6",
+  "version": "1.2.0",
   "copyright": "Copyright (C) 2026 YuanZhe",
   "main": "./cmd/kyokai",
   "out": "build",
@@ -9,7 +9,7 @@
     "dir": "locales",
     "source": "en"
   },
-  "description": "AI Computer Use across devices",
+  "description": "Remote desktop and encrypted service tunnels across devices",
   "updates": {
     "publicKey": "hxYzzr97hrfpwdw1aJBeJeiHpHBWZNtFE98WOi7JjmY=",
     "github": "YuanZhe-99/Kyokai",
@@ -31,7 +31,7 @@
   },
   "linux": {
     "maintainer": "YuanZhe <yuanzhe1999@outlook.com>",
-    "comment": "AI Computer Use across devices",
+    "comment": "Remote desktop and encrypted service tunnels across devices",
     "categories": [
       "Network",
       "RemoteAccess"
@@ -48,7 +48,7 @@
   },
   "android": {
     "minSdk": 26,
-    "versionCode": 10106,
+    "versionCode": 10200,
     "permissions": [
       "ACCESS_NETWORK_STATE",
       "ACCESS_WIFI_STATE",

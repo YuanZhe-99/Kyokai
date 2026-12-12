@@ -264,8 +264,8 @@ through the tunnel as it does the shell's.
 A host may offer the computer wired to it through Sipeed's NanoKVM USB: a UVC capture card for
 that computer's HDMI output and a CH340 serial chip that types and points on it through its USB
 keyboard and mouse (the CH9329 command frames at 57,600 baud). A controller sees and operates that
-computer in a pane of its own, as a desktop; nothing of the host's own screen, input, sound,
-clipboard or AI reaches it.
+computer in a pane of its own, as a desktop; nothing of the host's own screen, input, sound or
+clipboard reaches it.
 
 - **Choosing it.** Under Access, "NanoKVM USB", the host's user chooses the capture card and the
   serial port and turns "Offer it to other devices" on (`access.settings`

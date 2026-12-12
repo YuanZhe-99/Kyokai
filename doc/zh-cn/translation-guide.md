@@ -10,8 +10,8 @@
 
 ## 3. 永不翻译
 
-代码、命令、路径、配置键、标识符、版本号、权限名（`VIEW_SCREEN` 等）、产品与公司名（Kyokai、EasyTier、MyGo、RustDesk、
-OpenAI、Claude、Anthropic）以及协议名（Noise、OPAQUE）。
+代码、命令、路径、配置键、标识符、版本号、权限名（`VIEW_SCREEN` 等）、产品与公司名（Kyokai、EasyTier、MyGo、RustDesk）
+以及协议名（Noise、OPAQUE）。
 
 ## 4. 风格
 
@@ -21,15 +21,11 @@ OpenAI、Claude、Anthropic）以及协议名（Noise、OPAQUE）。
 
 | English | 简体中文 |
 |---|---|
-| Computer Use | 电脑操作（Computer Use） |
 | controller | 控制端 |
 | host | 被控端 |
 | Device ID | 设备 ID |
 | temporary password | 临时密码 |
 | permanent password | 固定密码 |
-| coordinate mode | 坐标模式 |
-| AI scope | AI 范围 |
-| Screen positions (a model's coordinate mode) | 屏幕位置 |
 | trusted device | 受信任设备 |
 | friendly name | 别名 |
 | No privileges / Follow Kyokai / Background service (run modes) | 免授权 / 随界面 / 后台服务 |
@@ -41,13 +37,9 @@ OpenAI、Claude、Anthropic）以及协议名（Noise、OPAQUE）。
 | recovery (of the picture) | 画面恢复 |
 | Save logs | 保存日志 |
 | silent encoder | 无输出的编码器 |
-| Screen Recording / Accessibility / Input Monitoring (macOS) | 屏幕录制 / 辅助功能 / 输入监控 |
+| Screen Recording / Accessibility (macOS) | 屏幕录制 / 辅助功能 |
 | emergency stop | 紧急停止 |
 | input lease | 输入租约 |
-| AI task | AI 任务 |
-| (AI) source | 来源 |
-| OpenAI-compatible | OpenAI 兼容 |
-| provider | 服务商 |
 | unattended access | 无人值守访问 |
 | Passwords and keys / Ways to sign in / Connect without asking | 密码与密钥 / 登录方式 / 无需确认即可连接 |
 | connection (to a device) | 连接 |
@@ -108,7 +100,6 @@ OpenAI、Claude、Anthropic）以及协议名（Noise、OPAQUE）。
 | Runs on / Kyokai Network (built in) / EasyTier options / other devices cannot reach this one (Network) | 运行于 / Kyokai 网络（内置） / EasyTier 选项 / 其他设备无法连到这台电脑 |
 | Fit / Original size (the viewer) | 适应窗口 / 原始大小 |
 | command line / exit code | 命令行 / 退出码 |
-| compact (an AI conversation) / Thinking: High | 压缩（AI 对话）/ 思考：高 |
 | clipboard history / Share the clipboard with this device | 剪贴板历史 / 与这台设备共享剪贴板 |
 | (the pane) in front | （小窗）位于前台 |
 | pane / pane header / group (panes split together) | 小窗 / 小窗标题栏 / 分组（分屏在一起的小窗） |
@@ -127,9 +118,7 @@ OpenAI、Claude、Anthropic）以及协议名（Noise、OPAQUE）。
 | Swap places (a pane dropped on another of its group) | 交换位置（放到同一分组另一个小窗上的小窗） |
 | + picker / On its own / Beside current / Open a device… | + 选择器 / 单独打开 / 在当前小窗旁 / 打开设备… |
 | search (the palette, Ctrl+K) / Open panes / Actions | 搜索（面板，Ctrl+K） / 已打开的小窗 / 操作 |
-| … isn't available (a kind a device does not offer) / This computer (an AI task here) | …不可用 / 这台电脑（在本机运行的 AI 任务） |
-| AI session / New AI task / Recent tasks / Watch its screen | AI 会话 / 新 AI 任务 / 最近的任务 / 查看它的屏幕 |
-| prompt box / Send a prompt with (the send key) / link (an AI session's own session to a host) | 输入框 / 发送提示的按键 / 链接（AI 会话与被控端之间的独立会话） |
+| … isn't available (a kind a device does not offer) | …不可用 |
 | window buttons (drawn on Windows) / snap layouts | 窗口按钮（Windows 上自绘） / 贴靠布局 |
 | appearance: follow the system / light / dark | 外观：跟随系统 / 浅色 / 深色 |
 | accent (colour) / muted text / tint (a colour under another) / focus ring / contrast | 强调色 / 次要文字 / 底色 / 焦点环 / 对比度 |
@@ -168,7 +157,7 @@ OpenAI、Claude、Anthropic）以及协议名（Noise、OPAQUE）。
 | Keep it awake (the tour's step) | 保持唤醒 |
 | dummy plug (display emulator) / virtual display driver | 诱骗器（显示器诱骗器、假负载） / 虚拟显示驱动 |
 | dot history / a host's status (its pane) | 点阵历史 / 状态（其小窗） |
-| Open as / AI task (Home's Connect) | 打开为 / AI 任务 |
+| Open as (Home's Connect) | 打开为 |
 | Others in my networks / In your networks | 我的网络中的其他设备 / 在你的网络中 |
 | Disconnect and close / Disconnect and quit | 断开并关闭 / 断开并退出 |
 | route (to a device) / Addresses… | 路径 / 地址… |

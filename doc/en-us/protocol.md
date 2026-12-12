@@ -109,16 +109,14 @@ controller's device key, kept in the host's memory only and valid while its sess
 replaced voids it, even while that session is still closing. A valid one
 answers frame 3 with an accepting verdict at once (same permissions, no password, no
 confirmation, a new token) and ends the session it resumes, which the host may not have noticed
-dropping (it would keep its capture and encoder until its idle limit; as after any drop, an AI
-task that controller started pauses); a resume is never refused as busy, since it takes that
+dropping (it would keep its capture and encoder until its idle limit); a resume is never refused as busy, since it takes that
 session's place. Anything else falls back to the login, which carries the controller's keys and the
 password it was given as its first attempt did: a host whose engine restarted (as when its helper is
 updated) knows no token, and the controller signs in again without anyone being asked, unless it got
 in by the host user's answer. Nothing that was in flight is sent again.
 
 To a host that announced `move`, a resuming controller adds `move: true` to its `client_hello`:
-the session moves to this connection, and the host does not pause that controller's AI task when
-the old session ends. The session is otherwise a resume like any other: its video starts again
+the session moves to this connection. The session is otherwise a resume like any other: its video starts again
 (capture and encoder), and nothing of the old connection is handed over. Tunnels resume
 differently (see Tunnels).
 
@@ -130,8 +128,7 @@ about 3 seconds, [networking.md](networking.md), "Switching paths"), and `bye`. 
 every session before it stops, waiting up to a second) sends `bye` and keeps the connection open
 until the other side, which ends its session on it, closes it, or 500 ms passed: closed first,
 the other side's next write would fail and it would take the connection for lost and resume it. A
-session with no frame for 15 seconds is closed. Video and input follow
-under Media, AI tasks under their own heading.
+session with no frame for 15 seconds is closed. Video and input follow under Media.
 
 A running session hands its plaintexts to a writer of its own and never waits on the network. The
 writer sends what is urgent first — everything but the video's chunks and file contents — and the
@@ -158,22 +155,22 @@ controller may choose one with `{"type": "codec", codec}`, and asks for the host
 `{"type": "audio", on}` (the host sends it only to a controller granted `hear-sound`, as
 plaintexts that start with byte `0x04` followed by one 10 ms Opus packet of 48 kHz stereo, none
 while it is silent, the packets waiting when a frame's chunk was sent going out before its next
-chunk, [computer-use.md](computer-use.md), "Sound") (`auto`, or a name of the offer; another
+chunk, [remote-desktop.md](remote-desktop.md), "Sound") (`auto`, or a name of the offer; another
 name changes nothing), and a resumed controller sends its viewer's `quality`, `codec`, `audio` and
 `lock-after` again before its `codecs`. A controller whose viewer switches its hardware codec sends
 `codecs` again (the software codecs only while it is off); the host goes on in the best of them. Before its first frame the host
-sends `{"type": "video-start", codec, width, height, i444, encoder, hardware}` (`i444` and `hardware` only when true; `encoder`: `videotoolbox`, `media-foundation`, `libvpx` or `libaom`, as the encoder reports, left out for the test pattern; a `recovery` host adds `placeholder` to the test pattern's: `asleep`, `no-display`, `agent`, `no-encoder`, `retrying`, `no-codec`, `cannot-capture` or `nanokvm`; a host that announced `resolution` adds `size`, the resolution choice in force: `auto`, `native`, `2160`, `1440`, `1080` or `720`). As the last chunk of each frame arrives the controller sends `{"type": "received", frame}` (the frame's number); the host sends a new frame only while fewer are unacknowledged than its window allows (3 to 12, from the frame rate and the path's round trip, [computer-use.md](computer-use.md), "Video"), takes only an acknowledgement of a frame it sent and that was not acknowledged, and waits for acknowledgements however long they take: every controller (protocol 10) acknowledges every frame over an ordered, reliable stream, so a late one means a slow path, not a lost frame (a dead connection ends by the idle limit). The controller may send `{"type":
+sends `{"type": "video-start", codec, width, height, i444, encoder, hardware}` (`i444` and `hardware` only when true; `encoder`: `videotoolbox`, `media-foundation`, `libvpx` or `libaom`, as the encoder reports, left out for the test pattern; a `recovery` host adds `placeholder` to the test pattern's: `asleep`, `no-display`, `agent`, `no-encoder`, `retrying`, `no-codec`, `cannot-capture` or `nanokvm`; a host that announced `resolution` adds `size`, the resolution choice in force: `auto`, `native`, `2160`, `1440`, `1080` or `720`). As the last chunk of each frame arrives the controller sends `{"type": "received", frame}` (the frame's number); the host sends a new frame only while fewer are unacknowledged than its window allows (3 to 12, from the frame rate and the path's round trip, [remote-desktop.md](remote-desktop.md), "Video"), takes only an acknowledgement of a frame it sent and that was not acknowledged, and waits for acknowledgements however long they take: every controller (protocol 10) acknowledges every frame over an ordered, reliable stream, so a late one means a slow path, not a lost frame (a dead connection ends by the idle limit). The controller may send `{"type":
 "key-frame"}` (the host then describes the stream, its displays and the codec offer again and
 sends a key frame, unless the last key frame it sent is not acknowledged yet: that one is waited for, and the request neither forces another nor makes a picture due) — its GUI's requests (as it opens, after a frame it lost or failed to decode,
 each second until a key frame comes), and the controller's own while its queue leaves frames out
-(at most once a second, on a timer of its own, so also while no frame comes), and to a host that announced `recovery`, `{"type": "no-picture", for_ms, why}` when its viewer has shown no picture for 5 seconds (`why`: `decode-error`, `waiting` or `stale`; at most once a second; the host takes it as trouble unless its last key frame is not acknowledged yet or a picture has been due for less than 5 seconds, [computer-use.md](computer-use.md), "Video") — and,
+(at most once a second, on a timer of its own, so also while no frame comes), and to a host that announced `recovery`, `{"type": "no-picture", for_ms, why}` when its viewer has shown no picture for 5 seconds (`why`: `decode-error`, `waiting` or `stale`; at most once a second; the host takes it as trouble unless its last key frame is not acknowledged yet or a picture has been due for less than 5 seconds, [remote-desktop.md](remote-desktop.md), "Video") — and,
 with `control-input`, `{"type": "input", event}`; to a host that announced `input-sync` an
 event may be `{"kind": "sync", held: {scans, keys, buttons}}`, the keys (by scan code and by
 name) and buttons the controller holds after a stall or a resume, and the host lets go of
 whatever else that session holds (at most 64 entries, all of them known, or it is dropped). While it sends video the host sends `{"type":
 "test-delay"}` once a second, which the controller echoes with `reply: true`, and `{"type":
 "stats", delay_ms, fps, bitrate, encode_ms, frames}` (`encode_ms`: the last second's frames' average from
-picture to frame; `frames`: how many frames it sent that second, which 0.4.0 leaves out); a `recovery` host adds `video`: `live`, `dark`, `recovering` or `placeholder`) ([computer-use.md](computer-use.md)); the controller may set
+picture to frame; `frames`: how many frames it sent that second, which 0.4.0 leaves out); a `recovery` host adds `video`: `live`, `dark`, `recovering` or `placeholder`) ([remote-desktop.md](remote-desktop.md)); the controller may set
 the quality with `{"type": "quality", preset, fps, i444, size, custom}`, where `preset` is `speed`,
 `balanced`, `best` or, to a host that announced `custom-quality`, `custom` with `custom` its
 percentage (10 to 2000, RustDesk's), `fps` is the viewer's cap or
@@ -190,14 +187,14 @@ restore it when `restore` is true. While it sends video the host also sends `{"t
 fractions of the picture, when it moves; `visible` says whether it is on the display shown. With `control-input` the host sends
 `{"type": "actions", ctrl_alt_del, blocked, privacy}` as the session starts and whenever the block
 or privacy mode changes, and the controller may send `{"type": "action", action}` with `lock`,
-`ctrl-alt-del`, `block`, `unblock`, `privacy-on`, `privacy-off` or, to a host that announced `wake`, `wake` (an older host gets a Shift press and release from the controller's engine instead) ([computer-use.md](computer-use.md)). With `clipboard`, either side sends
+`ctrl-alt-del`, `block`, `unblock`, `privacy-on`, `privacy-off` or, to a host that announced `wake`, `wake` (an older host gets a Shift press and release from the controller's engine instead) ([remote-desktop.md](remote-desktop.md)). With `clipboard`, either side sends
 `{"type": "clipboard", text}` for text copied on its side (at most 1 MiB) and
 `{"type": "clipboard-image", png}` for an image (base64 of an 8-bit RGBA PNG, at most 3 MiB and
 3840×2160). With `files`, either side offers files it copied with `{"type": "clipboard-files", id,
 files}`, each file `{path, size, dir}` (a relative path with `/` between names; at most 1000
 entries and 1 GiB); the other side accepts with `{"type": "files-get", id}` and may later ask the
 sender to stop with `{"type": "files-stop", id}`, and the sender gives up an accepted offer with
-`{"type": "files-cancel", id}` ([computer-use.md](computer-use.md), "Files"). The contents follow
+`{"type": "files-cancel", id}` ([remote-desktop.md](remote-desktop.md), "Files"). The contents follow
 as plaintexts that start with byte `0x03` and the offer's id (u64, big-endian), then bytes: every
 file of the offer in its order, each exactly its `size`; a newer offer replaces an older one. The host sends video only while the
 controller may view the screen: its screen in the codec chosen from `codecs`, or the 320×180 raw RGBA test pattern (codec
@@ -259,18 +256,18 @@ like any permission, with no resume token. The session then runs as a desktop's 
 `codecs`, `codec-offer` and acknowledgements, input events, `actions` — on the wired computer:
 the codec offer adds `mjpeg` (each frame one JPEG, a key frame) when the host can send the card's
 own pictures and the controller decodes them, the host offers the actions `ctrl-alt-del` and
-`wake` (a Shift press), and there is no sound, clipboard, files, display list, pointer or AI.
+`wake` (a Shift press), and there is no sound, clipboard, files, display list or pointer.
 
 ## Status watchers
 
 A session may watch the host's status instead of carrying the desktop
-([computer-use.md](computer-use.md), "Host status"). To a host that announced `status` the
+([remote-desktop.md](remote-desktop.md), "Host status"). To a host that announced `status` the
 controller sends `watch: true` in `client_hello` and asks for `see-status` alone; it never sends it
 to a host that did not announce `status`, and stops after frame 2 instead (`unsupported`). The host
 admits a watcher only with a correct password or a key within its password grants while Connect
 without asking is on, and never asks its user: anything else is refused as `denied`. A watcher's
 verdict carries no resume token. After it the host sends `{"type": "system", at, uptime_s, cpu,
-memory, gpu, disk, disk_io, net, battery, services, offers, ai}` with each sample, every 2 seconds, besides `ping`,
+memory, gpu, disk, disk_io, net, battery, services, offers}` with each sample, every 2 seconds, besides `ping`,
 `pong` and `bye`; there is no video, input or other message. The watcher says the pace it wants
 with `{"type": "pace", "slow": bool}` as the watch starts and whenever it changes, and the host
 samples every 5 seconds while every watcher asked for `slow`; hosts before 0.6.3 ignore it, as
@@ -278,29 +275,13 @@ every host that announced `status` ignores message types it does not know, and k
 The host ends the watch with `bye` when `see-status` leaves its password grants, and either side
 closes one with no frame for 15 seconds.
 
-## AI tasks
-
-| Message | Direction | Needs | Does |
-|---|---|---|---|
-| `{"type": "ai-start", key, instruction, thinking?}` | controller → host | `run-ai-task` | starts a task on the host for this controller; a repeated key starts one task; `thinking` (`ai-sessions`): `low`, `medium`, `high` or `max` |
-| `{"type": "ai-command", id, command, text, run?, thinking?}` | controller → host | `run-ai-task` | `pause`, `resume`, `cancel` or `reply` (with `text`, and `thinking` with `ai-sessions`) for the host's task, whoever started it; with `ai-sessions` also `fork` (after run `run`, none: a clone; the copy is the host's own and its newest task), `compact`, `rename` (`text` the name) and `export` ([computer-use.md](computer-use.md#history-and-settings)) |
-| `{"type": "ai-decide", id, approve}` | controller → host | `approve-ai-action` | answers the approval of the host's task |
-| `{"type": "ai-draft", text}` | either way | `run-ai-task` (controller → host) | the draft of the next instruction: a controller's reaches the host, which passes the shared draft (as anyone typed it last) to every controller |
-| `{"type": "ai-task", task}` | host → controller | — | the host's newest task, the same for every controller whoever started it, whenever it changes and when a session (re)starts; its latest 20 actions and 3 progress notes |
-| `{"type": "ai-error", error}` | host → controller | — | why a request was refused |
-| `{"type": "ai-export", id, markdown}` | host → controller | — | the task as Markdown, the answer to `export` (`ai-sessions`) |
-
-Commands are never sent again after a reconnect; the host sends the current task instead. Input
-from a controller with `control-input` pauses a task that holds the desktop (a take-over) before it
-is injected; pointer moves alone are dropped while a task acts. The controller's engine passes
-`ai-task`, `ai-error` and `ai-draft` to its GUI as media packets 5, 6 and 10; a newer task replaces one still
-waiting, like the stats (packet 4).
-
 ## Compatibility
 
 The wire stays protocol 10; abilities added since 0.4.0 are announced, never assumed. `host_hello`
 and `client_hello` carry `features`, a list of tokens; a build that sends the list (even empty)
-ignores message types, permission names, session actions and AI commands it does not know, while
+ignores message types, permission names and session actions it does not know (including legacy
+`ai-*` wire messages from older 1.x peers, while a non-empty `want` whose permissions are all
+unknown is refused as `denied` and empty `want: []` login-only sessions remain admitted), while
 0.4.0 and older send none and end a session on them. So a newer build sends a new message type, a
 new permission (in `want` or `granted`) or a new refusal only to a peer that announced the token it
 belongs to, and a missing list means the 0.4.0 set. Both hellos are otherwise unchanged, and 0.4.0
@@ -320,8 +301,7 @@ outside the range this build speaks (10 to 10) is refused as incompatible.
 | `resolution` | the controller's resolution choice (`quality`'s `size`); the host's `size` in `video-start` |
 | `custom-quality` | `quality`'s `custom` preset and percentage |
 | `lock-after` | `lock-after`: the host locks its screen when the session ends (Windows hosts) |
-| `ai-sessions` | `ai-start`'s and `reply`'s `thinking`; the `fork`, `compact`, `rename` and `export` AI commands; `ai-export` |
-| `move` | a resume that moves the session (`client_hello`'s `move`: the controller's AI task goes on); resumable tunnels and `got`; healthy sessions moving to a better route ([networking.md](networking.md), "Switching paths") |
+| `move` | a resume that moves the session (`client_hello`'s `move`); resumable tunnels and `got`; healthy sessions moving to a better route ([networking.md](networking.md), "Switching paths") |
 | `pq-kem` | the hybrid X25519 + ML-KEM-1024 handshake and transport (`host_hello`'s `pq_kem`, frame 3's envelope; see Post-quantum encryption) |
 | `pq-identity` | ML-DSA-65 device signatures (`pq_device_key`, `pq_signature`) and their pinning |
 | `multi-display` | `displays-watch`, streams tagged `0x06`, `stream` and `display` on stream messages, a pointer's `display` |

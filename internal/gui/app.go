@@ -32,7 +32,6 @@ type page int
 const (
 	pageHome page = iota
 	pageNetwork
-	pageAI
 	pageAccess
 	pageSecurity
 	pageGeneral
@@ -131,12 +130,6 @@ type App struct {
 	// status watch (home.go).
 	statuses map[string]*statusTab
 	watch    watchState
-	// The AI sessions' panes by tabKey, and the links to hosts they use
-	// by Device ID (aisession.go, ailink.go); protectedAI is the session
-	// protected mode shows (main thread).
-	aiTabs      map[string]*aiTab
-	aiLinks     map[string]*aiLink
-	protectedAI *aiTab
 	// The Security page's keys and saved sign-ins (keys.go).
 	keys keysState
 	// The viewer windows, oldest first; a new viewer opens as a tab of the
@@ -160,8 +153,6 @@ type App struct {
 	// grabbing is the tab (a viewer or a service tab) holding each
 	// window's keyboard grab, by native handle (grabKeyboard).
 	grabbing map[uintptr]any
-	// The AI page (ai.go).
-	ai aiState
 	// The first-run tour, or the tour shown again from Settings, while it
 	// shows (tour.go).
 	tour *tour
@@ -216,7 +207,7 @@ func New(profile, stateDir, socket string) *App {
 	a := &App{
 		profile: profile, stateDir: stateDir, socket: socket, userSocket: socket, ctx: ctx, cancel: cancel,
 		prefs: loadPrefs(stateDir), busy: map[string]bool{}, grants: map[uint64][]string{}, viewers: map[string]*viewer{},
-		services: map[string]*serviceTab{}, statuses: map[string]*statusTab{}, aiTabs: map[string]*aiTab{}, aiLinks: map[string]*aiLink{},
+		services: map[string]*serviceTab{}, statuses: map[string]*statusTab{},
 	}
 	// A fresh profile gets the first-run tour, which asks for the macOS
 	// permissions in its own step, not at the first status.
@@ -225,7 +216,7 @@ func New(profile, stateDir, socket string) *App {
 		_ = savePrefs(stateDir, a.prefs)
 	}
 	if a.prefs.Tour == tourPending {
-		a.tour, a.permissionsAsked = &tour{openAI: true}, true
+		a.tour, a.permissionsAsked = &tour{}, true
 	}
 	a.link = newServiceLink(a)
 	a.home = &homeTab{app: a}
@@ -815,16 +806,13 @@ func (a *App) View() {
 		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(24, 24, 0, 24), s.Gap(gap)).Children(func() {
 			a.requestsView()
 			a.hostBanner()
-			a.aiBanner()
+			a.legacyAIBanner()
 		})
 		ui.DynamicOn(func() page {
 			a.uiRev.Get()
 			a.prefsRev.Get()
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			if a.protected() {
-				return pageAI
-			}
 			return a.page
 		}, func(pg page) {
 			a.pageView(pg)
@@ -833,42 +821,28 @@ func (a *App) View() {
 	})
 }
 
-// pageView is a page: Home in its pane, the others in the Settings sheet;
-// in protected mode always the AI page.
+// pageView is a page: Home in its pane, the others in the Settings sheet.
 func (a *App) pageView(pg page) {
 	a.ensureSigs()
-	ui.DynamicOn(func() page {
-		a.prefsRev.Get()
-		a.mu.Lock()
-		protected := a.protected()
-		a.mu.Unlock()
-		if protected {
-			return pageAI
+	if pg == pageHome {
+		ui.ScrollView().Key("page").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(gap), s.Background(s.Palette.Background)).Children(func() { a.homeView() })
+		return
+	}
+	// A page of Settings: its own scroll, its column centred.
+	ui.ScrollView().Key("page-"+strconv.Itoa(int(pg))).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(22, 40, 24, 40), s.Align(s.Center), s.Background(s.Palette.Background)).Children(func() {
+		switch pg {
+		case pageNetwork:
+			a.networkView()
+		case pageAccess:
+			a.accessView()
+		case pageSecurity:
+			a.securityView()
+		case pageGeneral:
+			a.generalView()
+		case pageRunMode:
+			a.runModeView()
+		case pageAbout:
+			a.aboutView()
 		}
-		return pg
-	}, func(cur page) {
-		if cur == pageHome {
-			ui.ScrollView().Key("page").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(gap), s.Background(s.Palette.Background)).Children(func() { a.homeView() })
-			return
-		}
-		// A page of Settings: its own scroll, its column centred.
-		ui.ScrollView().Key("page-"+strconv.Itoa(int(cur))).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(22, 40, 24, 40), s.Align(s.Center), s.Background(s.Palette.Background)).Children(func() {
-			switch cur {
-			case pageNetwork:
-				a.networkView()
-			case pageAI:
-				a.aiView()
-			case pageAccess:
-				a.accessView()
-			case pageSecurity:
-				a.securityView()
-			case pageGeneral:
-				a.generalView()
-			case pageRunMode:
-				a.runModeView()
-			case pageAbout:
-				a.aboutView()
-			}
-		})
 	})
 }

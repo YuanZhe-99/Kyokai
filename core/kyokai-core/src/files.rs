@@ -1,4 +1,4 @@
-//! Files on the shared clipboard (doc/en-us/computer-use.md, "Files"): the
+//! Files on the shared clipboard (doc/en-us/remote-desktop.md, "Files"): the
 //! copying side lists what was copied and offers paths and sizes; the other
 //! side checks them, accepts, and receives the contents, streamed in bounded
 //! pieces, into a folder of its own for the session. In the Windows helper

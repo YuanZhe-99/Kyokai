@@ -1,5 +1,35 @@
 # Version history
 
+## 1.2.0 (2026-12-12)
+
+- **Pure remote desktop & service tunnels; AI computer use removed (`kyokai-core`, `internal/*`, `cmd/*`)**:
+  removed the AI task engine, Bun/Pi `sidecar/`, CLI `ai*` commands, and desktop/mobile AI screens
+  while keeping `1.x` wire (`PROTOCOL = 10`), FFI (`ABI_VERSION = 11`), and local API
+  (`ProtocolVersion = 2`) compatibility (ignoring unknown permissions and `ai-*` messages; refusing
+  legacy AI-only `want: ["run-ai-task"]` while admitting `want: []`). Profiles with leftover local
+  AI files show a discontinued notice with **Clean up** (`kyokai legacy-ai-clear`;
+  `TestLegacyAINoticeAndCleanup`); `doc/*/computer-use.md` is renamed to
+  [remote-desktop.md](remote-desktop.md).
+- **Android Material 3 Expressive dock, icon actions, and steady Device Detail scrolling (`internal/gui`)**:
+  floating stadium bottom dock (`mobileIsland` with `m3Morph` press morphing), 64 dp top bar,
+  48×48 icon buttons, 88 dp wide rail, icon-led Device Detail action grid (`Open desktop` +
+  2-column `m3ActionTile`s), and stable `DynamicOn` scroll containers so periodic status updates
+  no longer jump Device Detail back to the top (`TestMobileFloatingIslandAndDeviceDetailActions`,
+  `TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates`; [gui.md](gui.md), "Android controller").
+- **Relative mouse (3D games) OS-specific release hints and customizable shortcut (`internal/gui`)**:
+  shows `Ctrl+Alt+Shift+M` on Windows/Linux and `Control+Option+Shift+M` on macOS (with OS modifier
+  names `Win`/`Super`/`Command`, `Alt`/`Option`, `Ctrl`/`Control`) in the viewer Actions menu
+  subtitle and a floating pass-through HUD pill while locked, adds click-to-record customization
+  and reset in Settings › General (`gui.json`'s `pointer_lock_release`) plus a menu shortcut
+  jumping to that row, and intercepts the shortcut across `Map`, `Translate`, and `Legacy` keyboard
+  modes (`takeGrabScan`, `sendInput`, `TestPointerLockReleaseShortcutAndHints`; [gui.md](gui.md),
+  "Connecting").
+- **Android**: `versionCode = 10200`.
+- **Upstreams & dependencies**: removed Bun, Pi (`@earendil-works/*`), and AI-only Rust crates
+  (`reqwest`, `rustls-platform-verifier`, `xcap`, `uni-ocr`, `windows-capture`, `objc2-vision`,
+  `zbus`). Checked, unchanged: MyGo `v1.0.0-beta.11`, EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5
+  (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-12).
+
 ## 1.1.6 (2026-12-11)
 
 - **Even room round a top tab (`internal/gui`)**: a tab holding its pane's controls sat 3 points

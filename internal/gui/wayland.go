@@ -12,7 +12,7 @@ import (
 
 // waylandSession tells whether the GUI runs on a Wayland desktop, where
 // Kyokai's windows can be neither left out of the picture nor kept from
-// remote input (doc/en-us/computer-use.md, "Linux").
+// remote input (doc/en-us/remote-desktop.md, "Linux").
 func waylandSession() bool {
 	return runtime.GOOS == "linux" &&
 		(os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("XDG_SESSION_TYPE") == "wayland")
@@ -27,9 +27,9 @@ const (
 
 // guardWayland, on a Wayland desktop only, minimizes Kyokai's windows when
 // this computer starts being controlled (a connected session with
-// control-input) or its AI starts a task, and tells the engine whether one
-// of them shows anyway (`kyokai.shown`): the engine then holds the picture
-// and injects no remote or AI input until none does.
+// control-input), and tells the engine whether one of them shows anyway
+// (`kyokai.shown`): the engine then holds the picture and injects no remote
+// input until none does.
 // Notes: windows are minimized, not closed: closing ends their
 // connections, and the main window can hold viewer tabs.
 func (a *App) guardWayland() {
@@ -67,15 +67,12 @@ func (a *App) guardWayland() {
 }
 
 // controlledHere tells whether someone controls this computer now: a
-// connected host session granted control-input, or an AI task running.
+// connected host session granted control-input.
 func (a *App) controlledHere() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.connected || a.status == nil {
 		return false
-	}
-	if ai := a.status.AI; ai != nil && ai.State == "running" {
-		return true
 	}
 	for _, s := range a.status.Sessions {
 		if s.Role == "host" && s.State == "connected" && slices.Contains(s.Granted, localapi.PermControlInput) {

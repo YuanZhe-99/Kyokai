@@ -1,4 +1,4 @@
-//! H.264 and HEVC framing (doc/en-us/computer-use.md, "Video"). The wire
+//! H.264 and HEVC framing (doc/en-us/remote-desktop.md, "Video"). The wire
 //! carries Annex B: units after start codes, parameter sets in the stream,
 //! as Media Foundation's encoders give and its decoders take. VideoToolbox
 //! works with length-prefixed units and keeps the parameter sets in a format

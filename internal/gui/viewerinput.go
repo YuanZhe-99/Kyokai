@@ -8,6 +8,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -81,6 +82,9 @@ func init() {
 	for _, k := range []ui.Key{ui.KeySpace, ui.KeyMinus, ui.KeyEqual, ui.KeyComma, ui.KeyPeriod, ui.KeySlash,
 		ui.KeySemicolon, ui.KeyQuote, ui.KeyBracketLeft, ui.KeyBracketRight, ui.KeyBackslash, ui.KeyBackquote} {
 		typing[k] = true
+	}
+	for k, n := range keyNames {
+		nameToUIKey[n] = k
 	}
 }
 
@@ -804,12 +808,12 @@ func (v *viewer) sendInput(ev remoteEv) bool {
 			v.app.menuClosed() // a native menu takes the pointer while it is open
 		}
 	}
-	if v.ai != nil {
-		// The host user always wins: their input on the pane takes over.
-		v.ai.local(ev.kind == evPointerMove)
-	}
 	if ev.kind == evPointerDown || ev.kind == evPointerMove || ev.kind == evPointerUp {
 		return v.sendPointerInput(ev)
+	}
+	if ev.kind == evKeyDown && v.isPointerLocked() && v.matchesPointerReleaseKey(ev) {
+		v.setPointerLock(false)
+		return true
 	}
 	now := time.Now()
 	v.mu.Lock()
@@ -1522,8 +1526,314 @@ func (v *viewer) missedKeyLocked(name string, now time.Time) {
 	}
 }
 
-// endGrab ends this viewer's keyboard grab as its window closes, which
-// releases the keys it held.
+// defaultPointerLockRelease is the canonical default shortcut that unlocks
+// OS relative mouse capture in 3D games.
+const defaultPointerLockRelease = "ctrl+alt+shift+m"
+
+// pointerReleaseSpec is a parsed Relative Mouse release shortcut with both its
+// MyGo key (Legacy/ungrabbed path) and PC set-1 scan code (Map/Translate grab path).
+type pointerReleaseSpec struct {
+	ctrl, alt, shift, meta bool
+	key                    string
+	uiKey                  ui.Key
+	scanCode               uint32
+}
+
+// keyScanCodes maps canonical keyNames values to PC set-1 scan codes matching
+// core/kyokai-core/src/keyboard.rs, mac.rs, and linux.rs.
+var keyScanCodes = map[string]uint32{
+	"escape": 0x01,
+	"1":      0x02, "2": 0x03, "3": 0x04, "4": 0x05, "5": 0x06,
+	"6": 0x07, "7": 0x08, "8": 0x09, "9": 0x0A, "0": 0x0B,
+	"minus": 0x0C, "equal": 0x0D, "backspace": 0x0E, "tab": 0x0F,
+	"q": 0x10, "w": 0x11, "e": 0x12, "r": 0x13, "t": 0x14,
+	"y": 0x15, "u": 0x16, "i": 0x17, "o": 0x18, "p": 0x19,
+	"bracket-left": 0x1A, "bracket-right": 0x1B, "enter": 0x1C,
+	"a": 0x1E, "s": 0x1F, "d": 0x20, "f": 0x21, "g": 0x22,
+	"h": 0x23, "j": 0x24, "k": 0x25, "l": 0x26,
+	"semicolon": 0x27, "quote": 0x28, "backquote": 0x29, "backslash": 0x2B,
+	"z": 0x2C, "x": 0x2D, "c": 0x2E, "v": 0x2F, "b": 0x30,
+	"n": 0x31, "m": 0x32,
+	"comma": 0x33, "period": 0x34, "slash": 0x35, "space": 0x39,
+	"f1": 0x3B, "f2": 0x3C, "f3": 0x3D, "f4": 0x3E, "f5": 0x3F,
+	"f6": 0x40, "f7": 0x41, "f8": 0x42, "f9": 0x43, "f10": 0x44,
+	"f11": 0x57, "f12": 0x58,
+	"home": 0xE047, "up": 0xE048, "page-up": 0xE049,
+	"left": 0xE04B, "right": 0xE04D,
+	"end": 0xE04F, "down": 0xE050, "page-down": 0xE051,
+	"insert": 0xE052, "delete": 0xE053,
+}
+
+// nameToUIKey is populated in init() once letters and digits have been added to keyNames.
+var nameToUIKey = map[string]ui.Key{}
+
+// parsePointerReleaseSpec parses a canonical shortcut string (e.g.
+// "ctrl+alt+shift+m"), falling back to defaultPointerLockRelease when empty or
+// invalid.
+func parsePointerReleaseSpec(raw string) pointerReleaseSpec {
+	def := pointerReleaseSpec{ctrl: true, alt: true, shift: true, key: "m", uiKey: ui.KeyM, scanCode: 0x32}
+	raw = strings.TrimSpace(strings.ToLower(raw))
+	if raw == "" {
+		return def
+	}
+	var spec pointerReleaseSpec
+	for _, part := range strings.Split(raw, "+") {
+		part = strings.TrimSpace(part)
+		switch part {
+		case "":
+			return def
+		case "ctrl", "control":
+			spec.ctrl = true
+		case "alt", "option":
+			spec.alt = true
+		case "shift":
+			spec.shift = true
+		case "meta", "cmd", "command", "win", "super":
+			spec.meta = true
+		default:
+			if spec.key != "" {
+				return def
+			}
+			uk, okKey := nameToUIKey[part]
+			sc, okScan := keyScanCodes[part]
+			if !okKey || !okScan {
+				return def
+			}
+			spec.key = part
+			spec.uiKey = uk
+			spec.scanCode = sc
+		}
+	}
+	if spec.key == "" || (!spec.ctrl && !spec.alt && !spec.shift && !spec.meta) {
+		return def
+	}
+	return spec
+}
+
+// recordPointerReleaseSpec validates a pressed key combination for customizing
+// the Relative Mouse release shortcut. Requires at least one modifier plus a
+// supported non-modifier key so bare game keys cannot be recorded accidentally.
+func recordPointerReleaseSpec(key ui.Key, mods ui.Modifiers) (string, bool) {
+	name, ok := keyNames[key]
+	if !ok {
+		return "", false
+	}
+	if _, ok := keyScanCodes[name]; !ok {
+		return "", false
+	}
+	if mods&(ui.Ctrl|ui.Alt|ui.Shift|ui.Super) == 0 {
+		return "", false
+	}
+	var parts []string
+	if mods&ui.Ctrl != 0 {
+		parts = append(parts, "ctrl")
+	}
+	if mods&ui.Alt != 0 {
+		parts = append(parts, "alt")
+	}
+	if mods&ui.Shift != 0 {
+		parts = append(parts, "shift")
+	}
+	if mods&ui.Super != 0 {
+		parts = append(parts, "meta")
+	}
+	parts = append(parts, name)
+	return strings.Join(parts, "+"), true
+}
+
+// formatPointerReleaseKeys formats a Relative Mouse release shortcut using
+// OS-appropriate modifier names: Control/Option/Shift/Command on macOS,
+// Ctrl/Alt/Shift/Win on Windows, and Ctrl/Alt/Shift/Super on Linux.
+func formatPointerReleaseKeys(raw, goos string) string {
+	spec := parsePointerReleaseSpec(raw)
+	var parts []string
+	if spec.ctrl {
+		if goos == "darwin" {
+			parts = append(parts, "Control")
+		} else {
+			parts = append(parts, "Ctrl")
+		}
+	}
+	if spec.alt {
+		if goos == "darwin" {
+			parts = append(parts, "Option")
+		} else {
+			parts = append(parts, "Alt")
+		}
+	}
+	if spec.meta {
+		switch goos {
+		case "darwin":
+			parts = append(parts, "Command")
+		case "windows":
+			parts = append(parts, "Win")
+		default:
+			parts = append(parts, "Super")
+		}
+	}
+	if spec.shift {
+		parts = append(parts, "Shift")
+	}
+	parts = append(parts, displayKeyName(spec.key))
+	return strings.Join(parts, "+")
+}
+
+// displayKeyName turns a canonical keyNames token into a human-readable keycap label.
+func displayKeyName(name string) string {
+	if len(name) == 1 {
+		return strings.ToUpper(name)
+	}
+	switch name {
+	case "escape":
+		return "Esc"
+	case "backspace":
+		return "Backspace"
+	case "tab":
+		return "Tab"
+	case "space":
+		return "Space"
+	case "enter":
+		return "Enter"
+	case "delete":
+		return "Delete"
+	case "insert":
+		return "Insert"
+	case "home":
+		return "Home"
+	case "end":
+		return "End"
+	case "page-up":
+		return "PageUp"
+	case "page-down":
+		return "PageDown"
+	case "minus":
+		return "-"
+	case "equal":
+		return "="
+	case "comma":
+		return ","
+	case "period":
+		return "."
+	case "slash":
+		return "/"
+	case "semicolon":
+		return ";"
+	case "quote":
+		return "'"
+	case "bracket-left":
+		return "["
+	case "bracket-right":
+		return "]"
+	case "backslash":
+		return `\`
+	case "backquote":
+		return "`"
+	}
+	if strings.HasPrefix(name, "f") && len(name) <= 3 {
+		return strings.ToUpper(name)
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
+}
+
+// pointerLockReleaseKeysFor returns the OS-formatted Relative Mouse release
+// shortcut currently configured on a (or the default when nil/unset).
+func (a *App) pointerLockReleaseKeysFor(goos string) string {
+	var raw string
+	if a != nil {
+		a.mu.Lock()
+		raw = a.prefs.PointerLockRelease
+		a.mu.Unlock()
+	}
+	return formatPointerReleaseKeys(raw, goos)
+}
+
+// pointerLockReleaseSpec returns the parsed Relative Mouse release shortcut
+// currently configured on a (or the default when nil/unset).
+func (a *App) pointerLockReleaseSpec() pointerReleaseSpec {
+	var raw string
+	if a != nil {
+		a.mu.Lock()
+		raw = a.prefs.PointerLockRelease
+		a.mu.Unlock()
+	}
+	return parsePointerReleaseSpec(raw)
+}
+
+// releaseKeysLabel returns this viewer's OS-formatted Relative Mouse release
+// shortcut string.
+func (v *viewer) releaseKeysLabel(goos string) string {
+	return v.app.pointerLockReleaseKeysFor(goos)
+}
+
+// isPointerLocked reports whether OS relative mouse lock is currently active.
+func (v *viewer) isPointerLocked() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.ptrLocked
+}
+
+// matchesPointerReleaseKey reports whether a local UI key-down event matches
+// the configured Relative Mouse release shortcut.
+func (v *viewer) matchesPointerReleaseKey(ev remoteEv) bool {
+	spec := v.app.pointerLockReleaseSpec()
+	return ev.key == spec.uiKey &&
+		(ev.mods&ui.Ctrl != 0) == spec.ctrl &&
+		(ev.mods&ui.Alt != 0) == spec.alt &&
+		(ev.mods&ui.Shift != 0) == spec.shift &&
+		(ev.mods&ui.Super != 0) == spec.meta
+}
+
+// isGrabModifierScan reports whether a PC set-1 scan code is one of the
+// physical modifier keys tracked for local pointer-lock release detection.
+func isGrabModifierScan(code uint32) bool {
+	switch code {
+	case 0x1D, 0xE01D, 0x38, 0xE038, 0x2A, 0x36, 0xE05B, 0xE05C:
+		return true
+	}
+	return false
+}
+
+// takeGrabScan inspects a grabbed scan-code event for the Relative Mouse
+// release shortcut before forwarding to the remote host. Tracks physical
+// modifier scan codes so Map and Translate modes release pointer lock reliably
+// on Windows, macOS, and Linux regardless of Swap Ctrl/Cmd.
+// Returns: true if the event was consumed locally to release pointer lock.
+func (v *viewer) takeGrabScan(ev core.KeyEvent) bool {
+	spec := v.app.pointerLockReleaseSpec()
+	v.mu.Lock()
+	if isGrabModifierScan(ev.Code) {
+		if v.grabMods == nil {
+			v.grabMods = map[uint32]bool{}
+		}
+		if ev.Down != 0 {
+			v.grabMods[ev.Code] = true
+		} else {
+			delete(v.grabMods, ev.Code)
+		}
+	}
+	if ev.Down == 0 && v.swallowScan != 0 && v.swallowScan == ev.Code {
+		v.swallowScan = 0
+		v.mu.Unlock()
+		return true
+	}
+	locked := v.ptrLocked
+	ctrl := v.grabMods[0x1D] || v.grabMods[0xE01D]
+	alt := v.grabMods[0x38] || v.grabMods[0xE038]
+	shift := v.grabMods[0x2A] || v.grabMods[0x36]
+	meta := v.grabMods[0xE05B] || v.grabMods[0xE05C]
+	matched := locked && ev.Down != 0 && ev.Code == spec.scanCode &&
+		ctrl == spec.ctrl && alt == spec.alt && shift == spec.shift && meta == spec.meta
+	if matched {
+		v.swallowScan = ev.Code
+	}
+	v.mu.Unlock()
+	if matched {
+		v.setPointerLock(false)
+		return true
+	}
+	return false
+}
+
 // setPointerLock toggles OS-level relative mouse lock (ABI 11) for 3D gaming
 // mouse input. When enabled, a 1000 Hz polling goroutine reads raw pointer
 // deltas via kyokai_pointer_read and sends Event::PointerRel to the host.
@@ -1599,6 +1909,8 @@ func (v *viewer) endGrab() {
 	v.mu.Lock()
 	window, grabbed := v.window, v.grabbed
 	v.grabbed = ""
+	v.grabMods = nil
+	v.swallowScan = 0
 	if grabbed != "" {
 		v.ungrabbed = time.Now()
 	}
@@ -1634,7 +1946,9 @@ func (a *App) readKeys(lib *core.Lib) {
 		}
 		a.mu.Unlock()
 		if v := grabFor(viewers, ev); v != nil {
-			v.queue(scanEvent(ev))
+			if !v.takeGrabScan(ev) {
+				v.queue(scanEvent(ev))
+			}
 		} else {
 			a.takeKey(ev) // a Remote Desktop or VNC tab's (servicetab.go)
 		}
@@ -1673,7 +1987,7 @@ func scanEvent(ev core.KeyEvent) inputEvent {
 // or anywhere in its pane where the grab holds (inPane), unless something
 // over the panes takes the keyboard (covered): typed text then goes to the
 // session the grab sends the keys to, with panes side by side the one under
-// the pointer (doc/en-us/computer-use.md, "Keyboard modes").
+// the pointer (doc/en-us/remote-desktop.md, "Keyboard modes").
 func pointerKeys(img ui.Element, inPane, hovered, covered bool) {
 	if (inPane || hovered) && !covered && !img.Focused() {
 		img.Focus()

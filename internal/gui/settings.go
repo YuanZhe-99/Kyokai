@@ -87,7 +87,7 @@ type settingsSection struct {
 }
 
 // settingsSections are the Settings sheet's sections, grouped: the app's
-// own preferences, this computer, AI, and Kyokai itself.
+// own preferences, this computer, and Kyokai itself.
 func settingsSections() []settingsSection {
 	return []settingsSection{
 		{L.SettingsGroupPreferences(), []settingsItem{{pageGeneral, navGeneral, L.SettingsGeneral()}}},
@@ -97,7 +97,6 @@ func settingsSections() []settingsSection {
 			{pageSecurity, navSecurity, L.NavSecurityPrivacy()},
 			{pageRunMode, rowServer, L.SettingsRunMode()},
 		}},
-		{L.SettingsGroupAI(), []settingsItem{{pageAI, navAI, L.AISources()}}},
 		{"Kyokai", []settingsItem{{pageAbout, navAbout, L.NavAboutUpdates()}}},
 	}
 }
@@ -173,9 +172,6 @@ func (a *App) settingsSheet(win *mygo.Window) {
 						a.prefsRev.Get()
 						a.mu.Lock()
 						defer a.mu.Unlock()
-						if a.protected() {
-							return pageAI
-						}
 						return a.page
 					}, func(pg page) {
 						a.pageView(pg)
@@ -221,13 +217,10 @@ func (a *App) settingsNav() {
 		a.uiRev.Get()
 		a.prefsRev.Get()
 		a.mu.Lock()
-		pg, protected := a.page, a.protected()
+		pg := a.page
 		a.mu.Unlock()
 		if strings.TrimSpace(q) != "" {
 			hits := searchSettings(settingsHits(), q)
-			if protected {
-				hits = slices.DeleteFunc(hits, func(h settingsHit) bool { return h.page != pageAI })
-			}
 			if len(hits) == 0 {
 				ui.Text(L.SettingsSearchNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(10))
 			}
@@ -250,10 +243,6 @@ func (a *App) settingsNav() {
 			return
 		}
 		for _, sec := range settingsSections() {
-			// Protected mode leaves only the AI settings.
-			if protected && !slices.ContainsFunc(sec.items, func(it settingsItem) bool { return it.page == pageAI }) {
-				continue
-			}
 			ui.Text(sec.title).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Padding(12, 10, 4, 10))
 			for _, it := range sec.items {
 				it := it
@@ -594,6 +583,7 @@ func settingsHits() []settingsHit {
 		{pageGeneral, L.SettingsLanguage(), L.SettingsLanguageAbout()},
 		{pageGeneral, L.SettingsTheme(), join(L.SettingsThemeAbout(), L.ThemeSystem(), L.ThemeLight(), L.ThemeDark())},
 		{pageGeneral, L.SettingsNavLayout(), join(L.SettingsNavLayoutAbout(), L.SettingsNavSidebar(), L.SettingsNavTop())},
+		{pageGeneral, L.SettingsPointerLockRelease(), join(L.SettingsPointerLockReleaseAbout(), L.ViewerPointerLock())},
 		{pageGeneral, L.SettingsOpenAtLogin(), L.SettingsOpenAtLoginHint()},
 		{pageGeneral, L.SettingsStartHidden(), L.SettingsStartHiddenAbout()},
 		{pageGeneral, L.SettingsCloseButton(), join(L.SettingsCloseButtonAbout(), L.CloseHide(), L.CloseQuit())},
@@ -633,10 +623,6 @@ func settingsHits() []settingsHit {
 		{pageRunMode, L.RunModeUser(), L.RunModeUserAbout()},
 		{pageRunMode, L.RunModeFollow(), L.RunModeFollowAbout()},
 		{pageRunMode, L.RunModeBackground(), L.RunModeBackgroundAbout()},
-		{pageAI, L.AIModel(), L.AIModelAbout()},
-		{pageAI, L.AIApproval(), L.AIApprovalAbout()},
-		{pageAI, L.AISources(), L.AIAddSource()},
-		{pageAI, L.AIWhoMay(), L.AIWhoMayAbout()},
 		{pageAbout, L.SettingsLicenses(), L.AboutLicense()},
 		{pageAbout, L.SettingsDiagnostics(), join(L.DiagLogs(), L.ActionSaveLogs(), L.StorageLocation())},
 	}
@@ -646,7 +632,7 @@ func settingsHits() []settingsHit {
 	}
 	if runtime.GOOS == "darwin" {
 		hits = append(hits, settingsHit{pageAccess, L.PermissionsTitle(),
-			join(L.PermissionScreen(), L.PermissionAccessibility(), L.PermissionInputMonitoring(), L.PermissionKeychain())})
+			join(L.PermissionScreen(), L.PermissionAccessibility(), L.PermissionKeychain())})
 	}
 	return hits
 }

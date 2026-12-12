@@ -77,9 +77,9 @@ const (
 	RequestAccessSettings       RequestType = "access.settings"            // which passwords open this host (Request.PasswordMode), whether a password admits without asking (Request.WithoutAsking) and connections by address (Request.ByAddress)
 	RequestAgentRestart         RequestType = "helper.agent_restart"       // the helper's session agent starts anew (macOS counts new privacy grants only then)
 	RequestStartOver            RequestType = "secrets.start_over"         // the saved identity cannot be unlocked: move it aside and keep a new one
-	RequestPermission           RequestType = "system.permission"          // ask the system for a privacy permission (Request.Permission: "screen", "accessibility", "input-monitoring" or "keychain"; macOS)
+	RequestPermission           RequestType = "system.permission"          // ask the system for a privacy permission (Request.Permission: "screen", "accessibility" or "keychain"; macOS)
 	RequestPasswordGrants       RequestType = "access.password_grants"     // what a correct password grants without asking (Request.Grants)
-	RequestProtect              RequestType = "protect.set"                // protected mode on (needs a permanent password) or off (with it) (Request.Protect); while on, the engine serves only the status, the AI requests, confirmations, disconnecting, quitting and what the GUI sends as it attaches
+	RequestProtect              RequestType = "protect.set"                // protected mode on (needs a permanent password) or off (with it) (Request.Protect); while on, the engine serves only the status, confirmations, disconnecting, quitting and what the GUI sends as it attaches
 	RequestLogs                 RequestType = "logs.set"                   // keep no logs, crash traces or connection history (Request.LogsOff), or keep them again; the GUI sends it as it attaches and when the setting changes
 	RequestLogsRead             RequestType = "logs.read"                  // the engine's logs (its own, the helper's and its agent's) as text (Response.Document); owner or operator only
 	RequestCaptureShow          RequestType = "capture.show"               // whether captures show Kyokai's windows (Request.Show); hidden until a GUI says otherwise
@@ -94,31 +94,9 @@ const (
 	RequestStoreClear           RequestType = "store.clear"                // forget the moved store and stop: the other engine holds it now
 	RequestHelperRemove         RequestType = "helper.remove"              // the helper removes itself, its state included (macOS), after the store moved out
 	RequestHelperUpdate         RequestType = "helper.update"              // the helper installs the signed bundle in Request.From and restarts
-	RequestAIModels             RequestType = "ai.models.list"             // the models a source lists (Request.Source → Response.AIModels), only when asked
-	RequestAIScopeSet           RequestType = "ai.scope.set"               // grant the AI only these programs' windows (Request.Apps; none: the whole desktop), for this session
-	RequestAIFoldersSet         RequestType = "ai.folders.set"             // grant the AI only these folders (Request.Folders, full paths; none: every folder), checked, not enforced, for this session
-	RequestAIBesideSet          RequestType = "ai.beside.set"              // let the AI work in its granted window beside the host user (Request.On), for this session
-	RequestAIPaneServe          RequestType = "ai.pane.serve"              // serve a pane of this GUI to the AI (Request.Pane); the connection then carries the pane's requests and answers (AIPaneMessage), owner only
-	RequestAIApps               RequestType = "ai.apps"                    // the programs with windows on the screen now (→ Response.AIApps), for choosing a scope
+	RequestLegacyAIClear        RequestType = "ai.legacy.clear"            // remove legacy AI files, conversation history and API keys left by Kyokai 1.1.x
 	RequestMedia                RequestType = "session.media"              // a controller session's media (Request.ID); the connection then carries packets
 	RequestSessionAttach        RequestType = "session.attach"             // streaming; see package doc
-	RequestAISettingsGet        RequestType = "ai.settings.get"            // the AI settings and which keys are stored
-	RequestAISettingsSet        RequestType = "ai.settings.set"            // change the AI settings (Request.AISettings)
-	RequestAIKeySet             RequestType = "ai.key.set"                 // store or remove a provider key (Request.AIKey)
-	RequestAITaskStart          RequestType = "ai.task.start"              // start an AI task (Request.AITask)
-	RequestAIDraft              RequestType = "ai.draft.set"               // the shared draft of the next instruction (Request.AITask.Text)
-	RequestAITaskReply          RequestType = "ai.task.reply"              // continue a finished task (Request.ID, Request.AITask.Text)
-	RequestAITaskPause          RequestType = "ai.task.pause"              // pause a task (Request.ID)
-	RequestAITaskResume         RequestType = "ai.task.resume"             // resume a paused task (Request.ID)
-	RequestAITaskCancel         RequestType = "ai.task.cancel"             // cancel a task (Request.ID)
-	RequestAITaskDecide         RequestType = "ai.task.decide"             // answer an approval (Request.ID, Request.AITask.Approve)
-	RequestAITaskRename         RequestType = "ai.task.rename"             // name a task, or give it back its instruction's name (Request.ID, Request.AITask.Name)
-	RequestAITaskFork           RequestType = "ai.task.fork"               // a new finished task from another's conversation after one of its runs (Request.ID, Request.AITask.Run; none: as it is now) (→ Response.ID)
-	RequestAITaskCompact        RequestType = "ai.task.compact"            // summarise a finished task's conversation, which a reply then continues (Request.ID); runs in the background (AITask.Compacting)
-	RequestAITaskExport         RequestType = "ai.task.export"             // a task as Markdown, never a screenshot (Request.ID; → Response.Document)
-	RequestAITasks              RequestType = "ai.tasks"                   // every task, newest first
-	RequestAIHistoryClear       RequestType = "ai.history.clear"           // forget the finished tasks
-	RequestAIStop               RequestType = "ai.stop"                    // the emergency stop: cancel every task
 	RequestKeysList             RequestType = "keys.list"                  // this device's sign-in keys, public parts only (Response.Keys)
 	RequestKeysAdd              RequestType = "keys.add"                   // keep a sign-in key (Request.LoginKey, its private part towards the engine only)
 	RequestKeysRemove           RequestType = "keys.remove"                // forget a sign-in key (Request.LoginKey.ID)
@@ -180,8 +158,6 @@ type Request struct {
 	// it shows in the networks before any login; nil keeps either.
 	Name        *string `json:"name,omitempty"`
 	PublishName *bool   `json:"publish_name,omitempty"`
-	// Source names an AI source (RequestAIModels).
-	Source string `json:"source,omitempty"`
 	// From is the app folder whose signed bundle RequestHelperUpdate
 	// installs.
 	From string `json:"from,omitempty"`
@@ -214,8 +190,8 @@ type Request struct {
 	// windows ("Hide Kyokai from capture" off).
 	Show *bool `json:"show,omitempty"`
 	// KyokaiInput is RequestInputKyokai's: true lets a person's remote input
-	// reach Kyokai's windows ("Hide Kyokai from capture" off; never the
-	// host's AI, nor while a confirmation or an approval waits).
+	// reach Kyokai's windows ("Hide Kyokai from capture" off; never while a
+	// confirmation waits).
 	KyokaiInput *bool `json:"kyokai_input,omitempty"`
 	// Shown is RequestKyokaiShown's: true while one of Kyokai's windows
 	// shows on a Wayland desktop, where it cannot be left out of the
@@ -229,18 +205,6 @@ type Request struct {
 	Background *bool `json:"background,omitempty"`
 	// Backup carries the passphrase (and for an import the document).
 	Backup *IdentityBackup `json:"backup,omitempty"`
-	// AISettings carries the fields RequestAISettingsSet changes.
-	AISettings *AISettings `json:"ai_settings,omitempty"`
-	// Apps are the programs ai.scope.set grants (nil: the whole desktop).
-	Apps *[]string `json:"apps,omitempty"`
-	// On is ai.beside.set's choice.
-	On *bool `json:"on,omitempty"`
-	// Pane is the pane ai.pane.serve serves.
-	Pane *AIPane `json:"pane,omitempty"`
-	// Folders are the folders ai.folders.set grants (nil: every folder).
-	Folders *[]string      `json:"folders,omitempty"`
-	AIKey   *AIKey         `json:"ai_key,omitempty"`
-	AITask  *AITaskRequest `json:"ai_task,omitempty"`
 	// LoginKey is RequestKeysAdd's key, or (its ID) RequestKeysRemove's.
 	LoginKey *LoginKey `json:"login_key,omitempty"`
 	// Sign is RequestKeysSign's.
@@ -350,223 +314,6 @@ type TunnelRequest struct {
 	Service string `json:"service"`
 }
 
-// AISettings are the host's AI settings. In a request, empty fields stay
-// as they are; Keys is only in a response.
-type AISettings struct {
-	// Sources are the providers set up on this host.
-	Sources []AISource `json:"sources,omitempty"`
-	// Model is the one tasks use.
-	Model *AIModelRef `json:"model,omitempty"`
-	// Approval is "auto" or "every-action" ("flagged" from a host before
-	// 0.7.0, which is Auto now).
-	Approval string `json:"approval,omitempty"`
-	// Keys says which sources have a stored key (a response only); the
-	// keys never leave the engine.
-	Keys map[string]bool `json:"keys,omitempty"`
-	// Scope is the programs the AI is granted in this session (a response
-	// only; empty: the whole desktop, doc/en-us/computer-use.md, "AI scope").
-	Scope []string `json:"scope,omitempty"`
-	// Folders are the folders the AI is granted in this session (a
-	// response only; empty: every folder): checked, not enforced.
-	Folders []string `json:"folders,omitempty"`
-	// Beside means the AI works in its granted window beside the host user
-	// (a response only).
-	Beside bool `json:"beside,omitempty"`
-	// Panes are the panes this computer's GUI serves to the AI (a response
-	// only), any of which a task may work in (AITaskRequest.On).
-	Panes []AIPane `json:"panes,omitempty"`
-}
-
-// AIPane is a Remote Desktop, VNC or NanoKVM USB pane of this computer's GUI
-// that the host user lets the AI work in (doc/en-us/computer-use.md, "AI on
-// a pane").
-type AIPane struct {
-	// ID is the GUI's, unique while it serves the pane.
-	ID string `json:"id"`
-	// Name is what people see ("Remote Desktop · NUC").
-	Name string `json:"name"`
-	// Kind is "rdp", "vnc" or "nanokvm".
-	Kind string `json:"kind"`
-}
-
-// AIPaneMessage is one message on an ai.pane.serve connection, a JSON value
-// each: from the engine a request (Seq, Request: {"op": "size"},
-// {"op": "capture"}, {"op": "input", "event": …} or {"op":
-// "release"}); from the GUI the answer to request Seq ({"width",
-// "height"}, {"png": base64}, {} or {"error"}), or Local, the host
-// user's input on the pane ("press" or "move").
-type AIPaneMessage struct {
-	Seq     uint64          `json:"seq,omitempty"`
-	Request json.RawMessage `json:"request,omitempty"`
-	Answer  json.RawMessage `json:"answer,omitempty"`
-	Local   string          `json:"local,omitempty"`
-}
-
-// AISource is a model provider: a template's endpoint or the user's own,
-// and the models used from it (doc/en-us/computer-use.md, "Providers").
-type AISource struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Template string `json:"template"`
-	// Protocol is "anthropic", "openai-responses" or "openai-chat".
-	Protocol string `json:"protocol"`
-	// URL is the base URL (`https://api.anthropic.com/v1`).
-	URL    string    `json:"url"`
-	Models []AIModel `json:"models"`
-	// Elements turns the element list on or off for its tasks (nil: on for
-	// openai-chat sources only; doc/en-us/computer-use.md, "Element list").
-	Elements *bool `json:"elements,omitempty"`
-}
-
-// AIModel is a model of a source: the id it expects and the name it lists,
-// if any.
-type AIModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
-	// Coordinates is how the model gives screen positions (`openai-chat`
-	// sources): empty for automatic, "pixels", "0-999", "0-1000",
-	// "smart-resize-28" or "smart-resize-32" (doc/en-us/computer-use.md,
-	// "Coordinates").
-	Coordinates string `json:"coordinates,omitempty"`
-}
-
-// AIModelRef names one model of one source.
-type AIModelRef struct {
-	Source string `json:"source"`
-	ID     string `json:"id"`
-}
-
-// AIKey stores (Key set) or removes (Key nil) a source's API key.
-type AIKey struct {
-	Source string  `json:"source"`
-	Key    *string `json:"key"`
-}
-
-// AITaskRequest starts a task (Key, Instruction), continues one (Text) or
-// answers its approval (Approve).
-type AITaskRequest struct {
-	// Key makes the start idempotent: a second start with it returns the
-	// first task.
-	Key         string `json:"key,omitempty"`
-	Instruction string `json:"instruction,omitempty"`
-	Text        string `json:"text,omitempty"`
-	Approve     bool   `json:"approve,omitempty"`
-	// Name is ai.task.rename's (empty: the instruction names the task).
-	Name string `json:"name,omitempty"`
-	// Run is the run ai.task.fork begins after (0 first; nil: the latest,
-	// a clone).
-	Run *int `json:"run,omitempty"`
-	// Model is the model ai.task.start uses (nil: the settings'), or the
-	// one a reply moves the task to (the task's source only).
-	Model *AIModelRef `json:"model,omitempty"`
-	// Thinking is how much the model thinks: "low", "medium", "high" or
-	// "max" (empty: the usual; chat sources take none).
-	Thinking string `json:"thinking,omitempty"`
-	// On is the pane ai.task.start works in (AISettings.Panes' ID; empty:
-	// this computer's desktop).
-	On string `json:"on,omitempty"`
-}
-
-// AITask is one AI task on this host.
-type AITask struct {
-	ID          uint64 `json:"id"`
-	Instruction string `json:"instruction"`
-	// Origin is the Device ID of the controller that started the task,
-	// empty for this computer's own user.
-	Origin string `json:"origin,omitempty"`
-	// Source is the AI source the task uses.
-	Source string `json:"source"`
-	Model  string `json:"model"`
-	// Thinking is how much its model thinks (empty: the usual).
-	Thinking string `json:"thinking,omitempty"`
-	// State is "running", "approval", "paused", "done", "failed" or
-	// "cancelled".
-	State string `json:"state"`
-	// Paused says why: "host-user", "local-input", "controller",
-	// "take-over", "disconnected", "sleep", "locked" or "folders" (files
-	// changed outside the granted folders).
-	Paused string `json:"paused,omitempty"`
-	// Note says why it paused, safe to show (a step it cannot take beside
-	// the host user).
-	Note string `json:"note,omitempty"`
-	// Pane is the pane it works in, nil on this computer's desktop.
-	Pane *AIPane `json:"pane,omitempty"`
-	// Outside are files that changed outside the granted folders while it
-	// acted (at most 20).
-	Outside []string `json:"outside,omitempty"`
-	// Error says why the task failed; safe to show.
-	Error    string      `json:"error,omitempty"`
-	Text     string      `json:"text"`
-	Progress []string    `json:"progress"`
-	Steps    []AIStep    `json:"steps"`
-	Approval *AIApproval `json:"approval,omitempty"`
-	Created  int64       `json:"created"` // Unix seconds
-	Updated  int64       `json:"updated"`
-	// Name is the name the user gave the task; empty while its
-	// instruction names it.
-	Name string `json:"name,omitempty"`
-	// Runs are its instruction and each reply, with the model's answer to
-	// each (none from a host before 0.7.0).
-	Runs []AIRun `json:"runs,omitempty"`
-	// Resumable means a reply can continue it: its conversation is kept.
-	Resumable bool `json:"resumable,omitempty"`
-	// Context is the input tokens of its latest request: how long its
-	// conversation has grown (a reply past 150,000 compacts it first).
-	Context int64 `json:"context,omitempty"`
-	// Compacting means its conversation is being summarised.
-	Compacting bool `json:"compacting,omitempty"`
-	// Tokens are what its model turns took, summed: all the input (cached
-	// or not), the part read from the provider's cache, the output.
-	Tokens AIUsage `json:"tokens"`
-}
-
-// AIUsage is tokens a task's model turns took.
-type AIUsage struct {
-	Input  int64 `json:"input"`
-	Cached int64 `json:"cached"`
-	Output int64 `json:"output"`
-}
-
-// AIRun is one run of a task: the message that began it and the answer.
-type AIRun struct {
-	Message string `json:"message"`
-	Text    string `json:"text"`
-	// First is the index of its first step in the task's steps.
-	First int   `json:"first"`
-	At    int64 `json:"at"`
-}
-
-// AIStep is one action of a task and what became of it.
-type AIStep struct {
-	At int64 `json:"at"`
-	// Action is the action ({"kind": "click", …}; doc/en-us/computer-use.md),
-	// null when the model's proposal could not be read.
-	Action json.RawMessage `json:"action"`
-	// Outcome is "ok", "failed", "declined", "not-executed" or "paused".
-	Outcome string `json:"outcome"`
-	Detail  string `json:"detail,omitempty"`
-}
-
-// AIApproval is an action waiting for the host user.
-type AIApproval struct {
-	Action json.RawMessage `json:"action"`
-	// Flagged are the provider's safety notes for the turn, if any.
-	Flagged []string `json:"flagged"`
-	// Class is why it asks, as the host's policy names it ("terminal",
-	// "password-vault", …; empty from a host before 0.7.0).
-	Class string `json:"class,omitempty"`
-}
-
-// AIActive is the task in progress, as the status shows it.
-type AIActive struct {
-	ID     uint64 `json:"id"`
-	State  string `json:"state"`
-	Paused string `json:"paused,omitempty"`
-	// Origin is the controller that started it, empty for this computer's
-	// own user.
-	Origin string `json:"origin,omitempty"`
-}
-
 // IdentityBackup is an identity backup document and its passphrase.
 type IdentityBackup struct {
 	Document   string `json:"document,omitempty"`
@@ -674,22 +421,20 @@ type Decision struct {
 
 // Permission names, as the wire and the core spell them.
 const (
-	PermViewScreen      = "view-screen"
-	PermControlInput    = "control-input"
-	PermRunAITask       = "run-ai-task"
-	PermApproveAIAction = "approve-ai-action"
-	PermClipboard       = "clipboard"
-	PermFiles           = "files"
-	PermHearSound       = "hear-sound"
-	PermSeeStatus       = "see-status"  // a quiet status watcher (needs the host's "status" feature)
-	PermUseSSH          = "use-ssh"     // a tunnel to the host's own SSH (needs "tunnel")
-	PermUseRDP          = "use-rdp"     // a tunnel to the host's own Remote Desktop
-	PermUseVNC          = "use-vnc"     // a tunnel to the host's own VNC or Screen Sharing
-	PermUseNanokvm      = "use-nanokvm" // the computer wired to the host's NanoKVM USB (needs "nanokvm")
+	PermViewScreen   = "view-screen"
+	PermControlInput = "control-input"
+	PermClipboard    = "clipboard"
+	PermFiles        = "files"
+	PermHearSound    = "hear-sound"
+	PermSeeStatus    = "see-status"  // a quiet status watcher (needs the host's "status" feature)
+	PermUseSSH       = "use-ssh"     // a tunnel to the host's own SSH (needs "tunnel")
+	PermUseRDP       = "use-rdp"     // a tunnel to the host's own Remote Desktop
+	PermUseVNC       = "use-vnc"     // a tunnel to the host's own VNC or Screen Sharing
+	PermUseNanokvm   = "use-nanokvm" // the computer wired to the host's NanoKVM USB (needs "nanokvm")
 )
 
 // AllPermissions in the order the interface lists them.
-var AllPermissions = []string{PermViewScreen, PermControlInput, PermRunAITask, PermApproveAIAction, PermClipboard, PermFiles, PermHearSound, PermSeeStatus, PermUseSSH, PermUseRDP, PermUseVNC, PermUseNanokvm}
+var AllPermissions = []string{PermViewScreen, PermControlInput, PermClipboard, PermFiles, PermHearSound, PermSeeStatus, PermUseSSH, PermUseRDP, PermUseVNC, PermUseNanokvm}
 
 // Response is one line from the engine: an answer, or a pushed frame of a
 // session.
@@ -722,14 +467,6 @@ type Response struct {
 	SoundDevices []SoundDevice `json:"sound_devices,omitempty"`
 	// NanokvmDevices answers RequestNanokvmDevices.
 	NanokvmDevices *NanokvmDevices `json:"nanokvm_devices,omitempty"`
-	// AISettings answers the AI settings and key requests.
-	AISettings *AISettings `json:"ai_settings,omitempty"`
-	// AITasks answers RequestAITasks.
-	AITasks []AITask `json:"ai_tasks,omitempty"`
-	// AIModels are the models a source listed (RequestAIModels).
-	AIModels []AIModel `json:"ai_models,omitempty"`
-	// AIApps are the programs with windows on the screen (ai.apps).
-	AIApps []string `json:"ai_apps,omitempty"`
 	// Keys answers RequestKeysList (public parts only).
 	Keys []LoginKey `json:"keys,omitempty"`
 	// Signature answers RequestKeysSign: the SSH signature blob, base64.
@@ -1063,11 +800,14 @@ type Status struct {
 	// LogsOff: this engine keeps no logs, crash traces or connection
 	// history (Settings, No logs).
 	LogsOff bool `json:"logs_off,omitempty"`
-	// Protected: protected mode is on; the GUI offers only the AI page
-	// until the permanent password turns it off.
-	Protected bool          `json:"protected,omitempty"`
-	Requests  []HostRequest `json:"requests"`
-	Sessions  []SessionInfo `json:"sessions"`
+	// Protected: protected mode is on; the GUI hides settings and outgoing
+	// connections until the permanent password turns it off.
+	Protected bool `json:"protected,omitempty"`
+	// LegacyAI reports whether legacy AI files, conversation history or API
+	// keys from Kyokai 1.1.x remain on this device until cleaned up.
+	LegacyAI bool          `json:"legacy_ai,omitempty"`
+	Requests []HostRequest `json:"requests"`
+	Sessions []SessionInfo `json:"sessions"`
 	// Recent are the hosts this device connected to, newest first.
 	Recent []RecentDevice `json:"recent"`
 	// Name is the friendly name chosen here ("" follows the computer's
@@ -1076,11 +816,6 @@ type Status struct {
 	Name        string `json:"name"`
 	About       About  `json:"about"`
 	PublishName bool   `json:"publish_name,omitempty"`
-	// AI is the AI task in progress, nil when there is none.
-	AI *AIActive `json:"ai,omitempty"`
-	// AIDraft is the shared draft of the next AI instruction, as anyone
-	// (this device's user or a controller) typed it last.
-	AIDraft string `json:"ai_draft,omitempty"`
 	// Watching are the hosts this device watches the status of, with the
 	// latest sample; Watchers the devices watching this one.
 	Watching []Watched `json:"watching,omitempty"`
@@ -1099,9 +834,6 @@ type Permissions struct {
 	Screen bool `json:"screen"`
 	// Accessibility lets the engine inject input.
 	Accessibility bool `json:"accessibility"`
-	// InputMonitoring lets the engine notice the host user's own keyboard
-	// and mouse, which pause AI tasks and carry the emergency stop.
-	InputMonitoring bool `json:"input_monitoring"`
 	// Keychain: the Keychain did not refuse the secrets' key; asking for
 	// "keychain" opens the store again.
 	Keychain bool `json:"keychain"`
@@ -1347,8 +1079,6 @@ type SystemSample struct {
 	// Offers are the permissions the watcher's password or key grants
 	// without asking (empty while the host asks for everything).
 	Offers []string `json:"offers,omitempty"`
-	// AI says whether the host's AI can start a task.
-	AI bool `json:"ai,omitempty"`
 	// Nanokvm says whether the host offers its NanoKVM USB.
 	Nanokvm bool `json:"nanokvm,omitempty"`
 }

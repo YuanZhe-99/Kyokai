@@ -16,7 +16,7 @@ func TestNavLayoutSwitch(t *testing.T) {
 	i18n.SetLocaleFunc(func() string { return "en" })
 	defer i18n.SetLocaleFunc(nil)
 
-	a := aiDemoApp(t)
+	a := demoApp(t)
 	a.setSidebar(false, false)
 	a.setNavLayout("sidebar")
 	if got := a.effectiveNavLayout(); got != "sidebar" {

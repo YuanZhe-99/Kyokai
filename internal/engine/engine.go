@@ -218,22 +218,15 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 // protectedAllows are the requests served in protected mode: the status,
-// the AI page, what keeps the host user in charge of sessions (confirm,
-// disconnect, stop the AI), what the GUI sends on its own as it attaches,
-// quitting, and turning the mode off. Everything else is refused, ctl
-// included.
+// what keeps the host user in charge of sessions (confirm, disconnect),
+// what the GUI sends on its own as it attaches, quitting, and turning the
+// mode off. Everything else is refused, ctl included.
 var protectedAllows = map[localapi.RequestType]bool{
 	localapi.RequestStatus: true, localapi.RequestProtect: true, localapi.RequestShutdown: true, localapi.RequestCloseControllers: true,
 	localapi.RequestDecide: true, localapi.RequestClose: true,
 	localapi.RequestCaptureShow: true, localapi.RequestInputKyokai: true, localapi.RequestKyokaiShown: true, localapi.RequestSoundSource: true, localapi.RequestLogs: true,
 	localapi.RequestPermission: true, localapi.RequestAgentRestart: true, localapi.RequestHelperUpdate: true,
-	localapi.RequestAISettingsGet: true, localapi.RequestAISettingsSet: true, localapi.RequestAIKeySet: true,
-	localapi.RequestAIModels: true, localapi.RequestAITaskStart: true, localapi.RequestAIDraft: true,
-	localapi.RequestAIScopeSet: true, localapi.RequestAIFoldersSet: true, localapi.RequestAIBesideSet: true, localapi.RequestAIApps: true,
-	localapi.RequestAITaskReply: true, localapi.RequestAITaskPause: true, localapi.RequestAITaskResume: true,
-	localapi.RequestAITaskCancel: true, localapi.RequestAITaskDecide: true, localapi.RequestAITasks: true,
-	localapi.RequestAIHistoryClear: true, localapi.RequestAIStop: true, localapi.RequestClipboardMine: true,
-	localapi.RequestAITaskRename: true, localapi.RequestAITaskExport: true, localapi.RequestAITaskFork: true, localapi.RequestAITaskCompact: true,
+	localapi.RequestClipboardMine: true,
 }
 
 // ownerOnly are the requests served only to the engine's owner or the
@@ -659,105 +652,8 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		return localapi.Response{OK: true}
 	case localapi.RequestHostForget:
 		return h.command("host.forget", map[string]string{"device_id": req.DeviceID})
-	case localapi.RequestAISettingsGet:
-		return h.aiSettings("ai.settings.get", nil)
-	case localapi.RequestAISettingsSet:
-		if req.AISettings == nil {
-			return localapi.Fail(localapi.CodeInvalid, "AI settings missing")
-		}
-		change := *req.AISettings
-		change.Keys = nil
-		return h.aiSettings("ai.settings.set", change)
-	case localapi.RequestAIKeySet:
-		if req.AIKey == nil {
-			return localapi.Fail(localapi.CodeInvalid, "AI key missing")
-		}
-		return h.aiSettings("ai.key.set", req.AIKey)
-	case localapi.RequestAIModels:
-		var out struct {
-			Models []localapi.AIModel `json:"models"`
-		}
-		if err := h.lib.Call("ai.models.list", map[string]string{"source": req.Source}, &out); err != nil {
-			return localapi.Fail(localapi.CodeInvalid, "%v", err)
-		}
-		return localapi.Response{OK: true, AIModels: out.Models}
-	case localapi.RequestAIScopeSet:
-		return h.aiSettings("ai.scope.set", map[string]*[]string{"apps": req.Apps})
-	case localapi.RequestAIBesideSet:
-		if req.On == nil {
-			return localapi.Fail(localapi.CodeInvalid, "on missing")
-		}
-		return h.aiSettings("ai.beside.set", map[string]bool{"on": *req.On})
-	case localapi.RequestAIFoldersSet:
-		return h.aiSettings("ai.folders.set", map[string]*[]string{"folders": req.Folders})
-	case localapi.RequestAIApps:
-		var apps []string
-		if err := h.lib.Call("ai.apps", nil, &apps); err != nil {
-			return localapi.Fail(localapi.CodeInvalid, "%v", err)
-		}
-		return localapi.Response{OK: true, AIApps: apps}
-	case localapi.RequestAIDraft:
-		if req.AITask == nil {
-			return localapi.Fail(localapi.CodeInvalid, "draft missing")
-		}
-		return h.command("ai.draft.set", map[string]string{"text": req.AITask.Text})
-	case localapi.RequestAITaskStart:
-		if req.AITask == nil {
-			return localapi.Fail(localapi.CodeInvalid, "AI task missing")
-		}
-		var out struct{ ID uint64 }
-		params := map[string]any{"key": req.AITask.Key, "instruction": req.AITask.Instruction, "choice": aiChoice(req.AITask)}
-		if err := h.lib.Call("ai.task.start", params, &out); err != nil {
-			return localapi.Fail(localapi.CodeInvalid, "%v", err)
-		}
-		h.changed()
-		return localapi.Response{OK: true, ID: out.ID}
-	case localapi.RequestAITaskReply:
-		if req.AITask == nil {
-			return localapi.Fail(localapi.CodeInvalid, "AI task missing")
-		}
-		return h.command("ai.task.reply", map[string]any{"id": req.ID, "text": req.AITask.Text, "choice": aiChoice(req.AITask)})
-	case localapi.RequestAITaskPause, localapi.RequestAITaskResume, localapi.RequestAITaskCancel:
-		return h.command(string(req.Type), map[string]uint64{"id": req.ID})
-	case localapi.RequestAITaskDecide:
-		if req.AITask == nil {
-			return localapi.Fail(localapi.CodeInvalid, "decision missing")
-		}
-		return h.command("ai.task.decide", map[string]any{"id": req.ID, "approve": req.AITask.Approve})
-	case localapi.RequestAITasks:
-		var tasks []localapi.AITask
-		if err := h.lib.Call("ai.tasks", nil, &tasks); err != nil {
-			return localapi.Fail(localapi.CodeInternal, "%v", err)
-		}
-		return localapi.Response{OK: true, AITasks: tasks}
-	case localapi.RequestAITaskRename:
-		if req.AITask == nil {
-			return localapi.Fail(localapi.CodeInvalid, "name missing")
-		}
-		return h.command("ai.task.rename", map[string]any{"id": req.ID, "name": req.AITask.Name})
-	case localapi.RequestAITaskFork:
-		params := map[string]any{"id": req.ID}
-		if req.AITask != nil && req.AITask.Run != nil {
-			params["run"] = *req.AITask.Run
-		}
-		var out struct{ ID uint64 }
-		if err := h.lib.Call("ai.task.fork", params, &out); err != nil {
-			return localapi.Fail(localapi.CodeInvalid, "%v", err)
-		}
-		h.changed()
-		return localapi.Response{OK: true, ID: out.ID}
-	case localapi.RequestAITaskCompact:
-		return h.command("ai.task.compact", map[string]uint64{"id": req.ID})
-	case localapi.RequestAITaskExport:
-		var out struct{ Markdown string }
-		if err := h.lib.Call("ai.task.export", map[string]uint64{"id": req.ID}, &out); err != nil {
-			return localapi.Fail(localapi.CodeInvalid, "%v", err)
-		}
-		return localapi.Response{OK: true, Document: out.Markdown}
-	case localapi.RequestAIHistoryClear:
-		return h.command("ai.history.clear", nil)
-	case localapi.RequestAIStop:
-		return h.command("ai.stop", nil)
+	case localapi.RequestLegacyAIClear:
+		return h.command("ai.legacy.clear", nil)
 	case localapi.RequestClipboardMine:
 		if !isDigest(req.Digest) {
 			return localapi.Fail(localapi.CodeInvalid, "digest is not a lowercase hex SHA-256")
@@ -825,9 +721,6 @@ func (h *handler) Media(ctx context.Context, req localapi.Request, open func() i
 	if req.Type == localapi.RequestTunnelOpen {
 		return h.tunnel(ctx, req, open)
 	}
-	if req.Type == localapi.RequestAIPaneServe {
-		return h.servePane(ctx, req, open)
-	}
 	if h.videos.Add(1) > maxVideoStreams {
 		h.videos.Add(-1)
 		return localapi.Fail(localapi.CodeInvalid, "too many media streams are open")
@@ -882,15 +775,6 @@ func (h *handler) pump(ctx context.Context, session uint64, rw io.ReadWriter, ou
 			return
 		}
 	}
-}
-
-// aiSettings runs a core method that answers the AI settings.
-func (h *handler) aiSettings(method string, params any) localapi.Response {
-	var s localapi.AISettings
-	if err := h.lib.Call(method, params, &s); err != nil {
-		return localapi.Fail(localapi.CodeInvalid, "%v", err)
-	}
-	return localapi.Response{OK: true, AISettings: &s}
 }
 
 // networks runs a core method that changes the networks kept and answers
@@ -1087,7 +971,6 @@ type coreStatus struct {
 	Requests    []localapi.HostRequest  `json:"requests"`
 	Sessions    []localapi.SessionInfo  `json:"sessions"`
 	Recent      []localapi.RecentDevice `json:"recent"`
-	AI          *localapi.AIActive      `json:"ai"`
 	About       localapi.About          `json:"about"`
 	Permissions *localapi.Permissions   `json:"permissions"`
 	ByAddress   localapi.ByAddress      `json:"by_address"`
@@ -1107,8 +990,8 @@ func (h *handler) status() (*localapi.Status, error) {
 		Version: st.Version, Build: version.Build(), ABI: st.ABI, DeviceID: st.DeviceID, Fingerprint: st.Fingerprint,
 		StateDir: st.StateDir, RunMode: h.runMode, Background: h.isBackground(), Persistence: st.Persistence,
 		PasswordSerial: st.PasswordSerial, Network: st.Network, PermanentPassword: st.PermanentPassword,
-		PasswordGrants: st.PasswordGrants, PasswordMode: st.PasswordMode, WithoutAsking: st.WithoutAsking, ByAddress: st.ByAddress, ServicePorts: localapi.ServicePorts(st.ServicePorts), Nanokvm: (*localapi.Nanokvm)(st.Nanokvm), LogsOff: LogsOff(h.stateDir) || !st.KeepsHistory, Protected: st.Protected, AIDraft: st.AIDraft, Permissions: st.Permissions,
-		Requests: st.Requests, Sessions: st.Sessions, Recent: st.Recent, AI: st.AI, Started: h.started,
+		PasswordGrants: st.PasswordGrants, PasswordMode: st.PasswordMode, WithoutAsking: st.WithoutAsking, ByAddress: st.ByAddress, ServicePorts: localapi.ServicePorts(st.ServicePorts), Nanokvm: (*localapi.Nanokvm)(st.Nanokvm), LogsOff: LogsOff(h.stateDir) || !st.KeepsHistory, Protected: st.Protected, LegacyAI: st.LegacyAI, Permissions: st.Permissions,
+		Requests: st.Requests, Sessions: st.Sessions, Recent: st.Recent, Started: h.started,
 		Name: st.Name, PublishName: st.PublishName, About: st.About, Watching: st.Watching, Watchers: st.Watchers,
 	}, nil
 }
@@ -1381,20 +1264,4 @@ func (h *handler) isBackground() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.background
-}
-
-// aiChoice is a task's model and thinking as the core takes them (`choice`
-// of ai.task.start and ai.task.reply); absent ones keep the defaults.
-func aiChoice(t *localapi.AITaskRequest) map[string]any {
-	c := map[string]any{}
-	if t.Model != nil {
-		c["model"] = t.Model
-	}
-	if t.Thinking != "" {
-		c["thinking"] = t.Thinking
-	}
-	if t.On != "" {
-		c["on"] = t.On
-	}
-	return c
 }

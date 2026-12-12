@@ -29,7 +29,6 @@ func TestSettingsHitsShow(t *testing.T) {
 			a.status.WithoutAsking = true
 			a.status.Permissions = &localapi.Permissions{}
 			a.net.loaded = true
-			a.ai.loaded, a.ai.settings = true, demoAISettings(true)
 			tt = ui.NewTester(a.View, 1000, 4000)
 			tt.Frame()
 			pages[h.page] = tt

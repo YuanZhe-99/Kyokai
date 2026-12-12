@@ -43,10 +43,6 @@ pub mod packet {
     pub const CONTROL: u8 = 3;
     /// engine → GUI: the host's `{delay_ms, fps, bitrate}` JSON, every second.
     pub const STATS: u8 = 4;
-    /// engine → GUI: the host's AI task this controller started, as JSON.
-    pub const AI_TASK: u8 = 5;
-    /// engine → GUI: `{error}` JSON, why the host refused an AI request.
-    pub const AI_ERROR: u8 = 6;
     /// engine → GUI: the host's pointer `{x, y, visible}` JSON.
     pub const CURSOR: u8 = 7;
     /// engine → GUI: the host's displays `{list, current}` JSON.
@@ -54,8 +50,6 @@ pub mod packet {
     /// engine → GUI: the session actions the host offers
     /// `{ctrl_alt_del, blocked, privacy}` JSON.
     pub const ACTIONS: u8 = 9;
-    /// engine → GUI: `{text}` JSON, the host's shared AI draft.
-    pub const AI_DRAFT: u8 = 10;
     /// engine → GUI: `{codecs}` JSON, what the host can send that this
     /// controller decodes, for the viewer's codec choice.
     pub const CODECS: u8 = 11;
@@ -71,9 +65,6 @@ pub mod packet {
     /// engine → GUI: `{paused}` JSON, whether the session refuses input as
     /// behind now (`session::InputGate`); a newer one replaces one waiting.
     pub const INPUT: u8 = 15;
-    /// engine → GUI: `{id, markdown}` JSON, the host's task as Markdown
-    /// (the answer to an `export` command).
-    pub const AI_EXPORT: u8 = 16;
     /// engine → GUI (`multi-display`): stream_id (u8), flags (u8),
     /// presentation time (u64 µs), frame bytes.
     pub const STREAM_FRAME: u8 = 17;
@@ -389,7 +380,6 @@ impl Queue {
             }
             Some(
                 &kind @ (packet::STATS
-                | packet::AI_TASK
                 | packet::CURSOR
                 | packet::DISPLAYS
                 | packet::ACTIONS
@@ -756,24 +746,22 @@ mod tests {
     /// Regression: with no reader, a stats report a second piled up for as
     /// long as the session lived.
     #[test]
-    fn stats_ai_tasks_and_the_pointer_keep_only_the_newest_but_errors_all_stay() {
+    fn stats_and_the_pointer_keep_only_the_newest_while_clipboard_entries_stay() {
         let q = Queue::default();
         for i in 0..100u8 {
             q.push(vec![packet::STATS, i]);
-            q.push(vec![packet::AI_TASK, i]);
             q.push(vec![packet::CURSOR, i]);
         }
-        q.push(vec![packet::AI_ERROR, 1]);
-        q.push(vec![packet::AI_ERROR, 2]);
+        q.push(vec![packet::CLIPBOARD, 1]);
+        q.push(vec![packet::CLIPBOARD, 2]);
         let got: Vec<Vec<u8>> = std::iter::from_fn(|| q.pop(Duration::ZERO).ok()).collect();
         assert_eq!(
             got,
             vec![
                 vec![packet::STATS, 99],
-                vec![packet::AI_TASK, 99],
                 vec![packet::CURSOR, 99],
-                vec![packet::AI_ERROR, 1],
-                vec![packet::AI_ERROR, 2],
+                vec![packet::CLIPBOARD, 1],
+                vec![packet::CLIPBOARD, 2],
             ]
         );
     }

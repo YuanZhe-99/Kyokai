@@ -6,9 +6,6 @@
 //!   ChaCha20-Poly1305 transport layer composed with Noise XX.
 //! - ML-DSA-65 (FIPS 204) post-quantum digital signatures for hybrid device
 //!   identity and sign-in keys.
-//! - Pure-Rust `X25519MLKEM768` (`0x11EC`) `rustls::crypto::SupportedKxGroup`
-//!   layered over `ring::default_provider()` so HTTPS calls to AI providers
-//!   negotiate post-quantum hybrid TLS 1.3 without C/CMake toolchain changes.
 
 use chacha20poly1305::aead::{Aead, AeadInOut, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
@@ -18,15 +15,7 @@ use ml_dsa::{
     SigningKey as DsaSigningKey, Verifier as DsaVerifier, VerifyingKey as DsaVerifyingKey,
 };
 use ml_kem::kem::{Decapsulate, Encapsulate, Kem, KeyExport};
-use ml_kem::{
-    Ciphertext, DecapsulationKey768, DecapsulationKey1024, EncapsulationKey768,
-    EncapsulationKey1024, MlKem768, MlKem1024,
-};
-use rustls::crypto::{
-    ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup,
-};
-use rustls::ffdhe_groups::FfdheGroup;
-use rustls::{Error as TlsError, NamedGroup, PeerMisbehaved, ProtocolVersion};
+use ml_kem::{Ciphertext, DecapsulationKey1024, EncapsulationKey1024, MlKem1024};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -290,147 +279,6 @@ pub fn valid_dsa65_public(public_key: &[u8]) -> bool {
     public_key.len() == DSA65_PK_LEN
 }
 
-// ---------------------------------------------------------------------------
-// Pure-Rust X25519MLKEM768 (0x11EC) key exchange group for rustls
-// ---------------------------------------------------------------------------
-
-const MLKEM768_EK_LEN: usize = 1184;
-const MLKEM768_CT_LEN: usize = 1088;
-const X25519_PUB_LEN: usize = 32;
-
-/// Builds a `rustls::crypto::CryptoProvider` based on `ring` with pure-Rust
-/// `X25519MLKEM768` (`0x11EC`) prepended as the preferred TLS 1.3 key exchange.
-/// Notes: classical `X25519`, `SECP256R1` and `SECP384R1` remain right behind
-/// it, and `ActiveKeyExchange::hybrid_component` sends both shares together so
-/// classical servers incur no `HelloRetryRequest`.
-pub fn rustls_provider() -> CryptoProvider {
-    // rustls 0.23.48 deprecated `ring::default_provider` for lacking PQ KEX;
-    // this function prepends pure-Rust X25519MLKEM768 right below.
-    #[allow(deprecated)]
-    let mut provider = rustls::crypto::ring::default_provider();
-    let mut groups: Vec<&'static dyn SupportedKxGroup> =
-        Vec::with_capacity(provider.kx_groups.len() + 1);
-    groups.push(&X25519_MLKEM768);
-    groups.extend_from_slice(&provider.kx_groups);
-    provider.kx_groups = groups;
-    provider
-}
-
-/// Static `X25519MLKEM768` hybrid post-quantum TLS 1.3 key exchange group.
-#[derive(Debug)]
-struct X25519MlKem768;
-
-static X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
-
-impl SupportedKxGroup for X25519MlKem768 {
-    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, TlsError> {
-        let classical = rustls::crypto::ring::kx_group::X25519.start()?;
-        let (dk, ek) = MlKem768::generate_keypair();
-        let ek_bytes = ek.to_bytes();
-        // draft-ietf-tls-ecdhe-mlkem: ML-KEM-768 ek (1184 B) || X25519 pub (32 B).
-        let mut combined_pub = Vec::with_capacity(MLKEM768_EK_LEN + X25519_PUB_LEN);
-        combined_pub.extend_from_slice(ek_bytes.as_slice());
-        combined_pub.extend_from_slice(classical.pub_key());
-        Ok(Box::new(ActiveX25519MlKem768 {
-            dk,
-            classical,
-            combined_pub,
-        }))
-    }
-
-    fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, TlsError> {
-        if client_share.len() != MLKEM768_EK_LEN + X25519_PUB_LEN {
-            return Err(TlsError::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare));
-        }
-        let (pq_share, cl_share) = client_share.split_at(MLKEM768_EK_LEN);
-        let ek_arr = pq_share
-            .try_into()
-            .map_err(|_| TlsError::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-        let ek = EncapsulationKey768::new(&ek_arr)
-            .map_err(|_| TlsError::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-        let cl = rustls::crypto::ring::kx_group::X25519.start_and_complete(cl_share)?;
-        let (ct, pq_ss) = ek.encapsulate();
-
-        let mut pub_key = Vec::with_capacity(MLKEM768_CT_LEN + X25519_PUB_LEN);
-        pub_key.extend_from_slice(ct.as_slice());
-        pub_key.extend_from_slice(&cl.pub_key);
-
-        let mut secret = Zeroizing::new(Vec::with_capacity(64));
-        secret.extend_from_slice(pq_ss.as_slice());
-        secret.extend_from_slice(cl.secret.secret_bytes());
-
-        Ok(CompletedKeyExchange {
-            group: NamedGroup::X25519MLKEM768,
-            pub_key,
-            secret: SharedSecret::from(secret.as_slice()),
-        })
-    }
-
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        None
-    }
-
-    fn name(&self) -> NamedGroup {
-        NamedGroup::X25519MLKEM768
-    }
-
-    fn fips(&self) -> bool {
-        false
-    }
-
-    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
-        version == ProtocolVersion::TLSv1_3
-    }
-}
-
-struct ActiveX25519MlKem768 {
-    dk: DecapsulationKey768,
-    classical: Box<dyn ActiveKeyExchange>,
-    combined_pub: Vec<u8>,
-}
-
-impl ActiveKeyExchange for ActiveX25519MlKem768 {
-    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, TlsError> {
-        if peer_pub_key.len() != MLKEM768_CT_LEN + X25519_PUB_LEN {
-            return Err(TlsError::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare));
-        }
-        let (ct_bytes, cl_pub) = peer_pub_key.split_at(MLKEM768_CT_LEN);
-        let ct: Ciphertext<MlKem768> = ct_bytes
-            .try_into()
-            .map_err(|_| TlsError::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-        let cl_secret = self.classical.complete(cl_pub)?;
-        let pq_ss = self.dk.decapsulate(&ct);
-
-        let mut secret = Zeroizing::new(Vec::with_capacity(64));
-        secret.extend_from_slice(pq_ss.as_slice());
-        secret.extend_from_slice(cl_secret.secret_bytes());
-        Ok(SharedSecret::from(secret.as_slice()))
-    }
-
-    fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
-        Some((self.classical.group(), self.classical.pub_key()))
-    }
-
-    fn complete_hybrid_component(
-        self: Box<Self>,
-        peer_pub_key: &[u8],
-    ) -> Result<SharedSecret, TlsError> {
-        self.classical.complete(peer_pub_key)
-    }
-
-    fn pub_key(&self) -> &[u8] {
-        &self.combined_pub
-    }
-
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        None
-    }
-
-    fn group(&self) -> NamedGroup {
-        NamedGroup::X25519MLKEM768
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,38 +361,5 @@ mod tests {
             b"kyokai/pq-static/v1",
             &sig
         ));
-    }
-
-    #[test]
-    fn rustls_x25519_mlkem768_key_exchange_agrees() {
-        let provider = rustls_provider();
-        assert_eq!(provider.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
-        let kx = provider.kx_groups[0];
-        assert!(kx.usable_for_version(ProtocolVersion::TLSv1_3));
-        assert!(!kx.usable_for_version(ProtocolVersion::TLSv1_2));
-
-        let client = kx.start().unwrap();
-        assert_eq!(client.pub_key().len(), MLKEM768_EK_LEN + X25519_PUB_LEN);
-        let (hybrid_group, hybrid_share) = client.hybrid_component().unwrap();
-        assert_eq!(hybrid_group, NamedGroup::X25519);
-        assert_eq!(hybrid_share.len(), X25519_PUB_LEN);
-
-        // Full hybrid completion matches.
-        let server = kx.start_and_complete(client.pub_key()).unwrap();
-        assert_eq!(server.pub_key.len(), MLKEM768_CT_LEN + X25519_PUB_LEN);
-        let client_secret = client.complete(&server.pub_key).unwrap();
-        assert_eq!(client_secret.secret_bytes(), server.secret.secret_bytes());
-        assert_eq!(client_secret.secret_bytes().len(), 64);
-
-        // Classical fallback via hybrid_component matches X25519 server.
-        let client2 = kx.start().unwrap();
-        let (_, cl_share) = client2.hybrid_component().unwrap();
-        let cl_server = rustls::crypto::ring::kx_group::X25519
-            .start_and_complete(cl_share)
-            .unwrap();
-        let cl_secret = client2
-            .complete_hybrid_component(&cl_server.pub_key)
-            .unwrap();
-        assert_eq!(cl_secret.secret_bytes(), cl_server.secret.secret_bytes());
     }
 }

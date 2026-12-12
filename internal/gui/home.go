@@ -435,8 +435,8 @@ func (a *App) passwordRow(prefix string) {
 }
 
 // openAs are Open as's choices on Home, in its order: the desktop, SSH,
-// Remote Desktop, VNC, an AI task, NanoKVM USB.
-var openAs = []string{"", serviceSSH, serviceRDP, serviceVNC, actionAI, serviceNanokvm}
+// Remote Desktop, VNC, NanoKVM USB.
+var openAs = []string{"", serviceSSH, serviceRDP, serviceVNC, serviceNanokvm}
 
 // connectCard is Home's Connect to a device: a Device ID or an address,
 // Connect (Enter too), and what to open there (Open as). The password is
@@ -453,7 +453,7 @@ func (a *App) connectCard() {
 		defer a.mu.Unlock()
 		return max(slices.Index(openAs, a.connect.as), 0)
 	}, a.uiRev)
-	kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI(), L.ServiceNanokvm()}
+	kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.ServiceNanokvm()}
 	asLabel := syncedSignal(func() string {
 		return kinds[asIdx.Get()]
 	})
@@ -551,9 +551,9 @@ func (a *App) connectCard() {
 }
 
 // connectAs opens what Open as names on a device, by its Device ID or at an
-// address (asked for its Device ID first): its desktop, one of its
-// services, or a session with its AI. placed, when set, then gets the
-// pane's tabKey (the + picker puts it beside another).
+// address (asked for its Device ID first): its desktop or one of its
+// services. placed, when set, then gets the pane's tabKey (the + picker
+// puts it beside another).
 // Notes: call on the main thread; placed runs on it.
 func (a *App) connectAs(device, address, as string, placed func(key string)) {
 	open := func(device, address string) {
@@ -561,8 +561,6 @@ func (a *App) connectAs(device, address, as string, placed func(key string)) {
 		switch as {
 		case serviceSSH, serviceRDP, serviceVNC, serviceNanokvm:
 			key = a.openService(device, address, as)
-		case actionAI:
-			key = a.openAISession(device, address, "", nil, zoneMiddle).tabKey()
 		default:
 			a.connectDevice(device, address, a.recentAbout(device))
 		}
@@ -761,10 +759,7 @@ func (a *App) deviceCard(r deviceRow, path localapi.NetworkDevice, online, onNet
 				a.connectDevice(r.id, "", r.about)
 			})
 			for _, act := range actions {
-				icon, tip := navAI, L.ActionConnectAI()
-				if act != actionAI {
-					icon, tip = serviceIcon(act), L.CardOpenService(serviceName(act))
-				}
+				icon, tip := serviceIcon(act), L.CardOpenService(serviceName(act))
 				b := ui.ButtonBase().Key("device-"+act+"-"+r.id).Style(
 					style.Width(homeActionW), style.Height(homeActionW), style.Radius(8),
 					style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
@@ -793,28 +788,21 @@ func serviceIcon(service string) *ui.SVG {
 	return kindVNC
 }
 
-// actionAI is the AI action of a device card, beside its services.
-const actionAI = "ai"
-
 // cardActions are the actions a device card offers beside Connect: the
-// services the host reports answering, and its AI when it is ready, each
-// only when the saved password or key grants it without asking (what
-// needs the host's user stays in the ⋯ menu); the most used first, then
-// Remote Desktop, SSH, VNC, AI and NanoKVM USB.
+// services the host reports answering, each only when the saved password or
+// key grants it without asking (what needs the host's user stays in the ⋯
+// menu); the most used first, then Remote Desktop, SSH, VNC and NanoKVM USB.
 // Inputs: s is the host's current sample (nil: none, so nothing); uses
 // counts how often each action was used for this device.
 func cardActions(s *localapi.SystemSample, tunnels bool, uses map[string]int) []string {
 	if s == nil {
 		return nil
 	}
-	perm := map[string]string{serviceRDP: localapi.PermUseRDP, serviceSSH: localapi.PermUseSSH, serviceVNC: localapi.PermUseVNC, actionAI: localapi.PermRunAITask, serviceNanokvm: localapi.PermUseNanokvm}
+	perm := map[string]string{serviceRDP: localapi.PermUseRDP, serviceSSH: localapi.PermUseSSH, serviceVNC: localapi.PermUseVNC, serviceNanokvm: localapi.PermUseNanokvm}
 	var out []string
-	for _, act := range []string{serviceRDP, serviceSSH, serviceVNC, actionAI, serviceNanokvm} {
+	for _, act := range []string{serviceRDP, serviceSSH, serviceVNC, serviceNanokvm} {
 		ready := tunnels && slices.Contains(s.Services, act)
-		switch act {
-		case actionAI:
-			ready = s.AI
-		case serviceNanokvm:
+		if act == serviceNanokvm {
 			ready = s.Nanokvm
 		}
 		if ready && slices.Contains(s.Offers, perm[act]) {
@@ -825,14 +813,10 @@ func cardActions(s *localapi.SystemSample, tunnels bool, uses map[string]int) []
 	return out
 }
 
-// runAction opens a device's service or a session with its AI, and counts
-// the use (cardActions orders by it).
+// runAction opens a device's service, and counts the use (cardActions
+// orders by it).
 func (a *App) runAction(r deviceRow, act string) {
 	a.noteUse(r.id, act)
-	if act == actionAI {
-		a.openAISession(r.id, "", "", nil, zoneMiddle)
-		return
-	}
 	a.openService(r.id, "", act)
 }
 
@@ -1069,17 +1053,14 @@ func menuServices(s *localapi.SystemSample, features []string) []string {
 	return out
 }
 
-// deviceMenu is a device card's ⋯ menu: Connect, Connect with AI, the
-// services it opens (menuServices), then the device's own entries.
+// deviceMenu is a device card's ⋯ menu: Connect, the services it opens
+// (menuServices), then the device's own entries.
 func (a *App) deviceMenu(r deviceRow, services []string) {
 	keyChanged := r.session != nil && r.session.State == "failed" && string(r.session.Failure) == `"key-changed"`
 	more := iconButtonBase("device-menu-"+r.id, rowMore, L.ActionMore())
 	more.Menu(func(m *ui.Menu) {
 		m.Item(L.ActionConnect()).OnClick(func() {
 			a.connectDevice(r.id, "", r.about)
-		})
-		m.Item(L.ActionConnectAI()).OnClick(func() {
-			a.runAction(r, actionAI)
 		})
 		for _, s := range services {
 			m.Item(L.CardOpenService(serviceName(s))).OnClick(func() {

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"image"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
 // The keyboard grab holds while the pointer is anywhere in a pane, its
@@ -246,5 +248,90 @@ func TestKeysPastTheGrabStillGo(t *testing.T) {
 				t.Errorf("%s: sent %s, want a named key", c.name, p)
 			}
 		}
+	}
+}
+
+func TestPointerLockReleaseShortcutAndHints(t *testing.T) {
+	// 1. OS-specific formatting for default and custom shortcuts.
+	for _, tc := range []struct {
+		raw, goos, want string
+	}{
+		{"", "windows", "Ctrl+Alt+Shift+M"},
+		{"", "linux", "Ctrl+Alt+Shift+M"},
+		{"", "darwin", "Control+Option+Shift+M"},
+		{"meta+shift+g", "darwin", "Command+Shift+G"},
+		{"meta+shift+g", "windows", "Win+Shift+G"},
+		{"meta+shift+g", "linux", "Super+Shift+G"},
+		{"alt+f12", "darwin", "Option+F12"},
+		{"alt+f12", "windows", "Alt+F12"},
+		{"invalid", "darwin", "Control+Option+Shift+M"},
+	} {
+		if got := formatPointerReleaseKeys(tc.raw, tc.goos); got != tc.want {
+			t.Errorf("formatPointerReleaseKeys(%q, %q) = %q, want %q", tc.raw, tc.goos, got, tc.want)
+		}
+	}
+
+	// 2. Recording rejects bare keys and accepts modifier+key combinations.
+	if _, ok := recordPointerReleaseSpec(ui.KeyW, 0); ok {
+		t.Fatal("bare key W should not be accepted as a pointer-lock release shortcut")
+	}
+	if spec, ok := recordPointerReleaseSpec(ui.KeyF12, ui.Alt); !ok || spec != "alt+f12" {
+		t.Fatalf("recordPointerReleaseSpec(F12, Alt) = (%q, %v), want (%q, true)", spec, ok, "alt+f12")
+	}
+
+	// 3. Legacy/ungrabbed sendInput path releases pointer lock and suppresses forwarding.
+	a, v := topTabsDesktop(t)
+	v.mu.Lock()
+	v.control = true
+	v.ptrLocked = true
+	v.out = make(chan []byte, 8)
+	v.mu.Unlock()
+	if !v.sendInput(remoteEv{kind: evKeyDown, key: ui.KeyM, mods: ui.Ctrl | ui.Alt | ui.Shift}) {
+		t.Fatal("default release shortcut in sendInput was not consumed")
+	}
+	if v.isPointerLocked() {
+		t.Fatal("ptrLocked still true after default release shortcut in sendInput")
+	}
+	if len(v.out) != 0 {
+		t.Fatalf("release shortcut leaked %d packet(s) to remote host", len(v.out))
+	}
+
+	// 4. Custom shortcut in Map/Translate grabbed scan-code path (takeGrabScan).
+	a.mu.Lock()
+	a.prefs.PointerLockRelease = "alt+f12"
+	a.mu.Unlock()
+	a.bumpPrefs()
+	v.mu.Lock()
+	v.ptrLocked = true
+	v.mu.Unlock()
+	// Hold Alt (0x38), then press F12 (0x58): must unlock and consume both down and up.
+	if v.takeGrabScan(core.KeyEvent{Code: 0x38, Down: 1}) {
+		t.Fatal("modifier press alone should not be consumed")
+	}
+	if !v.takeGrabScan(core.KeyEvent{Code: 0x58, Down: 1}) {
+		t.Fatal("custom Alt+F12 scan-code press should be consumed to release pointer lock")
+	}
+	if v.isPointerLocked() {
+		t.Fatal("ptrLocked still true after custom Alt+F12 scan-code press")
+	}
+	if !v.takeGrabScan(core.KeyEvent{Code: 0x58, Down: 0}) {
+		t.Fatal("matching F12 scan-code release should be swallowed")
+	}
+
+	// 5. Floating HUD banner on the viewer stage displays the custom OS-formatted hint while locked.
+	v.mu.Lock()
+	v.ptrLocked = true
+	v.mu.Unlock()
+	v.bump()
+	tt := ui.NewTester(a.main.view, 1200, 800)
+	settleFrames(tt)
+	wantHint := L.ViewerPointerLockExitHint(a.pointerLockReleaseKeysFor(runtime.GOOS))
+	if _, ok := tt.Find(wantHint); !ok {
+		t.Fatalf("floating pointer-lock HUD hint %q not shown while ptrLocked=true", wantHint)
+	}
+	v.setPointerLock(false)
+	settleFrames(tt)
+	if _, ok := tt.Find(wantHint); ok {
+		t.Fatalf("floating pointer-lock HUD hint %q still shown after unlock", wantHint)
 	}
 }

@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"bytes"
+	"encoding/json"
 	"log"
 	"maps"
 	"os"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
 // currentPrefsSchema is the current gui.json schema version (v0.9.0 = 2).
@@ -65,8 +68,8 @@ type Prefs struct {
 	// value) starts it in the tray.
 	ShowAtLogin bool `json:"show_at_login,omitempty"`
 	// ShowInCapture lets screenshots, screen sharing, other remote-desktop
-	// tools, Kyokai's own video and the AI's screenshots see Kyokai's
-	// windows. Off (the zero value) keeps them out of every capture.
+	// tools and Kyokai's own video see Kyokai's windows. Off (the zero value)
+	// keeps them out of every capture.
 	ShowInCapture bool `json:"show_in_capture,omitempty"`
 	// Helper: this device lives in the privileged helper (Follow GUI or
 	// Background service), so the GUI uses the helper's socket.
@@ -130,11 +133,11 @@ type Prefs struct {
 	// themselves, and never sent anywhere.
 	Aliases map[string]string `json:"aliases,omitempty"`
 	// Uses count how often each of a device card's actions ("rdp", "ssh",
-	// "vnc", "ai") was used, by Device ID: the card shows the most used first.
+	// "vnc", "nanokvm") was used, by Device ID: the card shows the most used first.
 	Uses map[string]map[string]int `json:"uses,omitempty"`
-	// AISessions are the AI sessions kept on this computer, newest first
-	// (aisession.go); never written while NoLogs is on.
-	AISessions []AIRecord `json:"ai_sessions,omitempty"`
+	// LegacyAINotice records that leftover AI fields were detected in gui.json
+	// on upgrade and have not yet been cleaned up by the user.
+	LegacyAINotice bool `json:"legacy_ai_notice,omitempty"`
 	// Tour is the first-run tour (tour.go): "pending" from a fresh
 	// profile's first start until it is finished or skipped, then "done";
 	// "" for a profile from before the tour, which never sees it.
@@ -147,9 +150,9 @@ type Prefs struct {
 	// HiddenFiles shows the files whose names start with a dot in SSH
 	// panes' files panels.
 	HiddenFiles bool `json:"hidden_files,omitempty"`
-	// SendKey is what sends an AI prompt: "" Enter (Shift+Enter breaks the
-	// line), "shift-enter" the reverse, "button" only the send button.
-	SendKey string `json:"send_key,omitempty"`
+	// PointerLockRelease is the canonical shortcut ("ctrl+alt+shift+m" when empty)
+	// that releases OS relative mouse lock in 3D games.
+	PointerLockRelease string `json:"pointer_lock_release,omitempty"`
 
 	// Mobile controller preferences (Android).
 	// NavPlacement is "side_on_wide" (default), "bottom" or "side".
@@ -189,36 +192,6 @@ type Prefs struct {
 	KeyboardOS map[string]string `json:"keyboard_os,omitempty"`
 	// MobileRecentTargets holds up to 8 recent address/ID strings typed into Connect.
 	MobileRecentTargets []string `json:"mobile_recent_targets,omitempty"`
-	// MobileAIHistory holds up to 100 task summaries per host seen while connected
-	// (never written while NoLogs is on).
-	MobileAIHistory map[string][]MobileAITaskSummary `json:"mobile_ai_history,omitempty"`
-}
-
-// MobileAITaskSummary is one host AI task summary persisted on mobile across
-// restarts (no screenshots or full step payloads).
-type MobileAITaskSummary struct {
-	ID          uint64 `json:"id"`
-	Instruction string `json:"instruction"`
-	State       string `json:"state"`
-	Steps       int    `json:"steps,omitempty"`
-	InputTokens int    `json:"input_tokens,omitempty"`
-	OutTokens   int    `json:"output_tokens,omitempty"`
-	Updated     int64  `json:"updated"`
-}
-
-// AIRecord is an AI session as this computer keeps it (doc/en-us/gui.md,
-// "AI sessions"): its id, the device its tasks run on ("" this computer),
-// the task it follows there (0 before its first instruction), its title
-// (the first instruction until renamed), the task's state as last seen,
-// and when it started and last changed (Unix seconds). Never a screenshot.
-type AIRecord struct {
-	ID      string `json:"id"`
-	Device  string `json:"device,omitempty"`
-	Task    uint64 `json:"task,omitempty"`
-	Title   string `json:"title,omitempty"`
-	State   string `json:"state,omitempty"`
-	Created int64  `json:"created"`
-	Updated int64  `json:"updated"`
 }
 
 // autoKeyboardOn reports whether generous blank screen space opens the mobile
@@ -350,6 +323,9 @@ func loadPrefsWithStatus(stateDir string) (Prefs, bool) {
 		p.NavLayout = "top"
 		return p, false
 	}
+	if raw, rerr := os.ReadFile(path); rerr == nil && hasLegacyAIPrefs(raw) {
+		p.LegacyAINotice = true
+	}
 	if p.SchemaVersion < currentPrefsSchema {
 		bak := prefsBackupPath(stateDir)
 		if _, statErr := os.Stat(bak); os.IsNotExist(statErr) {
@@ -363,15 +339,125 @@ func loadPrefsWithStatus(stateDir string) (Prefs, bool) {
 	return p, false
 }
 
-// savePrefs writes the preferences; with No logs on, the AI sessions stay
-// out of the file (in memory only).
+// hasLegacyAIPrefs reports whether raw gui.json bytes contain leftover fields
+// from the discontinued AI Computer Use feature.
+func hasLegacyAIPrefs(raw []byte) bool {
+	var probe struct {
+		AISessions      json.RawMessage           `json:"ai_sessions"`
+		SendKey         string                    `json:"send_key"`
+		MobileAIHistory json.RawMessage           `json:"mobile_ai_history"`
+		OpenAs          string                    `json:"open_as"`
+		Uses            map[string]map[string]int `json:"uses"`
+	}
+	if json.Unmarshal(raw, &probe) != nil {
+		return false
+	}
+	nonEmptyJSON := func(b json.RawMessage) bool {
+		b = bytes.TrimSpace(b)
+		return len(b) > 0 && !bytes.Equal(b, []byte("null")) && !bytes.Equal(b, []byte("[]")) && !bytes.Equal(b, []byte("{}"))
+	}
+	if nonEmptyJSON(probe.AISessions) || nonEmptyJSON(probe.MobileAIHistory) || probe.SendKey != "" || probe.OpenAs == "ai" {
+		return true
+	}
+	for _, counts := range probe.Uses {
+		if counts["ai"] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyAIFilesExist reports whether any discontinued AI state files or
+// folders remain in stateDir.
+func legacyAIFilesExist(stateDir string) bool {
+	if stateDir == "" {
+		return false
+	}
+	for _, name := range []string{"ai.json", "ai-tasks.json", "ai-conversations"} {
+		if _, err := os.Stat(filepath.Join(stateDir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLegacyAI reports whether leftover data from the discontinued AI feature
+// remains in the engine, in gui.json, or in this profile's state directory.
+func (a *App) hasLegacyAI() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status != nil && a.status.LegacyAI {
+		return true
+	}
+	if a.prefs.LegacyAINotice {
+		return true
+	}
+	return legacyAIFilesExist(a.stateDir)
+}
+
+// cleanLegacyAI removes leftover local files, saved API keys, and GUI
+// preference fields from the discontinued AI feature after user confirmation.
+// Side effects: sends ai.legacy.clear to the engine, deletes legacy files in
+// stateDir, rewrites gui.json cleanly, and shows a confirmation toast.
+func (a *App) cleanLegacyAI() {
+	a.update(func() { a.busy["legacy-ai"] = true })
+	go func() {
+		a.mu.Lock()
+		connected, stateDir := a.connected, a.stateDir
+		a.mu.Unlock()
+		var err error
+		if connected {
+			_, err = a.request(localapi.RequestLegacyAIClear)
+		}
+		if err == nil && stateDir != "" {
+			for _, name := range []string{"ai.json", "ai-tasks.json"} {
+				if rerr := os.Remove(filepath.Join(stateDir, name)); rerr != nil && !os.IsNotExist(rerr) && err == nil {
+					err = rerr
+				}
+			}
+			if rerr := os.RemoveAll(filepath.Join(stateDir, "ai-conversations")); rerr != nil && err == nil {
+				err = rerr
+			}
+		}
+		if err == nil {
+			a.mu.Lock()
+			p := a.prefs
+			a.mu.Unlock()
+			p.LegacyAINotice = false
+			if len(p.Uses) > 0 {
+				uses := make(map[string]map[string]int, len(p.Uses))
+				for dev, counts := range p.Uses {
+					next := maps.Clone(counts)
+					delete(next, "ai")
+					if len(next) > 0 {
+						uses[dev] = next
+					}
+				}
+				if len(uses) == 0 {
+					uses = nil
+				}
+				p.Uses = uses
+			}
+			err = a.setPrefsNow(p)
+		}
+		a.update(func() {
+			delete(a.busy, "legacy-ai")
+			if err != nil {
+				a.setToast(err.Error(), true)
+				return
+			}
+			if a.status != nil {
+				a.status.LegacyAI = false
+			}
+			a.setToast(L.LegacyAiCleanedToast(), false)
+		})
+	}()
+}
+
+// savePrefs writes the preferences to gui.json.
 func savePrefs(stateDir string, p Prefs) error {
 	if p.SchemaVersion < currentPrefsSchema {
 		p.SchemaVersion = currentPrefsSchema
-	}
-	if p.NoLogs {
-		p.AISessions = nil
-		p.MobileAIHistory = nil
 	}
 	return fsutil.WriteJSON(prefsPath(stateDir), p)
 }

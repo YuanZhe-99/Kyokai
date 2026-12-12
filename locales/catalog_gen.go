@@ -37,2214 +37,6 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
-// AIActionPause says "Pause"
-// in the language the app shows.
-func AIActionPause() string {
-	return i18n.Say(func(l string) string { return In(l).AIActionPause() })
-}
-
-// AIActionPause says "Pause"
-// in the language of msgs.
-func (msgs Messages) AIActionPause() string {
-	return Catalog.Format(msgs.locale, "AIActionPause", nil)
-}
-
-// AIActionResume says "Resume"
-// in the language the app shows.
-func AIActionResume() string {
-	return i18n.Say(func(l string) string { return In(l).AIActionResume() })
-}
-
-// AIActionResume says "Resume"
-// in the language of msgs.
-func (msgs Messages) AIActionResume() string {
-	return Catalog.Format(msgs.locale, "AIActionResume", nil)
-}
-
-// AIActionSend says "Send"
-// in the language the app shows.
-func AIActionSend() string {
-	return i18n.Say(func(l string) string { return In(l).AIActionSend() })
-}
-
-// AIActionSend says "Send"
-// in the language of msgs.
-func (msgs Messages) AIActionSend() string {
-	return Catalog.Format(msgs.locale, "AIActionSend", nil)
-}
-
-// AIActionStop says "Stop"
-// in the language the app shows.
-func AIActionStop() string {
-	return i18n.Say(func(l string) string { return In(l).AIActionStop() })
-}
-
-// AIActionStop says "Stop"
-// in the language of msgs.
-func (msgs Messages) AIActionStop() string {
-	return Catalog.Format(msgs.locale, "AIActionStop", nil)
-}
-
-// AIAddModel says "Add model"
-// in the language the app shows.
-func AIAddModel() string {
-	return i18n.Say(func(l string) string { return In(l).AIAddModel() })
-}
-
-// AIAddModel says "Add model"
-// in the language of msgs.
-func (msgs Messages) AIAddModel() string {
-	return Catalog.Format(msgs.locale, "AIAddModel", nil)
-}
-
-// AIAddSource says "Add provider"
-// in the language the app shows.
-func AIAddSource() string {
-	return i18n.Say(func(l string) string { return In(l).AIAddSource() })
-}
-
-// AIAddSource says "Add provider"
-// in the language of msgs.
-func (msgs Messages) AIAddSource() string {
-	return Catalog.Format(msgs.locale, "AIAddSource", nil)
-}
-
-// AIApproval says "Ask before acting"
-// in the language the app shows.
-func AIApproval() string {
-	return i18n.Say(func(l string) string { return In(l).AIApproval() })
-}
-
-// AIApproval says "Ask before acting"
-// in the language of msgs.
-func (msgs Messages) AIApproval() string {
-	return Catalog.Format(msgs.locale, "AIApproval", nil)
-}
-
-// AIApprovalAbout says "Which steps wait for your OK."
-// in the language the app shows.
-func AIApprovalAbout() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalAbout() })
-}
-
-// AIApprovalAbout says "Which steps wait for your OK."
-// in the language of msgs.
-func (msgs Messages) AIApprovalAbout() string {
-	return Catalog.Format(msgs.locale, "AIApprovalAbout", nil)
-}
-
-// AIApprovalAutoOption says "Risky steps (Auto)"
-// in the language the app shows.
-func AIApprovalAutoOption() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalAutoOption() })
-}
-
-// AIApprovalAutoOption says "Risky steps (Auto)"
-// in the language of msgs.
-func (msgs Messages) AIApprovalAutoOption() string {
-	return Catalog.Format(msgs.locale, "AIApprovalAutoOption", nil)
-}
-
-// AIApprovalBanner says "The AI task is waiting for your approval."
-// in the language the app shows.
-func AIApprovalBanner() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalBanner() })
-}
-
-// AIApprovalBanner says "The AI task is waiting for your approval."
-// in the language of msgs.
-func (msgs Messages) AIApprovalBanner() string {
-	return Catalog.Format(msgs.locale, "AIApprovalBanner", nil)
-}
-
-// AIApprovalEveryOption says "Every action"
-// in the language the app shows.
-func AIApprovalEveryOption() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalEveryOption() })
-}
-
-// AIApprovalEveryOption says "Every action"
-// in the language of msgs.
-func (msgs Messages) AIApprovalEveryOption() string {
-	return Catalog.Format(msgs.locale, "AIApprovalEveryOption", nil)
-}
-
-// AIApprovalFlagged says "The provider flagged this step:"
-// in the language the app shows.
-func AIApprovalFlagged() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalFlagged() })
-}
-
-// AIApprovalFlagged says "The provider flagged this step:"
-// in the language of msgs.
-func (msgs Messages) AIApprovalFlagged() string {
-	return Catalog.Format(msgs.locale, "AIApprovalFlagged", nil)
-}
-
-// AIApprovalNoteHere says "Moving your mouse pauses the AI at once."
-// in the language the app shows.
-func AIApprovalNoteHere() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalNoteHere() })
-}
-
-// AIApprovalNoteHere says "Moving your mouse pauses the AI at once."
-// in the language of msgs.
-func (msgs Messages) AIApprovalNoteHere() string {
-	return Catalog.Format(msgs.locale, "AIApprovalNoteHere", nil)
-}
-
-// AIApprovalNoteThere says "Moving the mouse on {device} pauses the AI at once."
-// in the language the app shows.
-func AIApprovalNoteThere(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalNoteThere(device) })
-}
-
-// AIApprovalNoteThere says "Moving the mouse on {device} pauses the AI at once."
-// in the language of msgs.
-func (msgs Messages) AIApprovalNoteThere(device string) string {
-	return Catalog.Format(msgs.locale, "AIApprovalNoteThere", map[string]any{"device": device})
-}
-
-// AIApprovalOnHost says "Approvals as set on {device}"
-// in the language the app shows.
-func AIApprovalOnHost(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalOnHost(device) })
-}
-
-// AIApprovalOnHost says "Approvals as set on {device}"
-// in the language of msgs.
-func (msgs Messages) AIApprovalOnHost(device string) string {
-	return Catalog.Format(msgs.locale, "AIApprovalOnHost", map[string]any{"device": device})
-}
-
-// AIApprovalTitle says "Allow this action?"
-// in the language the app shows.
-func AIApprovalTitle() string {
-	return i18n.Say(func(l string) string { return In(l).AIApprovalTitle() })
-}
-
-// AIApprovalTitle says "Allow this action?"
-// in the language of msgs.
-func (msgs Messages) AIApprovalTitle() string {
-	return Catalog.Format(msgs.locale, "AIApprovalTitle", nil)
-}
-
-// AIAskHere says "What should the AI do on this computer?"
-// in the language the app shows.
-func AIAskHere() string {
-	return i18n.Say(func(l string) string { return In(l).AIAskHere() })
-}
-
-// AIAskHere says "What should the AI do on this computer?"
-// in the language of msgs.
-func (msgs Messages) AIAskHere() string {
-	return Catalog.Format(msgs.locale, "AIAskHere", nil)
-}
-
-// AIAskHereAbout says "It sees this screen and uses the mouse and keyboard. Moving your mouse pauses it at once."
-// in the language the app shows.
-func AIAskHereAbout() string {
-	return i18n.Say(func(l string) string { return In(l).AIAskHereAbout() })
-}
-
-// AIAskHereAbout says "It sees this screen and uses the mouse and keyboard. Moving your mouse pauses it at once."
-// in the language of msgs.
-func (msgs Messages) AIAskHereAbout() string {
-	return Catalog.Format(msgs.locale, "AIAskHereAbout", nil)
-}
-
-// AIAskThere says "What should the AI do on {device}?"
-// in the language the app shows.
-func AIAskThere(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIAskThere(device) })
-}
-
-// AIAskThere says "What should the AI do on {device}?"
-// in the language of msgs.
-func (msgs Messages) AIAskThere(device string) string {
-	return Catalog.Format(msgs.locale, "AIAskThere", map[string]any{"device": device})
-}
-
-// AIAskThereAbout says "It sees {device}'s screen and uses its mouse and keyboard, with {device}'s own AI provider and key."
-// in the language the app shows.
-func AIAskThereAbout(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIAskThereAbout(device) })
-}
-
-// AIAskThereAbout says "It sees {device}'s screen and uses its mouse and keyboard, with {device}'s own AI provider and key."
-// in the language of msgs.
-func (msgs Messages) AIAskThereAbout(device string) string {
-	return Catalog.Format(msgs.locale, "AIAskThereAbout", map[string]any{"device": device})
-}
-
-// AIBusyHere says "This computer is working on another task."
-// in the language the app shows.
-func AIBusyHere() string {
-	return i18n.Say(func(l string) string { return In(l).AIBusyHere() })
-}
-
-// AIBusyHere says "This computer is working on another task."
-// in the language of msgs.
-func (msgs Messages) AIBusyHere() string {
-	return Catalog.Format(msgs.locale, "AIBusyHere", nil)
-}
-
-// AIBusyThere says "{device} is working on another task."
-// in the language the app shows.
-func AIBusyThere(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIBusyThere(device) })
-}
-
-// AIBusyThere says "{device} is working on another task."
-// in the language of msgs.
-func (msgs Messages) AIBusyThere(device string) string {
-	return Catalog.Format(msgs.locale, "AIBusyThere", map[string]any{"device": device})
-}
-
-// AIChatNote says "Needs a model that accepts images and calls tools; Kyokai offers its actions as tools."
-// in the language the app shows.
-func AIChatNote() string {
-	return i18n.Say(func(l string) string { return In(l).AIChatNote() })
-}
-
-// AIChatNote says "Needs a model that accepts images and calls tools; Kyokai offers its actions as tools."
-// in the language of msgs.
-func (msgs Messages) AIChatNote() string {
-	return Catalog.Format(msgs.locale, "AIChatNote", nil)
-}
-
-// AICompact says "Compact conversation"
-// in the language the app shows.
-func AICompact() string {
-	return i18n.Say(func(l string) string { return In(l).AICompact() })
-}
-
-// AICompact says "Compact conversation"
-// in the language of msgs.
-func (msgs Messages) AICompact() string {
-	return Catalog.Format(msgs.locale, "AICompact", nil)
-}
-
-// AICompacting says "Compacting"
-// in the language the app shows.
-func AICompacting() string {
-	return i18n.Say(func(l string) string { return In(l).AICompacting() })
-}
-
-// AICompacting says "Compacting"
-// in the language of msgs.
-func (msgs Messages) AICompacting() string {
-	return Catalog.Format(msgs.locale, "AICompacting", nil)
-}
-
-// AIContinueAfter says "After “{message}”"
-// in the language the app shows.
-func AIContinueAfter(message string) string {
-	return i18n.Say(func(l string) string { return In(l).AIContinueAfter(message) })
-}
-
-// AIContinueAfter says "After “{message}”"
-// in the language of msgs.
-func (msgs Messages) AIContinueAfter(message string) string {
-	return Catalog.Format(msgs.locale, "AIContinueAfter", map[string]any{"message": message})
-}
-
-// AIContinueFrom says "Continue from an earlier reply"
-// in the language the app shows.
-func AIContinueFrom() string {
-	return i18n.Say(func(l string) string { return In(l).AIContinueFrom() })
-}
-
-// AIContinueFrom says "Continue from an earlier reply"
-// in the language of msgs.
-func (msgs Messages) AIContinueFrom() string {
-	return Catalog.Format(msgs.locale, "AIContinueFrom", nil)
-}
-
-// AICoordAuto says "Automatic"
-// in the language the app shows.
-func AICoordAuto() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordAuto() })
-}
-
-// AICoordAuto says "Automatic"
-// in the language of msgs.
-func (msgs Messages) AICoordAuto() string {
-	return Catalog.Format(msgs.locale, "AICoordAuto", nil)
-}
-
-// AICoordGrid1000 says "Grid 0–1000 (Qwen3-VL)"
-// in the language the app shows.
-func AICoordGrid1000() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordGrid1000() })
-}
-
-// AICoordGrid1000 says "Grid 0–1000 (Qwen3-VL)"
-// in the language of msgs.
-func (msgs Messages) AICoordGrid1000() string {
-	return Catalog.Format(msgs.locale, "AICoordGrid1000", nil)
-}
-
-// AICoordGrid999 says "Grid 0–999 (Gemini)"
-// in the language the app shows.
-func AICoordGrid999() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordGrid999() })
-}
-
-// AICoordGrid999 says "Grid 0–999 (Gemini)"
-// in the language of msgs.
-func (msgs Messages) AICoordGrid999() string {
-	return Catalog.Format(msgs.locale, "AICoordGrid999", nil)
-}
-
-// AICoordPixels says "Pixels"
-// in the language the app shows.
-func AICoordPixels() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordPixels() })
-}
-
-// AICoordPixels says "Pixels"
-// in the language of msgs.
-func (msgs Messages) AICoordPixels() string {
-	return Catalog.Format(msgs.locale, "AICoordPixels", nil)
-}
-
-// AICoordResize28 says "Pixels in steps of 28 (Qwen2.5-VL)"
-// in the language the app shows.
-func AICoordResize28() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordResize28() })
-}
-
-// AICoordResize28 says "Pixels in steps of 28 (Qwen2.5-VL)"
-// in the language of msgs.
-func (msgs Messages) AICoordResize28() string {
-	return Catalog.Format(msgs.locale, "AICoordResize28", nil)
-}
-
-// AICoordResize32 says "Pixels in steps of 32"
-// in the language the app shows.
-func AICoordResize32() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordResize32() })
-}
-
-// AICoordResize32 says "Pixels in steps of 32"
-// in the language of msgs.
-func (msgs Messages) AICoordResize32() string {
-	return Catalog.Format(msgs.locale, "AICoordResize32", nil)
-}
-
-// AICoordinates says "Screen positions"
-// in the language the app shows.
-func AICoordinates() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordinates() })
-}
-
-// AICoordinates says "Screen positions"
-// in the language of msgs.
-func (msgs Messages) AICoordinates() string {
-	return Catalog.Format(msgs.locale, "AICoordinates", nil)
-}
-
-// AICoordinatesNote says "How the model names a point on the screen; Automatic picks by its name."
-// in the language the app shows.
-func AICoordinatesNote() string {
-	return i18n.Say(func(l string) string { return In(l).AICoordinatesNote() })
-}
-
-// AICoordinatesNote says "How the model names a point on the screen; Automatic picks by its name."
-// in the language of msgs.
-func (msgs Messages) AICoordinatesNote() string {
-	return Catalog.Format(msgs.locale, "AICoordinatesNote", nil)
-}
-
-// AICustom says "Custom"
-// in the language the app shows.
-func AICustom() string {
-	return i18n.Say(func(l string) string { return In(l).AICustom() })
-}
-
-// AICustom says "Custom"
-// in the language of msgs.
-func (msgs Messages) AICustom() string {
-	return Catalog.Format(msgs.locale, "AICustom", nil)
-}
-
-// AIDoClick says "Click at {x}, {y}"
-// in the language the app shows.
-func AIDoClick(x int, y int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoClick(x, y) })
-}
-
-// AIDoClick says "Click at {x}, {y}"
-// in the language of msgs.
-func (msgs Messages) AIDoClick(x int, y int) string {
-	return Catalog.Format(msgs.locale, "AIDoClick", map[string]any{"x": x, "y": y})
-}
-
-// AIDoClickHere says "Click where the pointer is"
-// in the language the app shows.
-func AIDoClickHere() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoClickHere() })
-}
-
-// AIDoClickHere says "Click where the pointer is"
-// in the language of msgs.
-func (msgs Messages) AIDoClickHere() string {
-	return Catalog.Format(msgs.locale, "AIDoClickHere", nil)
-}
-
-// AIDoCursor says "Check where the pointer is"
-// in the language the app shows.
-func AIDoCursor() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoCursor() })
-}
-
-// AIDoCursor says "Check where the pointer is"
-// in the language of msgs.
-func (msgs Messages) AIDoCursor() string {
-	return Catalog.Format(msgs.locale, "AIDoCursor", nil)
-}
-
-// AIDoDoubleClick says "Double-click at {x}, {y}"
-// in the language the app shows.
-func AIDoDoubleClick(x int, y int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoDoubleClick(x, y) })
-}
-
-// AIDoDoubleClick says "Double-click at {x}, {y}"
-// in the language of msgs.
-func (msgs Messages) AIDoDoubleClick(x int, y int) string {
-	return Catalog.Format(msgs.locale, "AIDoDoubleClick", map[string]any{"x": x, "y": y})
-}
-
-// AIDoDrag says "Drag from {fromX}, {fromY} to {toX}, {toY}"
-// in the language the app shows.
-func AIDoDrag(fromX int, fromY int, toX int, toY int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoDrag(fromX, fromY, toX, toY) })
-}
-
-// AIDoDrag says "Drag from {fromX}, {fromY} to {toX}, {toY}"
-// in the language of msgs.
-func (msgs Messages) AIDoDrag(fromX int, fromY int, toX int, toY int) string {
-	return Catalog.Format(msgs.locale, "AIDoDrag", map[string]any{"fromX": fromX, "fromY": fromY, "toX": toX, "toY": toY})
-}
-
-// AIDoHoldKey says "Hold {keys} for {seconds} s"
-// in the language the app shows.
-func AIDoHoldKey(keys string, seconds string) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoHoldKey(keys, seconds) })
-}
-
-// AIDoHoldKey says "Hold {keys} for {seconds} s"
-// in the language of msgs.
-func (msgs Messages) AIDoHoldKey(keys string, seconds string) string {
-	return Catalog.Format(msgs.locale, "AIDoHoldKey", map[string]any{"keys": keys, "seconds": seconds})
-}
-
-// AIDoKey says "Press {keys}"
-// in the language the app shows.
-func AIDoKey(keys string) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoKey(keys) })
-}
-
-// AIDoKey says "Press {keys}"
-// in the language of msgs.
-func (msgs Messages) AIDoKey(keys string) string {
-	return Catalog.Format(msgs.locale, "AIDoKey", map[string]any{"keys": keys})
-}
-
-// AIDoMiddleClick says "Middle-click at {x}, {y}"
-// in the language the app shows.
-func AIDoMiddleClick(x int, y int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoMiddleClick(x, y) })
-}
-
-// AIDoMiddleClick says "Middle-click at {x}, {y}"
-// in the language of msgs.
-func (msgs Messages) AIDoMiddleClick(x int, y int) string {
-	return Catalog.Format(msgs.locale, "AIDoMiddleClick", map[string]any{"x": x, "y": y})
-}
-
-// AIDoMouseDown says "Press the mouse button"
-// in the language the app shows.
-func AIDoMouseDown() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoMouseDown() })
-}
-
-// AIDoMouseDown says "Press the mouse button"
-// in the language of msgs.
-func (msgs Messages) AIDoMouseDown() string {
-	return Catalog.Format(msgs.locale, "AIDoMouseDown", nil)
-}
-
-// AIDoMouseUp says "Release the mouse button"
-// in the language the app shows.
-func AIDoMouseUp() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoMouseUp() })
-}
-
-// AIDoMouseUp says "Release the mouse button"
-// in the language of msgs.
-func (msgs Messages) AIDoMouseUp() string {
-	return Catalog.Format(msgs.locale, "AIDoMouseUp", nil)
-}
-
-// AIDoMove says "Move the pointer to {x}, {y}"
-// in the language the app shows.
-func AIDoMove(x int, y int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoMove(x, y) })
-}
-
-// AIDoMove says "Move the pointer to {x}, {y}"
-// in the language of msgs.
-func (msgs Messages) AIDoMove(x int, y int) string {
-	return Catalog.Format(msgs.locale, "AIDoMove", map[string]any{"x": x, "y": y})
-}
-
-// AIDoRightClick says "Right-click at {x}, {y}"
-// in the language the app shows.
-func AIDoRightClick(x int, y int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoRightClick(x, y) })
-}
-
-// AIDoRightClick says "Right-click at {x}, {y}"
-// in the language of msgs.
-func (msgs Messages) AIDoRightClick(x int, y int) string {
-	return Catalog.Format(msgs.locale, "AIDoRightClick", map[string]any{"x": x, "y": y})
-}
-
-// AIDoScreenshot says "Take a screenshot"
-// in the language the app shows.
-func AIDoScreenshot() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoScreenshot() })
-}
-
-// AIDoScreenshot says "Take a screenshot"
-// in the language of msgs.
-func (msgs Messages) AIDoScreenshot() string {
-	return Catalog.Format(msgs.locale, "AIDoScreenshot", nil)
-}
-
-// AIDoScrollDown says "Scroll down"
-// in the language the app shows.
-func AIDoScrollDown() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoScrollDown() })
-}
-
-// AIDoScrollDown says "Scroll down"
-// in the language of msgs.
-func (msgs Messages) AIDoScrollDown() string {
-	return Catalog.Format(msgs.locale, "AIDoScrollDown", nil)
-}
-
-// AIDoScrollLeft says "Scroll left"
-// in the language the app shows.
-func AIDoScrollLeft() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoScrollLeft() })
-}
-
-// AIDoScrollLeft says "Scroll left"
-// in the language of msgs.
-func (msgs Messages) AIDoScrollLeft() string {
-	return Catalog.Format(msgs.locale, "AIDoScrollLeft", nil)
-}
-
-// AIDoScrollRight says "Scroll right"
-// in the language the app shows.
-func AIDoScrollRight() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoScrollRight() })
-}
-
-// AIDoScrollRight says "Scroll right"
-// in the language of msgs.
-func (msgs Messages) AIDoScrollRight() string {
-	return Catalog.Format(msgs.locale, "AIDoScrollRight", nil)
-}
-
-// AIDoScrollUp says "Scroll up"
-// in the language the app shows.
-func AIDoScrollUp() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoScrollUp() })
-}
-
-// AIDoScrollUp says "Scroll up"
-// in the language of msgs.
-func (msgs Messages) AIDoScrollUp() string {
-	return Catalog.Format(msgs.locale, "AIDoScrollUp", nil)
-}
-
-// AIDoTripleClick says "Triple-click at {x}, {y}"
-// in the language the app shows.
-func AIDoTripleClick(x int, y int) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoTripleClick(x, y) })
-}
-
-// AIDoTripleClick says "Triple-click at {x}, {y}"
-// in the language of msgs.
-func (msgs Messages) AIDoTripleClick(x int, y int) string {
-	return Catalog.Format(msgs.locale, "AIDoTripleClick", map[string]any{"x": x, "y": y})
-}
-
-// AIDoType says "Type “{text}”"
-// in the language the app shows.
-func AIDoType(text string) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoType(text) })
-}
-
-// AIDoType says "Type “{text}”"
-// in the language of msgs.
-func (msgs Messages) AIDoType(text string) string {
-	return Catalog.Format(msgs.locale, "AIDoType", map[string]any{"text": text})
-}
-
-// AIDoUnknown says "An action that could not be read"
-// in the language the app shows.
-func AIDoUnknown() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoUnknown() })
-}
-
-// AIDoUnknown says "An action that could not be read"
-// in the language of msgs.
-func (msgs Messages) AIDoUnknown() string {
-	return Catalog.Format(msgs.locale, "AIDoUnknown", nil)
-}
-
-// AIDoWait says "Wait {seconds} s"
-// in the language the app shows.
-func AIDoWait(seconds string) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoWait(seconds) })
-}
-
-// AIDoWait says "Wait {seconds} s"
-// in the language of msgs.
-func (msgs Messages) AIDoWait(seconds string) string {
-	return Catalog.Format(msgs.locale, "AIDoWait", map[string]any{"seconds": seconds})
-}
-
-// AIDoWithKeys says "{action}, holding {keys}"
-// in the language the app shows.
-func AIDoWithKeys(action string, keys string) string {
-	return i18n.Say(func(l string) string { return In(l).AIDoWithKeys(action, keys) })
-}
-
-// AIDoWithKeys says "{action}, holding {keys}"
-// in the language of msgs.
-func (msgs Messages) AIDoWithKeys(action string, keys string) string {
-	return Catalog.Format(msgs.locale, "AIDoWithKeys", map[string]any{"action": action, "keys": keys})
-}
-
-// AIDoZoom says "Look closer at part of the screen"
-// in the language the app shows.
-func AIDoZoom() string {
-	return i18n.Say(func(l string) string { return In(l).AIDoZoom() })
-}
-
-// AIDoZoom says "Look closer at part of the screen"
-// in the language of msgs.
-func (msgs Messages) AIDoZoom() string {
-	return Catalog.Format(msgs.locale, "AIDoZoom", nil)
-}
-
-// AIDuplicate says "Duplicate"
-// in the language the app shows.
-func AIDuplicate() string {
-	return i18n.Say(func(l string) string { return In(l).AIDuplicate() })
-}
-
-// AIDuplicate says "Duplicate"
-// in the language of msgs.
-func (msgs Messages) AIDuplicate() string {
-	return Catalog.Format(msgs.locale, "AIDuplicate", nil)
-}
-
-// AIEditSource says "Edit"
-// in the language the app shows.
-func AIEditSource() string {
-	return i18n.Say(func(l string) string { return In(l).AIEditSource() })
-}
-
-// AIEditSource says "Edit"
-// in the language of msgs.
-func (msgs Messages) AIEditSource() string {
-	return Catalog.Format(msgs.locale, "AIEditSource", nil)
-}
-
-// AIExport says "Export as Markdown…"
-// in the language the app shows.
-func AIExport() string {
-	return i18n.Say(func(l string) string { return In(l).AIExport() })
-}
-
-// AIExport says "Export as Markdown…"
-// in the language of msgs.
-func (msgs Messages) AIExport() string {
-	return Catalog.Format(msgs.locale, "AIExport", nil)
-}
-
-// AIExported says "Conversation saved."
-// in the language the app shows.
-func AIExported() string {
-	return i18n.Say(func(l string) string { return In(l).AIExported() })
-}
-
-// AIExported says "Conversation saved."
-// in the language of msgs.
-func (msgs Messages) AIExported() string {
-	return Catalog.Format(msgs.locale, "AIExported", nil)
-}
-
-// AIHintSend says "Enter to send · Shift+Enter for a new line"
-// in the language the app shows.
-func AIHintSend() string {
-	return i18n.Say(func(l string) string { return In(l).AIHintSend() })
-}
-
-// AIHintSend says "Enter to send · Shift+Enter for a new line"
-// in the language of msgs.
-func (msgs Messages) AIHintSend() string {
-	return Catalog.Format(msgs.locale, "AIHintSend", nil)
-}
-
-// AIHintSendShift says "Shift+Enter to send · Enter for a new line"
-// in the language the app shows.
-func AIHintSendShift() string {
-	return i18n.Say(func(l string) string { return In(l).AIHintSendShift() })
-}
-
-// AIHintSendShift says "Shift+Enter to send · Enter for a new line"
-// in the language of msgs.
-func (msgs Messages) AIHintSendShift() string {
-	return Catalog.Format(msgs.locale, "AIHintSendShift", nil)
-}
-
-// AIHintStart says "Enter to start"
-// in the language the app shows.
-func AIHintStart() string {
-	return i18n.Say(func(l string) string { return In(l).AIHintStart() })
-}
-
-// AIHintStart says "Enter to start"
-// in the language of msgs.
-func (msgs Messages) AIHintStart() string {
-	return Catalog.Format(msgs.locale, "AIHintStart", nil)
-}
-
-// AIHintStartShift says "Shift+Enter to start"
-// in the language the app shows.
-func AIHintStartShift() string {
-	return i18n.Say(func(l string) string { return In(l).AIHintStartShift() })
-}
-
-// AIHintStartShift says "Shift+Enter to start"
-// in the language of msgs.
-func (msgs Messages) AIHintStartShift() string {
-	return Catalog.Format(msgs.locale, "AIHintStartShift", nil)
-}
-
-// AIHistoryClear says "Clear history"
-// in the language the app shows.
-func AIHistoryClear() string {
-	return i18n.Say(func(l string) string { return In(l).AIHistoryClear() })
-}
-
-// AIHistoryClear says "Clear history"
-// in the language of msgs.
-func (msgs Messages) AIHistoryClear() string {
-	return Catalog.Format(msgs.locale, "AIHistoryClear", nil)
-}
-
-// AIKey says "API key"
-// in the language the app shows.
-func AIKey() string {
-	return i18n.Say(func(l string) string { return In(l).AIKey() })
-}
-
-// AIKey says "API key"
-// in the language of msgs.
-func (msgs Messages) AIKey() string {
-	return Catalog.Format(msgs.locale, "AIKey", nil)
-}
-
-// AIKeyMissing says "No key yet."
-// in the language the app shows.
-func AIKeyMissing() string {
-	return i18n.Say(func(l string) string { return In(l).AIKeyMissing() })
-}
-
-// AIKeyMissing says "No key yet."
-// in the language of msgs.
-func (msgs Messages) AIKeyMissing() string {
-	return Catalog.Format(msgs.locale, "AIKeyMissing", nil)
-}
-
-// AIKeyOf says "{device}'s model and key"
-// in the language the app shows.
-func AIKeyOf(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIKeyOf(device) })
-}
-
-// AIKeyOf says "{device}'s model and key"
-// in the language of msgs.
-func (msgs Messages) AIKeyOf(device string) string {
-	return Catalog.Format(msgs.locale, "AIKeyOf", map[string]any{"device": device})
-}
-
-// AIKeyShort says "key stored"
-// in the language the app shows.
-func AIKeyShort() string {
-	return i18n.Say(func(l string) string { return In(l).AIKeyShort() })
-}
-
-// AIKeyShort says "key stored"
-// in the language of msgs.
-func (msgs Messages) AIKeyShort() string {
-	return Catalog.Format(msgs.locale, "AIKeyShort", nil)
-}
-
-// AIKeyStored says "A key is stored. Leave this empty to keep it."
-// in the language the app shows.
-func AIKeyStored() string {
-	return i18n.Say(func(l string) string { return In(l).AIKeyStored() })
-}
-
-// AIKeyStored says "A key is stored. Leave this empty to keep it."
-// in the language of msgs.
-func (msgs Messages) AIKeyStored() string {
-	return Catalog.Format(msgs.locale, "AIKeyStored", nil)
-}
-
-// AILinkConfirming says "Waiting for {device} to allow AI tasks…"
-// in the language the app shows.
-func AILinkConfirming(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AILinkConfirming(device) })
-}
-
-// AILinkConfirming says "Waiting for {device} to allow AI tasks…"
-// in the language of msgs.
-func (msgs Messages) AILinkConfirming(device string) string {
-	return Catalog.Format(msgs.locale, "AILinkConfirming", map[string]any{"device": device})
-}
-
-// AILinkConnecting says "Connecting to {device}…"
-// in the language the app shows.
-func AILinkConnecting(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AILinkConnecting(device) })
-}
-
-// AILinkConnecting says "Connecting to {device}…"
-// in the language of msgs.
-func (msgs Messages) AILinkConnecting(device string) string {
-	return Catalog.Format(msgs.locale, "AILinkConnecting", map[string]any{"device": device})
-}
-
-// AILinkNoAI says "{device} did not allow AI tasks."
-// in the language the app shows.
-func AILinkNoAI(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AILinkNoAI(device) })
-}
-
-// AILinkNoAI says "{device} did not allow AI tasks."
-// in the language of msgs.
-func (msgs Messages) AILinkNoAI(device string) string {
-	return Catalog.Format(msgs.locale, "AILinkNoAI", map[string]any{"device": device})
-}
-
-// AIListModels says "List models"
-// in the language the app shows.
-func AIListModels() string {
-	return i18n.Say(func(l string) string { return In(l).AIListModels() })
-}
-
-// AIListModels says "List models"
-// in the language of msgs.
-func (msgs Messages) AIListModels() string {
-	return Catalog.Format(msgs.locale, "AIListModels", nil)
-}
-
-// AIModel says "Model"
-// in the language the app shows.
-func AIModel() string {
-	return i18n.Say(func(l string) string { return In(l).AIModel() })
-}
-
-// AIModel says "Model"
-// in the language of msgs.
-func (msgs Messages) AIModel() string {
-	return Catalog.Format(msgs.locale, "AIModel", nil)
-}
-
-// AIModelAbout says "The model new tasks use."
-// in the language the app shows.
-func AIModelAbout() string {
-	return i18n.Say(func(l string) string { return In(l).AIModelAbout() })
-}
-
-// AIModelAbout says "The model new tasks use."
-// in the language of msgs.
-func (msgs Messages) AIModelAbout() string {
-	return Catalog.Format(msgs.locale, "AIModelAbout", nil)
-}
-
-// AIModelCount says "Models: {count}"
-// in the language the app shows.
-func AIModelCount(count int) string {
-	return i18n.Say(func(l string) string { return In(l).AIModelCount(count) })
-}
-
-// AIModelCount says "Models: {count}"
-// in the language of msgs.
-func (msgs Messages) AIModelCount(count int) string {
-	return Catalog.Format(msgs.locale, "AIModelCount", map[string]any{"count": count})
-}
-
-// AIModelID says "model id, as the provider names it"
-// in the language the app shows.
-func AIModelID() string {
-	return i18n.Say(func(l string) string { return In(l).AIModelID() })
-}
-
-// AIModelID says "model id, as the provider names it"
-// in the language of msgs.
-func (msgs Messages) AIModelID() string {
-	return Catalog.Format(msgs.locale, "AIModelID", nil)
-}
-
-// AIModelKeyOf says "{model} · {device}'s key"
-// in the language the app shows.
-func AIModelKeyOf(device string, model string) string {
-	return i18n.Say(func(l string) string { return In(l).AIModelKeyOf(device, model) })
-}
-
-// AIModelKeyOf says "{model} · {device}'s key"
-// in the language of msgs.
-func (msgs Messages) AIModelKeyOf(device string, model string) string {
-	return Catalog.Format(msgs.locale, "AIModelKeyOf", map[string]any{"device": device, "model": model})
-}
-
-// AIModels says "Models"
-// in the language the app shows.
-func AIModels() string {
-	return i18n.Say(func(l string) string { return In(l).AIModels() })
-}
-
-// AIModels says "Models"
-// in the language of msgs.
-func (msgs Messages) AIModels() string {
-	return Catalog.Format(msgs.locale, "AIModels", nil)
-}
-
-// AINewSession says "New AI task"
-// in the language the app shows.
-func AINewSession() string {
-	return i18n.Say(func(l string) string { return In(l).AINewSession() })
-}
-
-// AINewSession says "New AI task"
-// in the language of msgs.
-func (msgs Messages) AINewSession() string {
-	return Catalog.Format(msgs.locale, "AINewSession", nil)
-}
-
-// AINoKeyNeeded says "no key needed"
-// in the language the app shows.
-func AINoKeyNeeded() string {
-	return i18n.Say(func(l string) string { return In(l).AINoKeyNeeded() })
-}
-
-// AINoKeyNeeded says "no key needed"
-// in the language of msgs.
-func (msgs Messages) AINoKeyNeeded() string {
-	return Catalog.Format(msgs.locale, "AINoKeyNeeded", nil)
-}
-
-// AINoKeyShort says "no key"
-// in the language the app shows.
-func AINoKeyShort() string {
-	return i18n.Say(func(l string) string { return In(l).AINoKeyShort() })
-}
-
-// AINoKeyShort says "no key"
-// in the language of msgs.
-func (msgs Messages) AINoKeyShort() string {
-	return Catalog.Format(msgs.locale, "AINoKeyShort", nil)
-}
-
-// AINoModelsListed says "The provider listed no models that can operate a desktop."
-// in the language the app shows.
-func AINoModelsListed() string {
-	return i18n.Say(func(l string) string { return In(l).AINoModelsListed() })
-}
-
-// AINoModelsListed says "The provider listed no models that can operate a desktop."
-// in the language of msgs.
-func (msgs Messages) AINoModelsListed() string {
-	return Catalog.Format(msgs.locale, "AINoModelsListed", nil)
-}
-
-// AINotifyApprovalBody says "Allow or deny its next action in Kyokai."
-// in the language the app shows.
-func AINotifyApprovalBody() string {
-	return i18n.Say(func(l string) string { return In(l).AINotifyApprovalBody() })
-}
-
-// AINotifyApprovalBody says "Allow or deny its next action in Kyokai."
-// in the language of msgs.
-func (msgs Messages) AINotifyApprovalBody() string {
-	return Catalog.Format(msgs.locale, "AINotifyApprovalBody", nil)
-}
-
-// AINotifyApprovalTitle says "The AI task is waiting"
-// in the language the app shows.
-func AINotifyApprovalTitle() string {
-	return i18n.Say(func(l string) string { return In(l).AINotifyApprovalTitle() })
-}
-
-// AINotifyApprovalTitle says "The AI task is waiting"
-// in the language of msgs.
-func (msgs Messages) AINotifyApprovalTitle() string {
-	return Catalog.Format(msgs.locale, "AINotifyApprovalTitle", nil)
-}
-
-// AIOutcomeDeclined says "declined"
-// in the language the app shows.
-func AIOutcomeDeclined() string {
-	return i18n.Say(func(l string) string { return In(l).AIOutcomeDeclined() })
-}
-
-// AIOutcomeDeclined says "declined"
-// in the language of msgs.
-func (msgs Messages) AIOutcomeDeclined() string {
-	return Catalog.Format(msgs.locale, "AIOutcomeDeclined", nil)
-}
-
-// AIOutcomeFailed says "failed"
-// in the language the app shows.
-func AIOutcomeFailed() string {
-	return i18n.Say(func(l string) string { return In(l).AIOutcomeFailed() })
-}
-
-// AIOutcomeFailed says "failed"
-// in the language of msgs.
-func (msgs Messages) AIOutcomeFailed() string {
-	return Catalog.Format(msgs.locale, "AIOutcomeFailed", nil)
-}
-
-// AIOutcomePaused says "not run (paused)"
-// in the language the app shows.
-func AIOutcomePaused() string {
-	return i18n.Say(func(l string) string { return In(l).AIOutcomePaused() })
-}
-
-// AIOutcomePaused says "not run (paused)"
-// in the language of msgs.
-func (msgs Messages) AIOutcomePaused() string {
-	return Catalog.Format(msgs.locale, "AIOutcomePaused", nil)
-}
-
-// AIOutcomeSkipped says "skipped"
-// in the language the app shows.
-func AIOutcomeSkipped() string {
-	return i18n.Say(func(l string) string { return In(l).AIOutcomeSkipped() })
-}
-
-// AIOutcomeSkipped says "skipped"
-// in the language of msgs.
-func (msgs Messages) AIOutcomeSkipped() string {
-	return Catalog.Format(msgs.locale, "AIOutcomeSkipped", nil)
-}
-
-// AIPaneTitle says "{title} — {device}"
-// in the language the app shows.
-func AIPaneTitle(device string, title string) string {
-	return i18n.Say(func(l string) string { return In(l).AIPaneTitle(device, title) })
-}
-
-// AIPaneTitle says "{title} — {device}"
-// in the language of msgs.
-func (msgs Messages) AIPaneTitle(device string, title string) string {
-	return Catalog.Format(msgs.locale, "AIPaneTitle", map[string]any{"device": device, "title": title})
-}
-
-// AIPromptHint says "Describe a task…"
-// in the language the app shows.
-func AIPromptHint() string {
-	return i18n.Say(func(l string) string { return In(l).AIPromptHint() })
-}
-
-// AIPromptHint says "Describe a task…"
-// in the language of msgs.
-func (msgs Messages) AIPromptHint() string {
-	return Catalog.Format(msgs.locale, "AIPromptHint", nil)
-}
-
-// AIProtocolAnthropic says "Anthropic"
-// in the language the app shows.
-func AIProtocolAnthropic() string {
-	return i18n.Say(func(l string) string { return In(l).AIProtocolAnthropic() })
-}
-
-// AIProtocolAnthropic says "Anthropic"
-// in the language of msgs.
-func (msgs Messages) AIProtocolAnthropic() string {
-	return Catalog.Format(msgs.locale, "AIProtocolAnthropic", nil)
-}
-
-// AIProtocolChat says "OpenAI-compatible"
-// in the language the app shows.
-func AIProtocolChat() string {
-	return i18n.Say(func(l string) string { return In(l).AIProtocolChat() })
-}
-
-// AIProtocolChat says "OpenAI-compatible"
-// in the language of msgs.
-func (msgs Messages) AIProtocolChat() string {
-	return Catalog.Format(msgs.locale, "AIProtocolChat", nil)
-}
-
-// AIProtocolResponses says "OpenAI Responses"
-// in the language the app shows.
-func AIProtocolResponses() string {
-	return i18n.Say(func(l string) string { return In(l).AIProtocolResponses() })
-}
-
-// AIProtocolResponses says "OpenAI Responses"
-// in the language of msgs.
-func (msgs Messages) AIProtocolResponses() string {
-	return Catalog.Format(msgs.locale, "AIProtocolResponses", nil)
-}
-
-// AIRecentAbout says "This computer's tasks and your sessions with other devices, which a new session lists."
-// in the language the app shows.
-func AIRecentAbout() string {
-	return i18n.Say(func(l string) string { return In(l).AIRecentAbout() })
-}
-
-// AIRecentAbout says "This computer's tasks and your sessions with other devices, which a new session lists."
-// in the language of msgs.
-func (msgs Messages) AIRecentAbout() string {
-	return Catalog.Format(msgs.locale, "AIRecentAbout", nil)
-}
-
-// AIRecentTitle says "Recent tasks"
-// in the language the app shows.
-func AIRecentTitle() string {
-	return i18n.Say(func(l string) string { return In(l).AIRecentTitle() })
-}
-
-// AIRecentTitle says "Recent tasks"
-// in the language of msgs.
-func (msgs Messages) AIRecentTitle() string {
-	return Catalog.Format(msgs.locale, "AIRecentTitle", nil)
-}
-
-// AIRemoteBanner says "An AI task from {device} is working on this computer."
-// in the language the app shows.
-func AIRemoteBanner(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIRemoteBanner(device) })
-}
-
-// AIRemoteBanner says "An AI task from {device} is working on this computer."
-// in the language of msgs.
-func (msgs Messages) AIRemoteBanner(device string) string {
-	return Catalog.Format(msgs.locale, "AIRemoteBanner", map[string]any{"device": device})
-}
-
-// AIRename says "Rename"
-// in the language the app shows.
-func AIRename() string {
-	return i18n.Say(func(l string) string { return In(l).AIRename() })
-}
-
-// AIRename says "Rename"
-// in the language of msgs.
-func (msgs Messages) AIRename() string {
-	return Catalog.Format(msgs.locale, "AIRename", nil)
-}
-
-// AIReplyHint says "Reply to continue this task"
-// in the language the app shows.
-func AIReplyHint() string {
-	return i18n.Say(func(l string) string { return In(l).AIReplyHint() })
-}
-
-// AIReplyHint says "Reply to continue this task"
-// in the language of msgs.
-func (msgs Messages) AIReplyHint() string {
-	return Catalog.Format(msgs.locale, "AIReplyHint", nil)
-}
-
-// AIRestartHint says "Start again with a new instruction"
-// in the language the app shows.
-func AIRestartHint() string {
-	return i18n.Say(func(l string) string { return In(l).AIRestartHint() })
-}
-
-// AIRestartHint says "Start again with a new instruction"
-// in the language of msgs.
-func (msgs Messages) AIRestartHint() string {
-	return Catalog.Format(msgs.locale, "AIRestartHint", nil)
-}
-
-// AIReview says "Review"
-// in the language the app shows.
-func AIReview() string {
-	return i18n.Say(func(l string) string { return In(l).AIReview() })
-}
-
-// AIReview says "Review"
-// in the language of msgs.
-func (msgs Messages) AIReview() string {
-	return Catalog.Format(msgs.locale, "AIReview", nil)
-}
-
-// AIRunsOn says "Runs on {device}"
-// in the language the app shows.
-func AIRunsOn(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AIRunsOn(device) })
-}
-
-// AIRunsOn says "Runs on {device}"
-// in the language of msgs.
-func (msgs Messages) AIRunsOn(device string) string {
-	return Catalog.Format(msgs.locale, "AIRunsOn", map[string]any{"device": device})
-}
-
-// AISaved says "AI settings saved."
-// in the language the app shows.
-func AISaved() string {
-	return i18n.Say(func(l string) string { return In(l).AISaved() })
-}
-
-// AISaved says "AI settings saved."
-// in the language of msgs.
-func (msgs Messages) AISaved() string {
-	return Catalog.Format(msgs.locale, "AISaved", nil)
-}
-
-// AIFoldersAll says "All folders"
-// in the language the app shows.
-func AIFoldersAll() string {
-	return i18n.Say(func(l string) string { return In(l).AIFoldersAll() })
-}
-
-// AIFoldersAll says "All folders"
-// in the language of msgs.
-func (msgs Messages) AIFoldersAll() string {
-	return Catalog.Format(msgs.locale, "AIFoldersAll", nil)
-}
-
-// AIFoldersCount says "Folders: {count}"
-// in the language the app shows.
-func AIFoldersCount(count int) string {
-	return i18n.Say(func(l string) string { return In(l).AIFoldersCount(count) })
-}
-
-// AIFoldersCount says "Folders: {count}"
-// in the language of msgs.
-func (msgs Messages) AIFoldersCount(count int) string {
-	return Catalog.Format(msgs.locale, "AIFoldersCount", map[string]any{"count": count})
-}
-
-// AIFoldersAdd says "Add a folder…"
-// in the language the app shows.
-func AIFoldersAdd() string {
-	return i18n.Say(func(l string) string { return In(l).AIFoldersAdd() })
-}
-
-// AIFoldersAdd says "Add a folder…"
-// in the language of msgs.
-func (msgs Messages) AIFoldersAdd() string {
-	return Catalog.Format(msgs.locale, "AIFoldersAdd", nil)
-}
-
-// AIFoldersChecked says "Kyokai checks folders but cannot enforce them"
-// in the language the app shows.
-func AIFoldersChecked() string {
-	return i18n.Say(func(l string) string { return In(l).AIFoldersChecked() })
-}
-
-// AIFoldersChecked says "Kyokai checks folders but cannot enforce them"
-// in the language of msgs.
-func (msgs Messages) AIFoldersChecked() string {
-	return Catalog.Format(msgs.locale, "AIFoldersChecked", nil)
-}
-
-// AIStatePausedFolders says "Paused: files changed outside the granted folders"
-// in the language the app shows.
-func AIStatePausedFolders() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedFolders() })
-}
-
-// AIStatePausedFolders says "Paused: files changed outside the granted folders"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedFolders() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedFolders", nil)
-}
-
-// AIWhyOutsideFolders says "This works in a folder outside the folders you granted."
-// in the language the app shows.
-func AIWhyOutsideFolders() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyOutsideFolders() })
-}
-
-// AIWhyOutsideFolders says "This works in a folder outside the folders you granted."
-// in the language of msgs.
-func (msgs Messages) AIWhyOutsideFolders() string {
-	return Catalog.Format(msgs.locale, "AIWhyOutsideFolders", nil)
-}
-
-// AIOutsideChanged says "Changed outside the granted folders:\n{files}"
-// in the language the app shows.
-func AIOutsideChanged(files string) string {
-	return i18n.Say(func(l string) string { return In(l).AIOutsideChanged(files) })
-}
-
-// AIOutsideChanged says "Changed outside the granted folders:\n{files}"
-// in the language of msgs.
-func (msgs Messages) AIOutsideChanged(files string) string {
-	return Catalog.Format(msgs.locale, "AIOutsideChanged", map[string]any{"files": files})
-}
-
-// AIPaneServe says "Let this computer's AI work here"
-// in the language the app shows.
-func AIPaneServe() string {
-	return i18n.Say(func(l string) string { return In(l).AIPaneServe() })
-}
-
-// AIPaneServe says "Let this computer's AI work here"
-// in the language of msgs.
-func (msgs Messages) AIPaneServe() string {
-	return Catalog.Format(msgs.locale, "AIPaneServe", nil)
-}
-
-// AIBeside says "Work beside me"
-// in the language the app shows.
-func AIBeside() string {
-	return i18n.Say(func(l string) string { return In(l).AIBeside() })
-}
-
-// AIBeside says "Work beside me"
-// in the language of msgs.
-func (msgs Messages) AIBeside() string {
-	return Catalog.Format(msgs.locale, "AIBeside", nil)
-}
-
-// AIStatePausedBeside says "Paused: this step needs your screen"
-// in the language the app shows.
-func AIStatePausedBeside() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedBeside() })
-}
-
-// AIStatePausedBeside says "Paused: this step needs your screen"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedBeside() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedBeside", nil)
-}
-
-// AIBesideNote says "The AI could not take this step in the background. Resume to let it use the pointer and keyboard in its window."
-// in the language the app shows.
-func AIBesideNote() string {
-	return i18n.Say(func(l string) string { return In(l).AIBesideNote() })
-}
-
-// AIBesideNote says "The AI could not take this step in the background. Resume to let it use the pointer and keyboard in its window."
-// in the language of msgs.
-func (msgs Messages) AIBesideNote() string {
-	return Catalog.Format(msgs.locale, "AIBesideNote", nil)
-}
-
-// NanokvmLayout says "Keyboard layout"
-// in the language the app shows.
-func NanokvmLayout() string {
-	return i18n.Say(func(l string) string { return In(l).NanokvmLayout() })
-}
-
-// NanokvmLayout says "Keyboard layout"
-// in the language of msgs.
-func (msgs Messages) NanokvmLayout() string {
-	return Catalog.Format(msgs.locale, "NanokvmLayout", nil)
-}
-
-// NanokvmLayoutAbout says "The wired computer's layout: text typed there (Type the clipboard, the AI's typing) presses the keys that layout puts…"
-// in the language the app shows.
-func NanokvmLayoutAbout() string {
-	return i18n.Say(func(l string) string { return In(l).NanokvmLayoutAbout() })
-}
-
-// NanokvmLayoutAbout says "The wired computer's layout: text typed there (Type the clipboard, the AI's typing) presses the keys that layout puts…"
-// in the language of msgs.
-func (msgs Messages) NanokvmLayoutAbout() string {
-	return Catalog.Format(msgs.locale, "NanokvmLayoutAbout", nil)
-}
-
-// KeyboardLayoutUs says "US"
-// in the language the app shows.
-func KeyboardLayoutUs() string {
-	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutUs() })
-}
-
-// KeyboardLayoutUs says "US"
-// in the language of msgs.
-func (msgs Messages) KeyboardLayoutUs() string {
-	return Catalog.Format(msgs.locale, "KeyboardLayoutUs", nil)
-}
-
-// KeyboardLayoutUk says "United Kingdom"
-// in the language the app shows.
-func KeyboardLayoutUk() string {
-	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutUk() })
-}
-
-// KeyboardLayoutUk says "United Kingdom"
-// in the language of msgs.
-func (msgs Messages) KeyboardLayoutUk() string {
-	return Catalog.Format(msgs.locale, "KeyboardLayoutUk", nil)
-}
-
-// KeyboardLayoutDe says "German (QWERTZ)"
-// in the language the app shows.
-func KeyboardLayoutDe() string {
-	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutDe() })
-}
-
-// KeyboardLayoutDe says "German (QWERTZ)"
-// in the language of msgs.
-func (msgs Messages) KeyboardLayoutDe() string {
-	return Catalog.Format(msgs.locale, "KeyboardLayoutDe", nil)
-}
-
-// KeyboardLayoutFr says "French (AZERTY)"
-// in the language the app shows.
-func KeyboardLayoutFr() string {
-	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutFr() })
-}
-
-// KeyboardLayoutFr says "French (AZERTY)"
-// in the language of msgs.
-func (msgs Messages) KeyboardLayoutFr() string {
-	return Catalog.Format(msgs.locale, "KeyboardLayoutFr", nil)
-}
-
-// AIScopeAll says "All apps"
-// in the language the app shows.
-func AIScopeAll() string {
-	return i18n.Say(func(l string) string { return In(l).AIScopeAll() })
-}
-
-// AIScopeAll says "All apps"
-// in the language of msgs.
-func (msgs Messages) AIScopeAll() string {
-	return Catalog.Format(msgs.locale, "AIScopeAll", nil)
-}
-
-// AIScopeCount says "Apps: {count}"
-// in the language the app shows.
-func AIScopeCount(count int) string {
-	return i18n.Say(func(l string) string { return In(l).AIScopeCount(count) })
-}
-
-// AIScopeCount says "Apps: {count}"
-// in the language of msgs.
-func (msgs Messages) AIScopeCount(count int) string {
-	return Catalog.Format(msgs.locale, "AIScopeCount", map[string]any{"count": count})
-}
-
-// AISendButton says "The send button only"
-// in the language the app shows.
-func AISendButton() string {
-	return i18n.Say(func(l string) string { return In(l).AISendButton() })
-}
-
-// AISendButton says "The send button only"
-// in the language of msgs.
-func (msgs Messages) AISendButton() string {
-	return Catalog.Format(msgs.locale, "AISendButton", nil)
-}
-
-// AISendEnter says "Enter (Shift+Enter breaks the line)"
-// in the language the app shows.
-func AISendEnter() string {
-	return i18n.Say(func(l string) string { return In(l).AISendEnter() })
-}
-
-// AISendEnter says "Enter (Shift+Enter breaks the line)"
-// in the language of msgs.
-func (msgs Messages) AISendEnter() string {
-	return Catalog.Format(msgs.locale, "AISendEnter", nil)
-}
-
-// AISendKey says "Send a prompt with"
-// in the language the app shows.
-func AISendKey() string {
-	return i18n.Say(func(l string) string { return In(l).AISendKey() })
-}
-
-// AISendKey says "Send a prompt with"
-// in the language of msgs.
-func (msgs Messages) AISendKey() string {
-	return Catalog.Format(msgs.locale, "AISendKey", nil)
-}
-
-// AISendKeyAbout says "In an AI session's prompt box."
-// in the language the app shows.
-func AISendKeyAbout() string {
-	return i18n.Say(func(l string) string { return In(l).AISendKeyAbout() })
-}
-
-// AISendKeyAbout says "In an AI session's prompt box."
-// in the language of msgs.
-func (msgs Messages) AISendKeyAbout() string {
-	return Catalog.Format(msgs.locale, "AISendKeyAbout", nil)
-}
-
-// AISendShiftEnter says "Shift+Enter (Enter breaks the line)"
-// in the language the app shows.
-func AISendShiftEnter() string {
-	return i18n.Say(func(l string) string { return In(l).AISendShiftEnter() })
-}
-
-// AISendShiftEnter says "Shift+Enter (Enter breaks the line)"
-// in the language of msgs.
-func (msgs Messages) AISendShiftEnter() string {
-	return Catalog.Format(msgs.locale, "AISendShiftEnter", nil)
-}
-
-// AISetUpFirst says "Choose a model with a key in Settings › AI first."
-// in the language the app shows.
-func AISetUpFirst() string {
-	return i18n.Say(func(l string) string { return In(l).AISetUpFirst() })
-}
-
-// AISetUpFirst says "Choose a model with a key in Settings › AI first."
-// in the language of msgs.
-func (msgs Messages) AISetUpFirst() string {
-	return Catalog.Format(msgs.locale, "AISetUpFirst", nil)
-}
-
-// AISettingsTitle says "AI providers"
-// in the language the app shows.
-func AISettingsTitle() string {
-	return i18n.Say(func(l string) string { return In(l).AISettingsTitle() })
-}
-
-// AISettingsTitle says "AI providers"
-// in the language of msgs.
-func (msgs Messages) AISettingsTitle() string {
-	return Catalog.Format(msgs.locale, "AISettingsTitle", nil)
-}
-
-// AIShowTask says "Show it"
-// in the language the app shows.
-func AIShowTask() string {
-	return i18n.Say(func(l string) string { return In(l).AIShowTask() })
-}
-
-// AIShowTask says "Show it"
-// in the language of msgs.
-func (msgs Messages) AIShowTask() string {
-	return Catalog.Format(msgs.locale, "AIShowTask", nil)
-}
-
-// AISourceAddress says "Address"
-// in the language the app shows.
-func AISourceAddress() string {
-	return i18n.Say(func(l string) string { return In(l).AISourceAddress() })
-}
-
-// AISourceAddress says "Address"
-// in the language of msgs.
-func (msgs Messages) AISourceAddress() string {
-	return Catalog.Format(msgs.locale, "AISourceAddress", nil)
-}
-
-// AISourceFormat says "Format"
-// in the language the app shows.
-func AISourceFormat() string {
-	return i18n.Say(func(l string) string { return In(l).AISourceFormat() })
-}
-
-// AISourceFormat says "Format"
-// in the language of msgs.
-func (msgs Messages) AISourceFormat() string {
-	return Catalog.Format(msgs.locale, "AISourceFormat", nil)
-}
-
-// AISourceName says "Name"
-// in the language the app shows.
-func AISourceName() string {
-	return i18n.Say(func(l string) string { return In(l).AISourceName() })
-}
-
-// AISourceName says "Name"
-// in the language of msgs.
-func (msgs Messages) AISourceName() string {
-	return Catalog.Format(msgs.locale, "AISourceName", nil)
-}
-
-// AISources says "Providers"
-// in the language the app shows.
-func AISources() string {
-	return i18n.Say(func(l string) string { return In(l).AISources() })
-}
-
-// AISources says "Providers"
-// in the language of msgs.
-func (msgs Messages) AISources() string {
-	return Catalog.Format(msgs.locale, "AISources", nil)
-}
-
-// AIStarting says "Starting…"
-// in the language the app shows.
-func AIStarting() string {
-	return i18n.Say(func(l string) string { return In(l).AIStarting() })
-}
-
-// AIStarting says "Starting…"
-// in the language of msgs.
-func (msgs Messages) AIStarting() string {
-	return Catalog.Format(msgs.locale, "AIStarting", nil)
-}
-
-// AIStateApproval says "Waiting for your approval"
-// in the language the app shows.
-func AIStateApproval() string {
-	return i18n.Say(func(l string) string { return In(l).AIStateApproval() })
-}
-
-// AIStateApproval says "Waiting for your approval"
-// in the language of msgs.
-func (msgs Messages) AIStateApproval() string {
-	return Catalog.Format(msgs.locale, "AIStateApproval", nil)
-}
-
-// AIStateCancelled says "Stopped"
-// in the language the app shows.
-func AIStateCancelled() string {
-	return i18n.Say(func(l string) string { return In(l).AIStateCancelled() })
-}
-
-// AIStateCancelled says "Stopped"
-// in the language of msgs.
-func (msgs Messages) AIStateCancelled() string {
-	return Catalog.Format(msgs.locale, "AIStateCancelled", nil)
-}
-
-// AIStateDone says "Done"
-// in the language the app shows.
-func AIStateDone() string {
-	return i18n.Say(func(l string) string { return In(l).AIStateDone() })
-}
-
-// AIStateDone says "Done"
-// in the language of msgs.
-func (msgs Messages) AIStateDone() string {
-	return Catalog.Format(msgs.locale, "AIStateDone", nil)
-}
-
-// AIStateFailed says "Stopped by an error"
-// in the language the app shows.
-func AIStateFailed() string {
-	return i18n.Say(func(l string) string { return In(l).AIStateFailed() })
-}
-
-// AIStateFailed says "Stopped by an error"
-// in the language of msgs.
-func (msgs Messages) AIStateFailed() string {
-	return Catalog.Format(msgs.locale, "AIStateFailed", nil)
-}
-
-// AIStatePaused says "Paused"
-// in the language the app shows.
-func AIStatePaused() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePaused() })
-}
-
-// AIStatePaused says "Paused"
-// in the language of msgs.
-func (msgs Messages) AIStatePaused() string {
-	return Catalog.Format(msgs.locale, "AIStatePaused", nil)
-}
-
-// AIStatePausedController says "Paused from the controlling device"
-// in the language the app shows.
-func AIStatePausedController() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedController() })
-}
-
-// AIStatePausedController says "Paused from the controlling device"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedController() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedController", nil)
-}
-
-// AIStatePausedDisconnected says "Paused: the controlling device disconnected"
-// in the language the app shows.
-func AIStatePausedDisconnected() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedDisconnected() })
-}
-
-// AIStatePausedDisconnected says "Paused: the controlling device disconnected"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedDisconnected() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedDisconnected", nil)
-}
-
-// AIStatePausedLocal says "Paused because you used the keyboard or mouse"
-// in the language the app shows.
-func AIStatePausedLocal() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedLocal() })
-}
-
-// AIStatePausedLocal says "Paused because you used the keyboard or mouse"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedLocal() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedLocal", nil)
-}
-
-// AIStatePausedLocked says "Paused: the computer is locked"
-// in the language the app shows.
-func AIStatePausedLocked() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedLocked() })
-}
-
-// AIStatePausedLocked says "Paused: the computer is locked"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedLocked() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedLocked", nil)
-}
-
-// AIStatePausedSleep says "Paused: the computer went to sleep"
-// in the language the app shows.
-func AIStatePausedSleep() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedSleep() })
-}
-
-// AIStatePausedSleep says "Paused: the computer went to sleep"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedSleep() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedSleep", nil)
-}
-
-// AIStatePausedTakeOver says "Paused: a person took over"
-// in the language the app shows.
-func AIStatePausedTakeOver() string {
-	return i18n.Say(func(l string) string { return In(l).AIStatePausedTakeOver() })
-}
-
-// AIStatePausedTakeOver says "Paused: a person took over"
-// in the language of msgs.
-func (msgs Messages) AIStatePausedTakeOver() string {
-	return Catalog.Format(msgs.locale, "AIStatePausedTakeOver", nil)
-}
-
-// AIStateRunning says "Working…"
-// in the language the app shows.
-func AIStateRunning() string {
-	return i18n.Say(func(l string) string { return In(l).AIStateRunning() })
-}
-
-// AIStateRunning says "Working…"
-// in the language of msgs.
-func (msgs Messages) AIStateRunning() string {
-	return Catalog.Format(msgs.locale, "AIStateRunning", nil)
-}
-
-// AIStepsCount says "{count, plural, one {1 step} other {# steps}}"
-// in the language the app shows.
-func AIStepsCount(count int) string {
-	return i18n.Say(func(l string) string { return In(l).AIStepsCount(count) })
-}
-
-// AIStepsCount says "{count, plural, one {1 step} other {# steps}}"
-// in the language of msgs.
-func (msgs Messages) AIStepsCount(count int) string {
-	return Catalog.Format(msgs.locale, "AIStepsCount", map[string]any{"count": count})
-}
-
-// AISuggestOne says "Tidy up the Downloads folder"
-// in the language the app shows.
-func AISuggestOne() string {
-	return i18n.Say(func(l string) string { return In(l).AISuggestOne() })
-}
-
-// AISuggestOne says "Tidy up the Downloads folder"
-// in the language of msgs.
-func (msgs Messages) AISuggestOne() string {
-	return Catalog.Format(msgs.locale, "AISuggestOne", nil)
-}
-
-// AISuggestThree says "Find last month's invoice and print it"
-// in the language the app shows.
-func AISuggestThree() string {
-	return i18n.Say(func(l string) string { return In(l).AISuggestThree() })
-}
-
-// AISuggestThree says "Find last month's invoice and print it"
-// in the language of msgs.
-func (msgs Messages) AISuggestThree() string {
-	return Catalog.Format(msgs.locale, "AISuggestThree", nil)
-}
-
-// AISuggestTwo says "Rename these photos by date"
-// in the language the app shows.
-func AISuggestTwo() string {
-	return i18n.Say(func(l string) string { return In(l).AISuggestTwo() })
-}
-
-// AISuggestTwo says "Rename these photos by date"
-// in the language of msgs.
-func (msgs Messages) AISuggestTwo() string {
-	return Catalog.Format(msgs.locale, "AISuggestTwo", nil)
-}
-
-// AITaskFrom says "Started from {device}"
-// in the language the app shows.
-func AITaskFrom(device string) string {
-	return i18n.Say(func(l string) string { return In(l).AITaskFrom(device) })
-}
-
-// AITaskFrom says "Started from {device}"
-// in the language of msgs.
-func (msgs Messages) AITaskFrom(device string) string {
-	return Catalog.Format(msgs.locale, "AITaskFrom", map[string]any{"device": device})
-}
-
-// AIThinking says "Thinking: {level}"
-// in the language the app shows.
-func AIThinking(level string) string {
-	return i18n.Say(func(l string) string { return In(l).AIThinking(level) })
-}
-
-// AIThinking says "Thinking: {level}"
-// in the language of msgs.
-func (msgs Messages) AIThinking(level string) string {
-	return Catalog.Format(msgs.locale, "AIThinking", map[string]any{"level": level})
-}
-
-// AIThinkingHigh says "High"
-// in the language the app shows.
-func AIThinkingHigh() string {
-	return i18n.Say(func(l string) string { return In(l).AIThinkingHigh() })
-}
-
-// AIThinkingHigh says "High"
-// in the language of msgs.
-func (msgs Messages) AIThinkingHigh() string {
-	return Catalog.Format(msgs.locale, "AIThinkingHigh", nil)
-}
-
-// AIThinkingLow says "Low"
-// in the language the app shows.
-func AIThinkingLow() string {
-	return i18n.Say(func(l string) string { return In(l).AIThinkingLow() })
-}
-
-// AIThinkingLow says "Low"
-// in the language of msgs.
-func (msgs Messages) AIThinkingLow() string {
-	return Catalog.Format(msgs.locale, "AIThinkingLow", nil)
-}
-
-// AIThinkingMax says "Max"
-// in the language the app shows.
-func AIThinkingMax() string {
-	return i18n.Say(func(l string) string { return In(l).AIThinkingMax() })
-}
-
-// AIThinkingMax says "Max"
-// in the language of msgs.
-func (msgs Messages) AIThinkingMax() string {
-	return Catalog.Format(msgs.locale, "AIThinkingMax", nil)
-}
-
-// AIThinkingMedium says "Medium"
-// in the language the app shows.
-func AIThinkingMedium() string {
-	return i18n.Say(func(l string) string { return In(l).AIThinkingMedium() })
-}
-
-// AIThinkingMedium says "Medium"
-// in the language of msgs.
-func (msgs Messages) AIThinkingMedium() string {
-	return Catalog.Format(msgs.locale, "AIThinkingMedium", nil)
-}
-
-// AIWaitingForYou says "Waiting for you"
-// in the language the app shows.
-func AIWaitingForYou() string {
-	return i18n.Say(func(l string) string { return In(l).AIWaitingForYou() })
-}
-
-// AIWaitingForYou says "Waiting for you"
-// in the language of msgs.
-func (msgs Messages) AIWaitingForYou() string {
-	return Catalog.Format(msgs.locale, "AIWaitingForYou", nil)
-}
-
-// AIWatchScreen says "Watch its screen"
-// in the language the app shows.
-func AIWatchScreen() string {
-	return i18n.Say(func(l string) string { return In(l).AIWatchScreen() })
-}
-
-// AIWatchScreen says "Watch its screen"
-// in the language of msgs.
-func (msgs Messages) AIWatchScreen() string {
-	return Catalog.Format(msgs.locale, "AIWatchScreen", nil)
-}
-
-// AIWhoMay says "Who may run AI tasks here"
-// in the language the app shows.
-func AIWhoMay() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhoMay() })
-}
-
-// AIWhoMay says "Who may run AI tasks here"
-// in the language of msgs.
-func (msgs Messages) AIWhoMay() string {
-	return Catalog.Format(msgs.locale, "AIWhoMay", nil)
-}
-
-// AIWhoMayAbout says "Set in Access: Run AI tasks and Approve AI actions. They use these providers, never their own keys."
-// in the language the app shows.
-func AIWhoMayAbout() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhoMayAbout() })
-}
-
-// AIWhoMayAbout says "Set in Access: Run AI tasks and Approve AI actions. They use these providers, never their own keys."
-// in the language of msgs.
-func (msgs Messages) AIWhoMayAbout() string {
-	return Catalog.Format(msgs.locale, "AIWhoMayAbout", nil)
-}
-
-// AIWhyConsent says "This agrees to or allows something."
-// in the language the app shows.
-func AIWhyConsent() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyConsent() })
-}
-
-// AIWhyConsent says "This agrees to or allows something."
-// in the language of msgs.
-func (msgs Messages) AIWhyConsent() string {
-	return Catalog.Format(msgs.locale, "AIWhyConsent", nil)
-}
-
-// AIWhyCredentials says "This types where a password goes."
-// in the language the app shows.
-func AIWhyCredentials() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyCredentials() })
-}
-
-// AIWhyCredentials says "This types where a password goes."
-// in the language of msgs.
-func (msgs Messages) AIWhyCredentials() string {
-	return Catalog.Format(msgs.locale, "AIWhyCredentials", nil)
-}
-
-// AIWhyDeleting says "This deletes files."
-// in the language the app shows.
-func AIWhyDeleting() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyDeleting() })
-}
-
-// AIWhyDeleting says "This deletes files."
-// in the language of msgs.
-func (msgs Messages) AIWhyDeleting() string {
-	return Catalog.Format(msgs.locale, "AIWhyDeleting", nil)
-}
-
-// AIWhyInstalling says "This installs software."
-// in the language the app shows.
-func AIWhyInstalling() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyInstalling() })
-}
-
-// AIWhyInstalling says "This installs software."
-// in the language of msgs.
-func (msgs Messages) AIWhyInstalling() string {
-	return Catalog.Format(msgs.locale, "AIWhyInstalling", nil)
-}
-
-// AIWhyOutsideScope says "This reaches a program outside the apps you granted."
-// in the language the app shows.
-func AIWhyOutsideScope() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyOutsideScope() })
-}
-
-// AIWhyOutsideScope says "This reaches a program outside the apps you granted."
-// in the language of msgs.
-func (msgs Messages) AIWhyOutsideScope() string {
-	return Catalog.Format(msgs.locale, "AIWhyOutsideScope", nil)
-}
-
-// AIWhyPasswordVault says "This works in a password manager."
-// in the language the app shows.
-func AIWhyPasswordVault() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyPasswordVault() })
-}
-
-// AIWhyPasswordVault says "This works in a password manager."
-// in the language of msgs.
-func (msgs Messages) AIWhyPasswordVault() string {
-	return Catalog.Format(msgs.locale, "AIWhyPasswordVault", nil)
-}
-
-// AIWhyPayments says "This could pay or buy something."
-// in the language the app shows.
-func AIWhyPayments() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyPayments() })
-}
-
-// AIWhyPayments says "This could pay or buy something."
-// in the language of msgs.
-func (msgs Messages) AIWhyPayments() string {
-	return Catalog.Format(msgs.locale, "AIWhyPayments", nil)
-}
-
-// AIWhyPowerSession says "This could shut down, restart, sign out or lock the computer."
-// in the language the app shows.
-func AIWhyPowerSession() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyPowerSession() })
-}
-
-// AIWhyPowerSession says "This could shut down, restart, sign out or lock the computer."
-// in the language of msgs.
-func (msgs Messages) AIWhyPowerSession() string {
-	return Catalog.Format(msgs.locale, "AIWhyPowerSession", nil)
-}
-
-// AIWhyProcessControl says "This could end programs."
-// in the language the app shows.
-func AIWhyProcessControl() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyProcessControl() })
-}
-
-// AIWhyProcessControl says "This could end programs."
-// in the language of msgs.
-func (msgs Messages) AIWhyProcessControl() string {
-	return Catalog.Format(msgs.locale, "AIWhyProcessControl", nil)
-}
-
-// AIWhyRemoteDesktop says "This works in a remote desktop window, which Kyokai cannot look into."
-// in the language the app shows.
-func AIWhyRemoteDesktop() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyRemoteDesktop() })
-}
-
-// AIWhyRemoteDesktop says "This works in a remote desktop window, which Kyokai cannot look into."
-// in the language of msgs.
-func (msgs Messages) AIWhyRemoteDesktop() string {
-	return Catalog.Format(msgs.locale, "AIWhyRemoteDesktop", nil)
-}
-
-// AIWhySecureSurface says "A system security prompt is open."
-// in the language the app shows.
-func AIWhySecureSurface() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhySecureSurface() })
-}
-
-// AIWhySecureSurface says "A system security prompt is open."
-// in the language of msgs.
-func (msgs Messages) AIWhySecureSurface() string {
-	return Catalog.Format(msgs.locale, "AIWhySecureSurface", nil)
-}
-
-// AIWhySending says "This could send a message."
-// in the language the app shows.
-func AIWhySending() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhySending() })
-}
-
-// AIWhySending says "This could send a message."
-// in the language of msgs.
-func (msgs Messages) AIWhySending() string {
-	return Catalog.Format(msgs.locale, "AIWhySending", nil)
-}
-
-// AIWhySettings says "This changes system or security settings."
-// in the language the app shows.
-func AIWhySettings() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhySettings() })
-}
-
-// AIWhySettings says "This changes system or security settings."
-// in the language of msgs.
-func (msgs Messages) AIWhySettings() string {
-	return Catalog.Format(msgs.locale, "AIWhySettings", nil)
-}
-
-// AIWhyShortcut says "This presses a system shortcut."
-// in the language the app shows.
-func AIWhyShortcut() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyShortcut() })
-}
-
-// AIWhyShortcut says "This presses a system shortcut."
-// in the language of msgs.
-func (msgs Messages) AIWhyShortcut() string {
-	return Catalog.Format(msgs.locale, "AIWhyShortcut", nil)
-}
-
-// AIWhyTerminal says "This types into a terminal."
-// in the language the app shows.
-func AIWhyTerminal() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyTerminal() })
-}
-
-// AIWhyTerminal says "This types into a terminal."
-// in the language of msgs.
-func (msgs Messages) AIWhyTerminal() string {
-	return Catalog.Format(msgs.locale, "AIWhyTerminal", nil)
-}
-
-// AIWhyUnknown says "Kyokai cannot tell which program this reaches."
-// in the language the app shows.
-func AIWhyUnknown() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyUnknown() })
-}
-
-// AIWhyUnknown says "Kyokai cannot tell which program this reaches."
-// in the language of msgs.
-func (msgs Messages) AIWhyUnknown() string {
-	return Catalog.Format(msgs.locale, "AIWhyUnknown", nil)
-}
-
-// AIWhyUploading says "This chooses a file to open, upload or save."
-// in the language the app shows.
-func AIWhyUploading() string {
-	return i18n.Say(func(l string) string { return In(l).AIWhyUploading() })
-}
-
-// AIWhyUploading says "This chooses a file to open, upload or save."
-// in the language of msgs.
-func (msgs Messages) AIWhyUploading() string {
-	return Catalog.Format(msgs.locale, "AIWhyUploading", nil)
-}
-
-// AIWorkingHint says "Working — pause or stop the task to write"
-// in the language the app shows.
-func AIWorkingHint() string {
-	return i18n.Say(func(l string) string { return In(l).AIWorkingHint() })
-}
-
-// AIWorkingHint says "Working — pause or stop the task to write"
-// in the language of msgs.
-func (msgs Messages) AIWorkingHint() string {
-	return Catalog.Format(msgs.locale, "AIWorkingHint", nil)
-}
-
-// AIYesterday says "yesterday"
-// in the language the app shows.
-func AIYesterday() string {
-	return i18n.Say(func(l string) string { return In(l).AIYesterday() })
-}
-
-// AIYesterday says "yesterday"
-// in the language of msgs.
-func (msgs Messages) AIYesterday() string {
-	return Catalog.Format(msgs.locale, "AIYesterday", nil)
-}
-
 // AboutLicense says "AGPL-3.0-only. Includes MyGo (MIT)."
 // in the language the app shows.
 func AboutLicense() string {
@@ -2269,13 +61,13 @@ func (msgs Messages) AboutSource() string {
 	return Catalog.Format(msgs.locale, "AboutSource", nil)
 }
 
-// AboutTagline says "AI Computer Use Across Devices"
+// AboutTagline says "Remote Desktop & Encrypted Service Tunnels Across Devices"
 // in the language the app shows.
 func AboutTagline() string {
 	return i18n.Say(func(l string) string { return In(l).AboutTagline() })
 }
 
-// AboutTagline says "AI Computer Use Across Devices"
+// AboutTagline says "Remote Desktop & Encrypted Service Tunnels Across Devices"
 // in the language of msgs.
 func (msgs Messages) AboutTagline() string {
 	return Catalog.Format(msgs.locale, "AboutTagline", nil)
@@ -2363,18 +155,6 @@ func ActionConnect() string {
 // in the language of msgs.
 func (msgs Messages) ActionConnect() string {
 	return Catalog.Format(msgs.locale, "ActionConnect", nil)
-}
-
-// ActionConnectAI says "Connect with AI"
-// in the language the app shows.
-func ActionConnectAI() string {
-	return i18n.Say(func(l string) string { return In(l).ActionConnectAI() })
-}
-
-// ActionConnectAI says "Connect with AI"
-// in the language of msgs.
-func (msgs Messages) ActionConnectAI() string {
-	return Catalog.Format(msgs.locale, "ActionConnectAI", nil)
 }
 
 // ActionCopy says "Copy"
@@ -2641,90 +421,6 @@ func (msgs Messages) ActionStartOver() string {
 	return Catalog.Format(msgs.locale, "ActionStartOver", nil)
 }
 
-// AppUpToDate says "Kyokai is up to date."
-// in the language the app shows.
-func AppUpToDate() string {
-	return i18n.Say(func(l string) string { return In(l).AppUpToDate() })
-}
-
-// AppUpToDate says "Kyokai is up to date."
-// in the language of msgs.
-func (msgs Messages) AppUpToDate() string {
-	return Catalog.Format(msgs.locale, "AppUpToDate", nil)
-}
-
-// AppUpdateAvailable says "Version {version} is available."
-// in the language the app shows.
-func AppUpdateAvailable(version string) string {
-	return i18n.Say(func(l string) string { return In(l).AppUpdateAvailable(version) })
-}
-
-// AppUpdateAvailable says "Version {version} is available."
-// in the language of msgs.
-func (msgs Messages) AppUpdateAvailable(version string) string {
-	return Catalog.Format(msgs.locale, "AppUpdateAvailable", map[string]any{"version": version})
-}
-
-// AppUpdateCheckFailed says "Could not check for updates."
-// in the language the app shows.
-func AppUpdateCheckFailed() string {
-	return i18n.Say(func(l string) string { return In(l).AppUpdateCheckFailed() })
-}
-
-// AppUpdateCheckFailed says "Could not check for updates."
-// in the language of msgs.
-func (msgs Messages) AppUpdateCheckFailed() string {
-	return Catalog.Format(msgs.locale, "AppUpdateCheckFailed", nil)
-}
-
-// AppUpdateInstallFailed says "The update could not be installed."
-// in the language the app shows.
-func AppUpdateInstallFailed() string {
-	return i18n.Say(func(l string) string { return In(l).AppUpdateInstallFailed() })
-}
-
-// AppUpdateInstallFailed says "The update could not be installed."
-// in the language of msgs.
-func (msgs Messages) AppUpdateInstallFailed() string {
-	return Catalog.Format(msgs.locale, "AppUpdateInstallFailed", nil)
-}
-
-// AppUpdateInstalled says "Kyokai {version} is installed."
-// in the language the app shows.
-func AppUpdateInstalled(version string) string {
-	return i18n.Say(func(l string) string { return In(l).AppUpdateInstalled(version) })
-}
-
-// AppUpdateInstalled says "Kyokai {version} is installed."
-// in the language of msgs.
-func (msgs Messages) AppUpdateInstalled(version string) string {
-	return Catalog.Format(msgs.locale, "AppUpdateInstalled", map[string]any{"version": version})
-}
-
-// AppUpdateInstalling says "Installing… {percent}%"
-// in the language the app shows.
-func AppUpdateInstalling(percent int) string {
-	return i18n.Say(func(l string) string { return In(l).AppUpdateInstalling(percent) })
-}
-
-// AppUpdateInstalling says "Installing… {percent}%"
-// in the language of msgs.
-func (msgs Messages) AppUpdateInstalling(percent int) string {
-	return Catalog.Format(msgs.locale, "AppUpdateInstalling", map[string]any{"percent": percent})
-}
-
-// AppUpdateUnavailable says "This copy of Kyokai cannot update itself."
-// in the language the app shows.
-func AppUpdateUnavailable() string {
-	return i18n.Say(func(l string) string { return In(l).AppUpdateUnavailable() })
-}
-
-// AppUpdateUnavailable says "This copy of Kyokai cannot update itself."
-// in the language of msgs.
-func (msgs Messages) AppUpdateUnavailable() string {
-	return Catalog.Format(msgs.locale, "AppUpdateUnavailable", nil)
-}
-
 // AppearanceDark says "Appearance: dark"
 // in the language the app shows.
 func AppearanceDark() string {
@@ -2759,6 +455,126 @@ func AppearanceLight() string {
 // in the language of msgs.
 func (msgs Messages) AppearanceLight() string {
 	return Catalog.Format(msgs.locale, "AppearanceLight", nil)
+}
+
+// AppUpdateAvailable says "Version {version} is available."
+// in the language the app shows.
+func AppUpdateAvailable(version string) string {
+	return i18n.Say(func(l string) string { return In(l).AppUpdateAvailable(version) })
+}
+
+// AppUpdateAvailable says "Version {version} is available."
+// in the language of msgs.
+func (msgs Messages) AppUpdateAvailable(version string) string {
+	return Catalog.Format(msgs.locale, "AppUpdateAvailable", map[string]any{"version": version})
+}
+
+// AppUpdateCheckFailed says "Could not check for updates."
+// in the language the app shows.
+func AppUpdateCheckFailed() string {
+	return i18n.Say(func(l string) string { return In(l).AppUpdateCheckFailed() })
+}
+
+// AppUpdateCheckFailed says "Could not check for updates."
+// in the language of msgs.
+func (msgs Messages) AppUpdateCheckFailed() string {
+	return Catalog.Format(msgs.locale, "AppUpdateCheckFailed", nil)
+}
+
+// AppUpdateInstalled says "Kyokai {version} is installed."
+// in the language the app shows.
+func AppUpdateInstalled(version string) string {
+	return i18n.Say(func(l string) string { return In(l).AppUpdateInstalled(version) })
+}
+
+// AppUpdateInstalled says "Kyokai {version} is installed."
+// in the language of msgs.
+func (msgs Messages) AppUpdateInstalled(version string) string {
+	return Catalog.Format(msgs.locale, "AppUpdateInstalled", map[string]any{"version": version})
+}
+
+// AppUpdateInstallFailed says "The update could not be installed."
+// in the language the app shows.
+func AppUpdateInstallFailed() string {
+	return i18n.Say(func(l string) string { return In(l).AppUpdateInstallFailed() })
+}
+
+// AppUpdateInstallFailed says "The update could not be installed."
+// in the language of msgs.
+func (msgs Messages) AppUpdateInstallFailed() string {
+	return Catalog.Format(msgs.locale, "AppUpdateInstallFailed", nil)
+}
+
+// AppUpdateInstalling says "Installing… {percent}%"
+// in the language the app shows.
+func AppUpdateInstalling(percent int) string {
+	return i18n.Say(func(l string) string { return In(l).AppUpdateInstalling(percent) })
+}
+
+// AppUpdateInstalling says "Installing… {percent}%"
+// in the language of msgs.
+func (msgs Messages) AppUpdateInstalling(percent int) string {
+	return Catalog.Format(msgs.locale, "AppUpdateInstalling", map[string]any{"percent": percent})
+}
+
+// AppUpdateUnavailable says "This copy of Kyokai cannot update itself."
+// in the language the app shows.
+func AppUpdateUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).AppUpdateUnavailable() })
+}
+
+// AppUpdateUnavailable says "This copy of Kyokai cannot update itself."
+// in the language of msgs.
+func (msgs Messages) AppUpdateUnavailable() string {
+	return Catalog.Format(msgs.locale, "AppUpdateUnavailable", nil)
+}
+
+// AppUpToDate says "Kyokai is up to date."
+// in the language the app shows.
+func AppUpToDate() string {
+	return i18n.Say(func(l string) string { return In(l).AppUpToDate() })
+}
+
+// AppUpToDate says "Kyokai is up to date."
+// in the language of msgs.
+func (msgs Messages) AppUpToDate() string {
+	return Catalog.Format(msgs.locale, "AppUpToDate", nil)
+}
+
+// AutoInstallDaily says "Every day at"
+// in the language the app shows.
+func AutoInstallDaily() string {
+	return i18n.Say(func(l string) string { return In(l).AutoInstallDaily() })
+}
+
+// AutoInstallDaily says "Every day at"
+// in the language of msgs.
+func (msgs Messages) AutoInstallDaily() string {
+	return Catalog.Format(msgs.locale, "AutoInstallDaily", nil)
+}
+
+// AutoInstallIdle says "When the computer is idle"
+// in the language the app shows.
+func AutoInstallIdle() string {
+	return i18n.Say(func(l string) string { return In(l).AutoInstallIdle() })
+}
+
+// AutoInstallIdle says "When the computer is idle"
+// in the language of msgs.
+func (msgs Messages) AutoInstallIdle() string {
+	return Catalog.Format(msgs.locale, "AutoInstallIdle", nil)
+}
+
+// AutoInstallOff says "Never"
+// in the language the app shows.
+func AutoInstallOff() string {
+	return i18n.Say(func(l string) string { return In(l).AutoInstallOff() })
+}
+
+// AutoInstallOff says "Never"
+// in the language of msgs.
+func (msgs Messages) AutoInstallOff() string {
+	return Catalog.Format(msgs.locale, "AutoInstallOff", nil)
 }
 
 // BackupAbout says "Into a file locked with a passphrase you choose."
@@ -3457,6 +1273,18 @@ func (msgs Messages) FailPassword() string {
 	return Catalog.Format(msgs.locale, "FailPassword", nil)
 }
 
+// FailPQRequired says "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption."
+// in the language the app shows.
+func FailPQRequired() string {
+	return i18n.Say(func(l string) string { return In(l).FailPQRequired() })
+}
+
+// FailPQRequired says "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption."
+// in the language of msgs.
+func (msgs Messages) FailPQRequired() string {
+	return Catalog.Format(msgs.locale, "FailPQRequired", nil)
+}
+
 // FailRateLimited says "Too many attempts. Try again later."
 // in the language the app shows.
 func FailRateLimited() string {
@@ -3505,6 +1333,786 @@ func (msgs Messages) FailWrongDevice() string {
 	return Catalog.Format(msgs.locale, "FailWrongDevice", nil)
 }
 
+// FilesBadName says "A name can't be empty or contain / or \\."
+// in the language the app shows.
+func FilesBadName() string {
+	return i18n.Say(func(l string) string { return In(l).FilesBadName() })
+}
+
+// FilesBadName says "A name can't be empty or contain / or \\."
+// in the language of msgs.
+func (msgs Messages) FilesBadName() string {
+	return Catalog.Format(msgs.locale, "FilesBadName", nil)
+}
+
+// FilesCanceled says "Canceled"
+// in the language the app shows.
+func FilesCanceled() string {
+	return i18n.Say(func(l string) string { return In(l).FilesCanceled() })
+}
+
+// FilesCanceled says "Canceled"
+// in the language of msgs.
+func (msgs Messages) FilesCanceled() string {
+	return Catalog.Format(msgs.locale, "FilesCanceled", nil)
+}
+
+// FilesChangedAt says "Changed {when}"
+// in the language the app shows.
+func FilesChangedAt(when string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesChangedAt(when) })
+}
+
+// FilesChangedAt says "Changed {when}"
+// in the language of msgs.
+func (msgs Messages) FilesChangedAt(when string) string {
+	return Catalog.Format(msgs.locale, "FilesChangedAt", map[string]any{"when": when})
+}
+
+// FilesClearFinished says "Clear finished"
+// in the language the app shows.
+func FilesClearFinished() string {
+	return i18n.Say(func(l string) string { return In(l).FilesClearFinished() })
+}
+
+// FilesClearFinished says "Clear finished"
+// in the language of msgs.
+func (msgs Messages) FilesClearFinished() string {
+	return Catalog.Format(msgs.locale, "FilesClearFinished", nil)
+}
+
+// FilesCopyPath says "Copy path"
+// in the language the app shows.
+func FilesCopyPath() string {
+	return i18n.Say(func(l string) string { return In(l).FilesCopyPath() })
+}
+
+// FilesCopyPath says "Copy path"
+// in the language of msgs.
+func (msgs Messages) FilesCopyPath() string {
+	return Catalog.Format(msgs.locale, "FilesCopyPath", nil)
+}
+
+// FilesDelete says "Delete"
+// in the language the app shows.
+func FilesDelete() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDelete() })
+}
+
+// FilesDelete says "Delete"
+// in the language of msgs.
+func (msgs Messages) FilesDelete() string {
+	return Catalog.Format(msgs.locale, "FilesDelete", nil)
+}
+
+// FilesDeleteAsk says "Delete…"
+// in the language the app shows.
+func FilesDeleteAsk() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDeleteAsk() })
+}
+
+// FilesDeleteAsk says "Delete…"
+// in the language of msgs.
+func (msgs Messages) FilesDeleteAsk() string {
+	return Catalog.Format(msgs.locale, "FilesDeleteAsk", nil)
+}
+
+// FilesDeleteHint says "It is deleted on that computer at once, a folder with everything in it. It does not go to a trash and cannot be broug…"
+// in the language the app shows.
+func FilesDeleteHint() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDeleteHint() })
+}
+
+// FilesDeleteHint says "It is deleted on that computer at once, a folder with everything in it. It does not go to a trash and cannot be broug…"
+// in the language of msgs.
+func (msgs Messages) FilesDeleteHint() string {
+	return Catalog.Format(msgs.locale, "FilesDeleteHint", nil)
+}
+
+// FilesDeleteTitle says "Delete {name} on {device}?"
+// in the language the app shows.
+func FilesDeleteTitle(name string, device string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesDeleteTitle(name, device) })
+}
+
+// FilesDeleteTitle says "Delete {name} on {device}?"
+// in the language of msgs.
+func (msgs Messages) FilesDeleteTitle(name string, device string) string {
+	return Catalog.Format(msgs.locale, "FilesDeleteTitle", map[string]any{"name": name, "device": device})
+}
+
+// FilesDone says "Done"
+// in the language the app shows.
+func FilesDone() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDone() })
+}
+
+// FilesDone says "Done"
+// in the language of msgs.
+func (msgs Messages) FilesDone() string {
+	return Catalog.Format(msgs.locale, "FilesDone", nil)
+}
+
+// FilesDownload says "Download"
+// in the language the app shows.
+func FilesDownload() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDownload() })
+}
+
+// FilesDownload says "Download"
+// in the language of msgs.
+func (msgs Messages) FilesDownload() string {
+	return Catalog.Format(msgs.locale, "FilesDownload", nil)
+}
+
+// FilesDownloading says "Downloading"
+// in the language the app shows.
+func FilesDownloading() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDownloading() })
+}
+
+// FilesDownloading says "Downloading"
+// in the language of msgs.
+func (msgs Messages) FilesDownloading() string {
+	return Catalog.Format(msgs.locale, "FilesDownloading", nil)
+}
+
+// FilesDownloadTo says "Download to…"
+// in the language the app shows.
+func FilesDownloadTo() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDownloadTo() })
+}
+
+// FilesDownloadTo says "Download to…"
+// in the language of msgs.
+func (msgs Messages) FilesDownloadTo() string {
+	return Catalog.Format(msgs.locale, "FilesDownloadTo", nil)
+}
+
+// FilesDropHint says "Drop files on a folder to upload them there"
+// in the language the app shows.
+func FilesDropHint() string {
+	return i18n.Say(func(l string) string { return In(l).FilesDropHint() })
+}
+
+// FilesDropHint says "Drop files on a folder to upload them there"
+// in the language of msgs.
+func (msgs Messages) FilesDropHint() string {
+	return Catalog.Format(msgs.locale, "FilesDropHint", nil)
+}
+
+// FilesDropInto says "Drop to upload into {folder}"
+// in the language the app shows.
+func FilesDropInto(folder string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesDropInto(folder) })
+}
+
+// FilesDropInto says "Drop to upload into {folder}"
+// in the language of msgs.
+func (msgs Messages) FilesDropInto(folder string) string {
+	return Catalog.Format(msgs.locale, "FilesDropInto", map[string]any{"folder": folder})
+}
+
+// FilesEmpty says "This folder is empty."
+// in the language the app shows.
+func FilesEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).FilesEmpty() })
+}
+
+// FilesEmpty says "This folder is empty."
+// in the language of msgs.
+func (msgs Messages) FilesEmpty() string {
+	return Catalog.Format(msgs.locale, "FilesEmpty", nil)
+}
+
+// FilesErrBadName says "A name there can't be a file name on this computer."
+// in the language the app shows.
+func FilesErrBadName() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrBadName() })
+}
+
+// FilesErrBadName says "A name there can't be a file name on this computer."
+// in the language of msgs.
+func (msgs Messages) FilesErrBadName() string {
+	return Catalog.Format(msgs.locale, "FilesErrBadName", nil)
+}
+
+// FilesErrDenied says "That account may not do this there."
+// in the language the app shows.
+func FilesErrDenied() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrDenied() })
+}
+
+// FilesErrDenied says "That account may not do this there."
+// in the language of msgs.
+func (msgs Messages) FilesErrDenied() string {
+	return Catalog.Format(msgs.locale, "FilesErrDenied", nil)
+}
+
+// FilesErrEnded says "The connection ended."
+// in the language the app shows.
+func FilesErrEnded() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrEnded() })
+}
+
+// FilesErrEnded says "The connection ended."
+// in the language of msgs.
+func (msgs Messages) FilesErrEnded() string {
+	return Catalog.Format(msgs.locale, "FilesErrEnded", nil)
+}
+
+// FilesErrFailed says "It could not be done."
+// in the language the app shows.
+func FilesErrFailed() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrFailed() })
+}
+
+// FilesErrFailed says "It could not be done."
+// in the language of msgs.
+func (msgs Messages) FilesErrFailed() string {
+	return Catalog.Format(msgs.locale, "FilesErrFailed", nil)
+}
+
+// FilesErrGone says "It is no longer there."
+// in the language the app shows.
+func FilesErrGone() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrGone() })
+}
+
+// FilesErrGone says "It is no longer there."
+// in the language of msgs.
+func (msgs Messages) FilesErrGone() string {
+	return Catalog.Format(msgs.locale, "FilesErrGone", nil)
+}
+
+// FilesErrSCPFolder says "SCP copies files only, not folders."
+// in the language the app shows.
+func FilesErrSCPFolder() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrSCPFolder() })
+}
+
+// FilesErrSCPFolder says "SCP copies files only, not folders."
+// in the language of msgs.
+func (msgs Messages) FilesErrSCPFolder() string {
+	return Catalog.Format(msgs.locale, "FilesErrSCPFolder", nil)
+}
+
+// FilesErrServer says "The server refused: {why}"
+// in the language the app shows.
+func FilesErrServer(why string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrServer(why) })
+}
+
+// FilesErrServer says "The server refused: {why}"
+// in the language of msgs.
+func (msgs Messages) FilesErrServer(why string) string {
+	return Catalog.Format(msgs.locale, "FilesErrServer", map[string]any{"why": why})
+}
+
+// FilesErrTaken says "That name is taken there."
+// in the language the app shows.
+func FilesErrTaken() string {
+	return i18n.Say(func(l string) string { return In(l).FilesErrTaken() })
+}
+
+// FilesErrTaken says "That name is taken there."
+// in the language of msgs.
+func (msgs Messages) FilesErrTaken() string {
+	return Catalog.Format(msgs.locale, "FilesErrTaken", nil)
+}
+
+// FilesFolder says "A folder"
+// in the language the app shows.
+func FilesFolder() string {
+	return i18n.Say(func(l string) string { return In(l).FilesFolder() })
+}
+
+// FilesFolder says "A folder"
+// in the language of msgs.
+func (msgs Messages) FilesFolder() string {
+	return Catalog.Format(msgs.locale, "FilesFolder", nil)
+}
+
+// FilesFolderAt says "A folder · changed {when}"
+// in the language the app shows.
+func FilesFolderAt(when string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesFolderAt(when) })
+}
+
+// FilesFolderAt says "A folder · changed {when}"
+// in the language of msgs.
+func (msgs Messages) FilesFolderAt(when string) string {
+	return Catalog.Format(msgs.locale, "FilesFolderAt", map[string]any{"when": when})
+}
+
+// FilesForTheRest says "Do the same for the rest of this transfer"
+// in the language the app shows.
+func FilesForTheRest() string {
+	return i18n.Say(func(l string) string { return In(l).FilesForTheRest() })
+}
+
+// FilesForTheRest says "Do the same for the rest of this transfer"
+// in the language of msgs.
+func (msgs Messages) FilesForTheRest() string {
+	return Catalog.Format(msgs.locale, "FilesForTheRest", nil)
+}
+
+// FilesHideHidden says "Hide hidden files"
+// in the language the app shows.
+func FilesHideHidden() string {
+	return i18n.Say(func(l string) string { return In(l).FilesHideHidden() })
+}
+
+// FilesHideHidden says "Hide hidden files"
+// in the language of msgs.
+func (msgs Messages) FilesHideHidden() string {
+	return Catalog.Format(msgs.locale, "FilesHideHidden", nil)
+}
+
+// FilesKeepBoth says "Keep both"
+// in the language the app shows.
+func FilesKeepBoth() string {
+	return i18n.Say(func(l string) string { return In(l).FilesKeepBoth() })
+}
+
+// FilesKeepBoth says "Keep both"
+// in the language of msgs.
+func (msgs Messages) FilesKeepBoth() string {
+	return Catalog.Format(msgs.locale, "FilesKeepBoth", nil)
+}
+
+// FilesMarkDown says "Downloaded"
+// in the language the app shows.
+func FilesMarkDown() string {
+	return i18n.Say(func(l string) string { return In(l).FilesMarkDown() })
+}
+
+// FilesMarkDown says "Downloaded"
+// in the language of msgs.
+func (msgs Messages) FilesMarkDown() string {
+	return Catalog.Format(msgs.locale, "FilesMarkDown", nil)
+}
+
+// FilesMarkFailed says "A transfer failed"
+// in the language the app shows.
+func FilesMarkFailed() string {
+	return i18n.Say(func(l string) string { return In(l).FilesMarkFailed() })
+}
+
+// FilesMarkFailed says "A transfer failed"
+// in the language of msgs.
+func (msgs Messages) FilesMarkFailed() string {
+	return Catalog.Format(msgs.locale, "FilesMarkFailed", nil)
+}
+
+// FilesMarkUp says "Uploading"
+// in the language the app shows.
+func FilesMarkUp() string {
+	return i18n.Say(func(l string) string { return In(l).FilesMarkUp() })
+}
+
+// FilesMarkUp says "Uploading"
+// in the language of msgs.
+func (msgs Messages) FilesMarkUp() string {
+	return Catalog.Format(msgs.locale, "FilesMarkUp", nil)
+}
+
+// FilesNewFolder says "New folder"
+// in the language the app shows.
+func FilesNewFolder() string {
+	return i18n.Say(func(l string) string { return In(l).FilesNewFolder() })
+}
+
+// FilesNewFolder says "New folder"
+// in the language of msgs.
+func (msgs Messages) FilesNewFolder() string {
+	return Catalog.Format(msgs.locale, "FilesNewFolder", nil)
+}
+
+// FilesNewFolderName says "New folder"
+// in the language the app shows.
+func FilesNewFolderName() string {
+	return i18n.Say(func(l string) string { return In(l).FilesNewFolderName() })
+}
+
+// FilesNewFolderName says "New folder"
+// in the language of msgs.
+func (msgs Messages) FilesNewFolderName() string {
+	return Catalog.Format(msgs.locale, "FilesNewFolderName", nil)
+}
+
+// FilesNoCd says "This folder's name can't be typed safely into the terminal."
+// in the language the app shows.
+func FilesNoCd() string {
+	return i18n.Say(func(l string) string { return In(l).FilesNoCd() })
+}
+
+// FilesNoCd says "This folder's name can't be typed safely into the terminal."
+// in the language of msgs.
+func (msgs Messages) FilesNoCd() string {
+	return Catalog.Format(msgs.locale, "FilesNoCd", nil)
+}
+
+// FilesNoSFTP says "This computer's SSH offers no file browsing"
+// in the language the app shows.
+func FilesNoSFTP() string {
+	return i18n.Say(func(l string) string { return In(l).FilesNoSFTP() })
+}
+
+// FilesNoSFTP says "This computer's SSH offers no file browsing"
+// in the language of msgs.
+func (msgs Messages) FilesNoSFTP() string {
+	return Catalog.Format(msgs.locale, "FilesNoSFTP", nil)
+}
+
+// FilesNoSFTPHint says "Its SSH server has no SFTP, so Kyokai copies with SCP: type the path of a file to download, or choose files to upload…"
+// in the language the app shows.
+func FilesNoSFTPHint() string {
+	return i18n.Say(func(l string) string { return In(l).FilesNoSFTPHint() })
+}
+
+// FilesNoSFTPHint says "Its SSH server has no SFTP, so Kyokai copies with SCP: type the path of a file to download, or choose files to upload…"
+// in the language of msgs.
+func (msgs Messages) FilesNoSFTPHint() string {
+	return Catalog.Format(msgs.locale, "FilesNoSFTPHint", nil)
+}
+
+// FilesNoTransfers says "Nothing has been copied yet."
+// in the language the app shows.
+func FilesNoTransfers() string {
+	return i18n.Say(func(l string) string { return In(l).FilesNoTransfers() })
+}
+
+// FilesNoTransfers says "Nothing has been copied yet."
+// in the language of msgs.
+func (msgs Messages) FilesNoTransfers() string {
+	return Catalog.Format(msgs.locale, "FilesNoTransfers", nil)
+}
+
+// FilesOf says "{done} of {total}"
+// in the language the app shows.
+func FilesOf(done string, total string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesOf(done, total) })
+}
+
+// FilesOf says "{done} of {total}"
+// in the language of msgs.
+func (msgs Messages) FilesOf(done string, total string) string {
+	return Catalog.Format(msgs.locale, "FilesOf", map[string]any{"done": done, "total": total})
+}
+
+// FilesOpening says "Opening the files…"
+// in the language the app shows.
+func FilesOpening() string {
+	return i18n.Say(func(l string) string { return In(l).FilesOpening() })
+}
+
+// FilesOpening says "Opening the files…"
+// in the language of msgs.
+func (msgs Messages) FilesOpening() string {
+	return Catalog.Format(msgs.locale, "FilesOpening", nil)
+}
+
+// FilesOpenInTerminal says "Open the folder in the terminal"
+// in the language the app shows.
+func FilesOpenInTerminal() string {
+	return i18n.Say(func(l string) string { return In(l).FilesOpenInTerminal() })
+}
+
+// FilesOpenInTerminal says "Open the folder in the terminal"
+// in the language of msgs.
+func (msgs Messages) FilesOpenInTerminal() string {
+	return Catalog.Format(msgs.locale, "FilesOpenInTerminal", nil)
+}
+
+// FilesPanel says "Files"
+// in the language the app shows.
+func FilesPanel() string {
+	return i18n.Say(func(l string) string { return In(l).FilesPanel() })
+}
+
+// FilesPanel says "Files"
+// in the language of msgs.
+func (msgs Messages) FilesPanel() string {
+	return Catalog.Format(msgs.locale, "FilesPanel", nil)
+}
+
+// FilesPathOn says "Path on {device}"
+// in the language the app shows.
+func FilesPathOn(device string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesPathOn(device) })
+}
+
+// FilesPathOn says "Path on {device}"
+// in the language of msgs.
+func (msgs Messages) FilesPathOn(device string) string {
+	return Catalog.Format(msgs.locale, "FilesPathOn", map[string]any{"device": device})
+}
+
+// FilesReading says "Reading…"
+// in the language the app shows.
+func FilesReading() string {
+	return i18n.Say(func(l string) string { return In(l).FilesReading() })
+}
+
+// FilesReading says "Reading…"
+// in the language of msgs.
+func (msgs Messages) FilesReading() string {
+	return Catalog.Format(msgs.locale, "FilesReading", nil)
+}
+
+// FilesRefresh says "Refresh"
+// in the language the app shows.
+func FilesRefresh() string {
+	return i18n.Say(func(l string) string { return In(l).FilesRefresh() })
+}
+
+// FilesRefresh says "Refresh"
+// in the language of msgs.
+func (msgs Messages) FilesRefresh() string {
+	return Catalog.Format(msgs.locale, "FilesRefresh", nil)
+}
+
+// FilesRename says "Rename"
+// in the language the app shows.
+func FilesRename() string {
+	return i18n.Say(func(l string) string { return In(l).FilesRename() })
+}
+
+// FilesRename says "Rename"
+// in the language of msgs.
+func (msgs Messages) FilesRename() string {
+	return Catalog.Format(msgs.locale, "FilesRename", nil)
+}
+
+// FilesReplace says "Replace"
+// in the language the app shows.
+func FilesReplace() string {
+	return i18n.Say(func(l string) string { return In(l).FilesReplace() })
+}
+
+// FilesReplace says "Replace"
+// in the language of msgs.
+func (msgs Messages) FilesReplace() string {
+	return Catalog.Format(msgs.locale, "FilesReplace", nil)
+}
+
+// FilesSCPHint says "Upload here puts the files into the folder of that path (a path ending in / is the folder itself), replacing a name t…"
+// in the language the app shows.
+func FilesSCPHint() string {
+	return i18n.Say(func(l string) string { return In(l).FilesSCPHint() })
+}
+
+// FilesSCPHint says "Upload here puts the files into the folder of that path (a path ending in / is the folder itself), replacing a name t…"
+// in the language of msgs.
+func (msgs Messages) FilesSCPHint() string {
+	return Catalog.Format(msgs.locale, "FilesSCPHint", nil)
+}
+
+// FilesSettings says "Settings"
+// in the language the app shows.
+func FilesSettings() string {
+	return i18n.Say(func(l string) string { return In(l).FilesSettings() })
+}
+
+// FilesSettings says "Settings"
+// in the language of msgs.
+func (msgs Messages) FilesSettings() string {
+	return Catalog.Format(msgs.locale, "FilesSettings", nil)
+}
+
+// FilesShowHidden says "Show hidden files"
+// in the language the app shows.
+func FilesShowHidden() string {
+	return i18n.Say(func(l string) string { return In(l).FilesShowHidden() })
+}
+
+// FilesShowHidden says "Show hidden files"
+// in the language of msgs.
+func (msgs Messages) FilesShowHidden() string {
+	return Catalog.Format(msgs.locale, "FilesShowHidden", nil)
+}
+
+// FilesShowInFolder says "Show in folder"
+// in the language the app shows.
+func FilesShowInFolder() string {
+	return i18n.Say(func(l string) string { return In(l).FilesShowInFolder() })
+}
+
+// FilesShowInFolder says "Show in folder"
+// in the language of msgs.
+func (msgs Messages) FilesShowInFolder() string {
+	return Catalog.Format(msgs.locale, "FilesShowInFolder", nil)
+}
+
+// FilesSizeAt says "{size} · changed {when}"
+// in the language the app shows.
+func FilesSizeAt(size string, when string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesSizeAt(size, when) })
+}
+
+// FilesSizeAt says "{size} · changed {when}"
+// in the language of msgs.
+func (msgs Messages) FilesSizeAt(size string, when string) string {
+	return Catalog.Format(msgs.locale, "FilesSizeAt", map[string]any{"size": size, "when": when})
+}
+
+// FilesSkip says "Skip"
+// in the language the app shows.
+func FilesSkip() string {
+	return i18n.Say(func(l string) string { return In(l).FilesSkip() })
+}
+
+// FilesSkip says "Skip"
+// in the language of msgs.
+func (msgs Messages) FilesSkip() string {
+	return Catalog.Format(msgs.locale, "FilesSkip", nil)
+}
+
+// FilesTab says "Files"
+// in the language the app shows.
+func FilesTab() string {
+	return i18n.Say(func(l string) string { return In(l).FilesTab() })
+}
+
+// FilesTab says "Files"
+// in the language of msgs.
+func (msgs Messages) FilesTab() string {
+	return Catalog.Format(msgs.locale, "FilesTab", nil)
+}
+
+// FilesTaken says "{name} is already in {folder}"
+// in the language the app shows.
+func FilesTaken(name string, folder string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesTaken(name, folder) })
+}
+
+// FilesTaken says "{name} is already in {folder}"
+// in the language of msgs.
+func (msgs Messages) FilesTaken(name string, folder string) string {
+	return Catalog.Format(msgs.locale, "FilesTaken", map[string]any{"name": name, "folder": folder})
+}
+
+// FilesTakenHint says "The one there: {there}. This one: {coming}."
+// in the language the app shows.
+func FilesTakenHint(there string, coming string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesTakenHint(there, coming) })
+}
+
+// FilesTakenHint says "The one there: {there}. This one: {coming}."
+// in the language of msgs.
+func (msgs Messages) FilesTakenHint(there string, coming string) string {
+	return Catalog.Format(msgs.locale, "FilesTakenHint", map[string]any{"there": there, "coming": coming})
+}
+
+// FilesTo says "To {where}"
+// in the language the app shows.
+func FilesTo(where string) string {
+	return i18n.Say(func(l string) string { return In(l).FilesTo(where) })
+}
+
+// FilesTo says "To {where}"
+// in the language of msgs.
+func (msgs Messages) FilesTo(where string) string {
+	return Catalog.Format(msgs.locale, "FilesTo", map[string]any{"where": where})
+}
+
+// FilesTransfers says "Transfers"
+// in the language the app shows.
+func FilesTransfers() string {
+	return i18n.Say(func(l string) string { return In(l).FilesTransfers() })
+}
+
+// FilesTransfers says "Transfers"
+// in the language of msgs.
+func (msgs Messages) FilesTransfers() string {
+	return Catalog.Format(msgs.locale, "FilesTransfers", nil)
+}
+
+// FilesTransfersCount says "{count, plural, one {Transfers · #} other {Transfers · #}}"
+// in the language the app shows.
+func FilesTransfersCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).FilesTransfersCount(count) })
+}
+
+// FilesTransfersCount says "{count, plural, one {Transfers · #} other {Transfers · #}}"
+// in the language of msgs.
+func (msgs Messages) FilesTransfersCount(count int) string {
+	return Catalog.Format(msgs.locale, "FilesTransfersCount", map[string]any{"count": count})
+}
+
+// FilesTryAgain says "Try again"
+// in the language the app shows.
+func FilesTryAgain() string {
+	return i18n.Say(func(l string) string { return In(l).FilesTryAgain() })
+}
+
+// FilesTryAgain says "Try again"
+// in the language of msgs.
+func (msgs Messages) FilesTryAgain() string {
+	return Catalog.Format(msgs.locale, "FilesTryAgain", nil)
+}
+
+// FilesUp says "Up one folder"
+// in the language the app shows.
+func FilesUp() string {
+	return i18n.Say(func(l string) string { return In(l).FilesUp() })
+}
+
+// FilesUp says "Up one folder"
+// in the language of msgs.
+func (msgs Messages) FilesUp() string {
+	return Catalog.Format(msgs.locale, "FilesUp", nil)
+}
+
+// FilesUpload says "Upload"
+// in the language the app shows.
+func FilesUpload() string {
+	return i18n.Say(func(l string) string { return In(l).FilesUpload() })
+}
+
+// FilesUpload says "Upload"
+// in the language of msgs.
+func (msgs Messages) FilesUpload() string {
+	return Catalog.Format(msgs.locale, "FilesUpload", nil)
+}
+
+// FilesUploadHere says "Upload here…"
+// in the language the app shows.
+func FilesUploadHere() string {
+	return i18n.Say(func(l string) string { return In(l).FilesUploadHere() })
+}
+
+// FilesUploadHere says "Upload here…"
+// in the language of msgs.
+func (msgs Messages) FilesUploadHere() string {
+	return Catalog.Format(msgs.locale, "FilesUploadHere", nil)
+}
+
+// FilesUploading says "Uploading"
+// in the language the app shows.
+func FilesUploading() string {
+	return i18n.Say(func(l string) string { return In(l).FilesUploading() })
+}
+
+// FilesUploading says "Uploading"
+// in the language of msgs.
+func (msgs Messages) FilesUploading() string {
+	return Catalog.Format(msgs.locale, "FilesUploading", nil)
+}
+
+// FilesWaiting says "Waiting"
+// in the language the app shows.
+func FilesWaiting() string {
+	return i18n.Say(func(l string) string { return In(l).FilesWaiting() })
+}
+
+// FilesWaiting says "Waiting"
+// in the language of msgs.
+func (msgs Messages) FilesWaiting() string {
+	return Catalog.Format(msgs.locale, "FilesWaiting", nil)
+}
+
 // HelperRestarted says "Kyokai Helper restarted with the permissions allowed so far."
 // in the language the app shows.
 func HelperRestarted() string {
@@ -3517,13 +2125,13 @@ func (msgs Messages) HelperRestarted() string {
 	return Catalog.Format(msgs.locale, "HelperRestarted", nil)
 }
 
-// HideFromCaptureAbout says "Keeps Kyokai's windows out of screenshots, screen sharing and the AI's view."
+// HideFromCaptureAbout says "Keeps Kyokai's windows out of screenshots and screen sharing."
 // in the language the app shows.
 func HideFromCaptureAbout() string {
 	return i18n.Say(func(l string) string { return In(l).HideFromCaptureAbout() })
 }
 
-// HideFromCaptureAbout says "Keeps Kyokai's windows out of screenshots, screen sharing and the AI's view."
+// HideFromCaptureAbout says "Keeps Kyokai's windows out of screenshots and screen sharing."
 // in the language of msgs.
 func (msgs Messages) HideFromCaptureAbout() string {
 	return Catalog.Format(msgs.locale, "HideFromCaptureAbout", nil)
@@ -3575,18 +2183,6 @@ func HomeFilterAll() string {
 // in the language of msgs.
 func (msgs Messages) HomeFilterAll() string {
 	return Catalog.Format(msgs.locale, "HomeFilterAll", nil)
-}
-
-// HomeOpenAI says "AI task"
-// in the language the app shows.
-func HomeOpenAI() string {
-	return i18n.Say(func(l string) string { return In(l).HomeOpenAI() })
-}
-
-// HomeOpenAI says "AI task"
-// in the language of msgs.
-func (msgs Messages) HomeOpenAI() string {
-	return Catalog.Format(msgs.locale, "HomeOpenAI", nil)
 }
 
 // HomeOpenAs says "Open as"
@@ -3805,6 +2401,30 @@ func (msgs Messages) IdentityIDAbout() string {
 	return Catalog.Format(msgs.locale, "IdentityIDAbout", nil)
 }
 
+// IdentityPQFingerprint says "Post-quantum fingerprint"
+// in the language the app shows.
+func IdentityPQFingerprint() string {
+	return i18n.Say(func(l string) string { return In(l).IdentityPQFingerprint() })
+}
+
+// IdentityPQFingerprint says "Post-quantum fingerprint"
+// in the language of msgs.
+func (msgs Messages) IdentityPQFingerprint() string {
+	return Catalog.Format(msgs.locale, "IdentityPQFingerprint", nil)
+}
+
+// IdentityPQFingerprintHint says "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your E…"
+// in the language the app shows.
+func IdentityPQFingerprintHint() string {
+	return i18n.Say(func(l string) string { return In(l).IdentityPQFingerprintHint() })
+}
+
+// IdentityPQFingerprintHint says "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your E…"
+// in the language of msgs.
+func (msgs Messages) IdentityPQFingerprintHint() string {
+	return Catalog.Format(msgs.locale, "IdentityPQFingerprintHint", nil)
+}
+
 // IdentityReplaced says "Identity replaced."
 // in the language the app shows.
 func IdentityReplaced() string {
@@ -3815,6 +2435,90 @@ func IdentityReplaced() string {
 // in the language of msgs.
 func (msgs Messages) IdentityReplaced() string {
 	return Catalog.Format(msgs.locale, "IdentityReplaced", nil)
+}
+
+// KeyboardLayoutDe says "German (QWERTZ)"
+// in the language the app shows.
+func KeyboardLayoutDe() string {
+	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutDe() })
+}
+
+// KeyboardLayoutDe says "German (QWERTZ)"
+// in the language of msgs.
+func (msgs Messages) KeyboardLayoutDe() string {
+	return Catalog.Format(msgs.locale, "KeyboardLayoutDe", nil)
+}
+
+// KeyboardLayoutFr says "French (AZERTY)"
+// in the language the app shows.
+func KeyboardLayoutFr() string {
+	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutFr() })
+}
+
+// KeyboardLayoutFr says "French (AZERTY)"
+// in the language of msgs.
+func (msgs Messages) KeyboardLayoutFr() string {
+	return Catalog.Format(msgs.locale, "KeyboardLayoutFr", nil)
+}
+
+// KeyboardLayoutUk says "United Kingdom"
+// in the language the app shows.
+func KeyboardLayoutUk() string {
+	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutUk() })
+}
+
+// KeyboardLayoutUk says "United Kingdom"
+// in the language of msgs.
+func (msgs Messages) KeyboardLayoutUk() string {
+	return Catalog.Format(msgs.locale, "KeyboardLayoutUk", nil)
+}
+
+// KeyboardLayoutUs says "US"
+// in the language the app shows.
+func KeyboardLayoutUs() string {
+	return i18n.Say(func(l string) string { return In(l).KeyboardLayoutUs() })
+}
+
+// KeyboardLayoutUs says "US"
+// in the language of msgs.
+func (msgs Messages) KeyboardLayoutUs() string {
+	return Catalog.Format(msgs.locale, "KeyboardLayoutUs", nil)
+}
+
+// KeysAlgoEd25519 says "Ed25519 (Kyokai & SSH)"
+// in the language the app shows.
+func KeysAlgoEd25519() string {
+	return i18n.Say(func(l string) string { return In(l).KeysAlgoEd25519() })
+}
+
+// KeysAlgoEd25519 says "Ed25519 (Kyokai & SSH)"
+// in the language of msgs.
+func (msgs Messages) KeysAlgoEd25519() string {
+	return Catalog.Format(msgs.locale, "KeysAlgoEd25519", nil)
+}
+
+// KeysAlgoLabel says "Key algorithm"
+// in the language the app shows.
+func KeysAlgoLabel() string {
+	return i18n.Say(func(l string) string { return In(l).KeysAlgoLabel() })
+}
+
+// KeysAlgoLabel says "Key algorithm"
+// in the language of msgs.
+func (msgs Messages) KeysAlgoLabel() string {
+	return Catalog.Format(msgs.locale, "KeysAlgoLabel", nil)
+}
+
+// KeysAlgoPQ says "ML-DSA-65 (Post-quantum, Kyokai)"
+// in the language the app shows.
+func KeysAlgoPQ() string {
+	return i18n.Say(func(l string) string { return In(l).KeysAlgoPQ() })
+}
+
+// KeysAlgoPQ says "ML-DSA-65 (Post-quantum, Kyokai)"
+// in the language of msgs.
+func (msgs Messages) KeysAlgoPQ() string {
+	return Catalog.Format(msgs.locale, "KeysAlgoPQ", nil)
 }
 
 // KeysAuthorize says "Add a key"
@@ -4069,18 +2773,6 @@ func (msgs Messages) KeysSave() string {
 	return Catalog.Format(msgs.locale, "KeysSave", nil)
 }
 
-// KeysSaveFailed says "The file could not be written."
-// in the language the app shows.
-func KeysSaveFailed() string {
-	return i18n.Say(func(l string) string { return In(l).KeysSaveFailed() })
-}
-
-// KeysSaveFailed says "The file could not be written."
-// in the language of msgs.
-func (msgs Messages) KeysSaveFailed() string {
-	return Catalog.Format(msgs.locale, "KeysSaveFailed", nil)
-}
-
 // KeysSaved says "Private key saved."
 // in the language the app shows.
 func KeysSaved() string {
@@ -4091,6 +2783,18 @@ func KeysSaved() string {
 // in the language of msgs.
 func (msgs Messages) KeysSaved() string {
 	return Catalog.Format(msgs.locale, "KeysSaved", nil)
+}
+
+// KeysSaveFailed says "The file could not be written."
+// in the language the app shows.
+func KeysSaveFailed() string {
+	return i18n.Say(func(l string) string { return In(l).KeysSaveFailed() })
+}
+
+// KeysSaveFailed says "The file could not be written."
+// in the language of msgs.
+func (msgs Messages) KeysSaveFailed() string {
+	return Catalog.Format(msgs.locale, "KeysSaveFailed", nil)
 }
 
 // KeysShownHint says "This private key is shown only now. Copy it or save it to a file; once you choose Done it is gone from this page."
@@ -4177,6 +2881,54 @@ func (msgs Messages) LatencyMS(ms int) string {
 	return Catalog.Format(msgs.locale, "LatencyMS", map[string]any{"ms": ms})
 }
 
+// LegacyAiBody says "Leftover local AI configuration files or saved API keys from an earlier version remain on this device. Kyokai no long…"
+// in the language the app shows.
+func LegacyAiBody() string {
+	return i18n.Say(func(l string) string { return In(l).LegacyAiBody() })
+}
+
+// LegacyAiBody says "Leftover local AI configuration files or saved API keys from an earlier version remain on this device. Kyokai no long…"
+// in the language of msgs.
+func (msgs Messages) LegacyAiBody() string {
+	return Catalog.Format(msgs.locale, "legacyAiBody", nil)
+}
+
+// LegacyAiClean says "Clean up"
+// in the language the app shows.
+func LegacyAiClean() string {
+	return i18n.Say(func(l string) string { return In(l).LegacyAiClean() })
+}
+
+// LegacyAiClean says "Clean up"
+// in the language of msgs.
+func (msgs Messages) LegacyAiClean() string {
+	return Catalog.Format(msgs.locale, "legacyAiClean", nil)
+}
+
+// LegacyAiCleanedToast says "Leftover AI files and saved API keys were removed."
+// in the language the app shows.
+func LegacyAiCleanedToast() string {
+	return i18n.Say(func(l string) string { return In(l).LegacyAiCleanedToast() })
+}
+
+// LegacyAiCleanedToast says "Leftover AI files and saved API keys were removed."
+// in the language of msgs.
+func (msgs Messages) LegacyAiCleanedToast() string {
+	return Catalog.Format(msgs.locale, "legacyAiCleanedToast", nil)
+}
+
+// LegacyAiTitle says "AI Computer Use has been discontinued"
+// in the language the app shows.
+func LegacyAiTitle() string {
+	return i18n.Say(func(l string) string { return In(l).LegacyAiTitle() })
+}
+
+// LegacyAiTitle says "AI Computer Use has been discontinued"
+// in the language of msgs.
+func (msgs Messages) LegacyAiTitle() string {
+	return Catalog.Format(msgs.locale, "legacyAiTitle", nil)
+}
+
 // LogsFileKind says "Text file"
 // in the language the app shows.
 func LogsFileKind() string {
@@ -4211,6 +2963,3642 @@ func MarkdownFileKind() string {
 // in the language of msgs.
 func (msgs Messages) MarkdownFileKind() string {
 	return Catalog.Format(msgs.locale, "MarkdownFileKind", nil)
+}
+
+// MobileA11yHidePassword says "Hide password"
+// in the language the app shows.
+func MobileA11yHidePassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileA11yHidePassword() })
+}
+
+// MobileA11yHidePassword says "Hide password"
+// in the language of msgs.
+func (msgs Messages) MobileA11yHidePassword() string {
+	return Catalog.Format(msgs.locale, "MobileA11yHidePassword", nil)
+}
+
+// MobileA11yHideToolbar says "Hide the toolbar"
+// in the language the app shows.
+func MobileA11yHideToolbar() string {
+	return i18n.Say(func(l string) string { return In(l).MobileA11yHideToolbar() })
+}
+
+// MobileA11yHideToolbar says "Hide the toolbar"
+// in the language of msgs.
+func (msgs Messages) MobileA11yHideToolbar() string {
+	return Catalog.Format(msgs.locale, "MobileA11yHideToolbar", nil)
+}
+
+// MobileA11yRemoteScreen says "Screen of {name}"
+// in the language the app shows.
+func MobileA11yRemoteScreen(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileA11yRemoteScreen(name) })
+}
+
+// MobileA11yRemoteScreen says "Screen of {name}"
+// in the language of msgs.
+func (msgs Messages) MobileA11yRemoteScreen(name string) string {
+	return Catalog.Format(msgs.locale, "MobileA11yRemoteScreen", map[string]any{"name": name})
+}
+
+// MobileA11yResetZoom says "Zoom out to the whole screen"
+// in the language the app shows.
+func MobileA11yResetZoom() string {
+	return i18n.Say(func(l string) string { return In(l).MobileA11yResetZoom() })
+}
+
+// MobileA11yResetZoom says "Zoom out to the whole screen"
+// in the language of msgs.
+func (msgs Messages) MobileA11yResetZoom() string {
+	return Catalog.Format(msgs.locale, "MobileA11yResetZoom", nil)
+}
+
+// MobileA11yShowPassword says "Show password"
+// in the language the app shows.
+func MobileA11yShowPassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileA11yShowPassword() })
+}
+
+// MobileA11yShowPassword says "Show password"
+// in the language of msgs.
+func (msgs Messages) MobileA11yShowPassword() string {
+	return Catalog.Format(msgs.locale, "MobileA11yShowPassword", nil)
+}
+
+// MobileA11yShowToolbar says "Show the toolbar"
+// in the language the app shows.
+func MobileA11yShowToolbar() string {
+	return i18n.Say(func(l string) string { return In(l).MobileA11yShowToolbar() })
+}
+
+// MobileA11yShowToolbar says "Show the toolbar"
+// in the language of msgs.
+func (msgs Messages) MobileA11yShowToolbar() string {
+	return Catalog.Format(msgs.locale, "MobileA11yShowToolbar", nil)
+}
+
+// MobileAboutApp says "Kyokai for Android"
+// in the language the app shows.
+func MobileAboutApp() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutApp() })
+}
+
+// MobileAboutApp says "Kyokai for Android"
+// in the language of msgs.
+func (msgs Messages) MobileAboutApp() string {
+	return Catalog.Format(msgs.locale, "MobileAboutApp", nil)
+}
+
+// MobileAboutAppHint says "Connects to your Kyokai computers over your own networks."
+// in the language the app shows.
+func MobileAboutAppHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutAppHint() })
+}
+
+// MobileAboutAppHint says "Connects to your Kyokai computers over your own networks."
+// in the language of msgs.
+func (msgs Messages) MobileAboutAppHint() string {
+	return Catalog.Format(msgs.locale, "MobileAboutAppHint", nil)
+}
+
+// MobileAboutCore says "Kyokai Core"
+// in the language the app shows.
+func MobileAboutCore() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutCore() })
+}
+
+// MobileAboutCore says "Kyokai Core"
+// in the language of msgs.
+func (msgs Messages) MobileAboutCore() string {
+	return Catalog.Format(msgs.locale, "MobileAboutCore", nil)
+}
+
+// MobileAboutCoreHint says "The engine shared with Kyokai on the desktop: networks, sessions, keys"
+// in the language the app shows.
+func MobileAboutCoreHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutCoreHint() })
+}
+
+// MobileAboutCoreHint says "The engine shared with Kyokai on the desktop: networks, sessions, keys"
+// in the language of msgs.
+func (msgs Messages) MobileAboutCoreHint() string {
+	return Catalog.Format(msgs.locale, "MobileAboutCoreHint", nil)
+}
+
+// MobileAboutLicense says "License (AGPLv3)"
+// in the language the app shows.
+func MobileAboutLicense() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutLicense() })
+}
+
+// MobileAboutLicense says "License (AGPLv3)"
+// in the language of msgs.
+func (msgs Messages) MobileAboutLicense() string {
+	return Catalog.Format(msgs.locale, "MobileAboutLicense", nil)
+}
+
+// MobileAboutLicenses says "Open source licenses"
+// in the language the app shows.
+func MobileAboutLicenses() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutLicenses() })
+}
+
+// MobileAboutLicenses says "Open source licenses"
+// in the language of msgs.
+func (msgs Messages) MobileAboutLicenses() string {
+	return Catalog.Format(msgs.locale, "MobileAboutLicenses", nil)
+}
+
+// MobileAboutSource says "Source code"
+// in the language the app shows.
+func MobileAboutSource() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutSource() })
+}
+
+// MobileAboutSource says "Source code"
+// in the language of msgs.
+func (msgs Messages) MobileAboutSource() string {
+	return Catalog.Format(msgs.locale, "MobileAboutSource", nil)
+}
+
+// MobileAboutText says "Kyokai for Android, core {version}. Connects to your Kyokai computers over your own networks."
+// in the language the app shows.
+func MobileAboutText(version string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutText(version) })
+}
+
+// MobileAboutText says "Kyokai for Android, core {version}. Connects to your Kyokai computers over your own networks."
+// in the language of msgs.
+func (msgs Messages) MobileAboutText(version string) string {
+	return Catalog.Format(msgs.locale, "MobileAboutText", map[string]any{"version": version})
+}
+
+// MobileAboutVersion says "Version"
+// in the language the app shows.
+func MobileAboutVersion() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAboutVersion() })
+}
+
+// MobileAboutVersion says "Version"
+// in the language of msgs.
+func (msgs Messages) MobileAboutVersion() string {
+	return Catalog.Format(msgs.locale, "MobileAboutVersion", nil)
+}
+
+// MobileActionBlockInput says "Block the host's own input"
+// in the language the app shows.
+func MobileActionBlockInput() string {
+	return i18n.Say(func(l string) string { return In(l).MobileActionBlockInput() })
+}
+
+// MobileActionBlockInput says "Block the host's own input"
+// in the language of msgs.
+func (msgs Messages) MobileActionBlockInput() string {
+	return Catalog.Format(msgs.locale, "MobileActionBlockInput", nil)
+}
+
+// MobileActionLock says "Lock the host"
+// in the language the app shows.
+func MobileActionLock() string {
+	return i18n.Say(func(l string) string { return In(l).MobileActionLock() })
+}
+
+// MobileActionLock says "Lock the host"
+// in the language of msgs.
+func (msgs Messages) MobileActionLock() string {
+	return Catalog.Format(msgs.locale, "MobileActionLock", nil)
+}
+
+// MobileActionPrivacy says "Privacy screen"
+// in the language the app shows.
+func MobileActionPrivacy() string {
+	return i18n.Say(func(l string) string { return In(l).MobileActionPrivacy() })
+}
+
+// MobileActionPrivacy says "Privacy screen"
+// in the language of msgs.
+func (msgs Messages) MobileActionPrivacy() string {
+	return Catalog.Format(msgs.locale, "MobileActionPrivacy", nil)
+}
+
+// MobileActionWake says "Wake the screen"
+// in the language the app shows.
+func MobileActionWake() string {
+	return i18n.Say(func(l string) string { return In(l).MobileActionWake() })
+}
+
+// MobileActionWake says "Wake the screen"
+// in the language of msgs.
+func (msgs Messages) MobileActionWake() string {
+	return Catalog.Format(msgs.locale, "MobileActionWake", nil)
+}
+
+// MobileActionWakeHint says "Turns the host's display back on"
+// in the language the app shows.
+func MobileActionWakeHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileActionWakeHint() })
+}
+
+// MobileActionWakeHint says "Turns the host's display back on"
+// in the language of msgs.
+func (msgs Messages) MobileActionWakeHint() string {
+	return Catalog.Format(msgs.locale, "MobileActionWakeHint", nil)
+}
+
+// MobileApprove says "Approve"
+// in the language the app shows.
+func MobileApprove() string {
+	return i18n.Say(func(l string) string { return In(l).MobileApprove() })
+}
+
+// MobileApprove says "Approve"
+// in the language of msgs.
+func (msgs Messages) MobileApprove() string {
+	return Catalog.Format(msgs.locale, "MobileApprove", nil)
+}
+
+// MobileAuto says "Auto"
+// in the language the app shows.
+func MobileAuto() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAuto() })
+}
+
+// MobileAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) MobileAuto() string {
+	return Catalog.Format(msgs.locale, "MobileAuto", nil)
+}
+
+// MobileAutoKeyboard says "Auto-open keyboard"
+// in the language the app shows.
+func MobileAutoKeyboard() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAutoKeyboard() })
+}
+
+// MobileAutoKeyboard says "Auto-open keyboard"
+// in the language of msgs.
+func (msgs Messages) MobileAutoKeyboard() string {
+	return Catalog.Format(msgs.locale, "MobileAutoKeyboard", nil)
+}
+
+// MobileAutoKeyboardHint says "Open the on-screen keyboard automatically when the screen has generous blank space"
+// in the language the app shows.
+func MobileAutoKeyboardHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileAutoKeyboardHint() })
+}
+
+// MobileAutoKeyboardHint says "Open the on-screen keyboard automatically when the screen has generous blank space"
+// in the language of msgs.
+func (msgs Messages) MobileAutoKeyboardHint() string {
+	return Catalog.Format(msgs.locale, "MobileAutoKeyboardHint", nil)
+}
+
+// MobileCancel says "Cancel"
+// in the language the app shows.
+func MobileCancel() string {
+	return i18n.Say(func(l string) string { return In(l).MobileCancel() })
+}
+
+// MobileCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) MobileCancel() string {
+	return Catalog.Format(msgs.locale, "MobileCancel", nil)
+}
+
+// MobileClipFiles says "{count, plural, one {1 file} other {# files}}"
+// in the language the app shows.
+func MobileClipFiles(count int) string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipFiles(count) })
+}
+
+// MobileClipFiles says "{count, plural, one {1 file} other {# files}}"
+// in the language of msgs.
+func (msgs Messages) MobileClipFiles(count int) string {
+	return Catalog.Format(msgs.locale, "MobileClipFiles", map[string]any{"count": count})
+}
+
+// MobileClipFilesGone says "These files are no longer on this phone."
+// in the language the app shows.
+func MobileClipFilesGone() string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipFilesGone() })
+}
+
+// MobileClipFilesGone says "These files are no longer on this phone."
+// in the language of msgs.
+func (msgs Messages) MobileClipFilesGone() string {
+	return Catalog.Format(msgs.locale, "MobileClipFilesGone", nil)
+}
+
+// MobileClipFromHost says "Copied on {name}"
+// in the language the app shows.
+func MobileClipFromHost(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipFromHost(name) })
+}
+
+// MobileClipFromHost says "Copied on {name}"
+// in the language of msgs.
+func (msgs Messages) MobileClipFromHost(name string) string {
+	return Catalog.Format(msgs.locale, "MobileClipFromHost", map[string]any{"name": name})
+}
+
+// MobileClipFromPhone says "Copied on this phone"
+// in the language the app shows.
+func MobileClipFromPhone() string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipFromPhone() })
+}
+
+// MobileClipFromPhone says "Copied on this phone"
+// in the language of msgs.
+func (msgs Messages) MobileClipFromPhone() string {
+	return Catalog.Format(msgs.locale, "MobileClipFromPhone", nil)
+}
+
+// MobileClipHistory says "Clipboard history"
+// in the language the app shows.
+func MobileClipHistory() string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipHistory() })
+}
+
+// MobileClipHistory says "Clipboard history"
+// in the language of msgs.
+func (msgs Messages) MobileClipHistory() string {
+	return Catalog.Format(msgs.locale, "MobileClipHistory", nil)
+}
+
+// MobileClipHistoryClear says "Clear history"
+// in the language the app shows.
+func MobileClipHistoryClear() string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipHistoryClear() })
+}
+
+// MobileClipHistoryClear says "Clear history"
+// in the language of msgs.
+func (msgs Messages) MobileClipHistoryClear() string {
+	return Catalog.Format(msgs.locale, "MobileClipHistoryClear", nil)
+}
+
+// MobileClipHistoryEmpty says "Nothing has been copied between this phone and your devices yet."
+// in the language the app shows.
+func MobileClipHistoryEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipHistoryEmpty() })
+}
+
+// MobileClipHistoryEmpty says "Nothing has been copied between this phone and your devices yet."
+// in the language of msgs.
+func (msgs Messages) MobileClipHistoryEmpty() string {
+	return Catalog.Format(msgs.locale, "MobileClipHistoryEmpty", nil)
+}
+
+// MobileClipToHost says "Sent to {name}"
+// in the language the app shows.
+func MobileClipToHost(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileClipToHost(name) })
+}
+
+// MobileClipToHost says "Sent to {name}"
+// in the language of msgs.
+func (msgs Messages) MobileClipToHost(name string) string {
+	return Catalog.Format(msgs.locale, "MobileClipToHost", map[string]any{"name": name})
+}
+
+// MobileConfirmingOnHost says "Someone at the host needs to accept this connection."
+// in the language the app shows.
+func MobileConfirmingOnHost() string {
+	return i18n.Say(func(l string) string { return In(l).MobileConfirmingOnHost() })
+}
+
+// MobileConfirmingOnHost says "Someone at the host needs to accept this connection."
+// in the language of msgs.
+func (msgs Messages) MobileConfirmingOnHost() string {
+	return Catalog.Format(msgs.locale, "MobileConfirmingOnHost", nil)
+}
+
+// MobileConnect says "Connect"
+// in the language the app shows.
+func MobileConnect() string {
+	return i18n.Say(func(l string) string { return In(l).MobileConnect() })
+}
+
+// MobileConnect says "Connect"
+// in the language of msgs.
+func (msgs Messages) MobileConnect() string {
+	return Catalog.Format(msgs.locale, "MobileConnect", nil)
+}
+
+// MobileConnectHint says "Device ID, name or address"
+// in the language the app shows.
+func MobileConnectHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileConnectHint() })
+}
+
+// MobileConnectHint says "Device ID, name or address"
+// in the language of msgs.
+func (msgs Messages) MobileConnectHint() string {
+	return Catalog.Format(msgs.locale, "MobileConnectHint", nil)
+}
+
+// MobileConnecting says "Connecting…"
+// in the language the app shows.
+func MobileConnecting() string {
+	return i18n.Say(func(l string) string { return In(l).MobileConnecting() })
+}
+
+// MobileConnecting says "Connecting…"
+// in the language of msgs.
+func (msgs Messages) MobileConnecting() string {
+	return Catalog.Format(msgs.locale, "MobileConnecting", nil)
+}
+
+// MobileCopied says "Copied"
+// in the language the app shows.
+func MobileCopied() string {
+	return i18n.Say(func(l string) string { return In(l).MobileCopied() })
+}
+
+// MobileCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) MobileCopied() string {
+	return Catalog.Format(msgs.locale, "MobileCopied", nil)
+}
+
+// MobileCopy says "Copy"
+// in the language the app shows.
+func MobileCopy() string {
+	return i18n.Say(func(l string) string { return In(l).MobileCopy() })
+}
+
+// MobileCopy says "Copy"
+// in the language of msgs.
+func (msgs Messages) MobileCopy() string {
+	return Catalog.Format(msgs.locale, "MobileCopy", nil)
+}
+
+// MobileCopyReport says "Copy report"
+// in the language the app shows.
+func MobileCopyReport() string {
+	return i18n.Say(func(l string) string { return In(l).MobileCopyReport() })
+}
+
+// MobileCopyReport says "Copy report"
+// in the language of msgs.
+func (msgs Messages) MobileCopyReport() string {
+	return Catalog.Format(msgs.locale, "MobileCopyReport", nil)
+}
+
+// MobileCopyStatus says "Copy core status"
+// in the language the app shows.
+func MobileCopyStatus() string {
+	return i18n.Say(func(l string) string { return In(l).MobileCopyStatus() })
+}
+
+// MobileCopyStatus says "Copy core status"
+// in the language of msgs.
+func (msgs Messages) MobileCopyStatus() string {
+	return Catalog.Format(msgs.locale, "MobileCopyStatus", nil)
+}
+
+// MobileCursorSize says "Cursor size"
+// in the language the app shows.
+func MobileCursorSize() string {
+	return i18n.Say(func(l string) string { return In(l).MobileCursorSize() })
+}
+
+// MobileCursorSize says "Cursor size"
+// in the language of msgs.
+func (msgs Messages) MobileCursorSize() string {
+	return Catalog.Format(msgs.locale, "MobileCursorSize", nil)
+}
+
+// MobileDecline says "Decline"
+// in the language the app shows.
+func MobileDecline() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDecline() })
+}
+
+// MobileDecline says "Decline"
+// in the language of msgs.
+func (msgs Messages) MobileDecline() string {
+	return Catalog.Format(msgs.locale, "MobileDecline", nil)
+}
+
+// MobileDesktop says "Desktop"
+// in the language the app shows.
+func MobileDesktop() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDesktop() })
+}
+
+// MobileDesktop says "Desktop"
+// in the language of msgs.
+func (msgs Messages) MobileDesktop() string {
+	return Catalog.Format(msgs.locale, "MobileDesktop", nil)
+}
+
+// MobileDeviceGone says "This device is no longer in your list."
+// in the language the app shows.
+func MobileDeviceGone() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDeviceGone() })
+}
+
+// MobileDeviceGone says "This device is no longer in your list."
+// in the language of msgs.
+func (msgs Messages) MobileDeviceGone() string {
+	return Catalog.Format(msgs.locale, "MobileDeviceGone", nil)
+}
+
+// MobileDeviceId says "Device ID"
+// in the language the app shows.
+func MobileDeviceId() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDeviceId() })
+}
+
+// MobileDeviceId says "Device ID"
+// in the language of msgs.
+func (msgs Messages) MobileDeviceId() string {
+	return Catalog.Format(msgs.locale, "MobileDeviceId", nil)
+}
+
+// MobileDeviceName says "Device name"
+// in the language the app shows.
+func MobileDeviceName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDeviceName() })
+}
+
+// MobileDeviceName says "Device name"
+// in the language of msgs.
+func (msgs Messages) MobileDeviceName() string {
+	return Catalog.Format(msgs.locale, "MobileDeviceName", nil)
+}
+
+// MobileDiagnostics says "Diagnostics"
+// in the language the app shows.
+func MobileDiagnostics() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDiagnostics() })
+}
+
+// MobileDiagnostics says "Diagnostics"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnostics() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnostics", nil)
+}
+
+// MobileDiagnosticsHint says "Build, decoders, network, and logs to share"
+// in the language the app shows.
+func MobileDiagnosticsHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDiagnosticsHint() })
+}
+
+// MobileDiagnosticsHint says "Build, decoders, network, and logs to share"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsHint() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsHint", nil)
+}
+
+// MobileDirectPaths says "Direct paths"
+// in the language the app shows.
+func MobileDirectPaths() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDirectPaths() })
+}
+
+// MobileDirectPaths says "Direct paths"
+// in the language of msgs.
+func (msgs Messages) MobileDirectPaths() string {
+	return Catalog.Format(msgs.locale, "MobileDirectPaths", nil)
+}
+
+// MobileDirectPathsHint says "Try to reach devices directly instead of through a relay"
+// in the language the app shows.
+func MobileDirectPathsHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDirectPathsHint() })
+}
+
+// MobileDirectPathsHint says "Try to reach devices directly instead of through a relay"
+// in the language of msgs.
+func (msgs Messages) MobileDirectPathsHint() string {
+	return Catalog.Format(msgs.locale, "MobileDirectPathsHint", nil)
+}
+
+// MobileDisconnect says "Disconnect"
+// in the language the app shows.
+func MobileDisconnect() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDisconnect() })
+}
+
+// MobileDisconnect says "Disconnect"
+// in the language of msgs.
+func (msgs Messages) MobileDisconnect() string {
+	return Catalog.Format(msgs.locale, "MobileDisconnect", nil)
+}
+
+// MobileDisplayN says "Display {n}"
+// in the language the app shows.
+func MobileDisplayN(n int) string {
+	return i18n.Say(func(l string) string { return In(l).MobileDisplayN(n) })
+}
+
+// MobileDisplayN says "Display {n}"
+// in the language of msgs.
+func (msgs Messages) MobileDisplayN(n int) string {
+	return Catalog.Format(msgs.locale, "MobileDisplayN", map[string]any{"n": n})
+}
+
+// MobileDisplays says "Displays"
+// in the language the app shows.
+func MobileDisplays() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDisplays() })
+}
+
+// MobileDisplays says "Displays"
+// in the language of msgs.
+func (msgs Messages) MobileDisplays() string {
+	return Catalog.Format(msgs.locale, "MobileDisplays", nil)
+}
+
+// MobileDomainOptional says "Domain (optional)"
+// in the language the app shows.
+func MobileDomainOptional() string {
+	return i18n.Say(func(l string) string { return In(l).MobileDomainOptional() })
+}
+
+// MobileDomainOptional says "Domain (optional)"
+// in the language of msgs.
+func (msgs Messages) MobileDomainOptional() string {
+	return Catalog.Format(msgs.locale, "MobileDomainOptional", nil)
+}
+
+// MobileFailAbsent says "The device isn't online"
+// in the language the app shows.
+func MobileFailAbsent() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailAbsent() })
+}
+
+// MobileFailAbsent says "The device isn't online"
+// in the language of msgs.
+func (msgs Messages) MobileFailAbsent() string {
+	return Catalog.Format(msgs.locale, "MobileFailAbsent", nil)
+}
+
+// MobileFailBroken says "The connection broke"
+// in the language the app shows.
+func MobileFailBroken() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailBroken() })
+}
+
+// MobileFailBroken says "The connection broke"
+// in the language of msgs.
+func (msgs Messages) MobileFailBroken() string {
+	return Catalog.Format(msgs.locale, "MobileFailBroken", nil)
+}
+
+// MobileFailBusy says "The host is busy"
+// in the language the app shows.
+func MobileFailBusy() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailBusy() })
+}
+
+// MobileFailBusy says "The host is busy"
+// in the language of msgs.
+func (msgs Messages) MobileFailBusy() string {
+	return Catalog.Format(msgs.locale, "MobileFailBusy", nil)
+}
+
+// MobileFailDenied says "The host declined"
+// in the language the app shows.
+func MobileFailDenied() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailDenied() })
+}
+
+// MobileFailDenied says "The host declined"
+// in the language of msgs.
+func (msgs Messages) MobileFailDenied() string {
+	return Catalog.Format(msgs.locale, "MobileFailDenied", nil)
+}
+
+// MobileFailIncompatible says "The host's Kyokai version isn't compatible"
+// in the language the app shows.
+func MobileFailIncompatible() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailIncompatible() })
+}
+
+// MobileFailIncompatible says "The host's Kyokai version isn't compatible"
+// in the language of msgs.
+func (msgs Messages) MobileFailIncompatible() string {
+	return Catalog.Format(msgs.locale, "MobileFailIncompatible", nil)
+}
+
+// MobileFailKeyChanged says "The host's identity changed. Forget it and connect again only if you trust it."
+// in the language the app shows.
+func MobileFailKeyChanged() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailKeyChanged() })
+}
+
+// MobileFailKeyChanged says "The host's identity changed. Forget it and connect again only if you trust it."
+// in the language of msgs.
+func (msgs Messages) MobileFailKeyChanged() string {
+	return Catalog.Format(msgs.locale, "MobileFailKeyChanged", nil)
+}
+
+// MobileFailPassword says "Wrong password"
+// in the language the app shows.
+func MobileFailPassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailPassword() })
+}
+
+// MobileFailPassword says "Wrong password"
+// in the language of msgs.
+func (msgs Messages) MobileFailPassword() string {
+	return Catalog.Format(msgs.locale, "MobileFailPassword", nil)
+}
+
+// MobileFailRateLimited says "Too many attempts. Try again later."
+// in the language the app shows.
+func MobileFailRateLimited() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailRateLimited() })
+}
+
+// MobileFailRateLimited says "Too many attempts. Try again later."
+// in the language of msgs.
+func (msgs Messages) MobileFailRateLimited() string {
+	return Catalog.Format(msgs.locale, "MobileFailRateLimited", nil)
+}
+
+// MobileFailSelf says "That's this device"
+// in the language the app shows.
+func MobileFailSelf() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailSelf() })
+}
+
+// MobileFailSelf says "That's this device"
+// in the language of msgs.
+func (msgs Messages) MobileFailSelf() string {
+	return Catalog.Format(msgs.locale, "MobileFailSelf", nil)
+}
+
+// MobileFailServiceDown says "The service isn't running on the host"
+// in the language the app shows.
+func MobileFailServiceDown() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailServiceDown() })
+}
+
+// MobileFailServiceDown says "The service isn't running on the host"
+// in the language of msgs.
+func (msgs Messages) MobileFailServiceDown() string {
+	return Catalog.Format(msgs.locale, "MobileFailServiceDown", nil)
+}
+
+// MobileFailTimeout says "Timed out"
+// in the language the app shows.
+func MobileFailTimeout() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailTimeout() })
+}
+
+// MobileFailTimeout says "Timed out"
+// in the language of msgs.
+func (msgs Messages) MobileFailTimeout() string {
+	return Catalog.Format(msgs.locale, "MobileFailTimeout", nil)
+}
+
+// MobileFailUnknown says "Couldn't connect"
+// in the language the app shows.
+func MobileFailUnknown() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailUnknown() })
+}
+
+// MobileFailUnknown says "Couldn't connect"
+// in the language of msgs.
+func (msgs Messages) MobileFailUnknown() string {
+	return Catalog.Format(msgs.locale, "MobileFailUnknown", nil)
+}
+
+// MobileFailUnreachable says "Can't reach the device"
+// in the language the app shows.
+func MobileFailUnreachable() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailUnreachable() })
+}
+
+// MobileFailUnreachable says "Can't reach the device"
+// in the language of msgs.
+func (msgs Messages) MobileFailUnreachable() string {
+	return Catalog.Format(msgs.locale, "MobileFailUnreachable", nil)
+}
+
+// MobileFailUnsupported says "The host doesn't support this"
+// in the language the app shows.
+func MobileFailUnsupported() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailUnsupported() })
+}
+
+// MobileFailUnsupported says "The host doesn't support this"
+// in the language of msgs.
+func (msgs Messages) MobileFailUnsupported() string {
+	return Catalog.Format(msgs.locale, "MobileFailUnsupported", nil)
+}
+
+// MobileFailWrongDevice says "A different device answered at that address"
+// in the language the app shows.
+func MobileFailWrongDevice() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFailWrongDevice() })
+}
+
+// MobileFailWrongDevice says "A different device answered at that address"
+// in the language of msgs.
+func (msgs Messages) MobileFailWrongDevice() string {
+	return Catalog.Format(msgs.locale, "MobileFailWrongDevice", nil)
+}
+
+// MobileFilesBadName says "A name can't contain /"
+// in the language the app shows.
+func MobileFilesBadName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesBadName() })
+}
+
+// MobileFilesBadName says "A name can't contain /"
+// in the language of msgs.
+func (msgs Messages) MobileFilesBadName() string {
+	return Catalog.Format(msgs.locale, "MobileFilesBadName", nil)
+}
+
+// MobileFilesCancelled says "Cancelled"
+// in the language the app shows.
+func MobileFilesCancelled() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesCancelled() })
+}
+
+// MobileFilesCancelled says "Cancelled"
+// in the language of msgs.
+func (msgs Messages) MobileFilesCancelled() string {
+	return Catalog.Format(msgs.locale, "MobileFilesCancelled", nil)
+}
+
+// MobileFilesClearEnded says "Clear finished"
+// in the language the app shows.
+func MobileFilesClearEnded() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesClearEnded() })
+}
+
+// MobileFilesClearEnded says "Clear finished"
+// in the language of msgs.
+func (msgs Messages) MobileFilesClearEnded() string {
+	return Catalog.Format(msgs.locale, "MobileFilesClearEnded", nil)
+}
+
+// MobileFilesCreate says "Create"
+// in the language the app shows.
+func MobileFilesCreate() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesCreate() })
+}
+
+// MobileFilesCreate says "Create"
+// in the language of msgs.
+func (msgs Messages) MobileFilesCreate() string {
+	return Catalog.Format(msgs.locale, "MobileFilesCreate", nil)
+}
+
+// MobileFilesDelete says "Delete"
+// in the language the app shows.
+func MobileFilesDelete() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDelete() })
+}
+
+// MobileFilesDelete says "Delete"
+// in the language of msgs.
+func (msgs Messages) MobileFilesDelete() string {
+	return Catalog.Format(msgs.locale, "MobileFilesDelete", nil)
+}
+
+// MobileFilesDeleteAsk says "Delete {name}?"
+// in the language the app shows.
+func MobileFilesDeleteAsk(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDeleteAsk(name) })
+}
+
+// MobileFilesDeleteAsk says "Delete {name}?"
+// in the language of msgs.
+func (msgs Messages) MobileFilesDeleteAsk(name string) string {
+	return Catalog.Format(msgs.locale, "MobileFilesDeleteAsk", map[string]any{"name": name})
+}
+
+// MobileFilesDeleteFolderHint says "Only an empty folder can be deleted."
+// in the language the app shows.
+func MobileFilesDeleteFolderHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDeleteFolderHint() })
+}
+
+// MobileFilesDeleteFolderHint says "Only an empty folder can be deleted."
+// in the language of msgs.
+func (msgs Messages) MobileFilesDeleteFolderHint() string {
+	return Catalog.Format(msgs.locale, "MobileFilesDeleteFolderHint", nil)
+}
+
+// MobileFilesDone says "Done"
+// in the language the app shows.
+func MobileFilesDone() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDone() })
+}
+
+// MobileFilesDone says "Done"
+// in the language of msgs.
+func (msgs Messages) MobileFilesDone() string {
+	return Catalog.Format(msgs.locale, "MobileFilesDone", nil)
+}
+
+// MobileFilesDownload says "Download"
+// in the language the app shows.
+func MobileFilesDownload() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDownload() })
+}
+
+// MobileFilesDownload says "Download"
+// in the language of msgs.
+func (msgs Messages) MobileFilesDownload() string {
+	return Catalog.Format(msgs.locale, "MobileFilesDownload", nil)
+}
+
+// MobileFilesDownloaded says "{name} downloaded"
+// in the language the app shows.
+func MobileFilesDownloaded(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDownloaded(name) })
+}
+
+// MobileFilesDownloaded says "{name} downloaded"
+// in the language of msgs.
+func (msgs Messages) MobileFilesDownloaded(name string) string {
+	return Catalog.Format(msgs.locale, "MobileFilesDownloaded", map[string]any{"name": name})
+}
+
+// MobileFilesDownloading says "Downloading {name}…"
+// in the language the app shows.
+func MobileFilesDownloading(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesDownloading(name) })
+}
+
+// MobileFilesDownloading says "Downloading {name}…"
+// in the language of msgs.
+func (msgs Messages) MobileFilesDownloading(name string) string {
+	return Catalog.Format(msgs.locale, "MobileFilesDownloading", map[string]any{"name": name})
+}
+
+// MobileFilesEmpty says "This folder is empty"
+// in the language the app shows.
+func MobileFilesEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesEmpty() })
+}
+
+// MobileFilesEmpty says "This folder is empty"
+// in the language of msgs.
+func (msgs Messages) MobileFilesEmpty() string {
+	return Catalog.Format(msgs.locale, "MobileFilesEmpty", nil)
+}
+
+// MobileFilesErrConnectionLost says "The connection to the server was lost."
+// in the language the app shows.
+func MobileFilesErrConnectionLost() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesErrConnectionLost() })
+}
+
+// MobileFilesErrConnectionLost says "The connection to the server was lost."
+// in the language of msgs.
+func (msgs Messages) MobileFilesErrConnectionLost() string {
+	return Catalog.Format(msgs.locale, "MobileFilesErrConnectionLost", nil)
+}
+
+// MobileFilesErrExists says "That name is already taken here."
+// in the language the app shows.
+func MobileFilesErrExists() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesErrExists() })
+}
+
+// MobileFilesErrExists says "That name is already taken here."
+// in the language of msgs.
+func (msgs Messages) MobileFilesErrExists() string {
+	return Catalog.Format(msgs.locale, "MobileFilesErrExists", nil)
+}
+
+// MobileFilesErrIsFolder says "Folders can't be copied, only files."
+// in the language the app shows.
+func MobileFilesErrIsFolder() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesErrIsFolder() })
+}
+
+// MobileFilesErrIsFolder says "Folders can't be copied, only files."
+// in the language of msgs.
+func (msgs Messages) MobileFilesErrIsFolder() string {
+	return Catalog.Format(msgs.locale, "MobileFilesErrIsFolder", nil)
+}
+
+// MobileFilesErrNotFound says "It's no longer there."
+// in the language the app shows.
+func MobileFilesErrNotFound() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesErrNotFound() })
+}
+
+// MobileFilesErrNotFound says "It's no longer there."
+// in the language of msgs.
+func (msgs Messages) MobileFilesErrNotFound() string {
+	return Catalog.Format(msgs.locale, "MobileFilesErrNotFound", nil)
+}
+
+// MobileFilesErrOther says "The server refused: {error}"
+// in the language the app shows.
+func MobileFilesErrOther(error string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesErrOther(error) })
+}
+
+// MobileFilesErrOther says "The server refused: {error}"
+// in the language of msgs.
+func (msgs Messages) MobileFilesErrOther(error string) string {
+	return Catalog.Format(msgs.locale, "MobileFilesErrOther", map[string]any{"error": error})
+}
+
+// MobileFilesErrPermission says "You don't have permission to do that on the server."
+// in the language the app shows.
+func MobileFilesErrPermission() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesErrPermission() })
+}
+
+// MobileFilesErrPermission says "You don't have permission to do that on the server."
+// in the language of msgs.
+func (msgs Messages) MobileFilesErrPermission() string {
+	return Catalog.Format(msgs.locale, "MobileFilesErrPermission", nil)
+}
+
+// MobileFilesFolderName says "Folder name"
+// in the language the app shows.
+func MobileFilesFolderName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesFolderName() })
+}
+
+// MobileFilesFolderName says "Folder name"
+// in the language of msgs.
+func (msgs Messages) MobileFilesFolderName() string {
+	return Catalog.Format(msgs.locale, "MobileFilesFolderName", nil)
+}
+
+// MobileFilesListFailed says "Couldn't read this folder"
+// in the language the app shows.
+func MobileFilesListFailed() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesListFailed() })
+}
+
+// MobileFilesListFailed says "Couldn't read this folder"
+// in the language of msgs.
+func (msgs Messages) MobileFilesListFailed() string {
+	return Catalog.Format(msgs.locale, "MobileFilesListFailed", nil)
+}
+
+// MobileFilesNewFolder says "New folder"
+// in the language the app shows.
+func MobileFilesNewFolder() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesNewFolder() })
+}
+
+// MobileFilesNewFolder says "New folder"
+// in the language of msgs.
+func (msgs Messages) MobileFilesNewFolder() string {
+	return Catalog.Format(msgs.locale, "MobileFilesNewFolder", nil)
+}
+
+// MobileFilesNewName says "New name"
+// in the language the app shows.
+func MobileFilesNewName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesNewName() })
+}
+
+// MobileFilesNewName says "New name"
+// in the language of msgs.
+func (msgs Messages) MobileFilesNewName() string {
+	return Catalog.Format(msgs.locale, "MobileFilesNewName", nil)
+}
+
+// MobileFilesNoSftp says "This computer's SSH server does not offer file access (SFTP)."
+// in the language the app shows.
+func MobileFilesNoSftp() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesNoSftp() })
+}
+
+// MobileFilesNoSftp says "This computer's SSH server does not offer file access (SFTP)."
+// in the language of msgs.
+func (msgs Messages) MobileFilesNoSftp() string {
+	return Catalog.Format(msgs.locale, "MobileFilesNoSftp", nil)
+}
+
+// MobileFilesProgress says "{done} of {total}"
+// in the language the app shows.
+func MobileFilesProgress(done string, total string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesProgress(done, total) })
+}
+
+// MobileFilesProgress says "{done} of {total}"
+// in the language of msgs.
+func (msgs Messages) MobileFilesProgress(done string, total string) string {
+	return Catalog.Format(msgs.locale, "MobileFilesProgress", map[string]any{"done": done, "total": total})
+}
+
+// MobileFilesRename says "Rename"
+// in the language the app shows.
+func MobileFilesRename() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesRename() })
+}
+
+// MobileFilesRename says "Rename"
+// in the language of msgs.
+func (msgs Messages) MobileFilesRename() string {
+	return Catalog.Format(msgs.locale, "MobileFilesRename", nil)
+}
+
+// MobileFilesSaved says "Saved"
+// in the language the app shows.
+func MobileFilesSaved() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesSaved() })
+}
+
+// MobileFilesSaved says "Saved"
+// in the language of msgs.
+func (msgs Messages) MobileFilesSaved() string {
+	return Catalog.Format(msgs.locale, "MobileFilesSaved", nil)
+}
+
+// MobileFilesShare says "Share"
+// in the language the app shows.
+func MobileFilesShare() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesShare() })
+}
+
+// MobileFilesShare says "Share"
+// in the language of msgs.
+func (msgs Messages) MobileFilesShare() string {
+	return Catalog.Format(msgs.locale, "MobileFilesShare", nil)
+}
+
+// MobileFilesTitle says "Files"
+// in the language the app shows.
+func MobileFilesTitle() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesTitle() })
+}
+
+// MobileFilesTitle says "Files"
+// in the language of msgs.
+func (msgs Messages) MobileFilesTitle() string {
+	return Catalog.Format(msgs.locale, "MobileFilesTitle", nil)
+}
+
+// MobileFilesTooBigToSave says "This file is too large to save from here. Use Share instead."
+// in the language the app shows.
+func MobileFilesTooBigToSave() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesTooBigToSave() })
+}
+
+// MobileFilesTooBigToSave says "This file is too large to save from here. Use Share instead."
+// in the language of msgs.
+func (msgs Messages) MobileFilesTooBigToSave() string {
+	return Catalog.Format(msgs.locale, "MobileFilesTooBigToSave", nil)
+}
+
+// MobileFilesTransfers says "Transfers"
+// in the language the app shows.
+func MobileFilesTransfers() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesTransfers() })
+}
+
+// MobileFilesTransfers says "Transfers"
+// in the language of msgs.
+func (msgs Messages) MobileFilesTransfers() string {
+	return Catalog.Format(msgs.locale, "MobileFilesTransfers", nil)
+}
+
+// MobileFilesUp says "Up"
+// in the language the app shows.
+func MobileFilesUp() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesUp() })
+}
+
+// MobileFilesUp says "Up"
+// in the language of msgs.
+func (msgs Messages) MobileFilesUp() string {
+	return Catalog.Format(msgs.locale, "MobileFilesUp", nil)
+}
+
+// MobileFilesUpload says "Upload"
+// in the language the app shows.
+func MobileFilesUpload() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesUpload() })
+}
+
+// MobileFilesUpload says "Upload"
+// in the language of msgs.
+func (msgs Messages) MobileFilesUpload() string {
+	return Catalog.Format(msgs.locale, "MobileFilesUpload", nil)
+}
+
+// MobileFilesWaiting says "Waiting"
+// in the language the app shows.
+func MobileFilesWaiting() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilesWaiting() })
+}
+
+// MobileFilesWaiting says "Waiting"
+// in the language of msgs.
+func (msgs Messages) MobileFilesWaiting() string {
+	return Catalog.Format(msgs.locale, "MobileFilesWaiting", nil)
+}
+
+// MobileFilterAll says "All"
+// in the language the app shows.
+func MobileFilterAll() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilterAll() })
+}
+
+// MobileFilterAll says "All"
+// in the language of msgs.
+func (msgs Messages) MobileFilterAll() string {
+	return Catalog.Format(msgs.locale, "MobileFilterAll", nil)
+}
+
+// MobileFilterOffline says "Offline"
+// in the language the app shows.
+func MobileFilterOffline() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilterOffline() })
+}
+
+// MobileFilterOffline says "Offline"
+// in the language of msgs.
+func (msgs Messages) MobileFilterOffline() string {
+	return Catalog.Format(msgs.locale, "MobileFilterOffline", nil)
+}
+
+// MobileFilterOnline says "Online"
+// in the language the app shows.
+func MobileFilterOnline() string {
+	return i18n.Say(func(l string) string { return In(l).MobileFilterOnline() })
+}
+
+// MobileFilterOnline says "Online"
+// in the language of msgs.
+func (msgs Messages) MobileFilterOnline() string {
+	return Catalog.Format(msgs.locale, "MobileFilterOnline", nil)
+}
+
+// MobileForget says "Forget"
+// in the language the app shows.
+func MobileForget() string {
+	return i18n.Say(func(l string) string { return In(l).MobileForget() })
+}
+
+// MobileForget says "Forget"
+// in the language of msgs.
+func (msgs Messages) MobileForget() string {
+	return Catalog.Format(msgs.locale, "MobileForget", nil)
+}
+
+// MobileForgetIdentity says "Start over"
+// in the language the app shows.
+func MobileForgetIdentity() string {
+	return i18n.Say(func(l string) string { return In(l).MobileForgetIdentity() })
+}
+
+// MobileForgetIdentity says "Start over"
+// in the language of msgs.
+func (msgs Messages) MobileForgetIdentity() string {
+	return Catalog.Format(msgs.locale, "MobileForgetIdentity", nil)
+}
+
+// MobileForgetIdentityHint says "A new device ID; every host has to trust this phone again"
+// in the language the app shows.
+func MobileForgetIdentityHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileForgetIdentityHint() })
+}
+
+// MobileForgetIdentityHint says "A new device ID; every host has to trust this phone again"
+// in the language of msgs.
+func (msgs Messages) MobileForgetIdentityHint() string {
+	return Catalog.Format(msgs.locale, "MobileForgetIdentityHint", nil)
+}
+
+// MobileHostAsleep says "The screen is asleep"
+// in the language the app shows.
+func MobileHostAsleep() string {
+	return i18n.Say(func(l string) string { return In(l).MobileHostAsleep() })
+}
+
+// MobileHostAsleep says "The screen is asleep"
+// in the language of msgs.
+func (msgs Messages) MobileHostAsleep() string {
+	return Catalog.Format(msgs.locale, "MobileHostAsleep", nil)
+}
+
+// MobileHostKeyChanged says "The server's key changed"
+// in the language the app shows.
+func MobileHostKeyChanged() string {
+	return i18n.Say(func(l string) string { return In(l).MobileHostKeyChanged() })
+}
+
+// MobileHostKeyChanged says "The server's key changed"
+// in the language of msgs.
+func (msgs Messages) MobileHostKeyChanged() string {
+	return Catalog.Format(msgs.locale, "MobileHostKeyChanged", nil)
+}
+
+// MobileHostKeyChangedHint says "Trust the new key only if you know why it changed, such as a reinstalled system."
+// in the language the app shows.
+func MobileHostKeyChangedHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileHostKeyChangedHint() })
+}
+
+// MobileHostKeyChangedHint says "Trust the new key only if you know why it changed, such as a reinstalled system."
+// in the language of msgs.
+func (msgs Messages) MobileHostKeyChangedHint() string {
+	return Catalog.Format(msgs.locale, "MobileHostKeyChangedHint", nil)
+}
+
+// MobileInputPaused says "Input paused"
+// in the language the app shows.
+func MobileInputPaused() string {
+	return i18n.Say(func(l string) string { return In(l).MobileInputPaused() })
+}
+
+// MobileInputPaused says "Input paused"
+// in the language of msgs.
+func (msgs Messages) MobileInputPaused() string {
+	return Catalog.Format(msgs.locale, "MobileInputPaused", nil)
+}
+
+// MobileKeepBackground says "Keep connections in background"
+// in the language the app shows.
+func MobileKeepBackground() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeepBackground() })
+}
+
+// MobileKeepBackground says "Keep connections in background"
+// in the language of msgs.
+func (msgs Messages) MobileKeepBackground() string {
+	return Catalog.Format(msgs.locale, "MobileKeepBackground", nil)
+}
+
+// MobileKeepBackgroundHint says "Off by default to save battery and data: active sessions disconnect when Kyokai moves to the background. Closing Kyok…"
+// in the language the app shows.
+func MobileKeepBackgroundHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeepBackgroundHint() })
+}
+
+// MobileKeepBackgroundHint says "Off by default to save battery and data: active sessions disconnect when Kyokai moves to the background. Closing Kyok…"
+// in the language of msgs.
+func (msgs Messages) MobileKeepBackgroundHint() string {
+	return Catalog.Format(msgs.locale, "MobileKeepBackgroundHint", nil)
+}
+
+// MobileKeyAdd says "Add key"
+// in the language the app shows.
+func MobileKeyAdd() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyAdd() })
+}
+
+// MobileKeyAdd says "Add key"
+// in the language of msgs.
+func (msgs Messages) MobileKeyAdd() string {
+	return Catalog.Format(msgs.locale, "MobileKeyAdd", nil)
+}
+
+// MobileKeyAdmitted says "Admitted"
+// in the language the app shows.
+func MobileKeyAdmitted() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyAdmitted() })
+}
+
+// MobileKeyAdmitted says "Admitted"
+// in the language of msgs.
+func (msgs Messages) MobileKeyAdmitted() string {
+	return Catalog.Format(msgs.locale, "MobileKeyAdmitted", nil)
+}
+
+// MobileKeyboard says "Keyboard"
+// in the language the app shows.
+func MobileKeyboard() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyboard() })
+}
+
+// MobileKeyboard says "Keyboard"
+// in the language of msgs.
+func (msgs Messages) MobileKeyboard() string {
+	return Catalog.Format(msgs.locale, "MobileKeyboard", nil)
+}
+
+// MobileKeyboardFull says "Full"
+// in the language the app shows.
+func MobileKeyboardFull() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyboardFull() })
+}
+
+// MobileKeyboardFull says "Full"
+// in the language of msgs.
+func (msgs Messages) MobileKeyboardFull() string {
+	return Catalog.Format(msgs.locale, "MobileKeyboardFull", nil)
+}
+
+// MobileKeyboardSplit says "Split"
+// in the language the app shows.
+func MobileKeyboardSplit() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyboardSplit() })
+}
+
+// MobileKeyboardSplit says "Split"
+// in the language of msgs.
+func (msgs Messages) MobileKeyboardSplit() string {
+	return Catalog.Format(msgs.locale, "MobileKeyboardSplit", nil)
+}
+
+// MobileKeyImportFile says "Import a key file"
+// in the language the app shows.
+func MobileKeyImportFile() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyImportFile() })
+}
+
+// MobileKeyImportFile says "Import a key file"
+// in the language of msgs.
+func (msgs Messages) MobileKeyImportFile() string {
+	return Catalog.Format(msgs.locale, "MobileKeyImportFile", nil)
+}
+
+// MobileKeyImportHint says "OpenSSH or PEM, Ed25519 or RSA"
+// in the language the app shows.
+func MobileKeyImportHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyImportHint() })
+}
+
+// MobileKeyImportHint says "OpenSSH or PEM, Ed25519 or RSA"
+// in the language of msgs.
+func (msgs Messages) MobileKeyImportHint() string {
+	return Catalog.Format(msgs.locale, "MobileKeyImportHint", nil)
+}
+
+// MobileKeyImportPaste says "Paste a private key"
+// in the language the app shows.
+func MobileKeyImportPaste() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyImportPaste() })
+}
+
+// MobileKeyImportPaste says "Paste a private key"
+// in the language of msgs.
+func (msgs Messages) MobileKeyImportPaste() string {
+	return Catalog.Format(msgs.locale, "MobileKeyImportPaste", nil)
+}
+
+// MobileKeyLocked says "This key has a passphrase."
+// in the language the app shows.
+func MobileKeyLocked() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyLocked() })
+}
+
+// MobileKeyLocked says "This key has a passphrase."
+// in the language of msgs.
+func (msgs Messages) MobileKeyLocked() string {
+	return Catalog.Format(msgs.locale, "MobileKeyLocked", nil)
+}
+
+// MobileKeyName says "Key name"
+// in the language the app shows.
+func MobileKeyName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyName() })
+}
+
+// MobileKeyName says "Key name"
+// in the language of msgs.
+func (msgs Messages) MobileKeyName() string {
+	return Catalog.Format(msgs.locale, "MobileKeyName", nil)
+}
+
+// MobileKeyNew says "New key"
+// in the language the app shows.
+func MobileKeyNew() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyNew() })
+}
+
+// MobileKeyNew says "New key"
+// in the language of msgs.
+func (msgs Messages) MobileKeyNew() string {
+	return Catalog.Format(msgs.locale, "MobileKeyNew", nil)
+}
+
+// MobileKeyNewHint says "Make an Ed25519 key on this phone"
+// in the language the app shows.
+func MobileKeyNewHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyNewHint() })
+}
+
+// MobileKeyNewHint says "Make an Ed25519 key on this phone"
+// in the language of msgs.
+func (msgs Messages) MobileKeyNewHint() string {
+	return Catalog.Format(msgs.locale, "MobileKeyNewHint", nil)
+}
+
+// MobileKeyNotAKey says "That isn't a private key"
+// in the language the app shows.
+func MobileKeyNotAKey() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyNotAKey() })
+}
+
+// MobileKeyNotAKey says "That isn't a private key"
+// in the language of msgs.
+func (msgs Messages) MobileKeyNotAKey() string {
+	return Catalog.Format(msgs.locale, "MobileKeyNotAKey", nil)
+}
+
+// MobileKeyPassphrase says "Key passphrase"
+// in the language the app shows.
+func MobileKeyPassphrase() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyPassphrase() })
+}
+
+// MobileKeyPassphrase says "Key passphrase"
+// in the language of msgs.
+func (msgs Messages) MobileKeyPassphrase() string {
+	return Catalog.Format(msgs.locale, "MobileKeyPassphrase", nil)
+}
+
+// MobileKeyUnsupported says "This kind of key can't be imported. Use Ed25519, RSA (2048 bits or more) or ECDSA P-256 or P-384."
+// in the language the app shows.
+func MobileKeyUnsupported() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyUnsupported() })
+}
+
+// MobileKeyUnsupported says "This kind of key can't be imported. Use Ed25519, RSA (2048 bits or more) or ECDSA P-256 or P-384."
+// in the language of msgs.
+func (msgs Messages) MobileKeyUnsupported() string {
+	return Catalog.Format(msgs.locale, "MobileKeyUnsupported", nil)
+}
+
+// MobileKeyWrongPassphrase says "That passphrase didn't open the key"
+// in the language the app shows.
+func MobileKeyWrongPassphrase() string {
+	return i18n.Say(func(l string) string { return In(l).MobileKeyWrongPassphrase() })
+}
+
+// MobileKeyWrongPassphrase says "That passphrase didn't open the key"
+// in the language of msgs.
+func (msgs Messages) MobileKeyWrongPassphrase() string {
+	return Catalog.Format(msgs.locale, "MobileKeyWrongPassphrase", nil)
+}
+
+// MobileLanguage says "Language"
+// in the language the app shows.
+func MobileLanguage() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLanguage() })
+}
+
+// MobileLanguage says "Language"
+// in the language of msgs.
+func (msgs Messages) MobileLanguage() string {
+	return Catalog.Format(msgs.locale, "MobileLanguage", nil)
+}
+
+// MobileLaptopMode says "Laptop mode on foldables"
+// in the language the app shows.
+func MobileLaptopMode() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLaptopMode() })
+}
+
+// MobileLaptopMode says "Laptop mode on foldables"
+// in the language of msgs.
+func (msgs Messages) MobileLaptopMode() string {
+	return Catalog.Format(msgs.locale, "MobileLaptopMode", nil)
+}
+
+// MobileLaptopModeHint says "Half-fold the phone like a laptop: the screen above the hinge, the keyboard and a touchpad below it"
+// in the language the app shows.
+func MobileLaptopModeHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLaptopModeHint() })
+}
+
+// MobileLaptopModeHint says "Half-fold the phone like a laptop: the screen above the hinge, the keyboard and a touchpad below it"
+// in the language of msgs.
+func (msgs Messages) MobileLaptopModeHint() string {
+	return Catalog.Format(msgs.locale, "MobileLaptopModeHint", nil)
+}
+
+// MobileLaptopSafeArea says "Keep clear of system bars"
+// in the language the app shows.
+func MobileLaptopSafeArea() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLaptopSafeArea() })
+}
+
+// MobileLaptopSafeArea says "Keep clear of system bars"
+// in the language of msgs.
+func (msgs Messages) MobileLaptopSafeArea() string {
+	return Catalog.Format(msgs.locale, "MobileLaptopSafeArea", nil)
+}
+
+// MobileLaptopSafeAreaHint says "In laptop mode, leave room for the status bar at the top and the navigation bar at the bottom"
+// in the language the app shows.
+func MobileLaptopSafeAreaHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLaptopSafeAreaHint() })
+}
+
+// MobileLaptopSafeAreaHint says "In laptop mode, leave room for the status bar at the top and the navigation bar at the bottom"
+// in the language of msgs.
+func (msgs Messages) MobileLaptopSafeAreaHint() string {
+	return Catalog.Format(msgs.locale, "MobileLaptopSafeAreaHint", nil)
+}
+
+// MobileLatencyFirst says "Lowest latency first"
+// in the language the app shows.
+func MobileLatencyFirst() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLatencyFirst() })
+}
+
+// MobileLatencyFirst says "Lowest latency first"
+// in the language of msgs.
+func (msgs Messages) MobileLatencyFirst() string {
+	return Catalog.Format(msgs.locale, "MobileLatencyFirst", nil)
+}
+
+// MobileLatencyFirstHint says "Prefer the fastest path over the cheapest"
+// in the language the app shows.
+func MobileLatencyFirstHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLatencyFirstHint() })
+}
+
+// MobileLatencyFirstHint says "Prefer the fastest path over the cheapest"
+// in the language of msgs.
+func (msgs Messages) MobileLatencyFirstHint() string {
+	return Catalog.Format(msgs.locale, "MobileLatencyFirstHint", nil)
+}
+
+// MobileLogsPrivacy says "Logs hold device IDs, addresses and errors, never passwords or keys."
+// in the language the app shows.
+func MobileLogsPrivacy() string {
+	return i18n.Say(func(l string) string { return In(l).MobileLogsPrivacy() })
+}
+
+// MobileLogsPrivacy says "Logs hold device IDs, addresses and errors, never passwords or keys."
+// in the language of msgs.
+func (msgs Messages) MobileLogsPrivacy() string {
+	return Catalog.Format(msgs.locale, "MobileLogsPrivacy", nil)
+}
+
+// MobileMacAccount says "Mac account"
+// in the language the app shows.
+func MobileMacAccount() string {
+	return i18n.Say(func(l string) string { return In(l).MobileMacAccount() })
+}
+
+// MobileMacAccount says "Mac account"
+// in the language of msgs.
+func (msgs Messages) MobileMacAccount() string {
+	return Catalog.Format(msgs.locale, "MobileMacAccount", nil)
+}
+
+// MobileMemoryOnly says "Secrets in memory only"
+// in the language the app shows.
+func MobileMemoryOnly() string {
+	return i18n.Say(func(l string) string { return In(l).MobileMemoryOnly() })
+}
+
+// MobileMemoryOnly says "Secrets in memory only"
+// in the language of msgs.
+func (msgs Messages) MobileMemoryOnly() string {
+	return Catalog.Format(msgs.locale, "MobileMemoryOnly", nil)
+}
+
+// MobileMemoryOnlyHint says "This phone's keystore isn't available, so saved passwords and keys are lost when the app closes."
+// in the language the app shows.
+func MobileMemoryOnlyHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileMemoryOnlyHint() })
+}
+
+// MobileMemoryOnlyHint says "This phone's keystore isn't available, so saved passwords and keys are lost when the app closes."
+// in the language of msgs.
+func (msgs Messages) MobileMemoryOnlyHint() string {
+	return Catalog.Format(msgs.locale, "MobileMemoryOnlyHint", nil)
+}
+
+// MobileMore says "More"
+// in the language the app shows.
+func MobileMore() string {
+	return i18n.Say(func(l string) string { return In(l).MobileMore() })
+}
+
+// MobileMore says "More"
+// in the language of msgs.
+func (msgs Messages) MobileMore() string {
+	return Catalog.Format(msgs.locale, "MobileMore", nil)
+}
+
+// MobileMouseLeft says "Left click"
+// in the language the app shows.
+func MobileMouseLeft() string {
+	return i18n.Say(func(l string) string { return In(l).MobileMouseLeft() })
+}
+
+// MobileMouseLeft says "Left click"
+// in the language of msgs.
+func (msgs Messages) MobileMouseLeft() string {
+	return Catalog.Format(msgs.locale, "MobileMouseLeft", nil)
+}
+
+// MobileMouseRight says "Right click"
+// in the language the app shows.
+func MobileMouseRight() string {
+	return i18n.Say(func(l string) string { return In(l).MobileMouseRight() })
+}
+
+// MobileMouseRight says "Right click"
+// in the language of msgs.
+func (msgs Messages) MobileMouseRight() string {
+	return Catalog.Format(msgs.locale, "MobileMouseRight", nil)
+}
+
+// MobileNanokvm says "NanoKVM"
+// in the language the app shows.
+func MobileNanokvm() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNanokvm() })
+}
+
+// MobileNanokvm says "NanoKVM"
+// in the language of msgs.
+func (msgs Messages) MobileNanokvm() string {
+	return Catalog.Format(msgs.locale, "MobileNanokvm", nil)
+}
+
+// MobileNavDevices says "Devices"
+// in the language the app shows.
+func MobileNavDevices() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNavDevices() })
+}
+
+// MobileNavDevices says "Devices"
+// in the language of msgs.
+func (msgs Messages) MobileNavDevices() string {
+	return Catalog.Format(msgs.locale, "MobileNavDevices", nil)
+}
+
+// MobileNavSessions says "Sessions"
+// in the language the app shows.
+func MobileNavSessions() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNavSessions() })
+}
+
+// MobileNavSessions says "Sessions"
+// in the language of msgs.
+func (msgs Messages) MobileNavSessions() string {
+	return Catalog.Format(msgs.locale, "MobileNavSessions", nil)
+}
+
+// MobileNavSettings says "Settings"
+// in the language the app shows.
+func MobileNavSettings() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNavSettings() })
+}
+
+// MobileNavSettings says "Settings"
+// in the language of msgs.
+func (msgs Messages) MobileNavSettings() string {
+	return Catalog.Format(msgs.locale, "MobileNavSettings", nil)
+}
+
+// MobileNetConnecting says "Connecting"
+// in the language the app shows.
+func MobileNetConnecting() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetConnecting() })
+}
+
+// MobileNetConnecting says "Connecting"
+// in the language of msgs.
+func (msgs Messages) MobileNetConnecting() string {
+	return Catalog.Format(msgs.locale, "MobileNetConnecting", nil)
+}
+
+// MobileNetError says "Network error"
+// in the language the app shows.
+func MobileNetError() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetError() })
+}
+
+// MobileNetError says "Network error"
+// in the language of msgs.
+func (msgs Messages) MobileNetError() string {
+	return Catalog.Format(msgs.locale, "MobileNetError", nil)
+}
+
+// MobileNetOff says "No network"
+// in the language the app shows.
+func MobileNetOff() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetOff() })
+}
+
+// MobileNetOff says "No network"
+// in the language of msgs.
+func (msgs Messages) MobileNetOff() string {
+	return Catalog.Format(msgs.locale, "MobileNetOff", nil)
+}
+
+// MobileNetOnline says "Online"
+// in the language the app shows.
+func MobileNetOnline() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetOnline() })
+}
+
+// MobileNetOnline says "Online"
+// in the language of msgs.
+func (msgs Messages) MobileNetOnline() string {
+	return Catalog.Format(msgs.locale, "MobileNetOnline", nil)
+}
+
+// MobileNetworkAdd says "Add network"
+// in the language the app shows.
+func MobileNetworkAdd() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkAdd() })
+}
+
+// MobileNetworkAdd says "Add network"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkAdd() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkAdd", nil)
+}
+
+// MobileNetworkDevices says "{count, plural, one {1 device} other {# devices}}"
+// in the language the app shows.
+func MobileNetworkDevices(count int) string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkDevices(count) })
+}
+
+// MobileNetworkDevices says "{count, plural, one {1 device} other {# devices}}"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkDevices(count int) string {
+	return Catalog.Format(msgs.locale, "MobileNetworkDevices", map[string]any{"count": count})
+}
+
+// MobileNetworkEdit says "Edit network"
+// in the language the app shows.
+func MobileNetworkEdit() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkEdit() })
+}
+
+// MobileNetworkEdit says "Edit network"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkEdit() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkEdit", nil)
+}
+
+// MobileNetworkLabel says "Label"
+// in the language the app shows.
+func MobileNetworkLabel() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkLabel() })
+}
+
+// MobileNetworkLabel says "Label"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkLabel() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkLabel", nil)
+}
+
+// MobileNetworkName says "Network name"
+// in the language the app shows.
+func MobileNetworkName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkName() })
+}
+
+// MobileNetworkName says "Network name"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkName() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkName", nil)
+}
+
+// MobileNetworks says "Networks"
+// in the language the app shows.
+func MobileNetworks() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworks() })
+}
+
+// MobileNetworks says "Networks"
+// in the language of msgs.
+func (msgs Messages) MobileNetworks() string {
+	return Catalog.Format(msgs.locale, "MobileNetworks", nil)
+}
+
+// MobileNetworkSecret says "Network secret"
+// in the language the app shows.
+func MobileNetworkSecret() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkSecret() })
+}
+
+// MobileNetworkSecret says "Network secret"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkSecret() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkSecret", nil)
+}
+
+// MobileNetworkSecretKeep says "Leave empty to keep the current secret"
+// in the language the app shows.
+func MobileNetworkSecretKeep() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkSecretKeep() })
+}
+
+// MobileNetworkSecretKeep says "Leave empty to keep the current secret"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkSecretKeep() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkSecretKeep", nil)
+}
+
+// MobileNetworkServerAdd says "Add server"
+// in the language the app shows.
+func MobileNetworkServerAdd() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkServerAdd() })
+}
+
+// MobileNetworkServerAdd says "Add server"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkServerAdd() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkServerAdd", nil)
+}
+
+// MobileNetworkServerHint says "Such as tcp://host:11010"
+// in the language the app shows.
+func MobileNetworkServerHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkServerHint() })
+}
+
+// MobileNetworkServerHint says "Such as tcp://host:11010"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkServerHint() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkServerHint", nil)
+}
+
+// MobileNetworkServers says "Servers"
+// in the language the app shows.
+func MobileNetworkServers() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworkServers() })
+}
+
+// MobileNetworkServers says "Servers"
+// in the language of msgs.
+func (msgs Messages) MobileNetworkServers() string {
+	return Catalog.Format(msgs.locale, "MobileNetworkServers", nil)
+}
+
+// MobileNetworksExplain says "Join up to 8 EasyTier networks. Devices on any of them can reach each other."
+// in the language the app shows.
+func MobileNetworksExplain() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNetworksExplain() })
+}
+
+// MobileNetworksExplain says "Join up to 8 EasyTier networks. Devices on any of them can reach each other."
+// in the language of msgs.
+func (msgs Messages) MobileNetworksExplain() string {
+	return Catalog.Format(msgs.locale, "MobileNetworksExplain", nil)
+}
+
+// MobileNoDevices says "No devices yet"
+// in the language the app shows.
+func MobileNoDevices() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoDevices() })
+}
+
+// MobileNoDevices says "No devices yet"
+// in the language of msgs.
+func (msgs Messages) MobileNoDevices() string {
+	return Catalog.Format(msgs.locale, "MobileNoDevices", nil)
+}
+
+// MobileNoDeviceSelected says "Choose a device"
+// in the language the app shows.
+func MobileNoDeviceSelected() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoDeviceSelected() })
+}
+
+// MobileNoDeviceSelected says "Choose a device"
+// in the language of msgs.
+func (msgs Messages) MobileNoDeviceSelected() string {
+	return Catalog.Format(msgs.locale, "MobileNoDeviceSelected", nil)
+}
+
+// MobileNoDevicesHint says "Devices on your networks appear here. You can also connect by ID or address."
+// in the language the app shows.
+func MobileNoDevicesHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoDevicesHint() })
+}
+
+// MobileNoDevicesHint says "Devices on your networks appear here. You can also connect by ID or address."
+// in the language of msgs.
+func (msgs Messages) MobileNoDevicesHint() string {
+	return Catalog.Format(msgs.locale, "MobileNoDevicesHint", nil)
+}
+
+// MobileNoDevicesNoNetwork says "Join a network in Settings to see your devices."
+// in the language the app shows.
+func MobileNoDevicesNoNetwork() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoDevicesNoNetwork() })
+}
+
+// MobileNoDevicesNoNetwork says "Join a network in Settings to see your devices."
+// in the language of msgs.
+func (msgs Messages) MobileNoDevicesNoNetwork() string {
+	return Catalog.Format(msgs.locale, "MobileNoDevicesNoNetwork", nil)
+}
+
+// MobileNoSessions says "No open sessions"
+// in the language the app shows.
+func MobileNoSessions() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoSessions() })
+}
+
+// MobileNoSessions says "No open sessions"
+// in the language of msgs.
+func (msgs Messages) MobileNoSessions() string {
+	return Catalog.Format(msgs.locale, "MobileNoSessions", nil)
+}
+
+// MobileNoSignIn says "No sign-in"
+// in the language the app shows.
+func MobileNoSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoSignIn() })
+}
+
+// MobileNoSignIn says "No sign-in"
+// in the language of msgs.
+func (msgs Messages) MobileNoSignIn() string {
+	return Catalog.Format(msgs.locale, "MobileNoSignIn", nil)
+}
+
+// MobileNotInThisBuild says "Not in this build yet"
+// in the language the app shows.
+func MobileNotInThisBuild() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNotInThisBuild() })
+}
+
+// MobileNotInThisBuild says "Not in this build yet"
+// in the language of msgs.
+func (msgs Messages) MobileNotInThisBuild() string {
+	return Catalog.Format(msgs.locale, "MobileNotInThisBuild", nil)
+}
+
+// MobileNotSaved says "Not saved"
+// in the language the app shows.
+func MobileNotSaved() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNotSaved() })
+}
+
+// MobileNotSaved says "Not saved"
+// in the language of msgs.
+func (msgs Messages) MobileNotSaved() string {
+	return Catalog.Format(msgs.locale, "MobileNotSaved", nil)
+}
+
+// MobileNoViewPermission says "This device may not view the host's screen."
+// in the language the app shows.
+func MobileNoViewPermission() string {
+	return i18n.Say(func(l string) string { return In(l).MobileNoViewPermission() })
+}
+
+// MobileNoViewPermission says "This device may not view the host's screen."
+// in the language of msgs.
+func (msgs Messages) MobileNoViewPermission() string {
+	return Catalog.Format(msgs.locale, "MobileNoViewPermission", nil)
+}
+
+// MobileOfflineHint says "The device is offline. It shows up when it's back on a network you share."
+// in the language the app shows.
+func MobileOfflineHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOfflineHint() })
+}
+
+// MobileOfflineHint says "The device is offline. It shows up when it's back on a network you share."
+// in the language of msgs.
+func (msgs Messages) MobileOfflineHint() string {
+	return Catalog.Format(msgs.locale, "MobileOfflineHint", nil)
+}
+
+// MobileOk says "OK"
+// in the language the app shows.
+func MobileOk() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOk() })
+}
+
+// MobileOk says "OK"
+// in the language of msgs.
+func (msgs Messages) MobileOk() string {
+	return Catalog.Format(msgs.locale, "MobileOk", nil)
+}
+
+// MobileOpenDesktop says "Open desktop"
+// in the language the app shows.
+func MobileOpenDesktop() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOpenDesktop() })
+}
+
+// MobileOpenDesktop says "Open desktop"
+// in the language of msgs.
+func (msgs Messages) MobileOpenDesktop() string {
+	return Catalog.Format(msgs.locale, "MobileOpenDesktop", nil)
+}
+
+// MobileOthersInNetworks says "Others in my networks"
+// in the language the app shows.
+func MobileOthersInNetworks() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOthersInNetworks() })
+}
+
+// MobileOthersInNetworks says "Others in my networks"
+// in the language of msgs.
+func (msgs Messages) MobileOthersInNetworks() string {
+	return Catalog.Format(msgs.locale, "MobileOthersInNetworks", nil)
+}
+
+// MobileOthersNone says "No other Kyokai device is online in your networks."
+// in the language the app shows.
+func MobileOthersNone() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOthersNone() })
+}
+
+// MobileOthersNone says "No other Kyokai device is online in your networks."
+// in the language of msgs.
+func (msgs Messages) MobileOthersNone() string {
+	return Catalog.Format(msgs.locale, "MobileOthersNone", nil)
+}
+
+// MobileOthersNote says "Kyokai devices you haven't connected to"
+// in the language the app shows.
+func MobileOthersNote() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOthersNote() })
+}
+
+// MobileOthersNote says "Kyokai devices you haven't connected to"
+// in the language of msgs.
+func (msgs Messages) MobileOthersNote() string {
+	return Catalog.Format(msgs.locale, "MobileOthersNote", nil)
+}
+
+// MobileOthersTitle says "Others in my networks"
+// in the language the app shows.
+func MobileOthersTitle() string {
+	return i18n.Say(func(l string) string { return In(l).MobileOthersTitle() })
+}
+
+// MobileOthersTitle says "Others in my networks"
+// in the language of msgs.
+func (msgs Messages) MobileOthersTitle() string {
+	return Catalog.Format(msgs.locale, "MobileOthersTitle", nil)
+}
+
+// MobilePassword says "Password"
+// in the language the app shows.
+func MobilePassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePassword() })
+}
+
+// MobilePassword says "Password"
+// in the language of msgs.
+func (msgs Messages) MobilePassword() string {
+	return Catalog.Format(msgs.locale, "MobilePassword", nil)
+}
+
+// MobilePasswordFor says "Password for {name}"
+// in the language the app shows.
+func MobilePasswordFor(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobilePasswordFor(name) })
+}
+
+// MobilePasswordFor says "Password for {name}"
+// in the language of msgs.
+func (msgs Messages) MobilePasswordFor(name string) string {
+	return Catalog.Format(msgs.locale, "MobilePasswordFor", map[string]any{"name": name})
+}
+
+// MobilePasswordHint says "The host's connection password"
+// in the language the app shows.
+func MobilePasswordHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePasswordHint() })
+}
+
+// MobilePasswordHint says "The host's connection password"
+// in the language of msgs.
+func (msgs Messages) MobilePasswordHint() string {
+	return Catalog.Format(msgs.locale, "MobilePasswordHint", nil)
+}
+
+// MobilePaste says "Paste"
+// in the language the app shows.
+func MobilePaste() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePaste() })
+}
+
+// MobilePaste says "Paste"
+// in the language of msgs.
+func (msgs Messages) MobilePaste() string {
+	return Catalog.Format(msgs.locale, "MobilePaste", nil)
+}
+
+// MobilePathAddress says "Via {address}"
+// in the language the app shows.
+func MobilePathAddress(address string) string {
+	return i18n.Say(func(l string) string { return In(l).MobilePathAddress(address) })
+}
+
+// MobilePathAddress says "Via {address}"
+// in the language of msgs.
+func (msgs Messages) MobilePathAddress(address string) string {
+	return Catalog.Format(msgs.locale, "MobilePathAddress", map[string]any{"address": address})
+}
+
+// MobilePathDirect says "Direct"
+// in the language the app shows.
+func MobilePathDirect() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePathDirect() })
+}
+
+// MobilePathDirect says "Direct"
+// in the language of msgs.
+func (msgs Messages) MobilePathDirect() string {
+	return Catalog.Format(msgs.locale, "MobilePathDirect", nil)
+}
+
+// MobilePathLan says "Local network"
+// in the language the app shows.
+func MobilePathLan() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePathLan() })
+}
+
+// MobilePathLan says "Local network"
+// in the language of msgs.
+func (msgs Messages) MobilePathLan() string {
+	return Catalog.Format(msgs.locale, "MobilePathLan", nil)
+}
+
+// MobilePathRelay says "Relay"
+// in the language the app shows.
+func MobilePathRelay() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePathRelay() })
+}
+
+// MobilePathRelay says "Relay"
+// in the language of msgs.
+func (msgs Messages) MobilePathRelay() string {
+	return Catalog.Format(msgs.locale, "MobilePathRelay", nil)
+}
+
+// MobilePictureTop says "Picture at the top"
+// in the language the app shows.
+func MobilePictureTop() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePictureTop() })
+}
+
+// MobilePictureTop says "Picture at the top"
+// in the language of msgs.
+func (msgs Messages) MobilePictureTop() string {
+	return Catalog.Format(msgs.locale, "MobilePictureTop", nil)
+}
+
+// MobilePictureTopHint says "When the host's screen doesn't fill the view, keep it at the top instead of the middle"
+// in the language the app shows.
+func MobilePictureTopHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePictureTopHint() })
+}
+
+// MobilePictureTopHint says "When the host's screen doesn't fill the view, keep it at the top instead of the middle"
+// in the language of msgs.
+func (msgs Messages) MobilePictureTopHint() string {
+	return Catalog.Format(msgs.locale, "MobilePictureTopHint", nil)
+}
+
+// MobilePointerSpeed says "Pointer speed"
+// in the language the app shows.
+func MobilePointerSpeed() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePointerSpeed() })
+}
+
+// MobilePointerSpeed says "Pointer speed"
+// in the language of msgs.
+func (msgs Messages) MobilePointerSpeed() string {
+	return Catalog.Format(msgs.locale, "MobilePointerSpeed", nil)
+}
+
+// MobilePointerTouch says "Touch"
+// in the language the app shows.
+func MobilePointerTouch() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePointerTouch() })
+}
+
+// MobilePointerTouch says "Touch"
+// in the language of msgs.
+func (msgs Messages) MobilePointerTouch() string {
+	return Catalog.Format(msgs.locale, "MobilePointerTouch", nil)
+}
+
+// MobilePointerTrackpad says "Trackpad"
+// in the language the app shows.
+func MobilePointerTrackpad() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePointerTrackpad() })
+}
+
+// MobilePointerTrackpad says "Trackpad"
+// in the language of msgs.
+func (msgs Messages) MobilePointerTrackpad() string {
+	return Catalog.Format(msgs.locale, "MobilePointerTrackpad", nil)
+}
+
+// MobilePrimary says "Primary"
+// in the language the app shows.
+func MobilePrimary() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePrimary() })
+}
+
+// MobilePrimary says "Primary"
+// in the language of msgs.
+func (msgs Messages) MobilePrimary() string {
+	return Catalog.Format(msgs.locale, "MobilePrimary", nil)
+}
+
+// MobilePublicKeyCopied says "Public key copied"
+// in the language the app shows.
+func MobilePublicKeyCopied() string {
+	return i18n.Say(func(l string) string { return In(l).MobilePublicKeyCopied() })
+}
+
+// MobilePublicKeyCopied says "Public key copied"
+// in the language of msgs.
+func (msgs Messages) MobilePublicKeyCopied() string {
+	return Catalog.Format(msgs.locale, "MobilePublicKeyCopied", nil)
+}
+
+// MobileQuality says "Quality"
+// in the language the app shows.
+func MobileQuality() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQuality() })
+}
+
+// MobileQuality says "Quality"
+// in the language of msgs.
+func (msgs Messages) MobileQuality() string {
+	return Catalog.Format(msgs.locale, "MobileQuality", nil)
+}
+
+// MobileQualityBalanced says "Balanced"
+// in the language the app shows.
+func MobileQualityBalanced() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualityBalanced() })
+}
+
+// MobileQualityBalanced says "Balanced"
+// in the language of msgs.
+func (msgs Messages) MobileQualityBalanced() string {
+	return Catalog.Format(msgs.locale, "MobileQualityBalanced", nil)
+}
+
+// MobileQualityBest says "Best picture"
+// in the language the app shows.
+func MobileQualityBest() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualityBest() })
+}
+
+// MobileQualityBest says "Best picture"
+// in the language of msgs.
+func (msgs Messages) MobileQualityBest() string {
+	return Catalog.Format(msgs.locale, "MobileQualityBest", nil)
+}
+
+// MobileQualityCodec says "Codec"
+// in the language the app shows.
+func MobileQualityCodec() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualityCodec() })
+}
+
+// MobileQualityCodec says "Codec"
+// in the language of msgs.
+func (msgs Messages) MobileQualityCodec() string {
+	return Catalog.Format(msgs.locale, "MobileQualityCodec", nil)
+}
+
+// MobileQualityFps says "Frame rate"
+// in the language the app shows.
+func MobileQualityFps() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualityFps() })
+}
+
+// MobileQualityFps says "Frame rate"
+// in the language of msgs.
+func (msgs Messages) MobileQualityFps() string {
+	return Catalog.Format(msgs.locale, "MobileQualityFps", nil)
+}
+
+// MobileQualityPreset says "Preset"
+// in the language the app shows.
+func MobileQualityPreset() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualityPreset() })
+}
+
+// MobileQualityPreset says "Preset"
+// in the language of msgs.
+func (msgs Messages) MobileQualityPreset() string {
+	return Catalog.Format(msgs.locale, "MobileQualityPreset", nil)
+}
+
+// MobileQualityResolution says "Resolution"
+// in the language the app shows.
+func MobileQualityResolution() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualityResolution() })
+}
+
+// MobileQualityResolution says "Resolution"
+// in the language of msgs.
+func (msgs Messages) MobileQualityResolution() string {
+	return Catalog.Format(msgs.locale, "MobileQualityResolution", nil)
+}
+
+// MobileQualitySpeed says "Fastest"
+// in the language the app shows.
+func MobileQualitySpeed() string {
+	return i18n.Say(func(l string) string { return In(l).MobileQualitySpeed() })
+}
+
+// MobileQualitySpeed says "Fastest"
+// in the language of msgs.
+func (msgs Messages) MobileQualitySpeed() string {
+	return Catalog.Format(msgs.locale, "MobileQualitySpeed", nil)
+}
+
+// MobileReconnecting says "Reconnecting…"
+// in the language the app shows.
+func MobileReconnecting() string {
+	return i18n.Say(func(l string) string { return In(l).MobileReconnecting() })
+}
+
+// MobileReconnecting says "Reconnecting…"
+// in the language of msgs.
+func (msgs Messages) MobileReconnecting() string {
+	return Catalog.Format(msgs.locale, "MobileReconnecting", nil)
+}
+
+// MobileRememberPassword says "Remember password"
+// in the language the app shows.
+func MobileRememberPassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRememberPassword() })
+}
+
+// MobileRememberPassword says "Remember password"
+// in the language of msgs.
+func (msgs Messages) MobileRememberPassword() string {
+	return Catalog.Format(msgs.locale, "MobileRememberPassword", nil)
+}
+
+// MobileRememberSignIn says "Remember sign-in"
+// in the language the app shows.
+func MobileRememberSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRememberSignIn() })
+}
+
+// MobileRememberSignIn says "Remember sign-in"
+// in the language of msgs.
+func (msgs Messages) MobileRememberSignIn() string {
+	return Catalog.Format(msgs.locale, "MobileRememberSignIn", nil)
+}
+
+// MobileRemove says "Remove"
+// in the language the app shows.
+func MobileRemove() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRemove() })
+}
+
+// MobileRemove says "Remove"
+// in the language of msgs.
+func (msgs Messages) MobileRemove() string {
+	return Catalog.Format(msgs.locale, "MobileRemove", nil)
+}
+
+// MobileRemoveDevice says "Remove device"
+// in the language the app shows.
+func MobileRemoveDevice() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRemoveDevice() })
+}
+
+// MobileRemoveDevice says "Remove device"
+// in the language of msgs.
+func (msgs Messages) MobileRemoveDevice() string {
+	return Catalog.Format(msgs.locale, "MobileRemoveDevice", nil)
+}
+
+// MobileRemoveDeviceHint says "Remove {name} and what this phone saved for it?"
+// in the language the app shows.
+func MobileRemoveDeviceHint(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileRemoveDeviceHint(name) })
+}
+
+// MobileRemoveDeviceHint says "Remove {name} and what this phone saved for it?"
+// in the language of msgs.
+func (msgs Messages) MobileRemoveDeviceHint(name string) string {
+	return Catalog.Format(msgs.locale, "MobileRemoveDeviceHint", map[string]any{"name": name})
+}
+
+// MobileRouteAdd says "Add an address"
+// in the language the app shows.
+func MobileRouteAdd() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRouteAdd() })
+}
+
+// MobileRouteAdd says "Add an address"
+// in the language of msgs.
+func (msgs Messages) MobileRouteAdd() string {
+	return Catalog.Format(msgs.locale, "MobileRouteAdd", nil)
+}
+
+// MobileRouteAddHint says "IP or host name, optionally with :port"
+// in the language the app shows.
+func MobileRouteAddHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRouteAddHint() })
+}
+
+// MobileRouteAddHint says "IP or host name, optionally with :port"
+// in the language of msgs.
+func (msgs Messages) MobileRouteAddHint() string {
+	return Catalog.Format(msgs.locale, "MobileRouteAddHint", nil)
+}
+
+// MobileRouteAuto says "Automatic"
+// in the language the app shows.
+func MobileRouteAuto() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRouteAuto() })
+}
+
+// MobileRouteAuto says "Automatic"
+// in the language of msgs.
+func (msgs Messages) MobileRouteAuto() string {
+	return Catalog.Format(msgs.locale, "MobileRouteAuto", nil)
+}
+
+// MobileRouteAutoHint says "Use the best path Kyokai finds"
+// in the language the app shows.
+func MobileRouteAutoHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRouteAutoHint() })
+}
+
+// MobileRouteAutoHint says "Use the best path Kyokai finds"
+// in the language of msgs.
+func (msgs Messages) MobileRouteAutoHint() string {
+	return Catalog.Format(msgs.locale, "MobileRouteAutoHint", nil)
+}
+
+// MobileRouteNetwork says "Through the network"
+// in the language the app shows.
+func MobileRouteNetwork() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRouteNetwork() })
+}
+
+// MobileRouteNetwork says "Through the network"
+// in the language of msgs.
+func (msgs Messages) MobileRouteNetwork() string {
+	return Catalog.Format(msgs.locale, "MobileRouteNetwork", nil)
+}
+
+// MobileRouteOk says "Reachable"
+// in the language the app shows.
+func MobileRouteOk() string {
+	return i18n.Say(func(l string) string { return In(l).MobileRouteOk() })
+}
+
+// MobileRouteOk says "Reachable"
+// in the language of msgs.
+func (msgs Messages) MobileRouteOk() string {
+	return Catalog.Format(msgs.locale, "MobileRouteOk", nil)
+}
+
+// MobileSave says "Save"
+// in the language the app shows.
+func MobileSave() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSave() })
+}
+
+// MobileSave says "Save"
+// in the language of msgs.
+func (msgs Messages) MobileSave() string {
+	return Catalog.Format(msgs.locale, "MobileSave", nil)
+}
+
+// MobileSaved says "Saved"
+// in the language the app shows.
+func MobileSaved() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSaved() })
+}
+
+// MobileSaved says "Saved"
+// in the language of msgs.
+func (msgs Messages) MobileSaved() string {
+	return Catalog.Format(msgs.locale, "MobileSaved", nil)
+}
+
+// MobileSavedPassword says "Saved password"
+// in the language the app shows.
+func MobileSavedPassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSavedPassword() })
+}
+
+// MobileSavedPassword says "Saved password"
+// in the language of msgs.
+func (msgs Messages) MobileSavedPassword() string {
+	return Catalog.Format(msgs.locale, "MobileSavedPassword", nil)
+}
+
+// MobileScroll says "Scroll"
+// in the language the app shows.
+func MobileScroll() string {
+	return i18n.Say(func(l string) string { return In(l).MobileScroll() })
+}
+
+// MobileScroll says "Scroll"
+// in the language of msgs.
+func (msgs Messages) MobileScroll() string {
+	return Catalog.Format(msgs.locale, "MobileScroll", nil)
+}
+
+// MobileSectionAbout says "About"
+// in the language the app shows.
+func MobileSectionAbout() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionAbout() })
+}
+
+// MobileSectionAbout says "About"
+// in the language of msgs.
+func (msgs Messages) MobileSectionAbout() string {
+	return Catalog.Format(msgs.locale, "MobileSectionAbout", nil)
+}
+
+// MobileSectionAppearance says "Appearance"
+// in the language the app shows.
+func MobileSectionAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionAppearance() })
+}
+
+// MobileSectionAppearance says "Appearance"
+// in the language of msgs.
+func (msgs Messages) MobileSectionAppearance() string {
+	return Catalog.Format(msgs.locale, "MobileSectionAppearance", nil)
+}
+
+// MobileSectionInput says "Input"
+// in the language the app shows.
+func MobileSectionInput() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionInput() })
+}
+
+// MobileSectionInput says "Input"
+// in the language of msgs.
+func (msgs Messages) MobileSectionInput() string {
+	return Catalog.Format(msgs.locale, "MobileSectionInput", nil)
+}
+
+// MobileSectionKeys says "Sign-in keys"
+// in the language the app shows.
+func MobileSectionKeys() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionKeys() })
+}
+
+// MobileSectionKeys says "Sign-in keys"
+// in the language of msgs.
+func (msgs Messages) MobileSectionKeys() string {
+	return Catalog.Format(msgs.locale, "MobileSectionKeys", nil)
+}
+
+// MobileSectionNetworks says "Networks"
+// in the language the app shows.
+func MobileSectionNetworks() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionNetworks() })
+}
+
+// MobileSectionNetworks says "Networks"
+// in the language of msgs.
+func (msgs Messages) MobileSectionNetworks() string {
+	return Catalog.Format(msgs.locale, "MobileSectionNetworks", nil)
+}
+
+// MobileSectionRoutes says "Paths"
+// in the language the app shows.
+func MobileSectionRoutes() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionRoutes() })
+}
+
+// MobileSectionRoutes says "Paths"
+// in the language of msgs.
+func (msgs Messages) MobileSectionRoutes() string {
+	return Catalog.Format(msgs.locale, "MobileSectionRoutes", nil)
+}
+
+// MobileSectionSignIn says "Sign-in"
+// in the language the app shows.
+func MobileSectionSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionSignIn() })
+}
+
+// MobileSectionSignIn says "Sign-in"
+// in the language of msgs.
+func (msgs Messages) MobileSectionSignIn() string {
+	return Catalog.Format(msgs.locale, "MobileSectionSignIn", nil)
+}
+
+// MobileSectionStatus says "Status"
+// in the language the app shows.
+func MobileSectionStatus() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionStatus() })
+}
+
+// MobileSectionStatus says "Status"
+// in the language of msgs.
+func (msgs Messages) MobileSectionStatus() string {
+	return Catalog.Format(msgs.locale, "MobileSectionStatus", nil)
+}
+
+// MobileSectionThisDevice says "This device"
+// in the language the app shows.
+func MobileSectionThisDevice() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSectionThisDevice() })
+}
+
+// MobileSectionThisDevice says "This device"
+// in the language of msgs.
+func (msgs Messages) MobileSectionThisDevice() string {
+	return Catalog.Format(msgs.locale, "MobileSectionThisDevice", nil)
+}
+
+// MobileSend says "Send"
+// in the language the app shows.
+func MobileSend() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSend() })
+}
+
+// MobileSend says "Send"
+// in the language of msgs.
+func (msgs Messages) MobileSend() string {
+	return Catalog.Format(msgs.locale, "MobileSend", nil)
+}
+
+// MobileSendClipboard says "Send clipboard"
+// in the language the app shows.
+func MobileSendClipboard() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSendClipboard() })
+}
+
+// MobileSendClipboard says "Send clipboard"
+// in the language of msgs.
+func (msgs Messages) MobileSendClipboard() string {
+	return Catalog.Format(msgs.locale, "MobileSendClipboard", nil)
+}
+
+// MobileServiceRdp says "Remote Desktop (RDP)"
+// in the language the app shows.
+func MobileServiceRdp() string {
+	return i18n.Say(func(l string) string { return In(l).MobileServiceRdp() })
+}
+
+// MobileServiceRdp says "Remote Desktop (RDP)"
+// in the language of msgs.
+func (msgs Messages) MobileServiceRdp() string {
+	return Catalog.Format(msgs.locale, "MobileServiceRdp", nil)
+}
+
+// MobileServiceSsh says "Terminal (SSH)"
+// in the language the app shows.
+func MobileServiceSsh() string {
+	return i18n.Say(func(l string) string { return In(l).MobileServiceSsh() })
+}
+
+// MobileServiceSsh says "Terminal (SSH)"
+// in the language of msgs.
+func (msgs Messages) MobileServiceSsh() string {
+	return Catalog.Format(msgs.locale, "MobileServiceSsh", nil)
+}
+
+// MobileServiceVnc says "VNC"
+// in the language the app shows.
+func MobileServiceVnc() string {
+	return i18n.Say(func(l string) string { return In(l).MobileServiceVnc() })
+}
+
+// MobileServiceVnc says "VNC"
+// in the language of msgs.
+func (msgs Messages) MobileServiceVnc() string {
+	return Catalog.Format(msgs.locale, "MobileServiceVnc", nil)
+}
+
+// MobileSessionEnded says "Session ended"
+// in the language the app shows.
+func MobileSessionEnded() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSessionEnded() })
+}
+
+// MobileSessionEnded says "Session ended"
+// in the language of msgs.
+func (msgs Messages) MobileSessionEnded() string {
+	return Catalog.Format(msgs.locale, "MobileSessionEnded", nil)
+}
+
+// MobileSettingsNavPlacement says "Navigation position"
+// in the language the app shows.
+func MobileSettingsNavPlacement() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacement() })
+}
+
+// MobileSettingsNavPlacement says "Navigation position"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsNavPlacement() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacement", nil)
+}
+
+// MobileSettingsNavPlacementBottom says "Bottom"
+// in the language the app shows.
+func MobileSettingsNavPlacementBottom() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementBottom() })
+}
+
+// MobileSettingsNavPlacementBottom says "Bottom"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsNavPlacementBottom() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementBottom", nil)
+}
+
+// MobileSettingsNavPlacementDesc says "Bottom everywhere, at the side on wide screens such as unfolded foldables and tablets, or at the side everywhere (not…"
+// in the language the app shows.
+func MobileSettingsNavPlacementDesc() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementDesc() })
+}
+
+// MobileSettingsNavPlacementDesc says "Bottom everywhere, at the side on wide screens such as unfolded foldables and tablets, or at the side everywhere (not…"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsNavPlacementDesc() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementDesc", nil)
+}
+
+// MobileSettingsNavPlacementSide says "Side"
+// in the language the app shows.
+func MobileSettingsNavPlacementSide() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementSide() })
+}
+
+// MobileSettingsNavPlacementSide says "Side"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsNavPlacementSide() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementSide", nil)
+}
+
+// MobileSettingsNavPlacementSideOnWide says "Side on wide"
+// in the language the app shows.
+func MobileSettingsNavPlacementSideOnWide() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementSideOnWide() })
+}
+
+// MobileSettingsNavPlacementSideOnWide says "Side on wide"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsNavPlacementSideOnWide() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementSideOnWide", nil)
+}
+
+// MobileSettingsRailSide says "Side navigation position"
+// in the language the app shows.
+func MobileSettingsRailSide() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSide() })
+}
+
+// MobileSettingsRailSide says "Side navigation position"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsRailSide() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsRailSide", nil)
+}
+
+// MobileSettingsRailSideDesc says "Which side of the window the navigation rail sits on."
+// in the language the app shows.
+func MobileSettingsRailSideDesc() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSideDesc() })
+}
+
+// MobileSettingsRailSideDesc says "Which side of the window the navigation rail sits on."
+// in the language of msgs.
+func (msgs Messages) MobileSettingsRailSideDesc() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsRailSideDesc", nil)
+}
+
+// MobileSettingsRailSideLeft says "Left"
+// in the language the app shows.
+func MobileSettingsRailSideLeft() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSideLeft() })
+}
+
+// MobileSettingsRailSideLeft says "Left"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsRailSideLeft() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsRailSideLeft", nil)
+}
+
+// MobileSettingsRailSideRight says "Right"
+// in the language the app shows.
+func MobileSettingsRailSideRight() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSideRight() })
+}
+
+// MobileSettingsRailSideRight says "Right"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsRailSideRight() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsRailSideRight", nil)
+}
+
+// MobileSettingsSelectItem says "Select an item from the list"
+// in the language the app shows.
+func MobileSettingsSelectItem() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsSelectItem() })
+}
+
+// MobileSettingsSelectItem says "Select an item from the list"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsSelectItem() string {
+	return Catalog.Format(msgs.locale, "MobileSettingsSelectItem", nil)
+}
+
+// MobileSettingsSummaryKeys says "{count, plural, one {1 key} other {# keys}}"
+// in the language the app shows.
+func MobileSettingsSummaryKeys(count int) string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsSummaryKeys(count) })
+}
+
+// MobileSettingsSummaryKeys says "{count, plural, one {1 key} other {# keys}}"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsSummaryKeys(count int) string {
+	return Catalog.Format(msgs.locale, "MobileSettingsSummaryKeys", map[string]any{"count": count})
+}
+
+// MobileSettingsSummaryNetworks says "{count, plural, one {1 network} other {# networks}}"
+// in the language the app shows.
+func MobileSettingsSummaryNetworks(count int) string {
+	return i18n.Say(func(l string) string { return In(l).MobileSettingsSummaryNetworks(count) })
+}
+
+// MobileSettingsSummaryNetworks says "{count, plural, one {1 network} other {# networks}}"
+// in the language of msgs.
+func (msgs Messages) MobileSettingsSummaryNetworks(count int) string {
+	return Catalog.Format(msgs.locale, "MobileSettingsSummaryNetworks", map[string]any{"count": count})
+}
+
+// MobileShareClipboard says "Share clipboard"
+// in the language the app shows.
+func MobileShareClipboard() string {
+	return i18n.Say(func(l string) string { return In(l).MobileShareClipboard() })
+}
+
+// MobileShareClipboard says "Share clipboard"
+// in the language of msgs.
+func (msgs Messages) MobileShareClipboard() string {
+	return Catalog.Format(msgs.locale, "MobileShareClipboard", nil)
+}
+
+// MobileShareLogs says "Share logs"
+// in the language the app shows.
+func MobileShareLogs() string {
+	return i18n.Say(func(l string) string { return In(l).MobileShareLogs() })
+}
+
+// MobileShareLogs says "Share logs"
+// in the language of msgs.
+func (msgs Messages) MobileShareLogs() string {
+	return Catalog.Format(msgs.locale, "MobileShareLogs", nil)
+}
+
+// MobileSharePublicKey says "Share public key"
+// in the language the app shows.
+func MobileSharePublicKey() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSharePublicKey() })
+}
+
+// MobileSharePublicKey says "Share public key"
+// in the language of msgs.
+func (msgs Messages) MobileSharePublicKey() string {
+	return Catalog.Format(msgs.locale, "MobileSharePublicKey", nil)
+}
+
+// MobileShowVideoDetails says "Show video details"
+// in the language the app shows.
+func MobileShowVideoDetails() string {
+	return i18n.Say(func(l string) string { return In(l).MobileShowVideoDetails() })
+}
+
+// MobileShowVideoDetails says "Show video details"
+// in the language of msgs.
+func (msgs Messages) MobileShowVideoDetails() string {
+	return Catalog.Format(msgs.locale, "MobileShowVideoDetails", nil)
+}
+
+// MobileShowVideoDetailsHint says "Codec, decoder, frame rate and latency over the picture"
+// in the language the app shows.
+func MobileShowVideoDetailsHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileShowVideoDetailsHint() })
+}
+
+// MobileShowVideoDetailsHint says "Codec, decoder, frame rate and latency over the picture"
+// in the language of msgs.
+func (msgs Messages) MobileShowVideoDetailsHint() string {
+	return Catalog.Format(msgs.locale, "MobileShowVideoDetailsHint", nil)
+}
+
+// MobileSignInKey says "Sign-in key"
+// in the language the app shows.
+func MobileSignInKey() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSignInKey() })
+}
+
+// MobileSignInKey says "Sign-in key"
+// in the language of msgs.
+func (msgs Messages) MobileSignInKey() string {
+	return Catalog.Format(msgs.locale, "MobileSignInKey", nil)
+}
+
+// MobileSignInKeys says "Sign-in keys"
+// in the language the app shows.
+func MobileSignInKeys() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSignInKeys() })
+}
+
+// MobileSignInKeys says "Sign-in keys"
+// in the language of msgs.
+func (msgs Messages) MobileSignInKeys() string {
+	return Catalog.Format(msgs.locale, "MobileSignInKeys", nil)
+}
+
+// MobileSignInKeysExplain says "A key lets this phone sign in without a password once a host admits it."
+// in the language the app shows.
+func MobileSignInKeysExplain() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSignInKeysExplain() })
+}
+
+// MobileSignInKeysExplain says "A key lets this phone sign in without a password once a host admits it."
+// in the language of msgs.
+func (msgs Messages) MobileSignInKeysExplain() string {
+	return Catalog.Format(msgs.locale, "MobileSignInKeysExplain", nil)
+}
+
+// MobileSignInKeysHint says "Sign in without typing passwords"
+// in the language the app shows.
+func MobileSignInKeysHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSignInKeysHint() })
+}
+
+// MobileSignInKeysHint says "Sign in without typing passwords"
+// in the language of msgs.
+func (msgs Messages) MobileSignInKeysHint() string {
+	return Catalog.Format(msgs.locale, "MobileSignInKeysHint", nil)
+}
+
+// MobileSound says "Sound"
+// in the language the app shows.
+func MobileSound() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSound() })
+}
+
+// MobileSound says "Sound"
+// in the language of msgs.
+func (msgs Messages) MobileSound() string {
+	return Catalog.Format(msgs.locale, "MobileSound", nil)
+}
+
+// MobileSplitKeyboard says "Split keyboard"
+// in the language the app shows.
+func MobileSplitKeyboard() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSplitKeyboard() })
+}
+
+// MobileSplitKeyboard says "Split keyboard"
+// in the language of msgs.
+func (msgs Messages) MobileSplitKeyboard() string {
+	return Catalog.Format(msgs.locale, "MobileSplitKeyboard", nil)
+}
+
+// MobileSplitKeyboardHint says "On wide screens, split the keys with the touchpad between them"
+// in the language the app shows.
+func MobileSplitKeyboardHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSplitKeyboardHint() })
+}
+
+// MobileSplitKeyboardHint says "On wide screens, split the keys with the touchpad between them"
+// in the language of msgs.
+func (msgs Messages) MobileSplitKeyboardHint() string {
+	return Catalog.Format(msgs.locale, "MobileSplitKeyboardHint", nil)
+}
+
+// MobileSshKeyHint says "Signs in with this phone's sign-in keys (Settings › Sign-in keys); the server must list the public key."
+// in the language the app shows.
+func MobileSshKeyHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSshKeyHint() })
+}
+
+// MobileSshKeyHint says "Signs in with this phone's sign-in keys (Settings › Sign-in keys); the server must list the public key."
+// in the language of msgs.
+func (msgs Messages) MobileSshKeyHint() string {
+	return Catalog.Format(msgs.locale, "MobileSshKeyHint", nil)
+}
+
+// MobileStartFailed says "Kyokai couldn't start"
+// in the language the app shows.
+func MobileStartFailed() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStartFailed() })
+}
+
+// MobileStartFailed says "Kyokai couldn't start"
+// in the language of msgs.
+func (msgs Messages) MobileStartFailed() string {
+	return Catalog.Format(msgs.locale, "MobileStartFailed", nil)
+}
+
+// MobileStarting says "Starting…"
+// in the language the app shows.
+func MobileStarting() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStarting() })
+}
+
+// MobileStarting says "Starting…"
+// in the language of msgs.
+func (msgs Messages) MobileStarting() string {
+	return Catalog.Format(msgs.locale, "MobileStarting", nil)
+}
+
+// MobileStatBattery says "Battery"
+// in the language the app shows.
+func MobileStatBattery() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatBattery() })
+}
+
+// MobileStatBattery says "Battery"
+// in the language of msgs.
+func (msgs Messages) MobileStatBattery() string {
+	return Catalog.Format(msgs.locale, "MobileStatBattery", nil)
+}
+
+// MobileStatCpu says "CPU"
+// in the language the app shows.
+func MobileStatCpu() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatCpu() })
+}
+
+// MobileStatCpu says "CPU"
+// in the language of msgs.
+func (msgs Messages) MobileStatCpu() string {
+	return Catalog.Format(msgs.locale, "MobileStatCpu", nil)
+}
+
+// MobileStatDisk says "Disk"
+// in the language the app shows.
+func MobileStatDisk() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatDisk() })
+}
+
+// MobileStatDisk says "Disk"
+// in the language of msgs.
+func (msgs Messages) MobileStatDisk() string {
+	return Catalog.Format(msgs.locale, "MobileStatDisk", nil)
+}
+
+// MobileStateConfirming says "Waiting for the host"
+// in the language the app shows.
+func MobileStateConfirming() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStateConfirming() })
+}
+
+// MobileStateConfirming says "Waiting for the host"
+// in the language of msgs.
+func (msgs Messages) MobileStateConfirming() string {
+	return Catalog.Format(msgs.locale, "MobileStateConfirming", nil)
+}
+
+// MobileStateConnected says "Connected"
+// in the language the app shows.
+func MobileStateConnected() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStateConnected() })
+}
+
+// MobileStateConnected says "Connected"
+// in the language of msgs.
+func (msgs Messages) MobileStateConnected() string {
+	return Catalog.Format(msgs.locale, "MobileStateConnected", nil)
+}
+
+// MobileStatGpu says "GPU"
+// in the language the app shows.
+func MobileStatGpu() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatGpu() })
+}
+
+// MobileStatGpu says "GPU"
+// in the language of msgs.
+func (msgs Messages) MobileStatGpu() string {
+	return Catalog.Format(msgs.locale, "MobileStatGpu", nil)
+}
+
+// MobileStatMemory says "Memory"
+// in the language the app shows.
+func MobileStatMemory() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatMemory() })
+}
+
+// MobileStatMemory says "Memory"
+// in the language of msgs.
+func (msgs Messages) MobileStatMemory() string {
+	return Catalog.Format(msgs.locale, "MobileStatMemory", nil)
+}
+
+// MobileStatUptime says "Uptime"
+// in the language the app shows.
+func MobileStatUptime() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatUptime() })
+}
+
+// MobileStatUptime says "Uptime"
+// in the language of msgs.
+func (msgs Messages) MobileStatUptime() string {
+	return Catalog.Format(msgs.locale, "MobileStatUptime", nil)
+}
+
+// MobileStatusNeedsSignIn says "Sign in once to see this device's status."
+// in the language the app shows.
+func MobileStatusNeedsSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).MobileStatusNeedsSignIn() })
+}
+
+// MobileStatusNeedsSignIn says "Sign in once to see this device's status."
+// in the language of msgs.
+func (msgs Messages) MobileStatusNeedsSignIn() string {
+	return Catalog.Format(msgs.locale, "MobileStatusNeedsSignIn", nil)
+}
+
+// MobileSvcNeedSignIn says "Sign in to continue"
+// in the language the app shows.
+func MobileSvcNeedSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcNeedSignIn() })
+}
+
+// MobileSvcNeedSignIn says "Sign in to continue"
+// in the language of msgs.
+func (msgs Messages) MobileSvcNeedSignIn() string {
+	return Catalog.Format(msgs.locale, "MobileSvcNeedSignIn", nil)
+}
+
+// MobileSvcNoAnswer says "The server didn't answer"
+// in the language the app shows.
+func MobileSvcNoAnswer() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcNoAnswer() })
+}
+
+// MobileSvcNoAnswer says "The server didn't answer"
+// in the language of msgs.
+func (msgs Messages) MobileSvcNoAnswer() string {
+	return Catalog.Format(msgs.locale, "MobileSvcNoAnswer", nil)
+}
+
+// MobileSvcNoSecureSignIn says "The server offers no secure sign-in, so the password wasn't sent"
+// in the language the app shows.
+func MobileSvcNoSecureSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcNoSecureSignIn() })
+}
+
+// MobileSvcNoSecureSignIn says "The server offers no secure sign-in, so the password wasn't sent"
+// in the language of msgs.
+func (msgs Messages) MobileSvcNoSecureSignIn() string {
+	return Catalog.Format(msgs.locale, "MobileSvcNoSecureSignIn", nil)
+}
+
+// MobileSvcNoTunnel says "This device's Kyokai has no service tunnels; update it"
+// in the language the app shows.
+func MobileSvcNoTunnel() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcNoTunnel() })
+}
+
+// MobileSvcNoTunnel says "This device's Kyokai has no service tunnels; update it"
+// in the language of msgs.
+func (msgs Messages) MobileSvcNoTunnel() string {
+	return Catalog.Format(msgs.locale, "MobileSvcNoTunnel", nil)
+}
+
+// MobileSvcReplaced says "Signed in elsewhere: this session ended"
+// in the language the app shows.
+func MobileSvcReplaced() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcReplaced() })
+}
+
+// MobileSvcReplaced says "Signed in elsewhere: this session ended"
+// in the language of msgs.
+func (msgs Messages) MobileSvcReplaced() string {
+	return Catalog.Format(msgs.locale, "MobileSvcReplaced", nil)
+}
+
+// MobileSvcSignInFailed says "The user name or password was refused"
+// in the language the app shows.
+func MobileSvcSignInFailed() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcSignInFailed() })
+}
+
+// MobileSvcSignInFailed says "The user name or password was refused"
+// in the language of msgs.
+func (msgs Messages) MobileSvcSignInFailed() string {
+	return Catalog.Format(msgs.locale, "MobileSvcSignInFailed", nil)
+}
+
+// MobileSvcSignInRequired says "This server needs a sign-in"
+// in the language the app shows.
+func MobileSvcSignInRequired() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcSignInRequired() })
+}
+
+// MobileSvcSignInRequired says "This server needs a sign-in"
+// in the language of msgs.
+func (msgs Messages) MobileSvcSignInRequired() string {
+	return Catalog.Format(msgs.locale, "MobileSvcSignInRequired", nil)
+}
+
+// MobileSvcUnreadable says "The server sent something this app can't read"
+// in the language the app shows.
+func MobileSvcUnreadable() string {
+	return i18n.Say(func(l string) string { return In(l).MobileSvcUnreadable() })
+}
+
+// MobileSvcUnreadable says "The server sent something this app can't read"
+// in the language of msgs.
+func (msgs Messages) MobileSvcUnreadable() string {
+	return Catalog.Format(msgs.locale, "MobileSvcUnreadable", nil)
+}
+
+// MobileSwitchTo says "Switch to {name}"
+// in the language the app shows.
+func MobileSwitchTo(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileSwitchTo(name) })
+}
+
+// MobileSwitchTo says "Switch to {name}"
+// in the language of msgs.
+func (msgs Messages) MobileSwitchTo(name string) string {
+	return Catalog.Format(msgs.locale, "MobileSwitchTo", map[string]any{"name": name})
+}
+
+// MobileTheme says "Theme"
+// in the language the app shows.
+func MobileTheme() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTheme() })
+}
+
+// MobileTheme says "Theme"
+// in the language of msgs.
+func (msgs Messages) MobileTheme() string {
+	return Catalog.Format(msgs.locale, "MobileTheme", nil)
+}
+
+// MobileThemeDark says "Dark"
+// in the language the app shows.
+func MobileThemeDark() string {
+	return i18n.Say(func(l string) string { return In(l).MobileThemeDark() })
+}
+
+// MobileThemeDark says "Dark"
+// in the language of msgs.
+func (msgs Messages) MobileThemeDark() string {
+	return Catalog.Format(msgs.locale, "MobileThemeDark", nil)
+}
+
+// MobileThemeLight says "Light"
+// in the language the app shows.
+func MobileThemeLight() string {
+	return i18n.Say(func(l string) string { return In(l).MobileThemeLight() })
+}
+
+// MobileThemeLight says "Light"
+// in the language of msgs.
+func (msgs Messages) MobileThemeLight() string {
+	return Catalog.Format(msgs.locale, "MobileThemeLight", nil)
+}
+
+// MobileThemeSystem says "System"
+// in the language the app shows.
+func MobileThemeSystem() string {
+	return i18n.Say(func(l string) string { return In(l).MobileThemeSystem() })
+}
+
+// MobileThemeSystem says "System"
+// in the language of msgs.
+func (msgs Messages) MobileThemeSystem() string {
+	return Catalog.Format(msgs.locale, "MobileThemeSystem", nil)
+}
+
+// MobileThinkHigh says "Thorough"
+// in the language the app shows.
+func MobileThinkHigh() string {
+	return i18n.Say(func(l string) string { return In(l).MobileThinkHigh() })
+}
+
+// MobileThinkHigh says "Thorough"
+// in the language of msgs.
+func (msgs Messages) MobileThinkHigh() string {
+	return Catalog.Format(msgs.locale, "MobileThinkHigh", nil)
+}
+
+// MobileThinkLow says "Quick"
+// in the language the app shows.
+func MobileThinkLow() string {
+	return i18n.Say(func(l string) string { return In(l).MobileThinkLow() })
+}
+
+// MobileThinkLow says "Quick"
+// in the language of msgs.
+func (msgs Messages) MobileThinkLow() string {
+	return Catalog.Format(msgs.locale, "MobileThinkLow", nil)
+}
+
+// MobileThinkMedium says "Normal"
+// in the language the app shows.
+func MobileThinkMedium() string {
+	return i18n.Say(func(l string) string { return In(l).MobileThinkMedium() })
+}
+
+// MobileThinkMedium says "Normal"
+// in the language of msgs.
+func (msgs Messages) MobileThinkMedium() string {
+	return Catalog.Format(msgs.locale, "MobileThinkMedium", nil)
+}
+
+// MobileThisDevice says "This device · {id}"
+// in the language the app shows.
+func MobileThisDevice(id string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileThisDevice(id) })
+}
+
+// MobileThisDevice says "This device · {id}"
+// in the language of msgs.
+func (msgs Messages) MobileThisDevice(id string) string {
+	return Catalog.Format(msgs.locale, "MobileThisDevice", map[string]any{"id": id})
+}
+
+// MobileTouchpad says "Touchpad"
+// in the language the app shows.
+func MobileTouchpad() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTouchpad() })
+}
+
+// MobileTouchpad says "Touchpad"
+// in the language of msgs.
+func (msgs Messages) MobileTouchpad() string {
+	return Catalog.Format(msgs.locale, "MobileTouchpad", nil)
+}
+
+// MobileTrustKey says "Trust the new key"
+// in the language the app shows.
+func MobileTrustKey() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTrustKey() })
+}
+
+// MobileTrustKey says "Trust the new key"
+// in the language of msgs.
+func (msgs Messages) MobileTrustKey() string {
+	return Catalog.Format(msgs.locale, "MobileTrustKey", nil)
+}
+
+// MobileTryAgain says "Try again"
+// in the language the app shows.
+func MobileTryAgain() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTryAgain() })
+}
+
+// MobileTryAgain says "Try again"
+// in the language of msgs.
+func (msgs Messages) MobileTryAgain() string {
+	return Catalog.Format(msgs.locale, "MobileTryAgain", nil)
+}
+
+// MobileTypePassword says "Enter password"
+// in the language the app shows.
+func MobileTypePassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTypePassword() })
+}
+
+// MobileTypePassword says "Enter password"
+// in the language of msgs.
+func (msgs Messages) MobileTypePassword() string {
+	return Catalog.Format(msgs.locale, "MobileTypePassword", nil)
+}
+
+// MobileTypeText says "Type text"
+// in the language the app shows.
+func MobileTypeText() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTypeText() })
+}
+
+// MobileTypeText says "Type text"
+// in the language of msgs.
+func (msgs Messages) MobileTypeText() string {
+	return Catalog.Format(msgs.locale, "MobileTypeText", nil)
+}
+
+// MobileTypeTextHint says "Sent to the host as typing"
+// in the language the app shows.
+func MobileTypeTextHint() string {
+	return i18n.Say(func(l string) string { return In(l).MobileTypeTextHint() })
+}
+
+// MobileTypeTextHint says "Sent to the host as typing"
+// in the language of msgs.
+func (msgs Messages) MobileTypeTextHint() string {
+	return Catalog.Format(msgs.locale, "MobileTypeTextHint", nil)
+}
+
+// MobileUserName says "User name"
+// in the language the app shows.
+func MobileUserName() string {
+	return i18n.Say(func(l string) string { return In(l).MobileUserName() })
+}
+
+// MobileUserName says "User name"
+// in the language of msgs.
+func (msgs Messages) MobileUserName() string {
+	return Catalog.Format(msgs.locale, "MobileUserName", nil)
+}
+
+// MobileVideoUnsupported says "This phone can't decode {codec} video"
+// in the language the app shows.
+func MobileVideoUnsupported(codec string) string {
+	return i18n.Say(func(l string) string { return In(l).MobileVideoUnsupported(codec) })
+}
+
+// MobileVideoUnsupported says "This phone can't decode {codec} video"
+// in the language of msgs.
+func (msgs Messages) MobileVideoUnsupported(codec string) string {
+	return Catalog.Format(msgs.locale, "MobileVideoUnsupported", map[string]any{"codec": codec})
+}
+
+// MobileVncPassword says "VNC password"
+// in the language the app shows.
+func MobileVncPassword() string {
+	return i18n.Say(func(l string) string { return In(l).MobileVncPassword() })
+}
+
+// MobileVncPassword says "VNC password"
+// in the language of msgs.
+func (msgs Messages) MobileVncPassword() string {
+	return Catalog.Format(msgs.locale, "MobileVncPassword", nil)
+}
+
+// MobileWaitingForPicture says "Waiting for the picture…"
+// in the language the app shows.
+func MobileWaitingForPicture() string {
+	return i18n.Say(func(l string) string { return In(l).MobileWaitingForPicture() })
+}
+
+// MobileWaitingForPicture says "Waiting for the picture…"
+// in the language of msgs.
+func (msgs Messages) MobileWaitingForPicture() string {
+	return Catalog.Format(msgs.locale, "MobileWaitingForPicture", nil)
+}
+
+// MobileWakeFailed says "Couldn't wake it"
+// in the language the app shows.
+func MobileWakeFailed() string {
+	return i18n.Say(func(l string) string { return In(l).MobileWakeFailed() })
+}
+
+// MobileWakeFailed says "Couldn't wake it"
+// in the language of msgs.
+func (msgs Messages) MobileWakeFailed() string {
+	return Catalog.Format(msgs.locale, "MobileWakeFailed", nil)
+}
+
+// MobileWakeSent says "Asked the device to wake its screen"
+// in the language the app shows.
+func MobileWakeSent() string {
+	return i18n.Say(func(l string) string { return In(l).MobileWakeSent() })
+}
+
+// MobileWakeSent says "Asked the device to wake its screen"
+// in the language of msgs.
+func (msgs Messages) MobileWakeSent() string {
+	return Catalog.Format(msgs.locale, "MobileWakeSent", nil)
+}
+
+// MobileWaking says "Waking the screen…"
+// in the language the app shows.
+func MobileWaking() string {
+	return i18n.Say(func(l string) string { return In(l).MobileWaking() })
+}
+
+// MobileWaking says "Waking the screen…"
+// in the language of msgs.
+func (msgs Messages) MobileWaking() string {
+	return Catalog.Format(msgs.locale, "MobileWaking", nil)
+}
+
+// MobileWeakSecret says "Weak secret"
+// in the language the app shows.
+func MobileWeakSecret() string {
+	return i18n.Say(func(l string) string { return In(l).MobileWeakSecret() })
+}
+
+// MobileWeakSecret says "Weak secret"
+// in the language of msgs.
+func (msgs Messages) MobileWeakSecret() string {
+	return Catalog.Format(msgs.locale, "MobileWeakSecret", nil)
+}
+
+// MobileWindowsAccount says "Windows account"
+// in the language the app shows.
+func MobileWindowsAccount() string {
+	return i18n.Say(func(l string) string { return In(l).MobileWindowsAccount() })
+}
+
+// MobileWindowsAccount says "Windows account"
+// in the language of msgs.
+func (msgs Messages) MobileWindowsAccount() string {
+	return Catalog.Format(msgs.locale, "MobileWindowsAccount", nil)
 }
 
 // NameSaved says "Name saved."
@@ -4259,6 +6647,30 @@ func NanokvmInUse(name string) string {
 // in the language of msgs.
 func (msgs Messages) NanokvmInUse(name string) string {
 	return Catalog.Format(msgs.locale, "NanokvmInUse", map[string]any{"name": name})
+}
+
+// NanokvmLayout says "Keyboard layout"
+// in the language the app shows.
+func NanokvmLayout() string {
+	return i18n.Say(func(l string) string { return In(l).NanokvmLayout() })
+}
+
+// NanokvmLayout says "Keyboard layout"
+// in the language of msgs.
+func (msgs Messages) NanokvmLayout() string {
+	return Catalog.Format(msgs.locale, "NanokvmLayout", nil)
+}
+
+// NanokvmLayoutAbout says "The wired computer's layout: text typed there (such as Type the clipboard) presses the keys that layout puts the char…"
+// in the language the app shows.
+func NanokvmLayoutAbout() string {
+	return i18n.Say(func(l string) string { return In(l).NanokvmLayoutAbout() })
+}
+
+// NanokvmLayoutAbout says "The wired computer's layout: text typed there (such as Type the clipboard) presses the keys that layout puts the char…"
+// in the language of msgs.
+func (msgs Messages) NanokvmLayoutAbout() string {
+	return Catalog.Format(msgs.locale, "NanokvmLayoutAbout", nil)
 }
 
 // NanokvmLookAgain says "Look again"
@@ -4645,6 +7057,138 @@ func (msgs Messages) NetworkDirectWarning() string {
 	return Catalog.Format(msgs.locale, "NetworkDirectWarning", nil)
 }
 
+// NetworkEngine says "Runs on"
+// in the language the app shows.
+func NetworkEngine() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngine() })
+}
+
+// NetworkEngine says "Runs on"
+// in the language of msgs.
+func (msgs Messages) NetworkEngine() string {
+	return Catalog.Format(msgs.locale, "NetworkEngine", nil)
+}
+
+// NetworkEngineAbout says "Kyokai Network is built in. The official EasyTier core gives every network its own options."
+// in the language the app shows.
+func NetworkEngineAbout() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineAbout() })
+}
+
+// NetworkEngineAbout says "Kyokai Network is built in. The official EasyTier core gives every network its own options."
+// in the language of msgs.
+func (msgs Messages) NetworkEngineAbout() string {
+	return Catalog.Format(msgs.locale, "NetworkEngineAbout", nil)
+}
+
+// NetworkEngineBack says "Switch to Kyokai Network"
+// in the language the app shows.
+func NetworkEngineBack() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineBack() })
+}
+
+// NetworkEngineBack says "Switch to Kyokai Network"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineBack() string {
+	return Catalog.Format(msgs.locale, "NetworkEngineBack", nil)
+}
+
+// NetworkEngineBackConfirm says "Kyokai Network cannot use these EasyTier options. They will be removed:\n\n{options}"
+// in the language the app shows.
+func NetworkEngineBackConfirm(options string) string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineBackConfirm(options) })
+}
+
+// NetworkEngineBackConfirm says "Kyokai Network cannot use these EasyTier options. They will be removed:\n\n{options}"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineBackConfirm(options string) string {
+	return Catalog.Format(msgs.locale, "NetworkEngineBackConfirm", map[string]any{"options": options})
+}
+
+// NetworkEngineDownloadFailed says "EasyTier could not be downloaded."
+// in the language the app shows.
+func NetworkEngineDownloadFailed() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineDownloadFailed() })
+}
+
+// NetworkEngineDownloadFailed says "EasyTier could not be downloaded."
+// in the language of msgs.
+func (msgs Messages) NetworkEngineDownloadFailed() string {
+	return Catalog.Format(msgs.locale, "NetworkEngineDownloadFailed", nil)
+}
+
+// NetworkEngineDownloading says "Downloading EasyTier…"
+// in the language the app shows.
+func NetworkEngineDownloading() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineDownloading() })
+}
+
+// NetworkEngineDownloading says "Downloading EasyTier…"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineDownloading() string {
+	return Catalog.Format(msgs.locale, "NetworkEngineDownloading", nil)
+}
+
+// NetworkEngineEasyTier says "EasyTier {version}"
+// in the language the app shows.
+func NetworkEngineEasyTier(version string) string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineEasyTier(version) })
+}
+
+// NetworkEngineEasyTier says "EasyTier {version}"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineEasyTier(version string) string {
+	return Catalog.Format(msgs.locale, "NetworkEngineEasyTier", map[string]any{"version": version})
+}
+
+// NetworkEngineEasyTierPreview says "EasyTier {version} (preview)"
+// in the language the app shows.
+func NetworkEngineEasyTierPreview(version string) string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineEasyTierPreview(version) })
+}
+
+// NetworkEngineEasyTierPreview says "EasyTier {version} (preview)"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineEasyTierPreview(version string) string {
+	return Catalog.Format(msgs.locale, "NetworkEngineEasyTierPreview", map[string]any{"version": version})
+}
+
+// NetworkEngineHint says "EasyTier runs as a program of its own, without a virtual network adapter. It is downloaded from EasyTier's GitHub rel…"
+// in the language the app shows.
+func NetworkEngineHint() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineHint() })
+}
+
+// NetworkEngineHint says "EasyTier runs as a program of its own, without a virtual network adapter. It is downloaded from EasyTier's GitHub rel…"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineHint() string {
+	return Catalog.Format(msgs.locale, "NetworkEngineHint", nil)
+}
+
+// NetworkEngineKyokai says "Kyokai Network (built in)"
+// in the language the app shows.
+func NetworkEngineKyokai() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineKyokai() })
+}
+
+// NetworkEngineKyokai says "Kyokai Network (built in)"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineKyokai() string {
+	return Catalog.Format(msgs.locale, "NetworkEngineKyokai", nil)
+}
+
+// NetworkEngineToDownload says "{name} — download"
+// in the language the app shows.
+func NetworkEngineToDownload(name string) string {
+	return i18n.Say(func(l string) string { return In(l).NetworkEngineToDownload(name) })
+}
+
+// NetworkEngineToDownload says "{name} — download"
+// in the language of msgs.
+func (msgs Messages) NetworkEngineToDownload(name string) string {
+	return Catalog.Format(msgs.locale, "NetworkEngineToDownload", map[string]any{"name": name})
+}
+
 // NetworkError says "Could not connect"
 // in the language the app shows.
 func NetworkError() string {
@@ -4741,174 +7285,6 @@ func (msgs Messages) NetworkListenPort(port string) string {
 	return Catalog.Format(msgs.locale, "NetworkListenPort", map[string]any{"port": port})
 }
 
-// NetworkEngine says "Runs on"
-// in the language the app shows.
-func NetworkEngine() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngine() })
-}
-
-// NetworkEngine says "Runs on"
-// in the language of msgs.
-func (msgs Messages) NetworkEngine() string {
-	return Catalog.Format(msgs.locale, "NetworkEngine", nil)
-}
-
-// NetworkEngineAbout says "Kyokai Network is built in. The official EasyTier core gives every network its own options."
-// in the language the app shows.
-func NetworkEngineAbout() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineAbout() })
-}
-
-// NetworkEngineAbout says "Kyokai Network is built in. The official EasyTier core gives every network its own options."
-// in the language of msgs.
-func (msgs Messages) NetworkEngineAbout() string {
-	return Catalog.Format(msgs.locale, "NetworkEngineAbout", nil)
-}
-
-// NetworkEngineHint says "EasyTier runs as a program of its own, without a virtual network adapter. It is downloaded from EasyTier's GitHub rel…"
-// in the language the app shows.
-func NetworkEngineHint() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineHint() })
-}
-
-// NetworkEngineHint says "EasyTier runs as a program of its own, without a virtual network adapter. It is downloaded from EasyTier's GitHub rel…"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineHint() string {
-	return Catalog.Format(msgs.locale, "NetworkEngineHint", nil)
-}
-
-// NetworkEngineKyokai says "Kyokai Network (built in)"
-// in the language the app shows.
-func NetworkEngineKyokai() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineKyokai() })
-}
-
-// NetworkEngineKyokai says "Kyokai Network (built in)"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineKyokai() string {
-	return Catalog.Format(msgs.locale, "NetworkEngineKyokai", nil)
-}
-
-// NetworkEngineEasyTier says "EasyTier {version}"
-// in the language the app shows.
-func NetworkEngineEasyTier(version string) string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineEasyTier(version) })
-}
-
-// NetworkEngineEasyTier says "EasyTier {version}"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineEasyTier(version string) string {
-	return Catalog.Format(msgs.locale, "NetworkEngineEasyTier", map[string]any{"version": version})
-}
-
-// NetworkEngineEasyTierPreview says "EasyTier {version} (preview)"
-// in the language the app shows.
-func NetworkEngineEasyTierPreview(version string) string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineEasyTierPreview(version) })
-}
-
-// NetworkEngineEasyTierPreview says "EasyTier {version} (preview)"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineEasyTierPreview(version string) string {
-	return Catalog.Format(msgs.locale, "NetworkEngineEasyTierPreview", map[string]any{"version": version})
-}
-
-// NetworkEngineToDownload says "{name} — download"
-// in the language the app shows.
-func NetworkEngineToDownload(name string) string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineToDownload(name) })
-}
-
-// NetworkEngineToDownload says "{name} — download"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineToDownload(name string) string {
-	return Catalog.Format(msgs.locale, "NetworkEngineToDownload", map[string]any{"name": name})
-}
-
-// NetworkEngineDownloading says "Downloading EasyTier…"
-// in the language the app shows.
-func NetworkEngineDownloading() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineDownloading() })
-}
-
-// NetworkEngineDownloading says "Downloading EasyTier…"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineDownloading() string {
-	return Catalog.Format(msgs.locale, "NetworkEngineDownloading", nil)
-}
-
-// NetworkEngineDownloadFailed says "EasyTier could not be downloaded."
-// in the language the app shows.
-func NetworkEngineDownloadFailed() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineDownloadFailed() })
-}
-
-// NetworkEngineDownloadFailed says "EasyTier could not be downloaded."
-// in the language of msgs.
-func (msgs Messages) NetworkEngineDownloadFailed() string {
-	return Catalog.Format(msgs.locale, "NetworkEngineDownloadFailed", nil)
-}
-
-// NetworkEngineBack says "Switch to Kyokai Network"
-// in the language the app shows.
-func NetworkEngineBack() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineBack() })
-}
-
-// NetworkEngineBack says "Switch to Kyokai Network"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineBack() string {
-	return Catalog.Format(msgs.locale, "NetworkEngineBack", nil)
-}
-
-// NetworkEngineBackConfirm says "Kyokai Network cannot use these EasyTier options. They will be removed:\n\n{options}"
-// in the language the app shows.
-func NetworkEngineBackConfirm(options string) string {
-	return i18n.Say(func(l string) string { return In(l).NetworkEngineBackConfirm(options) })
-}
-
-// NetworkEngineBackConfirm says "Kyokai Network cannot use these EasyTier options. They will be removed:\n\n{options}"
-// in the language of msgs.
-func (msgs Messages) NetworkEngineBackConfirm(options string) string {
-	return Catalog.Format(msgs.locale, "NetworkEngineBackConfirm", map[string]any{"options": options})
-}
-
-// NetworkOptions says "EasyTier options"
-// in the language the app shows.
-func NetworkOptions() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkOptions() })
-}
-
-// NetworkOptions says "EasyTier options"
-// in the language of msgs.
-func (msgs Messages) NetworkOptions() string {
-	return Catalog.Format(msgs.locale, "NetworkOptions", nil)
-}
-
-// NetworkOptionsHint says "TOML for the official core, for example listeners = [\"tcp://0.0.0.0:11010\"], or under [flags] enable_kcp_proxy = true…"
-// in the language the app shows.
-func NetworkOptionsHint() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkOptionsHint() })
-}
-
-// NetworkOptionsHint says "TOML for the official core, for example listeners = [\"tcp://0.0.0.0:11010\"], or under [flags] enable_kcp_proxy = true…"
-// in the language of msgs.
-func (msgs Messages) NetworkOptionsHint() string {
-	return Catalog.Format(msgs.locale, "NetworkOptionsHint", nil)
-}
-
-// NetworkUnreachable says "other devices can't reach this one"
-// in the language the app shows.
-func NetworkUnreachable() string {
-	return i18n.Say(func(l string) string { return In(l).NetworkUnreachable() })
-}
-
-// NetworkUnreachable says "other devices can't reach this one"
-// in the language of msgs.
-func (msgs Messages) NetworkUnreachable() string {
-	return Catalog.Format(msgs.locale, "NetworkUnreachable", nil)
-}
-
 // NetworkName says "Network name"
 // in the language the app shows.
 func NetworkName() string {
@@ -4955,6 +7331,30 @@ func NetworkOnline() string {
 // in the language of msgs.
 func (msgs Messages) NetworkOnline() string {
 	return Catalog.Format(msgs.locale, "NetworkOnline", nil)
+}
+
+// NetworkOptions says "EasyTier options"
+// in the language the app shows.
+func NetworkOptions() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkOptions() })
+}
+
+// NetworkOptions says "EasyTier options"
+// in the language of msgs.
+func (msgs Messages) NetworkOptions() string {
+	return Catalog.Format(msgs.locale, "NetworkOptions", nil)
+}
+
+// NetworkOptionsHint says "TOML for the official core, for example listeners = [\"tcp://0.0.0.0:11010\"], or under [flags] enable_kcp_proxy = true…"
+// in the language the app shows.
+func NetworkOptionsHint() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkOptionsHint() })
+}
+
+// NetworkOptionsHint says "TOML for the official core, for example listeners = [\"tcp://0.0.0.0:11010\"], or under [flags] enable_kcp_proxy = true…"
+// in the language of msgs.
+func (msgs Messages) NetworkOptionsHint() string {
+	return Catalog.Format(msgs.locale, "NetworkOptionsHint", nil)
 }
 
 // NetworkRemoveConfirm says "Remove {name}? Kyokai leaves this network and forgets its servers, network name and secret."
@@ -5053,6 +7453,18 @@ func (msgs Messages) NetworkServersHint() string {
 	return Catalog.Format(msgs.locale, "NetworkServersHint", nil)
 }
 
+// NetworksHint says "Join EasyTier networks through standard EasyTier servers, several at once if you like: this device has the same Devic…"
+// in the language the app shows.
+func NetworksHint() string {
+	return i18n.Say(func(l string) string { return In(l).NetworksHint() })
+}
+
+// NetworksHint says "Join EasyTier networks through standard EasyTier servers, several at once if you like: this device has the same Devic…"
+// in the language of msgs.
+func (msgs Messages) NetworksHint() string {
+	return Catalog.Format(msgs.locale, "NetworksHint", nil)
+}
+
 // NetworkSummary says "Networks connected: {online} of {joined}."
 // in the language the app shows.
 func NetworkSummary(joined int, online int) string {
@@ -5089,16 +7501,16 @@ func (msgs Messages) NetworkTitle() string {
 	return Catalog.Format(msgs.locale, "NetworkTitle", nil)
 }
 
-// NetworksHint says "Join EasyTier networks through standard EasyTier servers, several at once if you like: this device has the same Devic…"
+// NetworkUnreachable says "other devices can't reach this one"
 // in the language the app shows.
-func NetworksHint() string {
-	return i18n.Say(func(l string) string { return In(l).NetworksHint() })
+func NetworkUnreachable() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkUnreachable() })
 }
 
-// NetworksHint says "Join EasyTier networks through standard EasyTier servers, several at once if you like: this device has the same Devic…"
+// NetworkUnreachable says "other devices can't reach this one"
 // in the language of msgs.
-func (msgs Messages) NetworksHint() string {
-	return Catalog.Format(msgs.locale, "NetworksHint", nil)
+func (msgs Messages) NetworkUnreachable() string {
+	return Catalog.Format(msgs.locale, "NetworkUnreachable", nil)
 }
 
 // NoLogsAbout says "Keeps no logs or record of connections on this computer."
@@ -5245,6 +7657,30 @@ func (msgs Messages) PaletteMove() string {
 	return Catalog.Format(msgs.locale, "PaletteMove", nil)
 }
 
+// PaletteNavSidebar says "Switch to sidebar navigation"
+// in the language the app shows.
+func PaletteNavSidebar() string {
+	return i18n.Say(func(l string) string { return In(l).PaletteNavSidebar() })
+}
+
+// PaletteNavSidebar says "Switch to sidebar navigation"
+// in the language of msgs.
+func (msgs Messages) PaletteNavSidebar() string {
+	return Catalog.Format(msgs.locale, "PaletteNavSidebar", nil)
+}
+
+// PaletteNavTop says "Switch to top tab bar"
+// in the language the app shows.
+func PaletteNavTop() string {
+	return i18n.Say(func(l string) string { return In(l).PaletteNavTop() })
+}
+
+// PaletteNavTop says "Switch to top tab bar"
+// in the language of msgs.
+func (msgs Messages) PaletteNavTop() string {
+	return Catalog.Format(msgs.locale, "PaletteNavTop", nil)
+}
+
 // PaletteNone says "Nothing matches."
 // in the language the app shows.
 func PaletteNone() string {
@@ -5281,18 +7717,6 @@ func (msgs Messages) PaletteSearch() string {
 	return Catalog.Format(msgs.locale, "PaletteSearch", nil)
 }
 
-// PaneClose says "Close"
-// in the language the app shows.
-func PaneClose() string {
-	return i18n.Say(func(l string) string { return In(l).PaneClose() })
-}
-
-// PaneClose says "Close"
-// in the language of msgs.
-func (msgs Messages) PaneClose() string {
-	return Catalog.Format(msgs.locale, "PaneClose", nil)
-}
-
 // PaneBackToMain says "Back to the main window"
 // in the language the app shows.
 func PaneBackToMain() string {
@@ -5305,16 +7729,16 @@ func (msgs Messages) PaneBackToMain() string {
 	return Catalog.Format(msgs.locale, "PaneBackToMain", nil)
 }
 
-// PanePopOut says "Open in a window of its own"
+// PaneClose says "Close"
 // in the language the app shows.
-func PanePopOut() string {
-	return i18n.Say(func(l string) string { return In(l).PanePopOut() })
+func PaneClose() string {
+	return i18n.Say(func(l string) string { return In(l).PaneClose() })
 }
 
-// PanePopOut says "Open in a window of its own"
+// PaneClose says "Close"
 // in the language of msgs.
-func (msgs Messages) PanePopOut() string {
-	return Catalog.Format(msgs.locale, "PanePopOut", nil)
+func (msgs Messages) PaneClose() string {
+	return Catalog.Format(msgs.locale, "PaneClose", nil)
 }
 
 // PaneDesktop says "Desktop"
@@ -5387,6 +7811,18 @@ func PaneNoRoomDownHint() string {
 // in the language of msgs.
 func (msgs Messages) PaneNoRoomDownHint() string {
 	return Catalog.Format(msgs.locale, "PaneNoRoomDownHint", nil)
+}
+
+// PanePopOut says "Open in a window of its own"
+// in the language the app shows.
+func PanePopOut() string {
+	return i18n.Say(func(l string) string { return In(l).PanePopOut() })
+}
+
+// PanePopOut says "Open in a window of its own"
+// in the language of msgs.
+func (msgs Messages) PanePopOut() string {
+	return Catalog.Format(msgs.locale, "PanePopOut", nil)
 }
 
 // PaneRestore says "Restore"
@@ -5509,16 +7945,76 @@ func (msgs Messages) PathRelay() string {
 	return Catalog.Format(msgs.locale, "PathRelay", nil)
 }
 
-// PermApproveAIAction says "Approve AI actions"
+// PermanentChange says "Change…"
 // in the language the app shows.
-func PermApproveAIAction() string {
-	return i18n.Say(func(l string) string { return In(l).PermApproveAIAction() })
+func PermanentChange() string {
+	return i18n.Say(func(l string) string { return In(l).PermanentChange() })
 }
 
-// PermApproveAIAction says "Approve AI actions"
+// PermanentChange says "Change…"
 // in the language of msgs.
-func (msgs Messages) PermApproveAIAction() string {
-	return Catalog.Format(msgs.locale, "PermApproveAIAction", nil)
+func (msgs Messages) PermanentChange() string {
+	return Catalog.Format(msgs.locale, "PermanentChange", nil)
+}
+
+// PermanentNotSet says "Not set."
+// in the language the app shows.
+func PermanentNotSet() string {
+	return i18n.Say(func(l string) string { return In(l).PermanentNotSet() })
+}
+
+// PermanentNotSet says "Not set."
+// in the language of msgs.
+func (msgs Messages) PermanentNotSet() string {
+	return Catalog.Format(msgs.locale, "PermanentNotSet", nil)
+}
+
+// PermanentSaved says "Permanent password saved."
+// in the language the app shows.
+func PermanentSaved() string {
+	return i18n.Say(func(l string) string { return In(l).PermanentSaved() })
+}
+
+// PermanentSaved says "Permanent password saved."
+// in the language of msgs.
+func (msgs Messages) PermanentSaved() string {
+	return Catalog.Format(msgs.locale, "PermanentSaved", nil)
+}
+
+// PermanentSetAbout says "Set. Stays the same until you change it."
+// in the language the app shows.
+func PermanentSetAbout() string {
+	return i18n.Say(func(l string) string { return In(l).PermanentSetAbout() })
+}
+
+// PermanentSetAbout says "Set. Stays the same until you change it."
+// in the language of msgs.
+func (msgs Messages) PermanentSetAbout() string {
+	return Catalog.Format(msgs.locale, "PermanentSetAbout", nil)
+}
+
+// PermanentSetButton says "Set…"
+// in the language the app shows.
+func PermanentSetButton() string {
+	return i18n.Say(func(l string) string { return In(l).PermanentSetButton() })
+}
+
+// PermanentSetButton says "Set…"
+// in the language of msgs.
+func (msgs Messages) PermanentSetButton() string {
+	return Catalog.Format(msgs.locale, "PermanentSetButton", nil)
+}
+
+// PermanentTitle says "Permanent password"
+// in the language the app shows.
+func PermanentTitle() string {
+	return i18n.Say(func(l string) string { return In(l).PermanentTitle() })
+}
+
+// PermanentTitle says "Permanent password"
+// in the language of msgs.
+func (msgs Messages) PermanentTitle() string {
+	return Catalog.Format(msgs.locale, "PermanentTitle", nil)
 }
 
 // PermClipboard says "Share the clipboard"
@@ -5569,16 +8065,124 @@ func (msgs Messages) PermHearSound() string {
 	return Catalog.Format(msgs.locale, "PermHearSound", nil)
 }
 
-// PermRunAITask says "Run AI tasks"
+// PermissionAccessibility says "Accessibility"
 // in the language the app shows.
-func PermRunAITask() string {
-	return i18n.Say(func(l string) string { return In(l).PermRunAITask() })
+func PermissionAccessibility() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionAccessibility() })
 }
 
-// PermRunAITask says "Run AI tasks"
+// PermissionAccessibility says "Accessibility"
 // in the language of msgs.
-func (msgs Messages) PermRunAITask() string {
-	return Catalog.Format(msgs.locale, "PermRunAITask", nil)
+func (msgs Messages) PermissionAccessibility() string {
+	return Catalog.Format(msgs.locale, "PermissionAccessibility", nil)
+}
+
+// PermissionAccessibilityHint says "Lets other devices use the mouse and keyboard here."
+// in the language the app shows.
+func PermissionAccessibilityHint() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionAccessibilityHint() })
+}
+
+// PermissionAccessibilityHint says "Lets other devices use the mouse and keyboard here."
+// in the language of msgs.
+func (msgs Messages) PermissionAccessibilityHint() string {
+	return Catalog.Format(msgs.locale, "PermissionAccessibilityHint", nil)
+}
+
+// PermissionGranted says "Allowed"
+// in the language the app shows.
+func PermissionGranted() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionGranted() })
+}
+
+// PermissionGranted says "Allowed"
+// in the language of msgs.
+func (msgs Messages) PermissionGranted() string {
+	return Catalog.Format(msgs.locale, "PermissionGranted", nil)
+}
+
+// PermissionKeychain says "Keychain"
+// in the language the app shows.
+func PermissionKeychain() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionKeychain() })
+}
+
+// PermissionKeychain says "Keychain"
+// in the language of msgs.
+func (msgs Messages) PermissionKeychain() string {
+	return Catalog.Format(msgs.locale, "PermissionKeychain", nil)
+}
+
+// PermissionKeychainHint says "Keeps this device's identity, passwords and network settings between starts. Without it, Kyokai keeps them only until…"
+// in the language the app shows.
+func PermissionKeychainHint() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionKeychainHint() })
+}
+
+// PermissionKeychainHint says "Keeps this device's identity, passwords and network settings between starts. Without it, Kyokai keeps them only until…"
+// in the language of msgs.
+func (msgs Messages) PermissionKeychainHint() string {
+	return Catalog.Format(msgs.locale, "PermissionKeychainHint", nil)
+}
+
+// PermissionScreen says "Screen Recording"
+// in the language the app shows.
+func PermissionScreen() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionScreen() })
+}
+
+// PermissionScreen says "Screen Recording"
+// in the language of msgs.
+func (msgs Messages) PermissionScreen() string {
+	return Catalog.Format(msgs.locale, "PermissionScreen", nil)
+}
+
+// PermissionScreenHint says "Lets other devices see this screen."
+// in the language the app shows.
+func PermissionScreenHint() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionScreenHint() })
+}
+
+// PermissionScreenHint says "Lets other devices see this screen."
+// in the language of msgs.
+func (msgs Messages) PermissionScreenHint() string {
+	return Catalog.Format(msgs.locale, "PermissionScreenHint", nil)
+}
+
+// PermissionsHelperHint says "In this run mode the helper captures and controls this Mac: allow these for Kyokai Helper, then restart it here."
+// in the language the app shows.
+func PermissionsHelperHint() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionsHelperHint() })
+}
+
+// PermissionsHelperHint says "In this run mode the helper captures and controls this Mac: allow these for Kyokai Helper, then restart it here."
+// in the language of msgs.
+func (msgs Messages) PermissionsHelperHint() string {
+	return Catalog.Format(msgs.locale, "PermissionsHelperHint", nil)
+}
+
+// PermissionsHint says "macOS asks you before an app may record the screen or control the computer. Without these, other devices see a placeh…"
+// in the language the app shows.
+func PermissionsHint() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionsHint() })
+}
+
+// PermissionsHint says "macOS asks you before an app may record the screen or control the computer. Without these, other devices see a placeh…"
+// in the language of msgs.
+func (msgs Messages) PermissionsHint() string {
+	return Catalog.Format(msgs.locale, "PermissionsHint", nil)
+}
+
+// PermissionsTitle says "Privacy permissions"
+// in the language the app shows.
+func PermissionsTitle() string {
+	return i18n.Say(func(l string) string { return In(l).PermissionsTitle() })
+}
+
+// PermissionsTitle says "Privacy permissions"
+// in the language of msgs.
+func (msgs Messages) PermissionsTitle() string {
+	return Catalog.Format(msgs.locale, "PermissionsTitle", nil)
 }
 
 // PermSeeStatus says "See this computer's status"
@@ -5689,222 +8293,6 @@ func (msgs Messages) PermViewScreen() string {
 	return Catalog.Format(msgs.locale, "PermViewScreen", nil)
 }
 
-// PermanentChange says "Change…"
-// in the language the app shows.
-func PermanentChange() string {
-	return i18n.Say(func(l string) string { return In(l).PermanentChange() })
-}
-
-// PermanentChange says "Change…"
-// in the language of msgs.
-func (msgs Messages) PermanentChange() string {
-	return Catalog.Format(msgs.locale, "PermanentChange", nil)
-}
-
-// PermanentNotSet says "Not set."
-// in the language the app shows.
-func PermanentNotSet() string {
-	return i18n.Say(func(l string) string { return In(l).PermanentNotSet() })
-}
-
-// PermanentNotSet says "Not set."
-// in the language of msgs.
-func (msgs Messages) PermanentNotSet() string {
-	return Catalog.Format(msgs.locale, "PermanentNotSet", nil)
-}
-
-// PermanentSaved says "Permanent password saved."
-// in the language the app shows.
-func PermanentSaved() string {
-	return i18n.Say(func(l string) string { return In(l).PermanentSaved() })
-}
-
-// PermanentSaved says "Permanent password saved."
-// in the language of msgs.
-func (msgs Messages) PermanentSaved() string {
-	return Catalog.Format(msgs.locale, "PermanentSaved", nil)
-}
-
-// PermanentSetAbout says "Set. Stays the same until you change it."
-// in the language the app shows.
-func PermanentSetAbout() string {
-	return i18n.Say(func(l string) string { return In(l).PermanentSetAbout() })
-}
-
-// PermanentSetAbout says "Set. Stays the same until you change it."
-// in the language of msgs.
-func (msgs Messages) PermanentSetAbout() string {
-	return Catalog.Format(msgs.locale, "PermanentSetAbout", nil)
-}
-
-// PermanentSetButton says "Set…"
-// in the language the app shows.
-func PermanentSetButton() string {
-	return i18n.Say(func(l string) string { return In(l).PermanentSetButton() })
-}
-
-// PermanentSetButton says "Set…"
-// in the language of msgs.
-func (msgs Messages) PermanentSetButton() string {
-	return Catalog.Format(msgs.locale, "PermanentSetButton", nil)
-}
-
-// PermanentTitle says "Permanent password"
-// in the language the app shows.
-func PermanentTitle() string {
-	return i18n.Say(func(l string) string { return In(l).PermanentTitle() })
-}
-
-// PermanentTitle says "Permanent password"
-// in the language of msgs.
-func (msgs Messages) PermanentTitle() string {
-	return Catalog.Format(msgs.locale, "PermanentTitle", nil)
-}
-
-// PermissionAccessibility says "Accessibility"
-// in the language the app shows.
-func PermissionAccessibility() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionAccessibility() })
-}
-
-// PermissionAccessibility says "Accessibility"
-// in the language of msgs.
-func (msgs Messages) PermissionAccessibility() string {
-	return Catalog.Format(msgs.locale, "PermissionAccessibility", nil)
-}
-
-// PermissionAccessibilityHint says "Lets other devices and AI tasks use the mouse and keyboard here."
-// in the language the app shows.
-func PermissionAccessibilityHint() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionAccessibilityHint() })
-}
-
-// PermissionAccessibilityHint says "Lets other devices and AI tasks use the mouse and keyboard here."
-// in the language of msgs.
-func (msgs Messages) PermissionAccessibilityHint() string {
-	return Catalog.Format(msgs.locale, "PermissionAccessibilityHint", nil)
-}
-
-// PermissionGranted says "Allowed"
-// in the language the app shows.
-func PermissionGranted() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionGranted() })
-}
-
-// PermissionGranted says "Allowed"
-// in the language of msgs.
-func (msgs Messages) PermissionGranted() string {
-	return Catalog.Format(msgs.locale, "PermissionGranted", nil)
-}
-
-// PermissionInputMonitoring says "Input Monitoring"
-// in the language the app shows.
-func PermissionInputMonitoring() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionInputMonitoring() })
-}
-
-// PermissionInputMonitoring says "Input Monitoring"
-// in the language of msgs.
-func (msgs Messages) PermissionInputMonitoring() string {
-	return Catalog.Format(msgs.locale, "PermissionInputMonitoring", nil)
-}
-
-// PermissionInputMonitoringHint says "Lets Kyokai notice when you use your own keyboard and mouse, so that an AI task pauses and Control+Option+Shift+Esc s…"
-// in the language the app shows.
-func PermissionInputMonitoringHint() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionInputMonitoringHint() })
-}
-
-// PermissionInputMonitoringHint says "Lets Kyokai notice when you use your own keyboard and mouse, so that an AI task pauses and Control+Option+Shift+Esc s…"
-// in the language of msgs.
-func (msgs Messages) PermissionInputMonitoringHint() string {
-	return Catalog.Format(msgs.locale, "PermissionInputMonitoringHint", nil)
-}
-
-// PermissionKeychain says "Keychain"
-// in the language the app shows.
-func PermissionKeychain() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionKeychain() })
-}
-
-// PermissionKeychain says "Keychain"
-// in the language of msgs.
-func (msgs Messages) PermissionKeychain() string {
-	return Catalog.Format(msgs.locale, "PermissionKeychain", nil)
-}
-
-// PermissionKeychainHint says "Keeps this device's identity, passwords and network settings between starts. Without it, Kyokai keeps them only until…"
-// in the language the app shows.
-func PermissionKeychainHint() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionKeychainHint() })
-}
-
-// PermissionKeychainHint says "Keeps this device's identity, passwords and network settings between starts. Without it, Kyokai keeps them only until…"
-// in the language of msgs.
-func (msgs Messages) PermissionKeychainHint() string {
-	return Catalog.Format(msgs.locale, "PermissionKeychainHint", nil)
-}
-
-// PermissionScreen says "Screen Recording"
-// in the language the app shows.
-func PermissionScreen() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionScreen() })
-}
-
-// PermissionScreen says "Screen Recording"
-// in the language of msgs.
-func (msgs Messages) PermissionScreen() string {
-	return Catalog.Format(msgs.locale, "PermissionScreen", nil)
-}
-
-// PermissionScreenHint says "Lets other devices and AI tasks see this screen."
-// in the language the app shows.
-func PermissionScreenHint() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionScreenHint() })
-}
-
-// PermissionScreenHint says "Lets other devices and AI tasks see this screen."
-// in the language of msgs.
-func (msgs Messages) PermissionScreenHint() string {
-	return Catalog.Format(msgs.locale, "PermissionScreenHint", nil)
-}
-
-// PermissionsHelperHint says "In this run mode the helper captures and controls this Mac: allow these for Kyokai Helper, then restart it here."
-// in the language the app shows.
-func PermissionsHelperHint() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionsHelperHint() })
-}
-
-// PermissionsHelperHint says "In this run mode the helper captures and controls this Mac: allow these for Kyokai Helper, then restart it here."
-// in the language of msgs.
-func (msgs Messages) PermissionsHelperHint() string {
-	return Catalog.Format(msgs.locale, "PermissionsHelperHint", nil)
-}
-
-// PermissionsHint says "macOS asks you before an app may record the screen or control the computer. Without these, other devices see a placeh…"
-// in the language the app shows.
-func PermissionsHint() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionsHint() })
-}
-
-// PermissionsHint says "macOS asks you before an app may record the screen or control the computer. Without these, other devices see a placeh…"
-// in the language of msgs.
-func (msgs Messages) PermissionsHint() string {
-	return Catalog.Format(msgs.locale, "PermissionsHint", nil)
-}
-
-// PermissionsTitle says "Privacy permissions"
-// in the language the app shows.
-func PermissionsTitle() string {
-	return i18n.Say(func(l string) string { return In(l).PermissionsTitle() })
-}
-
-// PermissionsTitle says "Privacy permissions"
-// in the language of msgs.
-func (msgs Messages) PermissionsTitle() string {
-	return Catalog.Format(msgs.locale, "PermissionsTitle", nil)
-}
-
 // PickAlone says "On its own"
 // in the language the app shows.
 func PickAlone() string {
@@ -6013,18 +8401,6 @@ func (msgs Messages) PickSearch() string {
 	return Catalog.Format(msgs.locale, "PickSearch", nil)
 }
 
-// PickStartAI says "Start AI task"
-// in the language the app shows.
-func PickStartAI() string {
-	return i18n.Say(func(l string) string { return In(l).PickStartAI() })
-}
-
-// PickStartAI says "Start AI task"
-// in the language of msgs.
-func (msgs Messages) PickStartAI() string {
-	return Catalog.Format(msgs.locale, "PickStartAI", nil)
-}
-
 // PickThisComputer says "This computer"
 // in the language the app shows.
 func PickThisComputer() string {
@@ -6049,49 +8425,61 @@ func (msgs Messages) PickThisComputerKvm() string {
 	return Catalog.Format(msgs.locale, "PickThisComputerKvm", nil)
 }
 
-// PickThisComputerNote says "Runs here, with this computer's providers"
+// PointerLockPressKeys says "Press shortcut…"
 // in the language the app shows.
-func PickThisComputerNote() string {
-	return i18n.Say(func(l string) string { return In(l).PickThisComputerNote() })
+func PointerLockPressKeys() string {
+	return i18n.Say(func(l string) string { return In(l).PointerLockPressKeys() })
 }
 
-// PickThisComputerNote says "Runs here, with this computer's providers"
+// PointerLockPressKeys says "Press shortcut…"
 // in the language of msgs.
-func (msgs Messages) PickThisComputerNote() string {
-	return Catalog.Format(msgs.locale, "PickThisComputerNote", nil)
+func (msgs Messages) PointerLockPressKeys() string {
+	return Catalog.Format(msgs.locale, "PointerLockPressKeys", nil)
 }
 
-// ProtectedAbout says "Leaves only AI settings and tasks until the permanent password turns it off."
+// PointerLockReset says "Reset"
+// in the language the app shows.
+func PointerLockReset() string {
+	return i18n.Say(func(l string) string { return In(l).PointerLockReset() })
+}
+
+// PointerLockReset says "Reset"
+// in the language of msgs.
+func (msgs Messages) PointerLockReset() string {
+	return Catalog.Format(msgs.locale, "PointerLockReset", nil)
+}
+
+// ProtectedAbout says "Locks settings and outgoing connections until the permanent password turns it off."
 // in the language the app shows.
 func ProtectedAbout() string {
 	return i18n.Say(func(l string) string { return In(l).ProtectedAbout() })
 }
 
-// ProtectedAbout says "Leaves only AI settings and tasks until the permanent password turns it off."
+// ProtectedAbout says "Locks settings and outgoing connections until the permanent password turns it off."
 // in the language of msgs.
 func (msgs Messages) ProtectedAbout() string {
 	return Catalog.Format(msgs.locale, "ProtectedAbout", nil)
 }
 
-// ProtectedConfirm says "Kyokai will show only the AI settings and AI tasks. To change anything else, you'll need the permanent password to tu…"
+// ProtectedConfirm says "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password t…"
 // in the language the app shows.
 func ProtectedConfirm() string {
 	return i18n.Say(func(l string) string { return In(l).ProtectedConfirm() })
 }
 
-// ProtectedConfirm says "Kyokai will show only the AI settings and AI tasks. To change anything else, you'll need the permanent password to tu…"
+// ProtectedConfirm says "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password t…"
 // in the language of msgs.
 func (msgs Messages) ProtectedConfirm() string {
 	return Catalog.Format(msgs.locale, "ProtectedConfirm", nil)
 }
 
-// ProtectedHint says "This computer's Kyokai then offers only the AI settings and AI tasks; everything else, including the network, permiss…"
+// ProtectedHint says "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and secur…"
 // in the language the app shows.
 func ProtectedHint() string {
 	return i18n.Say(func(l string) string { return In(l).ProtectedHint() })
 }
 
-// ProtectedHint says "This computer's Kyokai then offers only the AI settings and AI tasks; everything else, including the network, permiss…"
+// ProtectedHint says "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and secur…"
 // in the language of msgs.
 func (msgs Messages) ProtectedHint() string {
 	return Catalog.Format(msgs.locale, "ProtectedHint", nil)
@@ -6109,13 +8497,13 @@ func (msgs Messages) ProtectedNeedsPermanent() string {
 	return Catalog.Format(msgs.locale, "ProtectedNeedsPermanent", nil)
 }
 
-// ProtectedOnHint says "Only the AI settings and AI tasks are available. Enter the permanent password to turn protected mode off."
+// ProtectedOnHint says "Settings and outgoing connections are locked. Enter the permanent password to turn protected mode off."
 // in the language the app shows.
 func ProtectedOnHint() string {
 	return i18n.Say(func(l string) string { return In(l).ProtectedOnHint() })
 }
 
-// ProtectedOnHint says "Only the AI settings and AI tasks are available. Enter the permanent password to turn protected mode off."
+// ProtectedOnHint says "Settings and outgoing connections are locked. Enter the permanent password to turn protected mode off."
 // in the language of msgs.
 func (msgs Messages) ProtectedOnHint() string {
 	return Catalog.Format(msgs.locale, "ProtectedOnHint", nil)
@@ -6167,6 +8555,18 @@ func ProtectedWrongPassword() string {
 // in the language of msgs.
 func (msgs Messages) ProtectedWrongPassword() string {
 	return Catalog.Format(msgs.locale, "ProtectedWrongPassword", nil)
+}
+
+// QualityAuto says "Auto"
+// in the language the app shows.
+func QualityAuto() string {
+	return i18n.Say(func(l string) string { return In(l).QualityAuto() })
+}
+
+// QualityAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) QualityAuto() string {
+	return Catalog.Format(msgs.locale, "QualityAuto", nil)
 }
 
 // QualityBalanced says "Balanced"
@@ -6229,6 +8629,42 @@ func (msgs Messages) QualityFullColour() string {
 	return Catalog.Format(msgs.locale, "QualityFullColour", nil)
 }
 
+// QualityHigh says "High"
+// in the language the app shows.
+func QualityHigh() string {
+	return i18n.Say(func(l string) string { return In(l).QualityHigh() })
+}
+
+// QualityHigh says "High"
+// in the language of msgs.
+func (msgs Messages) QualityHigh() string {
+	return Catalog.Format(msgs.locale, "QualityHigh", nil)
+}
+
+// QualityLossless says "Lossless"
+// in the language the app shows.
+func QualityLossless() string {
+	return i18n.Say(func(l string) string { return In(l).QualityLossless() })
+}
+
+// QualityLossless says "Lossless"
+// in the language of msgs.
+func (msgs Messages) QualityLossless() string {
+	return Catalog.Format(msgs.locale, "QualityLossless", nil)
+}
+
+// QualityLow says "Low"
+// in the language the app shows.
+func QualityLow() string {
+	return i18n.Say(func(l string) string { return In(l).QualityLow() })
+}
+
+// QualityLow says "Low"
+// in the language of msgs.
+func (msgs Messages) QualityLow() string {
+	return Catalog.Format(msgs.locale, "QualityLow", nil)
+}
+
 // QualitySpeed says "Faster"
 // in the language the app shows.
 func QualitySpeed() string {
@@ -6239,6 +8675,18 @@ func QualitySpeed() string {
 // in the language of msgs.
 func (msgs Messages) QualitySpeed() string {
 	return Catalog.Format(msgs.locale, "QualitySpeed", nil)
+}
+
+// QualityUltra says "Ultra"
+// in the language the app shows.
+func QualityUltra() string {
+	return i18n.Say(func(l string) string { return In(l).QualityUltra() })
+}
+
+// QualityUltra says "Ultra"
+// in the language of msgs.
+func (msgs Messages) QualityUltra() string {
+	return Catalog.Format(msgs.locale, "QualityUltra", nil)
 }
 
 // RenameHint says "Shown only on this device. Leave it empty to use the name the device gives itself."
@@ -6371,6 +8819,42 @@ func RequestTitle(device string) string {
 // in the language of msgs.
 func (msgs Messages) RequestTitle(device string) string {
 	return Catalog.Format(msgs.locale, "RequestTitle", map[string]any{"device": device})
+}
+
+// RequirePQAbout says "Refuse connections with older Kyokai devices that only support traditional encryption."
+// in the language the app shows.
+func RequirePQAbout() string {
+	return i18n.Say(func(l string) string { return In(l).RequirePQAbout() })
+}
+
+// RequirePQAbout says "Refuse connections with older Kyokai devices that only support traditional encryption."
+// in the language of msgs.
+func (msgs Messages) RequirePQAbout() string {
+	return Catalog.Format(msgs.locale, "RequirePQAbout", nil)
+}
+
+// RequirePQHint says "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65…"
+// in the language the app shows.
+func RequirePQHint() string {
+	return i18n.Say(func(l string) string { return In(l).RequirePQHint() })
+}
+
+// RequirePQHint says "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65…"
+// in the language of msgs.
+func (msgs Messages) RequirePQHint() string {
+	return Catalog.Format(msgs.locale, "RequirePQHint", nil)
+}
+
+// RequirePQTitle says "Require post-quantum encryption"
+// in the language the app shows.
+func RequirePQTitle() string {
+	return i18n.Say(func(l string) string { return In(l).RequirePQTitle() })
+}
+
+// RequirePQTitle says "Require post-quantum encryption"
+// in the language of msgs.
+func (msgs Messages) RequirePQTitle() string {
+	return Catalog.Format(msgs.locale, "RequirePQTitle", nil)
 }
 
 // ResetAbout says "A new Device ID; trusted and known devices are forgotten."
@@ -7093,30 +9577,6 @@ func (msgs Messages) SecretsUnreadable() string {
 	return Catalog.Format(msgs.locale, "SecretsUnreadable", nil)
 }
 
-// SectionAIDefaults says "Defaults for new tasks"
-// in the language the app shows.
-func SectionAIDefaults() string {
-	return i18n.Say(func(l string) string { return In(l).SectionAIDefaults() })
-}
-
-// SectionAIDefaults says "Defaults for new tasks"
-// in the language of msgs.
-func (msgs Messages) SectionAIDefaults() string {
-	return Catalog.Format(msgs.locale, "SectionAIDefaults", nil)
-}
-
-// SectionAISessions says "AI sessions"
-// in the language the app shows.
-func SectionAISessions() string {
-	return i18n.Say(func(l string) string { return In(l).SectionAISessions() })
-}
-
-// SectionAISessions says "AI sessions"
-// in the language of msgs.
-func (msgs Messages) SectionAISessions() string {
-	return Catalog.Format(msgs.locale, "SectionAISessions", nil)
-}
-
 // SectionLook says "Language and look"
 // in the language the app shows.
 func SectionLook() string {
@@ -7187,6 +9647,18 @@ func SectionStart() string {
 // in the language of msgs.
 func (msgs Messages) SectionStart() string {
 	return Catalog.Format(msgs.locale, "SectionStart", nil)
+}
+
+// SectionTerminal says "SSH terminal"
+// in the language the app shows.
+func SectionTerminal() string {
+	return i18n.Say(func(l string) string { return In(l).SectionTerminal() })
+}
+
+// SectionTerminal says "SSH terminal"
+// in the language of msgs.
+func (msgs Messages) SectionTerminal() string {
+	return Catalog.Format(msgs.locale, "SectionTerminal", nil)
 }
 
 // SectionUpdates says "Updates"
@@ -7393,18 +9865,6 @@ func (msgs Messages) ServiceNoAnswer() string {
 	return Catalog.Format(msgs.locale, "ServiceNoAnswer", nil)
 }
 
-// ServiceNoTunnel says "That device runs an older Kyokai: update it there to reach its services."
-// in the language the app shows.
-func ServiceNoTunnel() string {
-	return i18n.Say(func(l string) string { return In(l).ServiceNoTunnel() })
-}
-
-// ServiceNoTunnel says "That device runs an older Kyokai: update it there to reach its services."
-// in the language of msgs.
-func (msgs Messages) ServiceNoTunnel() string {
-	return Catalog.Format(msgs.locale, "ServiceNoTunnel", nil)
-}
-
 // ServiceNoneHint says "For a VNC server that asks for no password."
 // in the language the app shows.
 func ServiceNoneHint() string {
@@ -7415,6 +9875,18 @@ func ServiceNoneHint() string {
 // in the language of msgs.
 func (msgs Messages) ServiceNoneHint() string {
 	return Catalog.Format(msgs.locale, "ServiceNoneHint", nil)
+}
+
+// ServiceNoTunnel says "That device runs an older Kyokai: update it there to reach its services."
+// in the language the app shows.
+func ServiceNoTunnel() string {
+	return i18n.Say(func(l string) string { return In(l).ServiceNoTunnel() })
+}
+
+// ServiceNoTunnel says "That device runs an older Kyokai: update it there to reach its services."
+// in the language of msgs.
+func (msgs Messages) ServiceNoTunnel() string {
+	return Catalog.Format(msgs.locale, "ServiceNoTunnel", nil)
 }
 
 // ServiceNumbered says "{service} {n}"
@@ -7439,18 +9911,6 @@ func ServicePassword() string {
 // in the language of msgs.
 func (msgs Messages) ServicePassword() string {
 	return Catalog.Format(msgs.locale, "ServicePassword", nil)
-}
-
-// ServicePortStandard says "Empty: the standard port, {port}."
-// in the language the app shows.
-func ServicePortStandard(port string) string {
-	return i18n.Say(func(l string) string { return In(l).ServicePortStandard(port) })
-}
-
-// ServicePortStandard says "Empty: the standard port, {port}."
-// in the language of msgs.
-func (msgs Messages) ServicePortStandard(port string) string {
-	return Catalog.Format(msgs.locale, "ServicePortStandard", map[string]any{"port": port})
 }
 
 // ServicePortsHint says "Where SSH, Remote Desktop and VNC listen on this computer. Another device only chooses the service: Kyokai connects i…"
@@ -7487,6 +9947,18 @@ func ServicePortsSaved() string {
 // in the language of msgs.
 func (msgs Messages) ServicePortsSaved() string {
 	return Catalog.Format(msgs.locale, "ServicePortsSaved", nil)
+}
+
+// ServicePortStandard says "Empty: the standard port, {port}."
+// in the language the app shows.
+func ServicePortStandard(port string) string {
+	return i18n.Say(func(l string) string { return In(l).ServicePortStandard(port) })
+}
+
+// ServicePortStandard says "Empty: the standard port, {port}."
+// in the language of msgs.
+func (msgs Messages) ServicePortStandard(port string) string {
+	return Catalog.Format(msgs.locale, "ServicePortStandard", map[string]any{"port": port})
 }
 
 // ServicePortsTitle says "Ports of this computer's services"
@@ -7549,18 +10021,6 @@ func (msgs Messages) ServiceReplaced() string {
 	return Catalog.Format(msgs.locale, "ServiceReplaced", nil)
 }
 
-// ServiceSSH says "SSH"
-// in the language the app shows.
-func ServiceSSH() string {
-	return i18n.Say(func(l string) string { return In(l).ServiceSSH() })
-}
-
-// ServiceSSH says "SSH"
-// in the language of msgs.
-func (msgs Messages) ServiceSSH() string {
-	return Catalog.Format(msgs.locale, "ServiceSSH", nil)
-}
-
 // ServiceScreenHint says "The other computer's own sign-in screen asks once connected (Network Level Authentication must be off there)."
 // in the language the app shows.
 func ServiceScreenHint() string {
@@ -7595,6 +10055,18 @@ func ServiceSignInHint(service string) string {
 // in the language of msgs.
 func (msgs Messages) ServiceSignInHint(service string) string {
 	return Catalog.Format(msgs.locale, "ServiceSignInHint", map[string]any{"service": service})
+}
+
+// ServiceSSH says "SSH"
+// in the language the app shows.
+func ServiceSSH() string {
+	return i18n.Say(func(l string) string { return In(l).ServiceSSH() })
+}
+
+// ServiceSSH says "SSH"
+// in the language of msgs.
+func (msgs Messages) ServiceSSH() string {
+	return Catalog.Format(msgs.locale, "ServiceSSH", nil)
 }
 
 // ServiceTabTitle says "{service} · {device}"
@@ -7801,18 +10273,6 @@ func (msgs Messages) SessionReconnecting() string {
 	return Catalog.Format(msgs.locale, "SessionReconnecting", nil)
 }
 
-// SettingsAboutAI says "AI tasks on this computer use its own providers and keys, which never go to other devices."
-// in the language the app shows.
-func SettingsAboutAI() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsAboutAI() })
-}
-
-// SettingsAboutAI says "AI tasks on this computer use its own providers and keys, which never go to other devices."
-// in the language of msgs.
-func (msgs Messages) SettingsAboutAI() string {
-	return Catalog.Format(msgs.locale, "SettingsAboutAI", nil)
-}
-
 // SettingsAboutAbout says "Kyokai's version, updates, and what helps when something goes wrong."
 // in the language the app shows.
 func SettingsAboutAbout() string {
@@ -7885,6 +10345,30 @@ func (msgs Messages) SettingsAboutSecurity() string {
 	return Catalog.Format(msgs.locale, "SettingsAboutSecurity", nil)
 }
 
+// SettingsAutoInstall says "Install updates automatically"
+// in the language the app shows.
+func SettingsAutoInstall() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAutoInstall() })
+}
+
+// SettingsAutoInstall says "Install updates automatically"
+// in the language of msgs.
+func (msgs Messages) SettingsAutoInstall() string {
+	return Catalog.Format(msgs.locale, "SettingsAutoInstall", nil)
+}
+
+// SettingsAutoInstallHint says "Kyokai restarts into a new version only while nothing is connected and no request waits. Idle: nobody has used this c…"
+// in the language the app shows.
+func SettingsAutoInstallHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAutoInstallHint() })
+}
+
+// SettingsAutoInstallHint says "Kyokai restarts into a new version only while nothing is connected and no request waits. Idle: nobody has used this c…"
+// in the language of msgs.
+func (msgs Messages) SettingsAutoInstallHint() string {
+	return Catalog.Format(msgs.locale, "SettingsAutoInstallHint", nil)
+}
+
 // SettingsCheckAppUpdates says "Check for updates daily"
 // in the language the app shows.
 func SettingsCheckAppUpdates() string {
@@ -7907,66 +10391,6 @@ func SettingsCheckAppUpdatesHint() string {
 // in the language of msgs.
 func (msgs Messages) SettingsCheckAppUpdatesHint() string {
 	return Catalog.Format(msgs.locale, "SettingsCheckAppUpdatesHint", nil)
-}
-
-// AutoInstallOff says "Never"
-// in the language the app shows.
-func AutoInstallOff() string {
-	return i18n.Say(func(l string) string { return In(l).AutoInstallOff() })
-}
-
-// AutoInstallOff says "Never"
-// in the language of msgs.
-func (msgs Messages) AutoInstallOff() string {
-	return Catalog.Format(msgs.locale, "AutoInstallOff", nil)
-}
-
-// AutoInstallIdle says "When the computer is idle"
-// in the language the app shows.
-func AutoInstallIdle() string {
-	return i18n.Say(func(l string) string { return In(l).AutoInstallIdle() })
-}
-
-// AutoInstallIdle says "When the computer is idle"
-// in the language of msgs.
-func (msgs Messages) AutoInstallIdle() string {
-	return Catalog.Format(msgs.locale, "AutoInstallIdle", nil)
-}
-
-// AutoInstallDaily says "Every day at"
-// in the language the app shows.
-func AutoInstallDaily() string {
-	return i18n.Say(func(l string) string { return In(l).AutoInstallDaily() })
-}
-
-// AutoInstallDaily says "Every day at"
-// in the language of msgs.
-func (msgs Messages) AutoInstallDaily() string {
-	return Catalog.Format(msgs.locale, "AutoInstallDaily", nil)
-}
-
-// SettingsAutoInstall says "Install updates automatically"
-// in the language the app shows.
-func SettingsAutoInstall() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsAutoInstall() })
-}
-
-// SettingsAutoInstall says "Install updates automatically"
-// in the language of msgs.
-func (msgs Messages) SettingsAutoInstall() string {
-	return Catalog.Format(msgs.locale, "SettingsAutoInstall", nil)
-}
-
-// SettingsAutoInstallHint says "Kyokai restarts into a new version only while nothing is connected, no request waits and no AI task runs. Idle: nobod…"
-// in the language the app shows.
-func SettingsAutoInstallHint() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsAutoInstallHint() })
-}
-
-// SettingsAutoInstallHint says "Kyokai restarts into a new version only while nothing is connected, no request waits and no AI task runs. Idle: nobod…"
-// in the language of msgs.
-func (msgs Messages) SettingsAutoInstallHint() string {
-	return Catalog.Format(msgs.locale, "SettingsAutoInstallHint", nil)
 }
 
 // SettingsCloseButton says "Close button"
@@ -8017,18 +10441,6 @@ func (msgs Messages) SettingsGeneral() string {
 	return Catalog.Format(msgs.locale, "SettingsGeneral", nil)
 }
 
-// SettingsGroupAI says "AI"
-// in the language the app shows.
-func SettingsGroupAI() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsGroupAI() })
-}
-
-// SettingsGroupAI says "AI"
-// in the language of msgs.
-func (msgs Messages) SettingsGroupAI() string {
-	return Catalog.Format(msgs.locale, "SettingsGroupAI", nil)
-}
-
 // SettingsGroupPreferences says "Preferences"
 // in the language the app shows.
 func SettingsGroupPreferences() string {
@@ -8077,13 +10489,13 @@ func (msgs Messages) SettingsHideFromCaptureConfirm() string {
 	return Catalog.Format(msgs.locale, "SettingsHideFromCaptureConfirm", nil)
 }
 
-// SettingsHideFromCaptureHint says "On: Kyokai's windows stay out of screenshots, screen sharing, remote-desktop tools, Kyokai's own video and the AI's s…"
+// SettingsHideFromCaptureHint says "On: Kyokai's windows stay out of screenshots, screen sharing, remote-desktop tools and Kyokai's own video, and the pe…"
 // in the language the app shows.
 func SettingsHideFromCaptureHint() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsHideFromCaptureHint() })
 }
 
-// SettingsHideFromCaptureHint says "On: Kyokai's windows stay out of screenshots, screen sharing, remote-desktop tools, Kyokai's own video and the AI's s…"
+// SettingsHideFromCaptureHint says "On: Kyokai's windows stay out of screenshots, screen sharing, remote-desktop tools and Kyokai's own video, and the pe…"
 // in the language of msgs.
 func (msgs Messages) SettingsHideFromCaptureHint() string {
 	return Catalog.Format(msgs.locale, "SettingsHideFromCaptureHint", nil)
@@ -8221,6 +10633,54 @@ func (msgs Messages) SettingsNamePublishHint() string {
 	return Catalog.Format(msgs.locale, "SettingsNamePublishHint", nil)
 }
 
+// SettingsNavLayout says "Navigation layout"
+// in the language the app shows.
+func SettingsNavLayout() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavLayout() })
+}
+
+// SettingsNavLayout says "Navigation layout"
+// in the language of msgs.
+func (msgs Messages) SettingsNavLayout() string {
+	return Catalog.Format(msgs.locale, "SettingsNavLayout", nil)
+}
+
+// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
+// in the language the app shows.
+func SettingsNavLayoutAbout() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavLayoutAbout() })
+}
+
+// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
+// in the language of msgs.
+func (msgs Messages) SettingsNavLayoutAbout() string {
+	return Catalog.Format(msgs.locale, "SettingsNavLayoutAbout", nil)
+}
+
+// SettingsNavSidebar says "Sidebar"
+// in the language the app shows.
+func SettingsNavSidebar() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavSidebar() })
+}
+
+// SettingsNavSidebar says "Sidebar"
+// in the language of msgs.
+func (msgs Messages) SettingsNavSidebar() string {
+	return Catalog.Format(msgs.locale, "SettingsNavSidebar", nil)
+}
+
+// SettingsNavTop says "Top tabs"
+// in the language the app shows.
+func SettingsNavTop() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavTop() })
+}
+
+// SettingsNavTop says "Top tabs"
+// in the language of msgs.
+func (msgs Messages) SettingsNavTop() string {
+	return Catalog.Format(msgs.locale, "SettingsNavTop", nil)
+}
+
 // SettingsOpenAtLogin says "Open at login"
 // in the language the app shows.
 func SettingsOpenAtLogin() string {
@@ -8243,6 +10703,30 @@ func SettingsOpenAtLoginHint() string {
 // in the language of msgs.
 func (msgs Messages) SettingsOpenAtLoginHint() string {
 	return Catalog.Format(msgs.locale, "SettingsOpenAtLoginHint", nil)
+}
+
+// SettingsPointerLockRelease says "Release relative mouse"
+// in the language the app shows.
+func SettingsPointerLockRelease() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPointerLockRelease() })
+}
+
+// SettingsPointerLockRelease says "Release relative mouse"
+// in the language of msgs.
+func (msgs Messages) SettingsPointerLockRelease() string {
+	return Catalog.Format(msgs.locale, "SettingsPointerLockRelease", nil)
+}
+
+// SettingsPointerLockReleaseAbout says "Shortcut that unlocks the cursor in 3D games."
+// in the language the app shows.
+func SettingsPointerLockReleaseAbout() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPointerLockReleaseAbout() })
+}
+
+// SettingsPointerLockReleaseAbout says "Shortcut that unlocks the cursor in 3D games."
+// in the language of msgs.
+func (msgs Messages) SettingsPointerLockReleaseAbout() string {
+	return Catalog.Format(msgs.locale, "SettingsPointerLockReleaseAbout", nil)
 }
 
 // SettingsPrivacy says "Privacy"
@@ -8375,6 +10859,18 @@ func SettingsStartHiddenAbout() string {
 // in the language of msgs.
 func (msgs Messages) SettingsStartHiddenAbout() string {
 	return Catalog.Format(msgs.locale, "SettingsStartHiddenAbout", nil)
+}
+
+// SettingsTermAbout says "How SSH panes look. Each device can choose its own: its pane's Files panel, Settings."
+// in the language the app shows.
+func SettingsTermAbout() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsTermAbout() })
+}
+
+// SettingsTermAbout says "How SSH panes look. Each device can choose its own: its pane's Files panel, Settings."
+// in the language of msgs.
+func (msgs Messages) SettingsTermAbout() string {
+	return Catalog.Format(msgs.locale, "SettingsTermAbout", nil)
 }
 
 // SettingsTheme says "Appearance"
@@ -8713,18 +11209,6 @@ func (msgs Messages) StatusBattery() string {
 	return Catalog.Format(msgs.locale, "StatusBattery", nil)
 }
 
-// StatusCPU says "CPU"
-// in the language the app shows.
-func StatusCPU() string {
-	return i18n.Say(func(l string) string { return In(l).StatusCPU() })
-}
-
-// StatusCPU says "CPU"
-// in the language of msgs.
-func (msgs Messages) StatusCPU() string {
-	return Catalog.Format(msgs.locale, "StatusCPU", nil)
-}
-
 // StatusChargingNow says "Charging"
 // in the language the app shows.
 func StatusChargingNow() string {
@@ -8747,6 +11231,18 @@ func StatusCores() string {
 // in the language of msgs.
 func (msgs Messages) StatusCores() string {
 	return Catalog.Format(msgs.locale, "StatusCores", nil)
+}
+
+// StatusCPU says "CPU"
+// in the language the app shows.
+func StatusCPU() string {
+	return i18n.Say(func(l string) string { return In(l).StatusCPU() })
+}
+
+// StatusCPU says "CPU"
+// in the language of msgs.
+func (msgs Messages) StatusCPU() string {
+	return Catalog.Format(msgs.locale, "StatusCPU", nil)
 }
 
 // StatusDetails says "Details"
@@ -8821,18 +11317,6 @@ func (msgs Messages) StatusFrom(time_ string) string {
 	return Catalog.Format(msgs.locale, "StatusFrom", map[string]any{"time": time_})
 }
 
-// StatusGPU says "GPU"
-// in the language the app shows.
-func StatusGPU() string {
-	return i18n.Say(func(l string) string { return In(l).StatusGPU() })
-}
-
-// StatusGPU says "GPU"
-// in the language of msgs.
-func (msgs Messages) StatusGPU() string {
-	return Catalog.Format(msgs.locale, "StatusGPU", nil)
-}
-
 // StatusGetting says "Getting its status…"
 // in the language the app shows.
 func StatusGetting() string {
@@ -8843,6 +11327,18 @@ func StatusGetting() string {
 // in the language of msgs.
 func (msgs Messages) StatusGetting() string {
 	return Catalog.Format(msgs.locale, "StatusGetting", nil)
+}
+
+// StatusGPU says "GPU"
+// in the language the app shows.
+func StatusGPU() string {
+	return i18n.Say(func(l string) string { return In(l).StatusGPU() })
+}
+
+// StatusGPU says "GPU"
+// in the language of msgs.
+func (msgs Messages) StatusGPU() string {
+	return Catalog.Format(msgs.locale, "StatusGPU", nil)
 }
 
 // StatusInUseOf says "In use of {total}"
@@ -9037,18 +11533,6 @@ func (msgs Messages) StatusUnsupported() string {
 	return Catalog.Format(msgs.locale, "StatusUnsupported", nil)
 }
 
-// StatusUpFor says "Up {time}"
-// in the language the app shows.
-func StatusUpFor(time_ string) string {
-	return i18n.Say(func(l string) string { return In(l).StatusUpFor(time_) })
-}
-
-// StatusUpFor says "Up {time}"
-// in the language of msgs.
-func (msgs Messages) StatusUpFor(time_ string) string {
-	return Catalog.Format(msgs.locale, "StatusUpFor", map[string]any{"time": time_})
-}
-
 // StatusUpdatedAgo says "Updated {seconds} s ago"
 // in the language the app shows.
 func StatusUpdatedAgo(seconds string) string {
@@ -9059,6 +11543,18 @@ func StatusUpdatedAgo(seconds string) string {
 // in the language of msgs.
 func (msgs Messages) StatusUpdatedAgo(seconds string) string {
 	return Catalog.Format(msgs.locale, "StatusUpdatedAgo", map[string]any{"seconds": seconds})
+}
+
+// StatusUpFor says "Up {time}"
+// in the language the app shows.
+func StatusUpFor(time_ string) string {
+	return i18n.Say(func(l string) string { return In(l).StatusUpFor(time_) })
+}
+
+// StatusUpFor says "Up {time}"
+// in the language of msgs.
+func (msgs Messages) StatusUpFor(time_ string) string {
+	return Catalog.Format(msgs.locale, "StatusUpFor", map[string]any{"time": time_})
 }
 
 // StatusUploading says "Uploading"
@@ -9121,6 +11617,330 @@ func (msgs Messages) StorageSecrets() string {
 	return Catalog.Format(msgs.locale, "StorageSecrets", nil)
 }
 
+// TermBlink says "Cursor blinking"
+// in the language the app shows.
+func TermBlink() string {
+	return i18n.Say(func(l string) string { return In(l).TermBlink() })
+}
+
+// TermBlink says "Cursor blinking"
+// in the language of msgs.
+func (msgs Messages) TermBlink() string {
+	return Catalog.Format(msgs.locale, "TermBlink", nil)
+}
+
+// TermBlinkOff says "Stays still"
+// in the language the app shows.
+func TermBlinkOff() string {
+	return i18n.Say(func(l string) string { return In(l).TermBlinkOff() })
+}
+
+// TermBlinkOff says "Stays still"
+// in the language of msgs.
+func (msgs Messages) TermBlinkOff() string {
+	return Catalog.Format(msgs.locale, "TermBlinkOff", nil)
+}
+
+// TermBlinkOn says "Blinks"
+// in the language the app shows.
+func TermBlinkOn() string {
+	return i18n.Say(func(l string) string { return In(l).TermBlinkOn() })
+}
+
+// TermBlinkOn says "Blinks"
+// in the language of msgs.
+func (msgs Messages) TermBlinkOn() string {
+	return Catalog.Format(msgs.locale, "TermBlinkOn", nil)
+}
+
+// TermCursor says "Cursor"
+// in the language the app shows.
+func TermCursor() string {
+	return i18n.Say(func(l string) string { return In(l).TermCursor() })
+}
+
+// TermCursor says "Cursor"
+// in the language of msgs.
+func (msgs Messages) TermCursor() string {
+	return Catalog.Format(msgs.locale, "TermCursor", nil)
+}
+
+// TermCursorBar says "Bar"
+// in the language the app shows.
+func TermCursorBar() string {
+	return i18n.Say(func(l string) string { return In(l).TermCursorBar() })
+}
+
+// TermCursorBar says "Bar"
+// in the language of msgs.
+func (msgs Messages) TermCursorBar() string {
+	return Catalog.Format(msgs.locale, "TermCursorBar", nil)
+}
+
+// TermCursorBlock says "Block"
+// in the language the app shows.
+func TermCursorBlock() string {
+	return i18n.Say(func(l string) string { return In(l).TermCursorBlock() })
+}
+
+// TermCursorBlock says "Block"
+// in the language of msgs.
+func (msgs Messages) TermCursorBlock() string {
+	return Catalog.Format(msgs.locale, "TermCursorBlock", nil)
+}
+
+// TermCursorLater says "A new cursor shows from the next connection."
+// in the language the app shows.
+func TermCursorLater() string {
+	return i18n.Say(func(l string) string { return In(l).TermCursorLater() })
+}
+
+// TermCursorLater says "A new cursor shows from the next connection."
+// in the language of msgs.
+func (msgs Messages) TermCursorLater() string {
+	return Catalog.Format(msgs.locale, "TermCursorLater", nil)
+}
+
+// TermCursorUnderline says "Underline"
+// in the language the app shows.
+func TermCursorUnderline() string {
+	return i18n.Say(func(l string) string { return In(l).TermCursorUnderline() })
+}
+
+// TermCursorUnderline says "Underline"
+// in the language of msgs.
+func (msgs Messages) TermCursorUnderline() string {
+	return Catalog.Format(msgs.locale, "TermCursorUnderline", nil)
+}
+
+// TermDark says "Theme in dark mode"
+// in the language the app shows.
+func TermDark() string {
+	return i18n.Say(func(l string) string { return In(l).TermDark() })
+}
+
+// TermDark says "Theme in dark mode"
+// in the language of msgs.
+func (msgs Messages) TermDark() string {
+	return Catalog.Format(msgs.locale, "TermDark", nil)
+}
+
+// TermFind says "Find"
+// in the language the app shows.
+func TermFind() string {
+	return i18n.Say(func(l string) string { return In(l).TermFind() })
+}
+
+// TermFind says "Find"
+// in the language of msgs.
+func (msgs Messages) TermFind() string {
+	return Catalog.Format(msgs.locale, "TermFind", nil)
+}
+
+// TermFindCount says "{at} of {total}"
+// in the language the app shows.
+func TermFindCount(at int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).TermFindCount(at, total) })
+}
+
+// TermFindCount says "{at} of {total}"
+// in the language of msgs.
+func (msgs Messages) TermFindCount(at int, total int) string {
+	return Catalog.Format(msgs.locale, "TermFindCount", map[string]any{"at": at, "total": total})
+}
+
+// TermFindNext says "Next match"
+// in the language the app shows.
+func TermFindNext() string {
+	return i18n.Say(func(l string) string { return In(l).TermFindNext() })
+}
+
+// TermFindNext says "Next match"
+// in the language of msgs.
+func (msgs Messages) TermFindNext() string {
+	return Catalog.Format(msgs.locale, "TermFindNext", nil)
+}
+
+// TermFindNone says "No matches"
+// in the language the app shows.
+func TermFindNone() string {
+	return i18n.Say(func(l string) string { return In(l).TermFindNone() })
+}
+
+// TermFindNone says "No matches"
+// in the language of msgs.
+func (msgs Messages) TermFindNone() string {
+	return Catalog.Format(msgs.locale, "TermFindNone", nil)
+}
+
+// TermFindPrevious says "Previous match"
+// in the language the app shows.
+func TermFindPrevious() string {
+	return i18n.Say(func(l string) string { return In(l).TermFindPrevious() })
+}
+
+// TermFindPrevious says "Previous match"
+// in the language of msgs.
+func (msgs Messages) TermFindPrevious() string {
+	return Catalog.Format(msgs.locale, "TermFindPrevious", nil)
+}
+
+// TermFont says "Font"
+// in the language the app shows.
+func TermFont() string {
+	return i18n.Say(func(l string) string { return In(l).TermFont() })
+}
+
+// TermFont says "Font"
+// in the language of msgs.
+func (msgs Messages) TermFont() string {
+	return Catalog.Format(msgs.locale, "TermFont", nil)
+}
+
+// TermFontSystem says "The system's monospaced font"
+// in the language the app shows.
+func TermFontSystem() string {
+	return i18n.Say(func(l string) string { return In(l).TermFontSystem() })
+}
+
+// TermFontSystem says "The system's monospaced font"
+// in the language of msgs.
+func (msgs Messages) TermFontSystem() string {
+	return Catalog.Format(msgs.locale, "TermFontSystem", nil)
+}
+
+// TermLight says "Theme in light mode"
+// in the language the app shows.
+func TermLight() string {
+	return i18n.Say(func(l string) string { return In(l).TermLight() })
+}
+
+// TermLight says "Theme in light mode"
+// in the language of msgs.
+func (msgs Messages) TermLight() string {
+	return Catalog.Format(msgs.locale, "TermLight", nil)
+}
+
+// TermLookFor says "Terminal look for {device}"
+// in the language the app shows.
+func TermLookFor(device string) string {
+	return i18n.Say(func(l string) string { return In(l).TermLookFor(device) })
+}
+
+// TermLookFor says "Terminal look for {device}"
+// in the language of msgs.
+func (msgs Messages) TermLookFor(device string) string {
+	return Catalog.Format(msgs.locale, "TermLookFor", map[string]any{"device": device})
+}
+
+// TermLookHint says "For this device only. A choice left at its default follows Settings, General."
+// in the language the app shows.
+func TermLookHint() string {
+	return i18n.Say(func(l string) string { return In(l).TermLookHint() })
+}
+
+// TermLookHint says "For this device only. A choice left at its default follows Settings, General."
+// in the language of msgs.
+func (msgs Messages) TermLookHint() string {
+	return Catalog.Format(msgs.locale, "TermLookHint", nil)
+}
+
+// TermNotice says "{pane}: {text}"
+// in the language the app shows.
+func TermNotice(pane string, text string) string {
+	return i18n.Say(func(l string) string { return In(l).TermNotice(pane, text) })
+}
+
+// TermNotice says "{pane}: {text}"
+// in the language of msgs.
+func (msgs Messages) TermNotice(pane string, text string) string {
+	return Catalog.Format(msgs.locale, "TermNotice", map[string]any{"pane": pane, "text": text})
+}
+
+// TermPreview says "Preview"
+// in the language the app shows.
+func TermPreview() string {
+	return i18n.Say(func(l string) string { return In(l).TermPreview() })
+}
+
+// TermPreview says "Preview"
+// in the language of msgs.
+func (msgs Messages) TermPreview() string {
+	return Catalog.Format(msgs.locale, "TermPreview", nil)
+}
+
+// TermPreviewDark says "Preview in dark mode"
+// in the language the app shows.
+func TermPreviewDark() string {
+	return i18n.Say(func(l string) string { return In(l).TermPreviewDark() })
+}
+
+// TermPreviewDark says "Preview in dark mode"
+// in the language of msgs.
+func (msgs Messages) TermPreviewDark() string {
+	return Catalog.Format(msgs.locale, "TermPreviewDark", nil)
+}
+
+// TermPreviewLight says "Preview in light mode"
+// in the language the app shows.
+func TermPreviewLight() string {
+	return i18n.Say(func(l string) string { return In(l).TermPreviewLight() })
+}
+
+// TermPreviewLight says "Preview in light mode"
+// in the language of msgs.
+func (msgs Messages) TermPreviewLight() string {
+	return Catalog.Format(msgs.locale, "TermPreviewLight", nil)
+}
+
+// TermSize says "Text size"
+// in the language the app shows.
+func TermSize() string {
+	return i18n.Say(func(l string) string { return In(l).TermSize() })
+}
+
+// TermSize says "Text size"
+// in the language of msgs.
+func (msgs Messages) TermSize() string {
+	return Catalog.Format(msgs.locale, "TermSize", nil)
+}
+
+// TermThemeKyokai says "Kyokai"
+// in the language the app shows.
+func TermThemeKyokai() string {
+	return i18n.Say(func(l string) string { return In(l).TermThemeKyokai() })
+}
+
+// TermThemeKyokai says "Kyokai"
+// in the language of msgs.
+func (msgs Messages) TermThemeKyokai() string {
+	return Catalog.Format(msgs.locale, "TermThemeKyokai", nil)
+}
+
+// TermUseDefault says "Default ({value})"
+// in the language the app shows.
+func TermUseDefault(value string) string {
+	return i18n.Say(func(l string) string { return In(l).TermUseDefault(value) })
+}
+
+// TermUseDefault says "Default ({value})"
+// in the language of msgs.
+func (msgs Messages) TermUseDefault(value string) string {
+	return Catalog.Format(msgs.locale, "TermUseDefault", map[string]any{"value": value})
+}
+
+// TermUseDefaults says "Use the defaults for all"
+// in the language the app shows.
+func TermUseDefaults() string {
+	return i18n.Say(func(l string) string { return In(l).TermUseDefaults() })
+}
+
+// TermUseDefaults says "Use the defaults for all"
+// in the language of msgs.
+func (msgs Messages) TermUseDefaults() string {
+	return Catalog.Format(msgs.locale, "TermUseDefaults", nil)
+}
+
 // ThemeDark says "Dark"
 // in the language the app shows.
 func ThemeDark() string {
@@ -9155,102 +11975,6 @@ func ThemeSystem() string {
 // in the language of msgs.
 func (msgs Messages) ThemeSystem() string {
 	return Catalog.Format(msgs.locale, "ThemeSystem", nil)
-}
-
-// TourAIAfter says "Opens after the tour"
-// in the language the app shows.
-func TourAIAfter() string {
-	return i18n.Say(func(l string) string { return In(l).TourAIAfter() })
-}
-
-// TourAIAfter says "Opens after the tour"
-// in the language of msgs.
-func (msgs Messages) TourAIAfter() string {
-	return Catalog.Format(msgs.locale, "TourAIAfter", nil)
-}
-
-// TourAIApprove says "A step that needs you waits for Allow, here or from whoever you let approve."
-// in the language the app shows.
-func TourAIApprove() string {
-	return i18n.Say(func(l string) string { return In(l).TourAIApprove() })
-}
-
-// TourAIApprove says "A step that needs you waits for Allow, here or from whoever you let approve."
-// in the language of msgs.
-func (msgs Messages) TourAIApprove() string {
-	return Catalog.Format(msgs.locale, "TourAIApprove", nil)
-}
-
-// TourAIBody says "Add an AI provider, and an AI task works on this computer's screen, for you or for someone you let in."
-// in the language the app shows.
-func TourAIBody() string {
-	return i18n.Say(func(l string) string { return In(l).TourAIBody() })
-}
-
-// TourAIBody says "Add an AI provider, and an AI task works on this computer's screen, for you or for someone you let in."
-// in the language of msgs.
-func (msgs Messages) TourAIBody() string {
-	return Catalog.Format(msgs.locale, "TourAIBody", nil)
-}
-
-// TourAIKey says "The provider's key stays on this computer and goes only to that provider."
-// in the language the app shows.
-func TourAIKey() string {
-	return i18n.Say(func(l string) string { return In(l).TourAIKey() })
-}
-
-// TourAIKey says "The provider's key stays on this computer and goes only to that provider."
-// in the language of msgs.
-func (msgs Messages) TourAIKey() string {
-	return Catalog.Format(msgs.locale, "TourAIKey", nil)
-}
-
-// TourAILater says "Settings › AI providers, when you like"
-// in the language the app shows.
-func TourAILater() string {
-	return i18n.Say(func(l string) string { return In(l).TourAILater() })
-}
-
-// TourAILater says "Settings › AI providers, when you like"
-// in the language of msgs.
-func (msgs Messages) TourAILater() string {
-	return Catalog.Format(msgs.locale, "TourAILater", nil)
-}
-
-// TourAIPause says "Touch the keyboard or mouse and the task pauses at once."
-// in the language the app shows.
-func TourAIPause() string {
-	return i18n.Say(func(l string) string { return In(l).TourAIPause() })
-}
-
-// TourAIPause says "Touch the keyboard or mouse and the task pauses at once."
-// in the language of msgs.
-func (msgs Messages) TourAIPause() string {
-	return Catalog.Format(msgs.locale, "TourAIPause", nil)
-}
-
-// TourAIStop says "{keys} stops a running task."
-// in the language the app shows.
-func TourAIStop(keys string) string {
-	return i18n.Say(func(l string) string { return In(l).TourAIStop(keys) })
-}
-
-// TourAIStop says "{keys} stops a running task."
-// in the language of msgs.
-func (msgs Messages) TourAIStop(keys string) string {
-	return Catalog.Format(msgs.locale, "TourAIStop", map[string]any{"keys": keys})
-}
-
-// TourAITitle says "AI on this computer"
-// in the language the app shows.
-func TourAITitle() string {
-	return i18n.Say(func(l string) string { return In(l).TourAITitle() })
-}
-
-// TourAITitle says "AI on this computer"
-// in the language of msgs.
-func (msgs Messages) TourAITitle() string {
-	return Catalog.Format(msgs.locale, "TourAITitle", nil)
 }
 
 // TourAgain says "Show the tour again"
@@ -9397,18 +12121,6 @@ func (msgs Messages) TourArtInput() string {
 	return Catalog.Format(msgs.locale, "TourArtInput", nil)
 }
 
-// TourArtKeyHere says "Key stays here"
-// in the language the app shows.
-func TourArtKeyHere() string {
-	return i18n.Say(func(l string) string { return In(l).TourArtKeyHere() })
-}
-
-// TourArtKeyHere says "Key stays here"
-// in the language of msgs.
-func (msgs Messages) TourArtKeyHere() string {
-	return Catalog.Format(msgs.locale, "TourArtKeyHere", nil)
-}
-
 // TourArtKeychain says "Keychain"
 // in the language the app shows.
 func TourArtKeychain() string {
@@ -9457,18 +12169,6 @@ func (msgs Messages) TourArtPanes() string {
 	return Catalog.Format(msgs.locale, "TourArtPanes", nil)
 }
 
-// TourArtPaused says "Paused: you moved the mouse"
-// in the language the app shows.
-func TourArtPaused() string {
-	return i18n.Say(func(l string) string { return In(l).TourArtPaused() })
-}
-
-// TourArtPaused says "Paused: you moved the mouse"
-// in the language of msgs.
-func (msgs Messages) TourArtPaused() string {
-	return Catalog.Format(msgs.locale, "TourArtPaused", nil)
-}
-
 // TourArtPicture says "Its picture"
 // in the language the app shows.
 func TourArtPicture() string {
@@ -9503,18 +12203,6 @@ func TourArtPromptsMac() string {
 // in the language of msgs.
 func (msgs Messages) TourArtPromptsMac() string {
 	return Catalog.Format(msgs.locale, "TourArtPromptsMac", nil)
-}
-
-// TourArtProvider says "Your AI provider"
-// in the language the app shows.
-func TourArtProvider() string {
-	return i18n.Say(func(l string) string { return In(l).TourArtProvider() })
-}
-
-// TourArtProvider says "Your AI provider"
-// in the language of msgs.
-func (msgs Messages) TourArtProvider() string {
-	return Catalog.Format(msgs.locale, "TourArtProvider", nil)
 }
 
 // TourArtReach says "What others can see and use"
@@ -9565,18 +12253,6 @@ func (msgs Messages) TourArtServer() string {
 	return Catalog.Format(msgs.locale, "TourArtServer", nil)
 }
 
-// TourArtSignInScreen says "The sign-in screen, before anyone signs in"
-// in the language the app shows.
-func TourArtSignInScreen() string {
-	return i18n.Say(func(l string) string { return In(l).TourArtSignInScreen() })
-}
-
-// TourArtSignInScreen says "The sign-in screen, before anyone signs in"
-// in the language of msgs.
-func (msgs Messages) TourArtSignInScreen() string {
-	return Catalog.Format(msgs.locale, "TourArtSignInScreen", nil)
-}
-
 // TourArtSignedIn says "Reachable while you're signed in"
 // in the language the app shows.
 func TourArtSignedIn() string {
@@ -9587,6 +12263,18 @@ func TourArtSignedIn() string {
 // in the language of msgs.
 func (msgs Messages) TourArtSignedIn() string {
 	return Catalog.Format(msgs.locale, "TourArtSignedIn", nil)
+}
+
+// TourArtSignInScreen says "The sign-in screen, before anyone signs in"
+// in the language the app shows.
+func TourArtSignInScreen() string {
+	return i18n.Say(func(l string) string { return In(l).TourArtSignInScreen() })
+}
+
+// TourArtSignInScreen says "The sign-in screen, before anyone signs in"
+// in the language of msgs.
+func (msgs Messages) TourArtSignInScreen() string {
+	return Catalog.Format(msgs.locale, "TourArtSignInScreen", nil)
 }
 
 // TourArtThis says "This computer"
@@ -9625,18 +12313,6 @@ func (msgs Messages) TourArtViaServer() string {
 	return Catalog.Format(msgs.locale, "TourArtViaServer", nil)
 }
 
-// TourArtWorking says "The AI is working"
-// in the language the app shows.
-func TourArtWorking() string {
-	return i18n.Say(func(l string) string { return In(l).TourArtWorking() })
-}
-
-// TourArtWorking says "The AI is working"
-// in the language of msgs.
-func (msgs Messages) TourArtWorking() string {
-	return Catalog.Format(msgs.locale, "TourArtWorking", nil)
-}
-
 // TourArtYouChoose says "You choose, at this computer"
 // in the language the app shows.
 func TourArtYouChoose() string {
@@ -9659,18 +12335,6 @@ func TourArtYourDesktop() string {
 // in the language of msgs.
 func (msgs Messages) TourArtYourDesktop() string {
 	return Catalog.Format(msgs.locale, "TourArtYourDesktop", nil)
-}
-
-// TourArtYourInput says "Your input"
-// in the language the app shows.
-func TourArtYourInput() string {
-	return i18n.Say(func(l string) string { return In(l).TourArtYourInput() })
-}
-
-// TourArtYourInput says "Your input"
-// in the language of msgs.
-func (msgs Messages) TourArtYourInput() string {
-	return Catalog.Format(msgs.locale, "TourArtYourInput", nil)
 }
 
 // TourAwakeBody says "Asleep, this computer is offline in every run mode: nobody reaches it until it wakes."
@@ -10057,18 +12721,6 @@ func (msgs Messages) TourInstallFinish() string {
 	return Catalog.Format(msgs.locale, "TourInstallFinish", nil)
 }
 
-// TourKindAI says "An AI task that runs there, with that computer's provider and key; its user is asked first."
-// in the language the app shows.
-func TourKindAI() string {
-	return i18n.Say(func(l string) string { return In(l).TourKindAI() })
-}
-
-// TourKindAI says "An AI task that runs there, with that computer's provider and key; its user is asked first."
-// in the language of msgs.
-func (msgs Messages) TourKindAI() string {
-	return Catalog.Format(msgs.locale, "TourKindAI", nil)
-}
-
 // TourKindDesktop says "Its screen, mouse and keyboard, clipboard, files and sound."
 // in the language the app shows.
 func TourKindDesktop() string {
@@ -10283,42 +12935,6 @@ func TourOnePrompt() string {
 // in the language of msgs.
 func (msgs Messages) TourOnePrompt() string {
 	return Catalog.Format(msgs.locale, "TourOnePrompt", nil)
-}
-
-// TourOpenAI says "Open AI providers when I finish"
-// in the language the app shows.
-func TourOpenAI() string {
-	return i18n.Say(func(l string) string { return In(l).TourOpenAI() })
-}
-
-// TourOpenAI says "Open AI providers when I finish"
-// in the language of msgs.
-func (msgs Messages) TourOpenAI() string {
-	return Catalog.Format(msgs.locale, "TourOpenAI", nil)
-}
-
-// TourOpenAIAbout says "Claude and OpenAI are there already; many more are a click away."
-// in the language the app shows.
-func TourOpenAIAbout() string {
-	return i18n.Say(func(l string) string { return In(l).TourOpenAIAbout() })
-}
-
-// TourOpenAIAbout says "Claude and OpenAI are there already; many more are a click away."
-// in the language of msgs.
-func (msgs Messages) TourOpenAIAbout() string {
-	return Catalog.Format(msgs.locale, "TourOpenAIAbout", nil)
-}
-
-// TourOpenAINow says "Open AI providers"
-// in the language the app shows.
-func TourOpenAINow() string {
-	return i18n.Say(func(l string) string { return In(l).TourOpenAINow() })
-}
-
-// TourOpenAINow says "Open AI providers"
-// in the language of msgs.
-func (msgs Messages) TourOpenAINow() string {
-	return Catalog.Format(msgs.locale, "TourOpenAINow", nil)
 }
 
 // TourOpenNetwork says "Open Network settings"
@@ -10597,18 +13213,6 @@ func (msgs Messages) TourSwitchTo(mode string) string {
 	return Catalog.Format(msgs.locale, "TourSwitchTo", map[string]any{"mode": mode})
 }
 
-// TourTopicAI says "AI"
-// in the language the app shows.
-func TourTopicAI() string {
-	return i18n.Say(func(l string) string { return In(l).TourTopicAI() })
-}
-
-// TourTopicAI says "AI"
-// in the language of msgs.
-func (msgs Messages) TourTopicAI() string {
-	return Catalog.Format(msgs.locale, "TourTopicAI", nil)
-}
-
 // TourTopicAway says "When you're away"
 // in the language the app shows.
 func TourTopicAway() string {
@@ -10705,13 +13309,13 @@ func (msgs Messages) TourViaServerYes() string {
 	return Catalog.Format(msgs.locale, "TourViaServerYes", nil)
 }
 
-// TourWelcomeBody says "See and use another computer as if you sat at it. An AI can work on a computer for its user too, always on that compu…"
+// TourWelcomeBody says "See and use another computer as if you sat at it, or open encrypted SSH, Remote Desktop, VNC and NanoKVM sessions acr…"
 // in the language the app shows.
 func TourWelcomeBody() string {
 	return i18n.Say(func(l string) string { return In(l).TourWelcomeBody() })
 }
 
-// TourWelcomeBody says "See and use another computer as if you sat at it. An AI can work on a computer for its user too, always on that compu…"
+// TourWelcomeBody says "See and use another computer as if you sat at it, or open encrypted SSH, Remote Desktop, VNC and NanoKVM sessions acr…"
 // in the language of msgs.
 func (msgs Messages) TourWelcomeBody() string {
 	return Catalog.Format(msgs.locale, "TourWelcomeBody", nil)
@@ -10741,40 +13345,16 @@ func (msgs Messages) TourWelcomeTitle() string {
 	return Catalog.Format(msgs.locale, "TourWelcomeTitle", nil)
 }
 
-// TourWithNo says "No AI tasks, sound or services unless you allow them in Access."
+// TourWithNo says "No sound or services unless you allow them in Access."
 // in the language the app shows.
 func TourWithNo() string {
 	return i18n.Say(func(l string) string { return In(l).TourWithNo() })
 }
 
-// TourWithNo says "No AI tasks, sound or services unless you allow them in Access."
+// TourWithNo says "No sound or services unless you allow them in Access."
 // in the language of msgs.
 func (msgs Messages) TourWithNo() string {
 	return Catalog.Format(msgs.locale, "TourWithNo", nil)
-}
-
-// TourWithPassword says "With the right password"
-// in the language the app shows.
-func TourWithPassword() string {
-	return i18n.Say(func(l string) string { return In(l).TourWithPassword() })
-}
-
-// TourWithPassword says "With the right password"
-// in the language of msgs.
-func (msgs Messages) TourWithPassword() string {
-	return Catalog.Format(msgs.locale, "TourWithPassword", nil)
-}
-
-// TourWithYes says "In at once, with the screen, mouse and keyboard, clipboard and files."
-// in the language the app shows.
-func TourWithYes() string {
-	return i18n.Say(func(l string) string { return In(l).TourWithYes() })
-}
-
-// TourWithYes says "In at once, with the screen, mouse and keyboard, clipboard and files."
-// in the language of msgs.
-func (msgs Messages) TourWithYes() string {
-	return Catalog.Format(msgs.locale, "TourWithYes", nil)
 }
 
 // TourWithoutAsk says "A request shows who it is and what it asks for. Turn off what you don't want to give, then Allow, or Deny."
@@ -10801,13 +13381,37 @@ func (msgs Messages) TourWithoutPassword() string {
 	return Catalog.Format(msgs.locale, "TourWithoutPassword", nil)
 }
 
-// TourYouWin says "Your own keyboard and mouse always win, over theirs and over any AI."
+// TourWithPassword says "With the right password"
+// in the language the app shows.
+func TourWithPassword() string {
+	return i18n.Say(func(l string) string { return In(l).TourWithPassword() })
+}
+
+// TourWithPassword says "With the right password"
+// in the language of msgs.
+func (msgs Messages) TourWithPassword() string {
+	return Catalog.Format(msgs.locale, "TourWithPassword", nil)
+}
+
+// TourWithYes says "In at once, with the screen, mouse and keyboard, clipboard and files."
+// in the language the app shows.
+func TourWithYes() string {
+	return i18n.Say(func(l string) string { return In(l).TourWithYes() })
+}
+
+// TourWithYes says "In at once, with the screen, mouse and keyboard, clipboard and files."
+// in the language of msgs.
+func (msgs Messages) TourWithYes() string {
+	return Catalog.Format(msgs.locale, "TourWithYes", nil)
+}
+
+// TourYouWin says "Your own keyboard and mouse always win over remote input."
 // in the language the app shows.
 func TourYouWin() string {
 	return i18n.Say(func(l string) string { return In(l).TourYouWin() })
 }
 
-// TourYouWin says "Your own keyboard and mouse always win, over theirs and over any AI."
+// TourYouWin says "Your own keyboard and mouse always win over remote input."
 // in the language of msgs.
 func (msgs Messages) TourYouWin() string {
 	return Catalog.Format(msgs.locale, "TourYouWin", nil)
@@ -10849,18 +13453,6 @@ func (msgs Messages) TrayShow() string {
 	return Catalog.Format(msgs.locale, "TrayShow", nil)
 }
 
-// TrayStopAI says "Stop AI task"
-// in the language the app shows.
-func TrayStopAI() string {
-	return i18n.Say(func(l string) string { return In(l).TrayStopAI() })
-}
-
-// TrayStopAI says "Stop AI task"
-// in the language of msgs.
-func (msgs Messages) TrayStopAI() string {
-	return Catalog.Format(msgs.locale, "TrayStopAI", nil)
-}
-
 // TrustedHint says "Devices you allowed before. A removed device shows as new the next time."
 // in the language the app shows.
 func TrustedHint() string {
@@ -10897,30 +13489,6 @@ func (msgs Messages) TrustedTitle() string {
 	return Catalog.Format(msgs.locale, "TrustedTitle", nil)
 }
 
-// ViewerAIHostApproves says "The other computer's user approves this step."
-// in the language the app shows.
-func ViewerAIHostApproves() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerAIHostApproves() })
-}
-
-// ViewerAIHostApproves says "The other computer's user approves this step."
-// in the language of msgs.
-func (msgs Messages) ViewerAIHostApproves() string {
-	return Catalog.Format(msgs.locale, "ViewerAIHostApproves", nil)
-}
-
-// ViewerAITitle says "AI on the other computer"
-// in the language the app shows.
-func ViewerAITitle() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerAITitle() })
-}
-
-// ViewerAITitle says "AI on the other computer"
-// in the language of msgs.
-func (msgs Messages) ViewerAITitle() string {
-	return Catalog.Format(msgs.locale, "ViewerAITitle", nil)
-}
-
 // ViewerActions says "Actions"
 // in the language the app shows.
 func ViewerActions() string {
@@ -10931,6 +13499,54 @@ func ViewerActions() string {
 // in the language of msgs.
 func (msgs Messages) ViewerActions() string {
 	return Catalog.Format(msgs.locale, "ViewerActions", nil)
+}
+
+// ViewerAllDisplays says "All displays"
+// in the language the app shows.
+func ViewerAllDisplays() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerAllDisplays() })
+}
+
+// ViewerAllDisplays says "All displays"
+// in the language of msgs.
+func (msgs Messages) ViewerAllDisplays() string {
+	return Catalog.Format(msgs.locale, "ViewerAllDisplays", nil)
+}
+
+// ViewerArrangeDisplays says "Select & arrange displays…"
+// in the language the app shows.
+func ViewerArrangeDisplays() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerArrangeDisplays() })
+}
+
+// ViewerArrangeDisplays says "Select & arrange displays…"
+// in the language of msgs.
+func (msgs Messages) ViewerArrangeDisplays() string {
+	return Catalog.Format(msgs.locale, "ViewerArrangeDisplays", nil)
+}
+
+// ViewerArrangeHint says "Choose which monitors to show together and drag tiles to customize their arrangement."
+// in the language the app shows.
+func ViewerArrangeHint() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerArrangeHint() })
+}
+
+// ViewerArrangeHint says "Choose which monitors to show together and drag tiles to customize their arrangement."
+// in the language of msgs.
+func (msgs Messages) ViewerArrangeHint() string {
+	return Catalog.Format(msgs.locale, "ViewerArrangeHint", nil)
+}
+
+// ViewerArrangeTitle says "Displays in this view"
+// in the language the app shows.
+func ViewerArrangeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerArrangeTitle() })
+}
+
+// ViewerArrangeTitle says "Displays in this view"
+// in the language of msgs.
+func (msgs Messages) ViewerArrangeTitle() string {
+	return Catalog.Format(msgs.locale, "ViewerArrangeTitle", nil)
 }
 
 // ViewerAsleep says "The screen there may be asleep."
@@ -10979,6 +13595,30 @@ func ViewerClipBehind() string {
 // in the language of msgs.
 func (msgs Messages) ViewerClipBehind() string {
 	return Catalog.Format(msgs.locale, "ViewerClipBehind", nil)
+}
+
+// ViewerClipboard says "Clipboard"
+// in the language the app shows.
+func ViewerClipboard() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerClipboard() })
+}
+
+// ViewerClipboard says "Clipboard"
+// in the language of msgs.
+func (msgs Messages) ViewerClipboard() string {
+	return Catalog.Format(msgs.locale, "ViewerClipboard", nil)
+}
+
+// ViewerClipboardNoText says "The clipboard has no text to type."
+// in the language the app shows.
+func ViewerClipboardNoText() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerClipboardNoText() })
+}
+
+// ViewerClipboardNoText says "The clipboard has no text to type."
+// in the language of msgs.
+func (msgs Messages) ViewerClipboardNoText() string {
+	return Catalog.Format(msgs.locale, "ViewerClipboardNoText", nil)
 }
 
 // ViewerClipClear says "Clear"
@@ -11065,28 +13705,28 @@ func (msgs Messages) ViewerClipShare() string {
 	return Catalog.Format(msgs.locale, "ViewerClipShare", nil)
 }
 
-// ViewerClipboard says "Clipboard"
+// ViewerClipSyncedToLocal says "Clipboard (Remote → Local): {summary}"
 // in the language the app shows.
-func ViewerClipboard() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerClipboard() })
+func ViewerClipSyncedToLocal(summary string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerClipSyncedToLocal(summary) })
 }
 
-// ViewerClipboard says "Clipboard"
+// ViewerClipSyncedToLocal says "Clipboard (Remote → Local): {summary}"
 // in the language of msgs.
-func (msgs Messages) ViewerClipboard() string {
-	return Catalog.Format(msgs.locale, "ViewerClipboard", nil)
+func (msgs Messages) ViewerClipSyncedToLocal(summary string) string {
+	return Catalog.Format(msgs.locale, "ViewerClipSyncedToLocal", map[string]any{"summary": summary})
 }
 
-// ViewerClipboardNoText says "The clipboard has no text to type."
+// ViewerClipSyncedToRemote says "Clipboard (Local → Remote): {summary}"
 // in the language the app shows.
-func ViewerClipboardNoText() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerClipboardNoText() })
+func ViewerClipSyncedToRemote(summary string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerClipSyncedToRemote(summary) })
 }
 
-// ViewerClipboardNoText says "The clipboard has no text to type."
+// ViewerClipSyncedToRemote says "Clipboard (Local → Remote): {summary}"
 // in the language of msgs.
-func (msgs Messages) ViewerClipboardNoText() string {
-	return Catalog.Format(msgs.locale, "ViewerClipboardNoText", nil)
+func (msgs Messages) ViewerClipSyncedToRemote(summary string) string {
+	return Catalog.Format(msgs.locale, "ViewerClipSyncedToRemote", map[string]any{"summary": summary})
 }
 
 // ViewerCodec says "Codec"
@@ -11135,6 +13775,18 @@ func ViewerCtrlAltDel() string {
 // in the language of msgs.
 func (msgs Messages) ViewerCtrlAltDel() string {
 	return Catalog.Format(msgs.locale, "ViewerCtrlAltDel", nil)
+}
+
+// ViewerDebugHUD says "Connection overlay"
+// in the language the app shows.
+func ViewerDebugHUD() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerDebugHUD() })
+}
+
+// ViewerDebugHUD says "Connection overlay"
+// in the language of msgs.
+func (msgs Messages) ViewerDebugHUD() string {
+	return Catalog.Format(msgs.locale, "ViewerDebugHUD", nil)
 }
 
 // ViewerDecoding says "Decoding (this computer): {codec}, {impl}"
@@ -11209,30 +13861,6 @@ func (msgs Messages) ViewerDisplay() string {
 	return Catalog.Format(msgs.locale, "ViewerDisplay", nil)
 }
 
-// ViewerDynamicResize says "Dynamic resize"
-// in the language the app shows.
-func ViewerDynamicResize() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerDynamicResize() })
-}
-
-// ViewerDynamicResize says "Dynamic resize"
-// in the language of msgs.
-func (msgs Messages) ViewerDynamicResize() string {
-	return Catalog.Format(msgs.locale, "ViewerDynamicResize", nil)
-}
-
-// ViewerDebugHUD says "Connection overlay"
-// in the language the app shows.
-func ViewerDebugHUD() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerDebugHUD() })
-}
-
-// ViewerDebugHUD says "Connection overlay"
-// in the language of msgs.
-func (msgs Messages) ViewerDebugHUD() string {
-	return Catalog.Format(msgs.locale, "ViewerDebugHUD", nil)
-}
-
 // ViewerDisplayN says "Display {number}"
 // in the language the app shows.
 func ViewerDisplayN(number string) string {
@@ -11243,6 +13871,30 @@ func ViewerDisplayN(number string) string {
 // in the language of msgs.
 func (msgs Messages) ViewerDisplayN(number string) string {
 	return Catalog.Format(msgs.locale, "ViewerDisplayN", map[string]any{"number": number})
+}
+
+// ViewerDisplayPrimary says "Primary"
+// in the language the app shows.
+func ViewerDisplayPrimary() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerDisplayPrimary() })
+}
+
+// ViewerDisplayPrimary says "Primary"
+// in the language of msgs.
+func (msgs Messages) ViewerDisplayPrimary() string {
+	return Catalog.Format(msgs.locale, "ViewerDisplayPrimary", nil)
+}
+
+// ViewerDynamicResize says "Dynamic resize"
+// in the language the app shows.
+func ViewerDynamicResize() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerDynamicResize() })
+}
+
+// ViewerDynamicResize says "Dynamic resize"
+// in the language of msgs.
+func (msgs Messages) ViewerDynamicResize() string {
+	return Catalog.Format(msgs.locale, "ViewerDynamicResize", nil)
 }
 
 // ViewerEncoding says "Encoding (the other computer): {codec}, {impl}"
@@ -11317,6 +13969,18 @@ func (msgs Messages) ViewerFullScreen() string {
 	return Catalog.Format(msgs.locale, "ViewerFullScreen", nil)
 }
 
+// ViewerHardwareCodec says "Hardware codec"
+// in the language the app shows.
+func ViewerHardwareCodec() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerHardwareCodec() })
+}
+
+// ViewerHardwareCodec says "Hardware codec"
+// in the language of msgs.
+func (msgs Messages) ViewerHardwareCodec() string {
+	return Catalog.Format(msgs.locale, "ViewerHardwareCodec", nil)
+}
+
 // ViewerHideBar says "Hide controls"
 // in the language the app shows.
 func ViewerHideBar() string {
@@ -11327,6 +13991,18 @@ func ViewerHideBar() string {
 // in the language of msgs.
 func (msgs Messages) ViewerHideBar() string {
 	return Catalog.Format(msgs.locale, "ViewerHideBar", nil)
+}
+
+// ViewerHiDPI says "High-DPI (Retina)"
+// in the language the app shows.
+func ViewerHiDPI() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerHiDPI() })
+}
+
+// ViewerHiDPI says "High-DPI (Retina)"
+// in the language of msgs.
+func (msgs Messages) ViewerHiDPI() string {
+	return Catalog.Format(msgs.locale, "ViewerHiDPI", nil)
 }
 
 // ViewerHostAgent says "Kyokai Helper is getting ready there. Trying again…"
@@ -11413,6 +14089,18 @@ func (msgs Messages) ViewerHostNoDisplay() string {
 	return Catalog.Format(msgs.locale, "ViewerHostNoDisplay", nil)
 }
 
+// ViewerHostResolution says "Host resolution"
+// in the language the app shows.
+func ViewerHostResolution() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerHostResolution() })
+}
+
+// ViewerHostResolution says "Host resolution"
+// in the language of msgs.
+func (msgs Messages) ViewerHostResolution() string {
+	return Catalog.Format(msgs.locale, "ViewerHostResolution", nil)
+}
+
 // ViewerHostRestarting says "Starting the picture again…"
 // in the language the app shows.
 func ViewerHostRestarting() string {
@@ -11473,66 +14161,6 @@ func (msgs Messages) ViewerImplUnknown() string {
 	return Catalog.Format(msgs.locale, "ViewerImplUnknown", nil)
 }
 
-// ViewerPathDirect says "Direct"
-// in the language the app shows.
-func ViewerPathDirect() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPathDirect() })
-}
-
-// ViewerPathDirect says "Direct"
-// in the language of msgs.
-func (msgs Messages) ViewerPathDirect() string {
-	return Catalog.Format(msgs.locale, "ViewerPathDirect", nil)
-}
-
-// ViewerPathRelay says "Relay"
-// in the language the app shows.
-func ViewerPathRelay() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPathRelay() })
-}
-
-// ViewerPathRelay says "Relay"
-// in the language of msgs.
-func (msgs Messages) ViewerPathRelay() string {
-	return Catalog.Format(msgs.locale, "ViewerPathRelay", nil)
-}
-
-// ViewerPathIP says "IP"
-// in the language the app shows.
-func ViewerPathIP() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPathIP() })
-}
-
-// ViewerPathIP says "IP"
-// in the language of msgs.
-func (msgs Messages) ViewerPathIP() string {
-	return Catalog.Format(msgs.locale, "ViewerPathIP", nil)
-}
-
-// ViewerPathPaused says "Paused"
-// in the language the app shows.
-func ViewerPathPaused() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPathPaused() })
-}
-
-// ViewerPathPaused says "Paused"
-// in the language of msgs.
-func (msgs Messages) ViewerPathPaused() string {
-	return Catalog.Format(msgs.locale, "ViewerPathPaused", nil)
-}
-
-// ViewerPathTimeout says "T/O"
-// in the language the app shows.
-func ViewerPathTimeout() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPathTimeout() })
-}
-
-// ViewerPathTimeout says "T/O"
-// in the language of msgs.
-func (msgs Messages) ViewerPathTimeout() string {
-	return Catalog.Format(msgs.locale, "ViewerPathTimeout", nil)
-}
-
 // ViewerInputPausedHint says "The connection is behind: presses are dropped until it catches up; releases still go."
 // in the language the app shows.
 func ViewerInputPausedHint() string {
@@ -11543,114 +14171,6 @@ func ViewerInputPausedHint() string {
 // in the language of msgs.
 func (msgs Messages) ViewerInputPausedHint() string {
 	return Catalog.Format(msgs.locale, "ViewerInputPausedHint", nil)
-}
-
-// ViewerHardwareCodec says "Hardware codec"
-// in the language the app shows.
-func ViewerHardwareCodec() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerHardwareCodec() })
-}
-
-// ViewerHardwareCodec says "Hardware codec"
-// in the language of msgs.
-func (msgs Messages) ViewerHardwareCodec() string {
-	return Catalog.Format(msgs.locale, "ViewerHardwareCodec", nil)
-}
-
-// ViewerHiDPI says "High-DPI (Retina)"
-// in the language the app shows.
-func ViewerHiDPI() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerHiDPI() })
-}
-
-// ViewerHiDPI says "High-DPI (Retina)"
-// in the language of msgs.
-func (msgs Messages) ViewerHiDPI() string {
-	return Catalog.Format(msgs.locale, "ViewerHiDPI", nil)
-}
-
-// ViewerHostResolution says "Host resolution"
-// in the language the app shows.
-func ViewerHostResolution() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerHostResolution() })
-}
-
-// ViewerHostResolution says "Host resolution"
-// in the language of msgs.
-func (msgs Messages) ViewerHostResolution() string {
-	return Catalog.Format(msgs.locale, "ViewerHostResolution", nil)
-}
-
-// ViewerVirtualRetina says "Virtual Retina display"
-// in the language the app shows.
-func ViewerVirtualRetina() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerVirtualRetina() })
-}
-
-// ViewerVirtualRetina says "Virtual Retina display"
-// in the language of msgs.
-func (msgs Messages) ViewerVirtualRetina() string {
-	return Catalog.Format(msgs.locale, "ViewerVirtualRetina", nil)
-}
-
-// ViewerScrollDirection says "Scroll direction"
-// in the language the app shows.
-func ViewerScrollDirection() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerScrollDirection() })
-}
-
-// ViewerScrollDirection says "Scroll direction"
-// in the language of msgs.
-func (msgs Messages) ViewerScrollDirection() string {
-	return Catalog.Format(msgs.locale, "ViewerScrollDirection", nil)
-}
-
-// ViewerScrollStandard says "Standard"
-// in the language the app shows.
-func ViewerScrollStandard() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerScrollStandard() })
-}
-
-// ViewerScrollStandard says "Standard"
-// in the language of msgs.
-func (msgs Messages) ViewerScrollStandard() string {
-	return Catalog.Format(msgs.locale, "ViewerScrollStandard", nil)
-}
-
-// ViewerScrollReverse says "Reversed (Natural)"
-// in the language the app shows.
-func ViewerScrollReverse() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerScrollReverse() })
-}
-
-// ViewerScrollReverse says "Reversed (Natural)"
-// in the language of msgs.
-func (msgs Messages) ViewerScrollReverse() string {
-	return Catalog.Format(msgs.locale, "ViewerScrollReverse", nil)
-}
-
-// ViewerClipSyncedToRemote says "Clipboard (Local → Remote): {summary}"
-// in the language the app shows.
-func ViewerClipSyncedToRemote(summary string) string {
-	return i18n.Say(func(l string) string { return In(l).ViewerClipSyncedToRemote(summary) })
-}
-
-// ViewerClipSyncedToRemote says "Clipboard (Local → Remote): {summary}"
-// in the language of msgs.
-func (msgs Messages) ViewerClipSyncedToRemote(summary string) string {
-	return Catalog.Format(msgs.locale, "ViewerClipSyncedToRemote", map[string]any{"summary": summary})
-}
-
-// ViewerClipSyncedToLocal says "Clipboard (Remote → Local): {summary}"
-// in the language the app shows.
-func ViewerClipSyncedToLocal(summary string) string {
-	return i18n.Say(func(l string) string { return In(l).ViewerClipSyncedToLocal(summary) })
-}
-
-// ViewerClipSyncedToLocal says "Clipboard (Remote → Local): {summary}"
-// in the language of msgs.
-func (msgs Messages) ViewerClipSyncedToLocal(summary string) string {
-	return Catalog.Format(msgs.locale, "ViewerClipSyncedToLocal", map[string]any{"summary": summary})
 }
 
 // ViewerKeyboard says "Keyboard"
@@ -11809,6 +14329,78 @@ func (msgs Messages) ViewerKeyboardTranslate() string {
 	return Catalog.Format(msgs.locale, "ViewerKeyboardTranslate", nil)
 }
 
+// ViewerLayoutCustom says "Custom"
+// in the language the app shows.
+func ViewerLayoutCustom() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerLayoutCustom() })
+}
+
+// ViewerLayoutCustom says "Custom"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutCustom() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutCustom", nil)
+}
+
+// ViewerLayoutGrid says "Grid"
+// in the language the app shows.
+func ViewerLayoutGrid() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerLayoutGrid() })
+}
+
+// ViewerLayoutGrid says "Grid"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutGrid() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutGrid", nil)
+}
+
+// ViewerLayoutHorizontal says "Side by side"
+// in the language the app shows.
+func ViewerLayoutHorizontal() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerLayoutHorizontal() })
+}
+
+// ViewerLayoutHorizontal says "Side by side"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutHorizontal() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutHorizontal", nil)
+}
+
+// ViewerLayoutHost says "Host layout"
+// in the language the app shows.
+func ViewerLayoutHost() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerLayoutHost() })
+}
+
+// ViewerLayoutHost says "Host layout"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutHost() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutHost", nil)
+}
+
+// ViewerLayoutReset says "Reset to host layout"
+// in the language the app shows.
+func ViewerLayoutReset() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerLayoutReset() })
+}
+
+// ViewerLayoutReset says "Reset to host layout"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutReset() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutReset", nil)
+}
+
+// ViewerLayoutVertical says "Stacked"
+// in the language the app shows.
+func ViewerLayoutVertical() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerLayoutVertical() })
+}
+
+// ViewerLayoutVertical says "Stacked"
+// in the language of msgs.
+func (msgs Messages) ViewerLayoutVertical() string {
+	return Catalog.Format(msgs.locale, "ViewerLayoutVertical", nil)
+}
+
 // ViewerLock says "Lock screen"
 // in the language the app shows.
 func ViewerLock() string {
@@ -11917,6 +14509,66 @@ func (msgs Messages) ViewerPasswordHint() string {
 	return Catalog.Format(msgs.locale, "ViewerPasswordHint", nil)
 }
 
+// ViewerPathDirect says "Direct"
+// in the language the app shows.
+func ViewerPathDirect() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathDirect() })
+}
+
+// ViewerPathDirect says "Direct"
+// in the language of msgs.
+func (msgs Messages) ViewerPathDirect() string {
+	return Catalog.Format(msgs.locale, "ViewerPathDirect", nil)
+}
+
+// ViewerPathIP says "IP"
+// in the language the app shows.
+func ViewerPathIP() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathIP() })
+}
+
+// ViewerPathIP says "IP"
+// in the language of msgs.
+func (msgs Messages) ViewerPathIP() string {
+	return Catalog.Format(msgs.locale, "ViewerPathIP", nil)
+}
+
+// ViewerPathPaused says "Paused"
+// in the language the app shows.
+func ViewerPathPaused() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathPaused() })
+}
+
+// ViewerPathPaused says "Paused"
+// in the language of msgs.
+func (msgs Messages) ViewerPathPaused() string {
+	return Catalog.Format(msgs.locale, "ViewerPathPaused", nil)
+}
+
+// ViewerPathRelay says "Relay"
+// in the language the app shows.
+func ViewerPathRelay() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathRelay() })
+}
+
+// ViewerPathRelay says "Relay"
+// in the language of msgs.
+func (msgs Messages) ViewerPathRelay() string {
+	return Catalog.Format(msgs.locale, "ViewerPathRelay", nil)
+}
+
+// ViewerPathTimeout says "T/O"
+// in the language the app shows.
+func ViewerPathTimeout() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPathTimeout() })
+}
+
+// ViewerPathTimeout says "T/O"
+// in the language of msgs.
+func (msgs Messages) ViewerPathTimeout() string {
+	return Catalog.Format(msgs.locale, "ViewerPathTimeout", nil)
+}
+
 // ViewerPlaceholder says "The other device can't record its screen yet: this is a placeholder picture."
 // in the language the app shows.
 func ViewerPlaceholder() string {
@@ -11951,6 +14603,90 @@ func ViewerPointerHint() string {
 // in the language of msgs.
 func (msgs Messages) ViewerPointerHint() string {
 	return Catalog.Format(msgs.locale, "ViewerPointerHint", nil)
+}
+
+// ViewerPointerLock says "Relative mouse (3D games)"
+// in the language the app shows.
+func ViewerPointerLock() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPointerLock() })
+}
+
+// ViewerPointerLock says "Relative mouse (3D games)"
+// in the language of msgs.
+func (msgs Messages) ViewerPointerLock() string {
+	return Catalog.Format(msgs.locale, "ViewerPointerLock", nil)
+}
+
+// ViewerPointerLockCustomize says "Relative mouse shortcut…"
+// in the language the app shows.
+func ViewerPointerLockCustomize() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPointerLockCustomize() })
+}
+
+// ViewerPointerLockCustomize says "Relative mouse shortcut…"
+// in the language of msgs.
+func (msgs Messages) ViewerPointerLockCustomize() string {
+	return Catalog.Format(msgs.locale, "ViewerPointerLockCustomize", nil)
+}
+
+// ViewerPointerLockExitHint says "Pointer locked · Press {keys} to release"
+// in the language the app shows.
+func ViewerPointerLockExitHint(keys string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPointerLockExitHint(keys) })
+}
+
+// ViewerPointerLockExitHint says "Pointer locked · Press {keys} to release"
+// in the language of msgs.
+func (msgs Messages) ViewerPointerLockExitHint(keys string) string {
+	return Catalog.Format(msgs.locale, "ViewerPointerLockExitHint", map[string]any{"keys": keys})
+}
+
+// ViewerPointerLockMenuHint says "Press {keys} to release"
+// in the language the app shows.
+func ViewerPointerLockMenuHint(keys string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPointerLockMenuHint(keys) })
+}
+
+// ViewerPointerLockMenuHint says "Press {keys} to release"
+// in the language of msgs.
+func (msgs Messages) ViewerPointerLockMenuHint(keys string) string {
+	return Catalog.Format(msgs.locale, "ViewerPointerLockMenuHint", map[string]any{"keys": keys})
+}
+
+// ViewerPQActive says "Post-quantum encrypted (ML-KEM-1024)"
+// in the language the app shows.
+func ViewerPQActive() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPQActive() })
+}
+
+// ViewerPQActive says "Post-quantum encrypted (ML-KEM-1024)"
+// in the language of msgs.
+func (msgs Messages) ViewerPQActive() string {
+	return Catalog.Format(msgs.locale, "ViewerPQActive", nil)
+}
+
+// ViewerPQLegacyChip says "Legacy encryption"
+// in the language the app shows.
+func ViewerPQLegacyChip() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPQLegacyChip() })
+}
+
+// ViewerPQLegacyChip says "Legacy encryption"
+// in the language of msgs.
+func (msgs Messages) ViewerPQLegacyChip() string {
+	return Catalog.Format(msgs.locale, "ViewerPQLegacyChip", nil)
+}
+
+// ViewerPQLegacyWarning says "Traditional encryption only — update the other device for post-quantum protection"
+// in the language the app shows.
+func ViewerPQLegacyWarning() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerPQLegacyWarning() })
+}
+
+// ViewerPQLegacyWarning says "Traditional encryption only — update the other device for post-quantum protection"
+// in the language of msgs.
+func (msgs Messages) ViewerPQLegacyWarning() string {
+	return Catalog.Format(msgs.locale, "ViewerPQLegacyWarning", nil)
 }
 
 // ViewerPrivacy says "Privacy mode (their screen goes black)"
@@ -12097,6 +14833,42 @@ func (msgs Messages) ViewerScaleAuto() string {
 	return Catalog.Format(msgs.locale, "ViewerScaleAuto", nil)
 }
 
+// ViewerScrollDirection says "Scroll direction"
+// in the language the app shows.
+func ViewerScrollDirection() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScrollDirection() })
+}
+
+// ViewerScrollDirection says "Scroll direction"
+// in the language of msgs.
+func (msgs Messages) ViewerScrollDirection() string {
+	return Catalog.Format(msgs.locale, "ViewerScrollDirection", nil)
+}
+
+// ViewerScrollReverse says "Reversed (Natural)"
+// in the language the app shows.
+func ViewerScrollReverse() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScrollReverse() })
+}
+
+// ViewerScrollReverse says "Reversed (Natural)"
+// in the language of msgs.
+func (msgs Messages) ViewerScrollReverse() string {
+	return Catalog.Format(msgs.locale, "ViewerScrollReverse", nil)
+}
+
+// ViewerScrollStandard says "Standard"
+// in the language the app shows.
+func ViewerScrollStandard() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerScrollStandard() })
+}
+
+// ViewerScrollStandard says "Standard"
+// in the language of msgs.
+func (msgs Messages) ViewerScrollStandard() string {
+	return Catalog.Format(msgs.locale, "ViewerScrollStandard", nil)
+}
+
 // ViewerShowBar says "Show controls"
 // in the language the app shows.
 func ViewerShowBar() string {
@@ -12203,6 +14975,42 @@ func ViewerUnsupported(codec string) string {
 // in the language of msgs.
 func (msgs Messages) ViewerUnsupported(codec string) string {
 	return Catalog.Format(msgs.locale, "ViewerUnsupported", map[string]any{"codec": codec})
+}
+
+// ViewerVirtualRetina says "Virtual Retina display"
+// in the language the app shows.
+func ViewerVirtualRetina() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerVirtualRetina() })
+}
+
+// ViewerVirtualRetina says "Virtual Retina display"
+// in the language of msgs.
+func (msgs Messages) ViewerVirtualRetina() string {
+	return Catalog.Format(msgs.locale, "ViewerVirtualRetina", nil)
+}
+
+// ViewerVolume says "Volume"
+// in the language the app shows.
+func ViewerVolume() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerVolume() })
+}
+
+// ViewerVolume says "Volume"
+// in the language of msgs.
+func (msgs Messages) ViewerVolume() string {
+	return Catalog.Format(msgs.locale, "ViewerVolume", nil)
+}
+
+// ViewerVolumeMute says "Mute"
+// in the language the app shows.
+func ViewerVolumeMute() string {
+	return i18n.Say(func(l string) string { return In(l).ViewerVolumeMute() })
+}
+
+// ViewerVolumeMute says "Mute"
+// in the language of msgs.
+func (msgs Messages) ViewerVolumeMute() string {
+	return Catalog.Format(msgs.locale, "ViewerVolumeMute", nil)
 }
 
 // ViewerWaiting says "Waiting for the picture…"
@@ -12359,5500 +15167,4 @@ func WithoutAskingTitle() string {
 // in the language of msgs.
 func (msgs Messages) WithoutAskingTitle() string {
 	return Catalog.Format(msgs.locale, "WithoutAskingTitle", nil)
-}
-
-// FilesPanel says "Files"
-// in the language the app shows.
-func FilesPanel() string {
-	return i18n.Say(func(l string) string { return In(l).FilesPanel() })
-}
-
-// FilesPanel says "Files"
-// in the language of msgs.
-func (msgs Messages) FilesPanel() string {
-	return Catalog.Format(msgs.locale, "FilesPanel", nil)
-}
-
-// FilesTab says "Files"
-// in the language the app shows.
-func FilesTab() string {
-	return i18n.Say(func(l string) string { return In(l).FilesTab() })
-}
-
-// FilesTab says "Files"
-// in the language of msgs.
-func (msgs Messages) FilesTab() string {
-	return Catalog.Format(msgs.locale, "FilesTab", nil)
-}
-
-// FilesTransfers says "Transfers"
-// in the language the app shows.
-func FilesTransfers() string {
-	return i18n.Say(func(l string) string { return In(l).FilesTransfers() })
-}
-
-// FilesTransfers says "Transfers"
-// in the language of msgs.
-func (msgs Messages) FilesTransfers() string {
-	return Catalog.Format(msgs.locale, "FilesTransfers", nil)
-}
-
-// FilesTransfersCount says "{count, plural, one {Transfers · #} other {Transfers · #}}"
-// in the language the app shows.
-func FilesTransfersCount(count int) string {
-	return i18n.Say(func(l string) string { return In(l).FilesTransfersCount(count) })
-}
-
-// FilesTransfersCount says "{count, plural, one {Transfers · #} other {Transfers · #}}"
-// in the language of msgs.
-func (msgs Messages) FilesTransfersCount(count int) string {
-	return Catalog.Format(msgs.locale, "FilesTransfersCount", map[string]any{"count": count})
-}
-
-// FilesOpening says "Opening the files…"
-// in the language the app shows.
-func FilesOpening() string {
-	return i18n.Say(func(l string) string { return In(l).FilesOpening() })
-}
-
-// FilesOpening says "Opening the files…"
-// in the language of msgs.
-func (msgs Messages) FilesOpening() string {
-	return Catalog.Format(msgs.locale, "FilesOpening", nil)
-}
-
-// FilesUp says "Up one folder"
-// in the language the app shows.
-func FilesUp() string {
-	return i18n.Say(func(l string) string { return In(l).FilesUp() })
-}
-
-// FilesUp says "Up one folder"
-// in the language of msgs.
-func (msgs Messages) FilesUp() string {
-	return Catalog.Format(msgs.locale, "FilesUp", nil)
-}
-
-// FilesNewFolder says "New folder"
-// in the language the app shows.
-func FilesNewFolder() string {
-	return i18n.Say(func(l string) string { return In(l).FilesNewFolder() })
-}
-
-// FilesNewFolder says "New folder"
-// in the language of msgs.
-func (msgs Messages) FilesNewFolder() string {
-	return Catalog.Format(msgs.locale, "FilesNewFolder", nil)
-}
-
-// FilesNewFolderName says "New folder"
-// in the language the app shows.
-func FilesNewFolderName() string {
-	return i18n.Say(func(l string) string { return In(l).FilesNewFolderName() })
-}
-
-// FilesNewFolderName says "New folder"
-// in the language of msgs.
-func (msgs Messages) FilesNewFolderName() string {
-	return Catalog.Format(msgs.locale, "FilesNewFolderName", nil)
-}
-
-// FilesUpload says "Upload"
-// in the language the app shows.
-func FilesUpload() string {
-	return i18n.Say(func(l string) string { return In(l).FilesUpload() })
-}
-
-// FilesUpload says "Upload"
-// in the language of msgs.
-func (msgs Messages) FilesUpload() string {
-	return Catalog.Format(msgs.locale, "FilesUpload", nil)
-}
-
-// FilesUploadHere says "Upload here…"
-// in the language the app shows.
-func FilesUploadHere() string {
-	return i18n.Say(func(l string) string { return In(l).FilesUploadHere() })
-}
-
-// FilesUploadHere says "Upload here…"
-// in the language of msgs.
-func (msgs Messages) FilesUploadHere() string {
-	return Catalog.Format(msgs.locale, "FilesUploadHere", nil)
-}
-
-// FilesRefresh says "Refresh"
-// in the language the app shows.
-func FilesRefresh() string {
-	return i18n.Say(func(l string) string { return In(l).FilesRefresh() })
-}
-
-// FilesRefresh says "Refresh"
-// in the language of msgs.
-func (msgs Messages) FilesRefresh() string {
-	return Catalog.Format(msgs.locale, "FilesRefresh", nil)
-}
-
-// FilesShowHidden says "Show hidden files"
-// in the language the app shows.
-func FilesShowHidden() string {
-	return i18n.Say(func(l string) string { return In(l).FilesShowHidden() })
-}
-
-// FilesShowHidden says "Show hidden files"
-// in the language of msgs.
-func (msgs Messages) FilesShowHidden() string {
-	return Catalog.Format(msgs.locale, "FilesShowHidden", nil)
-}
-
-// FilesHideHidden says "Hide hidden files"
-// in the language the app shows.
-func FilesHideHidden() string {
-	return i18n.Say(func(l string) string { return In(l).FilesHideHidden() })
-}
-
-// FilesHideHidden says "Hide hidden files"
-// in the language of msgs.
-func (msgs Messages) FilesHideHidden() string {
-	return Catalog.Format(msgs.locale, "FilesHideHidden", nil)
-}
-
-// FilesDropHint says "Drop files on a folder to upload them there"
-// in the language the app shows.
-func FilesDropHint() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDropHint() })
-}
-
-// FilesDropHint says "Drop files on a folder to upload them there"
-// in the language of msgs.
-func (msgs Messages) FilesDropHint() string {
-	return Catalog.Format(msgs.locale, "FilesDropHint", nil)
-}
-
-// FilesDropInto says "Drop to upload into {folder}"
-// in the language the app shows.
-func FilesDropInto(folder string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesDropInto(folder) })
-}
-
-// FilesDropInto says "Drop to upload into {folder}"
-// in the language of msgs.
-func (msgs Messages) FilesDropInto(folder string) string {
-	return Catalog.Format(msgs.locale, "FilesDropInto", map[string]any{"folder": folder})
-}
-
-// FilesReading says "Reading…"
-// in the language the app shows.
-func FilesReading() string {
-	return i18n.Say(func(l string) string { return In(l).FilesReading() })
-}
-
-// FilesReading says "Reading…"
-// in the language of msgs.
-func (msgs Messages) FilesReading() string {
-	return Catalog.Format(msgs.locale, "FilesReading", nil)
-}
-
-// FilesEmpty says "This folder is empty."
-// in the language the app shows.
-func FilesEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).FilesEmpty() })
-}
-
-// FilesEmpty says "This folder is empty."
-// in the language of msgs.
-func (msgs Messages) FilesEmpty() string {
-	return Catalog.Format(msgs.locale, "FilesEmpty", nil)
-}
-
-// FilesChangedAt says "Changed {when}"
-// in the language the app shows.
-func FilesChangedAt(when string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesChangedAt(when) })
-}
-
-// FilesChangedAt says "Changed {when}"
-// in the language of msgs.
-func (msgs Messages) FilesChangedAt(when string) string {
-	return Catalog.Format(msgs.locale, "FilesChangedAt", map[string]any{"when": when})
-}
-
-// FilesSizeAt says "{size} · changed {when}"
-// in the language the app shows.
-func FilesSizeAt(size string, when string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesSizeAt(size, when) })
-}
-
-// FilesSizeAt says "{size} · changed {when}"
-// in the language of msgs.
-func (msgs Messages) FilesSizeAt(size string, when string) string {
-	return Catalog.Format(msgs.locale, "FilesSizeAt", map[string]any{"size": size, "when": when})
-}
-
-// FilesFolderAt says "A folder · changed {when}"
-// in the language the app shows.
-func FilesFolderAt(when string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesFolderAt(when) })
-}
-
-// FilesFolderAt says "A folder · changed {when}"
-// in the language of msgs.
-func (msgs Messages) FilesFolderAt(when string) string {
-	return Catalog.Format(msgs.locale, "FilesFolderAt", map[string]any{"when": when})
-}
-
-// FilesMarkUp says "Uploading"
-// in the language the app shows.
-func FilesMarkUp() string {
-	return i18n.Say(func(l string) string { return In(l).FilesMarkUp() })
-}
-
-// FilesMarkUp says "Uploading"
-// in the language of msgs.
-func (msgs Messages) FilesMarkUp() string {
-	return Catalog.Format(msgs.locale, "FilesMarkUp", nil)
-}
-
-// FilesMarkDown says "Downloaded"
-// in the language the app shows.
-func FilesMarkDown() string {
-	return i18n.Say(func(l string) string { return In(l).FilesMarkDown() })
-}
-
-// FilesMarkDown says "Downloaded"
-// in the language of msgs.
-func (msgs Messages) FilesMarkDown() string {
-	return Catalog.Format(msgs.locale, "FilesMarkDown", nil)
-}
-
-// FilesMarkFailed says "A transfer failed"
-// in the language the app shows.
-func FilesMarkFailed() string {
-	return i18n.Say(func(l string) string { return In(l).FilesMarkFailed() })
-}
-
-// FilesMarkFailed says "A transfer failed"
-// in the language of msgs.
-func (msgs Messages) FilesMarkFailed() string {
-	return Catalog.Format(msgs.locale, "FilesMarkFailed", nil)
-}
-
-// FilesDownload says "Download"
-// in the language the app shows.
-func FilesDownload() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDownload() })
-}
-
-// FilesDownload says "Download"
-// in the language of msgs.
-func (msgs Messages) FilesDownload() string {
-	return Catalog.Format(msgs.locale, "FilesDownload", nil)
-}
-
-// FilesDownloadTo says "Download to…"
-// in the language the app shows.
-func FilesDownloadTo() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDownloadTo() })
-}
-
-// FilesDownloadTo says "Download to…"
-// in the language of msgs.
-func (msgs Messages) FilesDownloadTo() string {
-	return Catalog.Format(msgs.locale, "FilesDownloadTo", nil)
-}
-
-// FilesRename says "Rename"
-// in the language the app shows.
-func FilesRename() string {
-	return i18n.Say(func(l string) string { return In(l).FilesRename() })
-}
-
-// FilesRename says "Rename"
-// in the language of msgs.
-func (msgs Messages) FilesRename() string {
-	return Catalog.Format(msgs.locale, "FilesRename", nil)
-}
-
-// FilesCopyPath says "Copy path"
-// in the language the app shows.
-func FilesCopyPath() string {
-	return i18n.Say(func(l string) string { return In(l).FilesCopyPath() })
-}
-
-// FilesCopyPath says "Copy path"
-// in the language of msgs.
-func (msgs Messages) FilesCopyPath() string {
-	return Catalog.Format(msgs.locale, "FilesCopyPath", nil)
-}
-
-// FilesOpenInTerminal says "Open the folder in the terminal"
-// in the language the app shows.
-func FilesOpenInTerminal() string {
-	return i18n.Say(func(l string) string { return In(l).FilesOpenInTerminal() })
-}
-
-// FilesOpenInTerminal says "Open the folder in the terminal"
-// in the language of msgs.
-func (msgs Messages) FilesOpenInTerminal() string {
-	return Catalog.Format(msgs.locale, "FilesOpenInTerminal", nil)
-}
-
-// FilesDelete says "Delete"
-// in the language the app shows.
-func FilesDelete() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDelete() })
-}
-
-// FilesDelete says "Delete"
-// in the language of msgs.
-func (msgs Messages) FilesDelete() string {
-	return Catalog.Format(msgs.locale, "FilesDelete", nil)
-}
-
-// FilesDeleteAsk says "Delete…"
-// in the language the app shows.
-func FilesDeleteAsk() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDeleteAsk() })
-}
-
-// FilesDeleteAsk says "Delete…"
-// in the language of msgs.
-func (msgs Messages) FilesDeleteAsk() string {
-	return Catalog.Format(msgs.locale, "FilesDeleteAsk", nil)
-}
-
-// FilesDeleteTitle says "Delete {name} on {device}?"
-// in the language the app shows.
-func FilesDeleteTitle(name string, device string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesDeleteTitle(name, device) })
-}
-
-// FilesDeleteTitle says "Delete {name} on {device}?"
-// in the language of msgs.
-func (msgs Messages) FilesDeleteTitle(name string, device string) string {
-	return Catalog.Format(msgs.locale, "FilesDeleteTitle", map[string]any{"name": name, "device": device})
-}
-
-// FilesDeleteHint says "It is deleted on that computer at once, a folder with everything in it. It does not go to a trash and cannot be broug…"
-// in the language the app shows.
-func FilesDeleteHint() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDeleteHint() })
-}
-
-// FilesDeleteHint says "It is deleted on that computer at once, a folder with everything in it. It does not go to a trash and cannot be broug…"
-// in the language of msgs.
-func (msgs Messages) FilesDeleteHint() string {
-	return Catalog.Format(msgs.locale, "FilesDeleteHint", nil)
-}
-
-// FilesBadName says "A name can't be empty or contain / or \\."
-// in the language the app shows.
-func FilesBadName() string {
-	return i18n.Say(func(l string) string { return In(l).FilesBadName() })
-}
-
-// FilesBadName says "A name can't be empty or contain / or \\."
-// in the language of msgs.
-func (msgs Messages) FilesBadName() string {
-	return Catalog.Format(msgs.locale, "FilesBadName", nil)
-}
-
-// FilesNoSFTP says "This computer's SSH offers no file browsing"
-// in the language the app shows.
-func FilesNoSFTP() string {
-	return i18n.Say(func(l string) string { return In(l).FilesNoSFTP() })
-}
-
-// FilesNoSFTP says "This computer's SSH offers no file browsing"
-// in the language of msgs.
-func (msgs Messages) FilesNoSFTP() string {
-	return Catalog.Format(msgs.locale, "FilesNoSFTP", nil)
-}
-
-// FilesNoSFTPHint says "Its SSH server has no SFTP, so Kyokai copies with SCP: type the path of a file to download, or choose files to upload…"
-// in the language the app shows.
-func FilesNoSFTPHint() string {
-	return i18n.Say(func(l string) string { return In(l).FilesNoSFTPHint() })
-}
-
-// FilesNoSFTPHint says "Its SSH server has no SFTP, so Kyokai copies with SCP: type the path of a file to download, or choose files to upload…"
-// in the language of msgs.
-func (msgs Messages) FilesNoSFTPHint() string {
-	return Catalog.Format(msgs.locale, "FilesNoSFTPHint", nil)
-}
-
-// FilesPathOn says "Path on {device}"
-// in the language the app shows.
-func FilesPathOn(device string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesPathOn(device) })
-}
-
-// FilesPathOn says "Path on {device}"
-// in the language of msgs.
-func (msgs Messages) FilesPathOn(device string) string {
-	return Catalog.Format(msgs.locale, "FilesPathOn", map[string]any{"device": device})
-}
-
-// FilesSCPHint says "Upload here puts the files into the folder of that path (a path ending in / is the folder itself), replacing a name t…"
-// in the language the app shows.
-func FilesSCPHint() string {
-	return i18n.Say(func(l string) string { return In(l).FilesSCPHint() })
-}
-
-// FilesSCPHint says "Upload here puts the files into the folder of that path (a path ending in / is the folder itself), replacing a name t…"
-// in the language of msgs.
-func (msgs Messages) FilesSCPHint() string {
-	return Catalog.Format(msgs.locale, "FilesSCPHint", nil)
-}
-
-// FilesNoTransfers says "Nothing has been copied yet."
-// in the language the app shows.
-func FilesNoTransfers() string {
-	return i18n.Say(func(l string) string { return In(l).FilesNoTransfers() })
-}
-
-// FilesNoTransfers says "Nothing has been copied yet."
-// in the language of msgs.
-func (msgs Messages) FilesNoTransfers() string {
-	return Catalog.Format(msgs.locale, "FilesNoTransfers", nil)
-}
-
-// FilesClearFinished says "Clear finished"
-// in the language the app shows.
-func FilesClearFinished() string {
-	return i18n.Say(func(l string) string { return In(l).FilesClearFinished() })
-}
-
-// FilesClearFinished says "Clear finished"
-// in the language of msgs.
-func (msgs Messages) FilesClearFinished() string {
-	return Catalog.Format(msgs.locale, "FilesClearFinished", nil)
-}
-
-// FilesTo says "To {where}"
-// in the language the app shows.
-func FilesTo(where string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesTo(where) })
-}
-
-// FilesTo says "To {where}"
-// in the language of msgs.
-func (msgs Messages) FilesTo(where string) string {
-	return Catalog.Format(msgs.locale, "FilesTo", map[string]any{"where": where})
-}
-
-// FilesShowInFolder says "Show in folder"
-// in the language the app shows.
-func FilesShowInFolder() string {
-	return i18n.Say(func(l string) string { return In(l).FilesShowInFolder() })
-}
-
-// FilesShowInFolder says "Show in folder"
-// in the language of msgs.
-func (msgs Messages) FilesShowInFolder() string {
-	return Catalog.Format(msgs.locale, "FilesShowInFolder", nil)
-}
-
-// FilesTryAgain says "Try again"
-// in the language the app shows.
-func FilesTryAgain() string {
-	return i18n.Say(func(l string) string { return In(l).FilesTryAgain() })
-}
-
-// FilesTryAgain says "Try again"
-// in the language of msgs.
-func (msgs Messages) FilesTryAgain() string {
-	return Catalog.Format(msgs.locale, "FilesTryAgain", nil)
-}
-
-// FilesWaiting says "Waiting"
-// in the language the app shows.
-func FilesWaiting() string {
-	return i18n.Say(func(l string) string { return In(l).FilesWaiting() })
-}
-
-// FilesWaiting says "Waiting"
-// in the language of msgs.
-func (msgs Messages) FilesWaiting() string {
-	return Catalog.Format(msgs.locale, "FilesWaiting", nil)
-}
-
-// FilesUploading says "Uploading"
-// in the language the app shows.
-func FilesUploading() string {
-	return i18n.Say(func(l string) string { return In(l).FilesUploading() })
-}
-
-// FilesUploading says "Uploading"
-// in the language of msgs.
-func (msgs Messages) FilesUploading() string {
-	return Catalog.Format(msgs.locale, "FilesUploading", nil)
-}
-
-// FilesDownloading says "Downloading"
-// in the language the app shows.
-func FilesDownloading() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDownloading() })
-}
-
-// FilesDownloading says "Downloading"
-// in the language of msgs.
-func (msgs Messages) FilesDownloading() string {
-	return Catalog.Format(msgs.locale, "FilesDownloading", nil)
-}
-
-// FilesOf says "{done} of {total}"
-// in the language the app shows.
-func FilesOf(done string, total string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesOf(done, total) })
-}
-
-// FilesOf says "{done} of {total}"
-// in the language of msgs.
-func (msgs Messages) FilesOf(done string, total string) string {
-	return Catalog.Format(msgs.locale, "FilesOf", map[string]any{"done": done, "total": total})
-}
-
-// FilesDone says "Done"
-// in the language the app shows.
-func FilesDone() string {
-	return i18n.Say(func(l string) string { return In(l).FilesDone() })
-}
-
-// FilesDone says "Done"
-// in the language of msgs.
-func (msgs Messages) FilesDone() string {
-	return Catalog.Format(msgs.locale, "FilesDone", nil)
-}
-
-// FilesCanceled says "Canceled"
-// in the language the app shows.
-func FilesCanceled() string {
-	return i18n.Say(func(l string) string { return In(l).FilesCanceled() })
-}
-
-// FilesCanceled says "Canceled"
-// in the language of msgs.
-func (msgs Messages) FilesCanceled() string {
-	return Catalog.Format(msgs.locale, "FilesCanceled", nil)
-}
-
-// FilesTaken says "{name} is already in {folder}"
-// in the language the app shows.
-func FilesTaken(name string, folder string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesTaken(name, folder) })
-}
-
-// FilesTaken says "{name} is already in {folder}"
-// in the language of msgs.
-func (msgs Messages) FilesTaken(name string, folder string) string {
-	return Catalog.Format(msgs.locale, "FilesTaken", map[string]any{"name": name, "folder": folder})
-}
-
-// FilesTakenHint says "The one there: {there}. This one: {coming}."
-// in the language the app shows.
-func FilesTakenHint(there string, coming string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesTakenHint(there, coming) })
-}
-
-// FilesTakenHint says "The one there: {there}. This one: {coming}."
-// in the language of msgs.
-func (msgs Messages) FilesTakenHint(there string, coming string) string {
-	return Catalog.Format(msgs.locale, "FilesTakenHint", map[string]any{"there": there, "coming": coming})
-}
-
-// FilesForTheRest says "Do the same for the rest of this transfer"
-// in the language the app shows.
-func FilesForTheRest() string {
-	return i18n.Say(func(l string) string { return In(l).FilesForTheRest() })
-}
-
-// FilesForTheRest says "Do the same for the rest of this transfer"
-// in the language of msgs.
-func (msgs Messages) FilesForTheRest() string {
-	return Catalog.Format(msgs.locale, "FilesForTheRest", nil)
-}
-
-// FilesSkip says "Skip"
-// in the language the app shows.
-func FilesSkip() string {
-	return i18n.Say(func(l string) string { return In(l).FilesSkip() })
-}
-
-// FilesSkip says "Skip"
-// in the language of msgs.
-func (msgs Messages) FilesSkip() string {
-	return Catalog.Format(msgs.locale, "FilesSkip", nil)
-}
-
-// FilesKeepBoth says "Keep both"
-// in the language the app shows.
-func FilesKeepBoth() string {
-	return i18n.Say(func(l string) string { return In(l).FilesKeepBoth() })
-}
-
-// FilesKeepBoth says "Keep both"
-// in the language of msgs.
-func (msgs Messages) FilesKeepBoth() string {
-	return Catalog.Format(msgs.locale, "FilesKeepBoth", nil)
-}
-
-// FilesReplace says "Replace"
-// in the language the app shows.
-func FilesReplace() string {
-	return i18n.Say(func(l string) string { return In(l).FilesReplace() })
-}
-
-// FilesReplace says "Replace"
-// in the language of msgs.
-func (msgs Messages) FilesReplace() string {
-	return Catalog.Format(msgs.locale, "FilesReplace", nil)
-}
-
-// FilesErrDenied says "That account may not do this there."
-// in the language the app shows.
-func FilesErrDenied() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrDenied() })
-}
-
-// FilesErrDenied says "That account may not do this there."
-// in the language of msgs.
-func (msgs Messages) FilesErrDenied() string {
-	return Catalog.Format(msgs.locale, "FilesErrDenied", nil)
-}
-
-// FilesErrGone says "It is no longer there."
-// in the language the app shows.
-func FilesErrGone() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrGone() })
-}
-
-// FilesErrGone says "It is no longer there."
-// in the language of msgs.
-func (msgs Messages) FilesErrGone() string {
-	return Catalog.Format(msgs.locale, "FilesErrGone", nil)
-}
-
-// FilesErrTaken says "That name is taken there."
-// in the language the app shows.
-func FilesErrTaken() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrTaken() })
-}
-
-// FilesErrTaken says "That name is taken there."
-// in the language of msgs.
-func (msgs Messages) FilesErrTaken() string {
-	return Catalog.Format(msgs.locale, "FilesErrTaken", nil)
-}
-
-// FilesErrBadName says "A name there can't be a file name on this computer."
-// in the language the app shows.
-func FilesErrBadName() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrBadName() })
-}
-
-// FilesErrBadName says "A name there can't be a file name on this computer."
-// in the language of msgs.
-func (msgs Messages) FilesErrBadName() string {
-	return Catalog.Format(msgs.locale, "FilesErrBadName", nil)
-}
-
-// FilesNoCd says "This folder's name can't be typed safely into the terminal."
-// in the language the app shows.
-func FilesNoCd() string {
-	return i18n.Say(func(l string) string { return In(l).FilesNoCd() })
-}
-
-// FilesNoCd says "This folder's name can't be typed safely into the terminal."
-// in the language of msgs.
-func (msgs Messages) FilesNoCd() string {
-	return Catalog.Format(msgs.locale, "FilesNoCd", nil)
-}
-
-// FilesErrSCPFolder says "SCP copies files only, not folders."
-// in the language the app shows.
-func FilesErrSCPFolder() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrSCPFolder() })
-}
-
-// FilesErrSCPFolder says "SCP copies files only, not folders."
-// in the language of msgs.
-func (msgs Messages) FilesErrSCPFolder() string {
-	return Catalog.Format(msgs.locale, "FilesErrSCPFolder", nil)
-}
-
-// FilesErrServer says "The server refused: {why}"
-// in the language the app shows.
-func FilesErrServer(why string) string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrServer(why) })
-}
-
-// FilesErrServer says "The server refused: {why}"
-// in the language of msgs.
-func (msgs Messages) FilesErrServer(why string) string {
-	return Catalog.Format(msgs.locale, "FilesErrServer", map[string]any{"why": why})
-}
-
-// FilesErrEnded says "The connection ended."
-// in the language the app shows.
-func FilesErrEnded() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrEnded() })
-}
-
-// FilesErrEnded says "The connection ended."
-// in the language of msgs.
-func (msgs Messages) FilesErrEnded() string {
-	return Catalog.Format(msgs.locale, "FilesErrEnded", nil)
-}
-
-// FilesErrFailed says "It could not be done."
-// in the language the app shows.
-func FilesErrFailed() string {
-	return i18n.Say(func(l string) string { return In(l).FilesErrFailed() })
-}
-
-// FilesErrFailed says "It could not be done."
-// in the language of msgs.
-func (msgs Messages) FilesErrFailed() string {
-	return Catalog.Format(msgs.locale, "FilesErrFailed", nil)
-}
-
-// TermLookFor says "Terminal look for {device}"
-// in the language the app shows.
-func TermLookFor(device string) string {
-	return i18n.Say(func(l string) string { return In(l).TermLookFor(device) })
-}
-
-// TermLookFor says "Terminal look for {device}"
-// in the language of msgs.
-func (msgs Messages) TermLookFor(device string) string {
-	return Catalog.Format(msgs.locale, "TermLookFor", map[string]any{"device": device})
-}
-
-// TermLookHint says "For this device only. A choice left at its default follows Settings, General."
-// in the language the app shows.
-func TermLookHint() string {
-	return i18n.Say(func(l string) string { return In(l).TermLookHint() })
-}
-
-// TermLookHint says "For this device only. A choice left at its default follows Settings, General."
-// in the language of msgs.
-func (msgs Messages) TermLookHint() string {
-	return Catalog.Format(msgs.locale, "TermLookHint", nil)
-}
-
-// TermUseDefault says "Default ({value})"
-// in the language the app shows.
-func TermUseDefault(value string) string {
-	return i18n.Say(func(l string) string { return In(l).TermUseDefault(value) })
-}
-
-// TermUseDefault says "Default ({value})"
-// in the language of msgs.
-func (msgs Messages) TermUseDefault(value string) string {
-	return Catalog.Format(msgs.locale, "TermUseDefault", map[string]any{"value": value})
-}
-
-// TermUseDefaults says "Use the defaults for all"
-// in the language the app shows.
-func TermUseDefaults() string {
-	return i18n.Say(func(l string) string { return In(l).TermUseDefaults() })
-}
-
-// TermUseDefaults says "Use the defaults for all"
-// in the language of msgs.
-func (msgs Messages) TermUseDefaults() string {
-	return Catalog.Format(msgs.locale, "TermUseDefaults", nil)
-}
-
-// TermCursorLater says "A new cursor shows from the next connection."
-// in the language the app shows.
-func TermCursorLater() string {
-	return i18n.Say(func(l string) string { return In(l).TermCursorLater() })
-}
-
-// TermCursorLater says "A new cursor shows from the next connection."
-// in the language of msgs.
-func (msgs Messages) TermCursorLater() string {
-	return Catalog.Format(msgs.locale, "TermCursorLater", nil)
-}
-
-// TermThemeKyokai says "Kyokai"
-// in the language the app shows.
-func TermThemeKyokai() string {
-	return i18n.Say(func(l string) string { return In(l).TermThemeKyokai() })
-}
-
-// TermThemeKyokai says "Kyokai"
-// in the language of msgs.
-func (msgs Messages) TermThemeKyokai() string {
-	return Catalog.Format(msgs.locale, "TermThemeKyokai", nil)
-}
-
-// TermLight says "Theme in light mode"
-// in the language the app shows.
-func TermLight() string {
-	return i18n.Say(func(l string) string { return In(l).TermLight() })
-}
-
-// TermLight says "Theme in light mode"
-// in the language of msgs.
-func (msgs Messages) TermLight() string {
-	return Catalog.Format(msgs.locale, "TermLight", nil)
-}
-
-// TermDark says "Theme in dark mode"
-// in the language the app shows.
-func TermDark() string {
-	return i18n.Say(func(l string) string { return In(l).TermDark() })
-}
-
-// TermDark says "Theme in dark mode"
-// in the language of msgs.
-func (msgs Messages) TermDark() string {
-	return Catalog.Format(msgs.locale, "TermDark", nil)
-}
-
-// TermFont says "Font"
-// in the language the app shows.
-func TermFont() string {
-	return i18n.Say(func(l string) string { return In(l).TermFont() })
-}
-
-// TermFont says "Font"
-// in the language of msgs.
-func (msgs Messages) TermFont() string {
-	return Catalog.Format(msgs.locale, "TermFont", nil)
-}
-
-// TermFontSystem says "The system's monospaced font"
-// in the language the app shows.
-func TermFontSystem() string {
-	return i18n.Say(func(l string) string { return In(l).TermFontSystem() })
-}
-
-// TermFontSystem says "The system's monospaced font"
-// in the language of msgs.
-func (msgs Messages) TermFontSystem() string {
-	return Catalog.Format(msgs.locale, "TermFontSystem", nil)
-}
-
-// TermSize says "Text size"
-// in the language the app shows.
-func TermSize() string {
-	return i18n.Say(func(l string) string { return In(l).TermSize() })
-}
-
-// TermSize says "Text size"
-// in the language of msgs.
-func (msgs Messages) TermSize() string {
-	return Catalog.Format(msgs.locale, "TermSize", nil)
-}
-
-// TermCursor says "Cursor"
-// in the language the app shows.
-func TermCursor() string {
-	return i18n.Say(func(l string) string { return In(l).TermCursor() })
-}
-
-// TermCursor says "Cursor"
-// in the language of msgs.
-func (msgs Messages) TermCursor() string {
-	return Catalog.Format(msgs.locale, "TermCursor", nil)
-}
-
-// TermCursorBlock says "Block"
-// in the language the app shows.
-func TermCursorBlock() string {
-	return i18n.Say(func(l string) string { return In(l).TermCursorBlock() })
-}
-
-// TermCursorBlock says "Block"
-// in the language of msgs.
-func (msgs Messages) TermCursorBlock() string {
-	return Catalog.Format(msgs.locale, "TermCursorBlock", nil)
-}
-
-// TermCursorBar says "Bar"
-// in the language the app shows.
-func TermCursorBar() string {
-	return i18n.Say(func(l string) string { return In(l).TermCursorBar() })
-}
-
-// TermCursorBar says "Bar"
-// in the language of msgs.
-func (msgs Messages) TermCursorBar() string {
-	return Catalog.Format(msgs.locale, "TermCursorBar", nil)
-}
-
-// TermCursorUnderline says "Underline"
-// in the language the app shows.
-func TermCursorUnderline() string {
-	return i18n.Say(func(l string) string { return In(l).TermCursorUnderline() })
-}
-
-// TermCursorUnderline says "Underline"
-// in the language of msgs.
-func (msgs Messages) TermCursorUnderline() string {
-	return Catalog.Format(msgs.locale, "TermCursorUnderline", nil)
-}
-
-// TermBlink says "Cursor blinking"
-// in the language the app shows.
-func TermBlink() string {
-	return i18n.Say(func(l string) string { return In(l).TermBlink() })
-}
-
-// TermBlink says "Cursor blinking"
-// in the language of msgs.
-func (msgs Messages) TermBlink() string {
-	return Catalog.Format(msgs.locale, "TermBlink", nil)
-}
-
-// TermBlinkOn says "Blinks"
-// in the language the app shows.
-func TermBlinkOn() string {
-	return i18n.Say(func(l string) string { return In(l).TermBlinkOn() })
-}
-
-// TermBlinkOn says "Blinks"
-// in the language of msgs.
-func (msgs Messages) TermBlinkOn() string {
-	return Catalog.Format(msgs.locale, "TermBlinkOn", nil)
-}
-
-// TermBlinkOff says "Stays still"
-// in the language the app shows.
-func TermBlinkOff() string {
-	return i18n.Say(func(l string) string { return In(l).TermBlinkOff() })
-}
-
-// TermBlinkOff says "Stays still"
-// in the language of msgs.
-func (msgs Messages) TermBlinkOff() string {
-	return Catalog.Format(msgs.locale, "TermBlinkOff", nil)
-}
-
-// TermFind says "Find"
-// in the language the app shows.
-func TermFind() string {
-	return i18n.Say(func(l string) string { return In(l).TermFind() })
-}
-
-// TermFind says "Find"
-// in the language of msgs.
-func (msgs Messages) TermFind() string {
-	return Catalog.Format(msgs.locale, "TermFind", nil)
-}
-
-// TermFindNone says "No matches"
-// in the language the app shows.
-func TermFindNone() string {
-	return i18n.Say(func(l string) string { return In(l).TermFindNone() })
-}
-
-// TermFindNone says "No matches"
-// in the language of msgs.
-func (msgs Messages) TermFindNone() string {
-	return Catalog.Format(msgs.locale, "TermFindNone", nil)
-}
-
-// TermFindCount says "{at} of {total}"
-// in the language the app shows.
-func TermFindCount(at int, total int) string {
-	return i18n.Say(func(l string) string { return In(l).TermFindCount(at, total) })
-}
-
-// TermFindCount says "{at} of {total}"
-// in the language of msgs.
-func (msgs Messages) TermFindCount(at int, total int) string {
-	return Catalog.Format(msgs.locale, "TermFindCount", map[string]any{"at": at, "total": total})
-}
-
-// TermFindPrevious says "Previous match"
-// in the language the app shows.
-func TermFindPrevious() string {
-	return i18n.Say(func(l string) string { return In(l).TermFindPrevious() })
-}
-
-// TermFindPrevious says "Previous match"
-// in the language of msgs.
-func (msgs Messages) TermFindPrevious() string {
-	return Catalog.Format(msgs.locale, "TermFindPrevious", nil)
-}
-
-// TermFindNext says "Next match"
-// in the language the app shows.
-func TermFindNext() string {
-	return i18n.Say(func(l string) string { return In(l).TermFindNext() })
-}
-
-// TermFindNext says "Next match"
-// in the language of msgs.
-func (msgs Messages) TermFindNext() string {
-	return Catalog.Format(msgs.locale, "TermFindNext", nil)
-}
-
-// TermNotice says "{pane}: {text}"
-// in the language the app shows.
-func TermNotice(pane string, text string) string {
-	return i18n.Say(func(l string) string { return In(l).TermNotice(pane, text) })
-}
-
-// TermNotice says "{pane}: {text}"
-// in the language of msgs.
-func (msgs Messages) TermNotice(pane string, text string) string {
-	return Catalog.Format(msgs.locale, "TermNotice", map[string]any{"pane": pane, "text": text})
-}
-
-// SectionTerminal says "SSH terminal"
-// in the language the app shows.
-func SectionTerminal() string {
-	return i18n.Say(func(l string) string { return In(l).SectionTerminal() })
-}
-
-// SectionTerminal says "SSH terminal"
-// in the language of msgs.
-func (msgs Messages) SectionTerminal() string {
-	return Catalog.Format(msgs.locale, "SectionTerminal", nil)
-}
-
-// SettingsTermAbout says "How SSH panes look. Each device can choose its own: its pane's Files panel, Settings."
-// in the language the app shows.
-func SettingsTermAbout() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsTermAbout() })
-}
-
-// SettingsTermAbout says "How SSH panes look. Each device can choose its own: its pane's Files panel, Settings."
-// in the language of msgs.
-func (msgs Messages) SettingsTermAbout() string {
-	return Catalog.Format(msgs.locale, "SettingsTermAbout", nil)
-}
-
-// FilesFolder says "A folder"
-// in the language the app shows.
-func FilesFolder() string {
-	return i18n.Say(func(l string) string { return In(l).FilesFolder() })
-}
-
-// FilesFolder says "A folder"
-// in the language of msgs.
-func (msgs Messages) FilesFolder() string {
-	return Catalog.Format(msgs.locale, "FilesFolder", nil)
-}
-
-// TermPreview says "Preview"
-// in the language the app shows.
-func TermPreview() string {
-	return i18n.Say(func(l string) string { return In(l).TermPreview() })
-}
-
-// TermPreview says "Preview"
-// in the language of msgs.
-func (msgs Messages) TermPreview() string {
-	return Catalog.Format(msgs.locale, "TermPreview", nil)
-}
-
-// TermPreviewLight says "Preview in light mode"
-// in the language the app shows.
-func TermPreviewLight() string {
-	return i18n.Say(func(l string) string { return In(l).TermPreviewLight() })
-}
-
-// TermPreviewLight says "Preview in light mode"
-// in the language of msgs.
-func (msgs Messages) TermPreviewLight() string {
-	return Catalog.Format(msgs.locale, "TermPreviewLight", nil)
-}
-
-// TermPreviewDark says "Preview in dark mode"
-// in the language the app shows.
-func TermPreviewDark() string {
-	return i18n.Say(func(l string) string { return In(l).TermPreviewDark() })
-}
-
-// TermPreviewDark says "Preview in dark mode"
-// in the language of msgs.
-func (msgs Messages) TermPreviewDark() string {
-	return Catalog.Format(msgs.locale, "TermPreviewDark", nil)
-}
-
-// FilesSettings says "Settings"
-// in the language the app shows.
-func FilesSettings() string {
-	return i18n.Say(func(l string) string { return In(l).FilesSettings() })
-}
-
-// FilesSettings says "Settings"
-// in the language of msgs.
-func (msgs Messages) FilesSettings() string {
-	return Catalog.Format(msgs.locale, "FilesSettings", nil)
-}
-
-// MobileAboutText says "Kyokai for Android, core {version}. Connects to your Kyokai computers over your own networks."
-// in the language the app shows.
-func MobileAboutText(version string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutText(version) })
-}
-
-// MobileAboutText says "Kyokai for Android, core {version}. Connects to your Kyokai computers over your own networks."
-// in the language of msgs.
-func (msgs Messages) MobileAboutText(version string) string {
-	return Catalog.Format(msgs.locale, "MobileAboutText", map[string]any{"version": version})
-}
-
-// MobileActionBlockInput says "Block the host's own input"
-// in the language the app shows.
-func MobileActionBlockInput() string {
-	return i18n.Say(func(l string) string { return In(l).MobileActionBlockInput() })
-}
-
-// MobileActionBlockInput says "Block the host's own input"
-// in the language of msgs.
-func (msgs Messages) MobileActionBlockInput() string {
-	return Catalog.Format(msgs.locale, "MobileActionBlockInput", nil)
-}
-
-// MobileActionLock says "Lock the host"
-// in the language the app shows.
-func MobileActionLock() string {
-	return i18n.Say(func(l string) string { return In(l).MobileActionLock() })
-}
-
-// MobileActionLock says "Lock the host"
-// in the language of msgs.
-func (msgs Messages) MobileActionLock() string {
-	return Catalog.Format(msgs.locale, "MobileActionLock", nil)
-}
-
-// MobileActionPrivacy says "Privacy screen"
-// in the language the app shows.
-func MobileActionPrivacy() string {
-	return i18n.Say(func(l string) string { return In(l).MobileActionPrivacy() })
-}
-
-// MobileActionPrivacy says "Privacy screen"
-// in the language of msgs.
-func (msgs Messages) MobileActionPrivacy() string {
-	return Catalog.Format(msgs.locale, "MobileActionPrivacy", nil)
-}
-
-// MobileActionWake says "Wake the screen"
-// in the language the app shows.
-func MobileActionWake() string {
-	return i18n.Say(func(l string) string { return In(l).MobileActionWake() })
-}
-
-// MobileActionWake says "Wake the screen"
-// in the language of msgs.
-func (msgs Messages) MobileActionWake() string {
-	return Catalog.Format(msgs.locale, "MobileActionWake", nil)
-}
-
-// MobileActionWakeHint says "Turns the host's display back on"
-// in the language the app shows.
-func MobileActionWakeHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileActionWakeHint() })
-}
-
-// MobileActionWakeHint says "Turns the host's display back on"
-// in the language of msgs.
-func (msgs Messages) MobileActionWakeHint() string {
-	return Catalog.Format(msgs.locale, "MobileActionWakeHint", nil)
-}
-
-// MobileAiAsksBefore says "Asks before: {actions}"
-// in the language the app shows.
-func MobileAiAsksBefore(actions string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiAsksBefore(actions) })
-}
-
-// MobileAiAsksBefore says "Asks before: {actions}"
-// in the language of msgs.
-func (msgs Messages) MobileAiAsksBefore(actions string) string {
-	return Catalog.Format(msgs.locale, "MobileAiAsksBefore", map[string]any{"actions": actions})
-}
-
-// MobileAiCancelled says "Cancelled"
-// in the language the app shows.
-func MobileAiCancelled() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiCancelled() })
-}
-
-// MobileAiCancelled says "Cancelled"
-// in the language of msgs.
-func (msgs Messages) MobileAiCancelled() string {
-	return Catalog.Format(msgs.locale, "MobileAiCancelled", nil)
-}
-
-// MobileAiConfirming says "Waiting for the host to confirm"
-// in the language the app shows.
-func MobileAiConfirming() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiConfirming() })
-}
-
-// MobileAiConfirming says "Waiting for the host to confirm"
-// in the language of msgs.
-func (msgs Messages) MobileAiConfirming() string {
-	return Catalog.Format(msgs.locale, "MobileAiConfirming", nil)
-}
-
-// MobileAiDone says "Done"
-// in the language the app shows.
-func MobileAiDone() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiDone() })
-}
-
-// MobileAiDone says "Done"
-// in the language of msgs.
-func (msgs Messages) MobileAiDone() string {
-	return Catalog.Format(msgs.locale, "MobileAiDone", nil)
-}
-
-// MobileAiFailed says "Failed"
-// in the language the app shows.
-func MobileAiFailed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiFailed() })
-}
-
-// MobileAiFailed says "Failed"
-// in the language of msgs.
-func (msgs Messages) MobileAiFailed() string {
-	return Catalog.Format(msgs.locale, "MobileAiFailed", nil)
-}
-
-// MobileAiNoTask says "No task running"
-// in the language the app shows.
-func MobileAiNoTask() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiNoTask() })
-}
-
-// MobileAiNoTask says "No task running"
-// in the language of msgs.
-func (msgs Messages) MobileAiNoTask() string {
-	return Catalog.Format(msgs.locale, "MobileAiNoTask", nil)
-}
-
-// MobileAiNotAllowed says "This device may not run or approve AI tasks on this host."
-// in the language the app shows.
-func MobileAiNotAllowed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiNotAllowed() })
-}
-
-// MobileAiNotAllowed says "This device may not run or approve AI tasks on this host."
-// in the language of msgs.
-func (msgs Messages) MobileAiNotAllowed() string {
-	return Catalog.Format(msgs.locale, "MobileAiNotAllowed", nil)
-}
-
-// MobileAiOnHost says "AI on the host"
-// in the language the app shows.
-func MobileAiOnHost() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiOnHost() })
-}
-
-// MobileAiOnHost says "AI on the host"
-// in the language of msgs.
-func (msgs Messages) MobileAiOnHost() string {
-	return Catalog.Format(msgs.locale, "MobileAiOnHost", nil)
-}
-
-// MobileAiPause says "Pause"
-// in the language the app shows.
-func MobileAiPause() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiPause() })
-}
-
-// MobileAiPause says "Pause"
-// in the language of msgs.
-func (msgs Messages) MobileAiPause() string {
-	return Catalog.Format(msgs.locale, "MobileAiPause", nil)
-}
-
-// MobileAiPaused says "Paused"
-// in the language the app shows.
-func MobileAiPaused() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiPaused() })
-}
-
-// MobileAiPaused says "Paused"
-// in the language of msgs.
-func (msgs Messages) MobileAiPaused() string {
-	return Catalog.Format(msgs.locale, "MobileAiPaused", nil)
-}
-
-// MobileAiPausedBy says "Paused by {who}"
-// in the language the app shows.
-func MobileAiPausedBy(who string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiPausedBy(who) })
-}
-
-// MobileAiPausedBy says "Paused by {who}"
-// in the language of msgs.
-func (msgs Messages) MobileAiPausedBy(who string) string {
-	return Catalog.Format(msgs.locale, "MobileAiPausedBy", map[string]any{"who": who})
-}
-
-// MobileAiReplyHint says "Reply or add an instruction"
-// in the language the app shows.
-func MobileAiReplyHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiReplyHint() })
-}
-
-// MobileAiReplyHint says "Reply or add an instruction"
-// in the language of msgs.
-func (msgs Messages) MobileAiReplyHint() string {
-	return Catalog.Format(msgs.locale, "MobileAiReplyHint", nil)
-}
-
-// MobileAiResume says "Resume"
-// in the language the app shows.
-func MobileAiResume() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiResume() })
-}
-
-// MobileAiResume says "Resume"
-// in the language of msgs.
-func (msgs Messages) MobileAiResume() string {
-	return Catalog.Format(msgs.locale, "MobileAiResume", nil)
-}
-
-// MobileAiRunning says "Running"
-// in the language the app shows.
-func MobileAiRunning() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiRunning() })
-}
-
-// MobileAiRunning says "Running"
-// in the language of msgs.
-func (msgs Messages) MobileAiRunning() string {
-	return Catalog.Format(msgs.locale, "MobileAiRunning", nil)
-}
-
-// MobileAiSteps says "Steps"
-// in the language the app shows.
-func MobileAiSteps() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiSteps() })
-}
-
-// MobileAiSteps says "Steps"
-// in the language of msgs.
-func (msgs Messages) MobileAiSteps() string {
-	return Catalog.Format(msgs.locale, "MobileAiSteps", nil)
-}
-
-// MobileAiStop says "Stop"
-// in the language the app shows.
-func MobileAiStop() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiStop() })
-}
-
-// MobileAiStop says "Stop"
-// in the language of msgs.
-func (msgs Messages) MobileAiStop() string {
-	return Catalog.Format(msgs.locale, "MobileAiStop", nil)
-}
-
-// MobileAiTask says "AI task"
-// in the language the app shows.
-func MobileAiTask() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiTask() })
-}
-
-// MobileAiTask says "AI task"
-// in the language of msgs.
-func (msgs Messages) MobileAiTask() string {
-	return Catalog.Format(msgs.locale, "MobileAiTask", nil)
-}
-
-// MobileAiTaskHint says "What should the host do?"
-// in the language the app shows.
-func MobileAiTaskHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiTaskHint() })
-}
-
-// MobileAiTaskHint says "What should the host do?"
-// in the language of msgs.
-func (msgs Messages) MobileAiTaskHint() string {
-	return Catalog.Format(msgs.locale, "MobileAiTaskHint", nil)
-}
-
-// MobileAiWaitingApproval says "Waiting for your approval"
-// in the language the app shows.
-func MobileAiWaitingApproval() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiWaitingApproval() })
-}
-
-// MobileAiWaitingApproval says "Waiting for your approval"
-// in the language of msgs.
-func (msgs Messages) MobileAiWaitingApproval() string {
-	return Catalog.Format(msgs.locale, "MobileAiWaitingApproval", nil)
-}
-
-// MobileApprove says "Approve"
-// in the language the app shows.
-func MobileApprove() string {
-	return i18n.Say(func(l string) string { return In(l).MobileApprove() })
-}
-
-// MobileApprove says "Approve"
-// in the language of msgs.
-func (msgs Messages) MobileApprove() string {
-	return Catalog.Format(msgs.locale, "MobileApprove", nil)
-}
-
-// MobileAuto says "Auto"
-// in the language the app shows.
-func MobileAuto() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAuto() })
-}
-
-// MobileAuto says "Auto"
-// in the language of msgs.
-func (msgs Messages) MobileAuto() string {
-	return Catalog.Format(msgs.locale, "MobileAuto", nil)
-}
-
-// MobileCancel says "Cancel"
-// in the language the app shows.
-func MobileCancel() string {
-	return i18n.Say(func(l string) string { return In(l).MobileCancel() })
-}
-
-// MobileCancel says "Cancel"
-// in the language of msgs.
-func (msgs Messages) MobileCancel() string {
-	return Catalog.Format(msgs.locale, "MobileCancel", nil)
-}
-
-// MobileConfirmingOnHost says "Someone at the host needs to accept this connection."
-// in the language the app shows.
-func MobileConfirmingOnHost() string {
-	return i18n.Say(func(l string) string { return In(l).MobileConfirmingOnHost() })
-}
-
-// MobileConfirmingOnHost says "Someone at the host needs to accept this connection."
-// in the language of msgs.
-func (msgs Messages) MobileConfirmingOnHost() string {
-	return Catalog.Format(msgs.locale, "MobileConfirmingOnHost", nil)
-}
-
-// MobileConnect says "Connect"
-// in the language the app shows.
-func MobileConnect() string {
-	return i18n.Say(func(l string) string { return In(l).MobileConnect() })
-}
-
-// MobileConnect says "Connect"
-// in the language of msgs.
-func (msgs Messages) MobileConnect() string {
-	return Catalog.Format(msgs.locale, "MobileConnect", nil)
-}
-
-// MobileConnectHint says "Device ID, name or address"
-// in the language the app shows.
-func MobileConnectHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileConnectHint() })
-}
-
-// MobileConnectHint says "Device ID, name or address"
-// in the language of msgs.
-func (msgs Messages) MobileConnectHint() string {
-	return Catalog.Format(msgs.locale, "MobileConnectHint", nil)
-}
-
-// MobileConnecting says "Connecting…"
-// in the language the app shows.
-func MobileConnecting() string {
-	return i18n.Say(func(l string) string { return In(l).MobileConnecting() })
-}
-
-// MobileConnecting says "Connecting…"
-// in the language of msgs.
-func (msgs Messages) MobileConnecting() string {
-	return Catalog.Format(msgs.locale, "MobileConnecting", nil)
-}
-
-// MobileCopied says "Copied"
-// in the language the app shows.
-func MobileCopied() string {
-	return i18n.Say(func(l string) string { return In(l).MobileCopied() })
-}
-
-// MobileCopied says "Copied"
-// in the language of msgs.
-func (msgs Messages) MobileCopied() string {
-	return Catalog.Format(msgs.locale, "MobileCopied", nil)
-}
-
-// MobileCopy says "Copy"
-// in the language the app shows.
-func MobileCopy() string {
-	return i18n.Say(func(l string) string { return In(l).MobileCopy() })
-}
-
-// MobileCopy says "Copy"
-// in the language of msgs.
-func (msgs Messages) MobileCopy() string {
-	return Catalog.Format(msgs.locale, "MobileCopy", nil)
-}
-
-// MobileCopyReport says "Copy report"
-// in the language the app shows.
-func MobileCopyReport() string {
-	return i18n.Say(func(l string) string { return In(l).MobileCopyReport() })
-}
-
-// MobileCopyReport says "Copy report"
-// in the language of msgs.
-func (msgs Messages) MobileCopyReport() string {
-	return Catalog.Format(msgs.locale, "MobileCopyReport", nil)
-}
-
-// MobileCopyStatus says "Copy core status"
-// in the language the app shows.
-func MobileCopyStatus() string {
-	return i18n.Say(func(l string) string { return In(l).MobileCopyStatus() })
-}
-
-// MobileCopyStatus says "Copy core status"
-// in the language of msgs.
-func (msgs Messages) MobileCopyStatus() string {
-	return Catalog.Format(msgs.locale, "MobileCopyStatus", nil)
-}
-
-// MobileDecline says "Decline"
-// in the language the app shows.
-func MobileDecline() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDecline() })
-}
-
-// MobileDecline says "Decline"
-// in the language of msgs.
-func (msgs Messages) MobileDecline() string {
-	return Catalog.Format(msgs.locale, "MobileDecline", nil)
-}
-
-// MobileDesktop says "Desktop"
-// in the language the app shows.
-func MobileDesktop() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDesktop() })
-}
-
-// MobileDesktop says "Desktop"
-// in the language of msgs.
-func (msgs Messages) MobileDesktop() string {
-	return Catalog.Format(msgs.locale, "MobileDesktop", nil)
-}
-
-// MobileDeviceGone says "This device is no longer in your list."
-// in the language the app shows.
-func MobileDeviceGone() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDeviceGone() })
-}
-
-// MobileDeviceGone says "This device is no longer in your list."
-// in the language of msgs.
-func (msgs Messages) MobileDeviceGone() string {
-	return Catalog.Format(msgs.locale, "MobileDeviceGone", nil)
-}
-
-// MobileDeviceId says "Device ID"
-// in the language the app shows.
-func MobileDeviceId() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDeviceId() })
-}
-
-// MobileDeviceId says "Device ID"
-// in the language of msgs.
-func (msgs Messages) MobileDeviceId() string {
-	return Catalog.Format(msgs.locale, "MobileDeviceId", nil)
-}
-
-// MobileDeviceName says "Device name"
-// in the language the app shows.
-func MobileDeviceName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDeviceName() })
-}
-
-// MobileDeviceName says "Device name"
-// in the language of msgs.
-func (msgs Messages) MobileDeviceName() string {
-	return Catalog.Format(msgs.locale, "MobileDeviceName", nil)
-}
-
-// MobileDiagnostics says "Diagnostics"
-// in the language the app shows.
-func MobileDiagnostics() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDiagnostics() })
-}
-
-// MobileDiagnostics says "Diagnostics"
-// in the language of msgs.
-func (msgs Messages) MobileDiagnostics() string {
-	return Catalog.Format(msgs.locale, "MobileDiagnostics", nil)
-}
-
-// MobileDiagnosticsHint says "Build, decoders, network, and logs to share"
-// in the language the app shows.
-func MobileDiagnosticsHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDiagnosticsHint() })
-}
-
-// MobileDiagnosticsHint says "Build, decoders, network, and logs to share"
-// in the language of msgs.
-func (msgs Messages) MobileDiagnosticsHint() string {
-	return Catalog.Format(msgs.locale, "MobileDiagnosticsHint", nil)
-}
-
-// MobileDirectPaths says "Direct paths"
-// in the language the app shows.
-func MobileDirectPaths() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDirectPaths() })
-}
-
-// MobileDirectPaths says "Direct paths"
-// in the language of msgs.
-func (msgs Messages) MobileDirectPaths() string {
-	return Catalog.Format(msgs.locale, "MobileDirectPaths", nil)
-}
-
-// MobileDirectPathsHint says "Try to reach devices directly instead of through a relay"
-// in the language the app shows.
-func MobileDirectPathsHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDirectPathsHint() })
-}
-
-// MobileDirectPathsHint says "Try to reach devices directly instead of through a relay"
-// in the language of msgs.
-func (msgs Messages) MobileDirectPathsHint() string {
-	return Catalog.Format(msgs.locale, "MobileDirectPathsHint", nil)
-}
-
-// MobileDisconnect says "Disconnect"
-// in the language the app shows.
-func MobileDisconnect() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDisconnect() })
-}
-
-// MobileDisconnect says "Disconnect"
-// in the language of msgs.
-func (msgs Messages) MobileDisconnect() string {
-	return Catalog.Format(msgs.locale, "MobileDisconnect", nil)
-}
-
-// MobileDisplayN says "Display {n}"
-// in the language the app shows.
-func MobileDisplayN(n int) string {
-	return i18n.Say(func(l string) string { return In(l).MobileDisplayN(n) })
-}
-
-// MobileDisplayN says "Display {n}"
-// in the language of msgs.
-func (msgs Messages) MobileDisplayN(n int) string {
-	return Catalog.Format(msgs.locale, "MobileDisplayN", map[string]any{"n": n})
-}
-
-// MobileDisplays says "Displays"
-// in the language the app shows.
-func MobileDisplays() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDisplays() })
-}
-
-// MobileDisplays says "Displays"
-// in the language of msgs.
-func (msgs Messages) MobileDisplays() string {
-	return Catalog.Format(msgs.locale, "MobileDisplays", nil)
-}
-
-// MobileFailAbsent says "The device isn't online"
-// in the language the app shows.
-func MobileFailAbsent() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailAbsent() })
-}
-
-// MobileFailAbsent says "The device isn't online"
-// in the language of msgs.
-func (msgs Messages) MobileFailAbsent() string {
-	return Catalog.Format(msgs.locale, "MobileFailAbsent", nil)
-}
-
-// MobileFailBroken says "The connection broke"
-// in the language the app shows.
-func MobileFailBroken() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailBroken() })
-}
-
-// MobileFailBroken says "The connection broke"
-// in the language of msgs.
-func (msgs Messages) MobileFailBroken() string {
-	return Catalog.Format(msgs.locale, "MobileFailBroken", nil)
-}
-
-// MobileFailBusy says "The host is busy"
-// in the language the app shows.
-func MobileFailBusy() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailBusy() })
-}
-
-// MobileFailBusy says "The host is busy"
-// in the language of msgs.
-func (msgs Messages) MobileFailBusy() string {
-	return Catalog.Format(msgs.locale, "MobileFailBusy", nil)
-}
-
-// MobileFailDenied says "The host declined"
-// in the language the app shows.
-func MobileFailDenied() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailDenied() })
-}
-
-// MobileFailDenied says "The host declined"
-// in the language of msgs.
-func (msgs Messages) MobileFailDenied() string {
-	return Catalog.Format(msgs.locale, "MobileFailDenied", nil)
-}
-
-// MobileFailIncompatible says "The host's Kyokai version isn't compatible"
-// in the language the app shows.
-func MobileFailIncompatible() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailIncompatible() })
-}
-
-// MobileFailIncompatible says "The host's Kyokai version isn't compatible"
-// in the language of msgs.
-func (msgs Messages) MobileFailIncompatible() string {
-	return Catalog.Format(msgs.locale, "MobileFailIncompatible", nil)
-}
-
-// MobileFailKeyChanged says "The host's identity changed. Forget it and connect again only if you trust it."
-// in the language the app shows.
-func MobileFailKeyChanged() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailKeyChanged() })
-}
-
-// MobileFailKeyChanged says "The host's identity changed. Forget it and connect again only if you trust it."
-// in the language of msgs.
-func (msgs Messages) MobileFailKeyChanged() string {
-	return Catalog.Format(msgs.locale, "MobileFailKeyChanged", nil)
-}
-
-// MobileFailPassword says "Wrong password"
-// in the language the app shows.
-func MobileFailPassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailPassword() })
-}
-
-// MobileFailPassword says "Wrong password"
-// in the language of msgs.
-func (msgs Messages) MobileFailPassword() string {
-	return Catalog.Format(msgs.locale, "MobileFailPassword", nil)
-}
-
-// MobileFailRateLimited says "Too many attempts. Try again later."
-// in the language the app shows.
-func MobileFailRateLimited() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailRateLimited() })
-}
-
-// MobileFailRateLimited says "Too many attempts. Try again later."
-// in the language of msgs.
-func (msgs Messages) MobileFailRateLimited() string {
-	return Catalog.Format(msgs.locale, "MobileFailRateLimited", nil)
-}
-
-// MobileFailSelf says "That's this device"
-// in the language the app shows.
-func MobileFailSelf() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailSelf() })
-}
-
-// MobileFailSelf says "That's this device"
-// in the language of msgs.
-func (msgs Messages) MobileFailSelf() string {
-	return Catalog.Format(msgs.locale, "MobileFailSelf", nil)
-}
-
-// MobileFailServiceDown says "The service isn't running on the host"
-// in the language the app shows.
-func MobileFailServiceDown() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailServiceDown() })
-}
-
-// MobileFailServiceDown says "The service isn't running on the host"
-// in the language of msgs.
-func (msgs Messages) MobileFailServiceDown() string {
-	return Catalog.Format(msgs.locale, "MobileFailServiceDown", nil)
-}
-
-// MobileFailTimeout says "Timed out"
-// in the language the app shows.
-func MobileFailTimeout() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailTimeout() })
-}
-
-// MobileFailTimeout says "Timed out"
-// in the language of msgs.
-func (msgs Messages) MobileFailTimeout() string {
-	return Catalog.Format(msgs.locale, "MobileFailTimeout", nil)
-}
-
-// MobileFailUnknown says "Couldn't connect"
-// in the language the app shows.
-func MobileFailUnknown() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailUnknown() })
-}
-
-// MobileFailUnknown says "Couldn't connect"
-// in the language of msgs.
-func (msgs Messages) MobileFailUnknown() string {
-	return Catalog.Format(msgs.locale, "MobileFailUnknown", nil)
-}
-
-// MobileFailUnreachable says "Can't reach the device"
-// in the language the app shows.
-func MobileFailUnreachable() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailUnreachable() })
-}
-
-// MobileFailUnreachable says "Can't reach the device"
-// in the language of msgs.
-func (msgs Messages) MobileFailUnreachable() string {
-	return Catalog.Format(msgs.locale, "MobileFailUnreachable", nil)
-}
-
-// MobileFailUnsupported says "The host doesn't support this"
-// in the language the app shows.
-func MobileFailUnsupported() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailUnsupported() })
-}
-
-// MobileFailUnsupported says "The host doesn't support this"
-// in the language of msgs.
-func (msgs Messages) MobileFailUnsupported() string {
-	return Catalog.Format(msgs.locale, "MobileFailUnsupported", nil)
-}
-
-// MobileFailWrongDevice says "A different device answered at that address"
-// in the language the app shows.
-func MobileFailWrongDevice() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFailWrongDevice() })
-}
-
-// MobileFailWrongDevice says "A different device answered at that address"
-// in the language of msgs.
-func (msgs Messages) MobileFailWrongDevice() string {
-	return Catalog.Format(msgs.locale, "MobileFailWrongDevice", nil)
-}
-
-// MobileFilterAll says "All"
-// in the language the app shows.
-func MobileFilterAll() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilterAll() })
-}
-
-// MobileFilterAll says "All"
-// in the language of msgs.
-func (msgs Messages) MobileFilterAll() string {
-	return Catalog.Format(msgs.locale, "MobileFilterAll", nil)
-}
-
-// MobileFilterOffline says "Offline"
-// in the language the app shows.
-func MobileFilterOffline() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilterOffline() })
-}
-
-// MobileFilterOffline says "Offline"
-// in the language of msgs.
-func (msgs Messages) MobileFilterOffline() string {
-	return Catalog.Format(msgs.locale, "MobileFilterOffline", nil)
-}
-
-// MobileFilterOnline says "Online"
-// in the language the app shows.
-func MobileFilterOnline() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilterOnline() })
-}
-
-// MobileFilterOnline says "Online"
-// in the language of msgs.
-func (msgs Messages) MobileFilterOnline() string {
-	return Catalog.Format(msgs.locale, "MobileFilterOnline", nil)
-}
-
-// MobileForget says "Forget"
-// in the language the app shows.
-func MobileForget() string {
-	return i18n.Say(func(l string) string { return In(l).MobileForget() })
-}
-
-// MobileForget says "Forget"
-// in the language of msgs.
-func (msgs Messages) MobileForget() string {
-	return Catalog.Format(msgs.locale, "MobileForget", nil)
-}
-
-// MobileForgetIdentity says "Start over"
-// in the language the app shows.
-func MobileForgetIdentity() string {
-	return i18n.Say(func(l string) string { return In(l).MobileForgetIdentity() })
-}
-
-// MobileForgetIdentity says "Start over"
-// in the language of msgs.
-func (msgs Messages) MobileForgetIdentity() string {
-	return Catalog.Format(msgs.locale, "MobileForgetIdentity", nil)
-}
-
-// MobileForgetIdentityHint says "A new device ID; every host has to trust this phone again"
-// in the language the app shows.
-func MobileForgetIdentityHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileForgetIdentityHint() })
-}
-
-// MobileForgetIdentityHint says "A new device ID; every host has to trust this phone again"
-// in the language of msgs.
-func (msgs Messages) MobileForgetIdentityHint() string {
-	return Catalog.Format(msgs.locale, "MobileForgetIdentityHint", nil)
-}
-
-// MobileInputPaused says "Input paused"
-// in the language the app shows.
-func MobileInputPaused() string {
-	return i18n.Say(func(l string) string { return In(l).MobileInputPaused() })
-}
-
-// MobileInputPaused says "Input paused"
-// in the language of msgs.
-func (msgs Messages) MobileInputPaused() string {
-	return Catalog.Format(msgs.locale, "MobileInputPaused", nil)
-}
-
-// MobileKeyAdmitted says "Admitted"
-// in the language the app shows.
-func MobileKeyAdmitted() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyAdmitted() })
-}
-
-// MobileKeyAdmitted says "Admitted"
-// in the language of msgs.
-func (msgs Messages) MobileKeyAdmitted() string {
-	return Catalog.Format(msgs.locale, "MobileKeyAdmitted", nil)
-}
-
-// MobileKeyName says "Key name"
-// in the language the app shows.
-func MobileKeyName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyName() })
-}
-
-// MobileKeyName says "Key name"
-// in the language of msgs.
-func (msgs Messages) MobileKeyName() string {
-	return Catalog.Format(msgs.locale, "MobileKeyName", nil)
-}
-
-// MobileKeyNew says "New key"
-// in the language the app shows.
-func MobileKeyNew() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyNew() })
-}
-
-// MobileKeyNew says "New key"
-// in the language of msgs.
-func (msgs Messages) MobileKeyNew() string {
-	return Catalog.Format(msgs.locale, "MobileKeyNew", nil)
-}
-
-// MobileKeyboard says "Keyboard"
-// in the language the app shows.
-func MobileKeyboard() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyboard() })
-}
-
-// MobileKeyboard says "Keyboard"
-// in the language of msgs.
-func (msgs Messages) MobileKeyboard() string {
-	return Catalog.Format(msgs.locale, "MobileKeyboard", nil)
-}
-
-// MobileLanguage says "Language"
-// in the language the app shows.
-func MobileLanguage() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLanguage() })
-}
-
-// MobileLanguage says "Language"
-// in the language of msgs.
-func (msgs Messages) MobileLanguage() string {
-	return Catalog.Format(msgs.locale, "MobileLanguage", nil)
-}
-
-// MobileLatencyFirst says "Lowest latency first"
-// in the language the app shows.
-func MobileLatencyFirst() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLatencyFirst() })
-}
-
-// MobileLatencyFirst says "Lowest latency first"
-// in the language of msgs.
-func (msgs Messages) MobileLatencyFirst() string {
-	return Catalog.Format(msgs.locale, "MobileLatencyFirst", nil)
-}
-
-// MobileLatencyFirstHint says "Prefer the fastest path over the cheapest"
-// in the language the app shows.
-func MobileLatencyFirstHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLatencyFirstHint() })
-}
-
-// MobileLatencyFirstHint says "Prefer the fastest path over the cheapest"
-// in the language of msgs.
-func (msgs Messages) MobileLatencyFirstHint() string {
-	return Catalog.Format(msgs.locale, "MobileLatencyFirstHint", nil)
-}
-
-// MobileLogsPrivacy says "Logs hold device IDs, addresses and errors, never passwords or keys."
-// in the language the app shows.
-func MobileLogsPrivacy() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLogsPrivacy() })
-}
-
-// MobileLogsPrivacy says "Logs hold device IDs, addresses and errors, never passwords or keys."
-// in the language of msgs.
-func (msgs Messages) MobileLogsPrivacy() string {
-	return Catalog.Format(msgs.locale, "MobileLogsPrivacy", nil)
-}
-
-// MobileMemoryOnly says "Secrets in memory only"
-// in the language the app shows.
-func MobileMemoryOnly() string {
-	return i18n.Say(func(l string) string { return In(l).MobileMemoryOnly() })
-}
-
-// MobileMemoryOnly says "Secrets in memory only"
-// in the language of msgs.
-func (msgs Messages) MobileMemoryOnly() string {
-	return Catalog.Format(msgs.locale, "MobileMemoryOnly", nil)
-}
-
-// MobileMemoryOnlyHint says "This phone's keystore isn't available, so saved passwords and keys are lost when the app closes."
-// in the language the app shows.
-func MobileMemoryOnlyHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileMemoryOnlyHint() })
-}
-
-// MobileMemoryOnlyHint says "This phone's keystore isn't available, so saved passwords and keys are lost when the app closes."
-// in the language of msgs.
-func (msgs Messages) MobileMemoryOnlyHint() string {
-	return Catalog.Format(msgs.locale, "MobileMemoryOnlyHint", nil)
-}
-
-// MobileMore says "More"
-// in the language the app shows.
-func MobileMore() string {
-	return i18n.Say(func(l string) string { return In(l).MobileMore() })
-}
-
-// MobileMore says "More"
-// in the language of msgs.
-func (msgs Messages) MobileMore() string {
-	return Catalog.Format(msgs.locale, "MobileMore", nil)
-}
-
-// MobileMouseLeft says "Left click"
-// in the language the app shows.
-func MobileMouseLeft() string {
-	return i18n.Say(func(l string) string { return In(l).MobileMouseLeft() })
-}
-
-// MobileMouseLeft says "Left click"
-// in the language of msgs.
-func (msgs Messages) MobileMouseLeft() string {
-	return Catalog.Format(msgs.locale, "MobileMouseLeft", nil)
-}
-
-// MobileMouseRight says "Right click"
-// in the language the app shows.
-func MobileMouseRight() string {
-	return i18n.Say(func(l string) string { return In(l).MobileMouseRight() })
-}
-
-// MobileMouseRight says "Right click"
-// in the language of msgs.
-func (msgs Messages) MobileMouseRight() string {
-	return Catalog.Format(msgs.locale, "MobileMouseRight", nil)
-}
-
-// MobileNavDevices says "Devices"
-// in the language the app shows.
-func MobileNavDevices() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNavDevices() })
-}
-
-// MobileNavDevices says "Devices"
-// in the language of msgs.
-func (msgs Messages) MobileNavDevices() string {
-	return Catalog.Format(msgs.locale, "MobileNavDevices", nil)
-}
-
-// MobileNavSessions says "Sessions"
-// in the language the app shows.
-func MobileNavSessions() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNavSessions() })
-}
-
-// MobileNavSessions says "Sessions"
-// in the language of msgs.
-func (msgs Messages) MobileNavSessions() string {
-	return Catalog.Format(msgs.locale, "MobileNavSessions", nil)
-}
-
-// MobileNavSettings says "Settings"
-// in the language the app shows.
-func MobileNavSettings() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNavSettings() })
-}
-
-// MobileNavSettings says "Settings"
-// in the language of msgs.
-func (msgs Messages) MobileNavSettings() string {
-	return Catalog.Format(msgs.locale, "MobileNavSettings", nil)
-}
-
-// MobileNetConnecting says "Connecting"
-// in the language the app shows.
-func MobileNetConnecting() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetConnecting() })
-}
-
-// MobileNetConnecting says "Connecting"
-// in the language of msgs.
-func (msgs Messages) MobileNetConnecting() string {
-	return Catalog.Format(msgs.locale, "MobileNetConnecting", nil)
-}
-
-// MobileNetError says "Network error"
-// in the language the app shows.
-func MobileNetError() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetError() })
-}
-
-// MobileNetError says "Network error"
-// in the language of msgs.
-func (msgs Messages) MobileNetError() string {
-	return Catalog.Format(msgs.locale, "MobileNetError", nil)
-}
-
-// MobileNetOff says "No network"
-// in the language the app shows.
-func MobileNetOff() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetOff() })
-}
-
-// MobileNetOff says "No network"
-// in the language of msgs.
-func (msgs Messages) MobileNetOff() string {
-	return Catalog.Format(msgs.locale, "MobileNetOff", nil)
-}
-
-// MobileNetOnline says "Online"
-// in the language the app shows.
-func MobileNetOnline() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetOnline() })
-}
-
-// MobileNetOnline says "Online"
-// in the language of msgs.
-func (msgs Messages) MobileNetOnline() string {
-	return Catalog.Format(msgs.locale, "MobileNetOnline", nil)
-}
-
-// MobileNetworkAdd says "Add network"
-// in the language the app shows.
-func MobileNetworkAdd() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkAdd() })
-}
-
-// MobileNetworkAdd says "Add network"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkAdd() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkAdd", nil)
-}
-
-// MobileNetworkDevices says "{count, plural, one {1 device} other {# devices}}"
-// in the language the app shows.
-func MobileNetworkDevices(count int) string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkDevices(count) })
-}
-
-// MobileNetworkDevices says "{count, plural, one {1 device} other {# devices}}"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkDevices(count int) string {
-	return Catalog.Format(msgs.locale, "MobileNetworkDevices", map[string]any{"count": count})
-}
-
-// MobileNetworkEdit says "Edit network"
-// in the language the app shows.
-func MobileNetworkEdit() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkEdit() })
-}
-
-// MobileNetworkEdit says "Edit network"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkEdit() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkEdit", nil)
-}
-
-// MobileNetworkLabel says "Label"
-// in the language the app shows.
-func MobileNetworkLabel() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkLabel() })
-}
-
-// MobileNetworkLabel says "Label"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkLabel() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkLabel", nil)
-}
-
-// MobileNetworkName says "Network name"
-// in the language the app shows.
-func MobileNetworkName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkName() })
-}
-
-// MobileNetworkName says "Network name"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkName() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkName", nil)
-}
-
-// MobileNetworkSecret says "Network secret"
-// in the language the app shows.
-func MobileNetworkSecret() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkSecret() })
-}
-
-// MobileNetworkSecret says "Network secret"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkSecret() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkSecret", nil)
-}
-
-// MobileNetworkSecretKeep says "Leave empty to keep the current secret"
-// in the language the app shows.
-func MobileNetworkSecretKeep() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkSecretKeep() })
-}
-
-// MobileNetworkSecretKeep says "Leave empty to keep the current secret"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkSecretKeep() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkSecretKeep", nil)
-}
-
-// MobileNetworkServers says "Servers"
-// in the language the app shows.
-func MobileNetworkServers() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkServers() })
-}
-
-// MobileNetworkServers says "Servers"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkServers() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkServers", nil)
-}
-
-// MobileNetworks says "Networks"
-// in the language the app shows.
-func MobileNetworks() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworks() })
-}
-
-// MobileNetworks says "Networks"
-// in the language of msgs.
-func (msgs Messages) MobileNetworks() string {
-	return Catalog.Format(msgs.locale, "MobileNetworks", nil)
-}
-
-// MobileNetworksExplain says "Join up to 8 EasyTier networks. Devices on any of them can reach each other."
-// in the language the app shows.
-func MobileNetworksExplain() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworksExplain() })
-}
-
-// MobileNetworksExplain says "Join up to 8 EasyTier networks. Devices on any of them can reach each other."
-// in the language of msgs.
-func (msgs Messages) MobileNetworksExplain() string {
-	return Catalog.Format(msgs.locale, "MobileNetworksExplain", nil)
-}
-
-// MobileNoDeviceSelected says "Choose a device"
-// in the language the app shows.
-func MobileNoDeviceSelected() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoDeviceSelected() })
-}
-
-// MobileNoDeviceSelected says "Choose a device"
-// in the language of msgs.
-func (msgs Messages) MobileNoDeviceSelected() string {
-	return Catalog.Format(msgs.locale, "MobileNoDeviceSelected", nil)
-}
-
-// MobileNoDevices says "No devices yet"
-// in the language the app shows.
-func MobileNoDevices() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoDevices() })
-}
-
-// MobileNoDevices says "No devices yet"
-// in the language of msgs.
-func (msgs Messages) MobileNoDevices() string {
-	return Catalog.Format(msgs.locale, "MobileNoDevices", nil)
-}
-
-// MobileNoDevicesHint says "Devices on your networks appear here. You can also connect by ID or address."
-// in the language the app shows.
-func MobileNoDevicesHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoDevicesHint() })
-}
-
-// MobileNoDevicesHint says "Devices on your networks appear here. You can also connect by ID or address."
-// in the language of msgs.
-func (msgs Messages) MobileNoDevicesHint() string {
-	return Catalog.Format(msgs.locale, "MobileNoDevicesHint", nil)
-}
-
-// MobileNoDevicesNoNetwork says "Join a network in Settings to see your devices."
-// in the language the app shows.
-func MobileNoDevicesNoNetwork() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoDevicesNoNetwork() })
-}
-
-// MobileNoDevicesNoNetwork says "Join a network in Settings to see your devices."
-// in the language of msgs.
-func (msgs Messages) MobileNoDevicesNoNetwork() string {
-	return Catalog.Format(msgs.locale, "MobileNoDevicesNoNetwork", nil)
-}
-
-// MobileNoSessions says "No open sessions"
-// in the language the app shows.
-func MobileNoSessions() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoSessions() })
-}
-
-// MobileNoSessions says "No open sessions"
-// in the language of msgs.
-func (msgs Messages) MobileNoSessions() string {
-	return Catalog.Format(msgs.locale, "MobileNoSessions", nil)
-}
-
-// MobileNoViewPermission says "This device may not view the host's screen."
-// in the language the app shows.
-func MobileNoViewPermission() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoViewPermission() })
-}
-
-// MobileNoViewPermission says "This device may not view the host's screen."
-// in the language of msgs.
-func (msgs Messages) MobileNoViewPermission() string {
-	return Catalog.Format(msgs.locale, "MobileNoViewPermission", nil)
-}
-
-// MobileNotInThisBuild says "Not in this build yet"
-// in the language the app shows.
-func MobileNotInThisBuild() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNotInThisBuild() })
-}
-
-// MobileNotInThisBuild says "Not in this build yet"
-// in the language of msgs.
-func (msgs Messages) MobileNotInThisBuild() string {
-	return Catalog.Format(msgs.locale, "MobileNotInThisBuild", nil)
-}
-
-// MobileNotSaved says "Not saved"
-// in the language the app shows.
-func MobileNotSaved() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNotSaved() })
-}
-
-// MobileNotSaved says "Not saved"
-// in the language of msgs.
-func (msgs Messages) MobileNotSaved() string {
-	return Catalog.Format(msgs.locale, "MobileNotSaved", nil)
-}
-
-// MobileOfflineHint says "The device is offline. It shows up when it's back on a network you share."
-// in the language the app shows.
-func MobileOfflineHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOfflineHint() })
-}
-
-// MobileOfflineHint says "The device is offline. It shows up when it's back on a network you share."
-// in the language of msgs.
-func (msgs Messages) MobileOfflineHint() string {
-	return Catalog.Format(msgs.locale, "MobileOfflineHint", nil)
-}
-
-// MobileOk says "OK"
-// in the language the app shows.
-func MobileOk() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOk() })
-}
-
-// MobileOk says "OK"
-// in the language of msgs.
-func (msgs Messages) MobileOk() string {
-	return Catalog.Format(msgs.locale, "MobileOk", nil)
-}
-
-// MobileOpenDesktop says "Open desktop"
-// in the language the app shows.
-func MobileOpenDesktop() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOpenDesktop() })
-}
-
-// MobileOpenDesktop says "Open desktop"
-// in the language of msgs.
-func (msgs Messages) MobileOpenDesktop() string {
-	return Catalog.Format(msgs.locale, "MobileOpenDesktop", nil)
-}
-
-// MobilePassword says "Password"
-// in the language the app shows.
-func MobilePassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePassword() })
-}
-
-// MobilePassword says "Password"
-// in the language of msgs.
-func (msgs Messages) MobilePassword() string {
-	return Catalog.Format(msgs.locale, "MobilePassword", nil)
-}
-
-// MobilePasswordFor says "Password for {name}"
-// in the language the app shows.
-func MobilePasswordFor(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobilePasswordFor(name) })
-}
-
-// MobilePasswordFor says "Password for {name}"
-// in the language of msgs.
-func (msgs Messages) MobilePasswordFor(name string) string {
-	return Catalog.Format(msgs.locale, "MobilePasswordFor", map[string]any{"name": name})
-}
-
-// MobilePasswordHint says "The host's connection password"
-// in the language the app shows.
-func MobilePasswordHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePasswordHint() })
-}
-
-// MobilePasswordHint says "The host's connection password"
-// in the language of msgs.
-func (msgs Messages) MobilePasswordHint() string {
-	return Catalog.Format(msgs.locale, "MobilePasswordHint", nil)
-}
-
-// MobilePathAddress says "Via {address}"
-// in the language the app shows.
-func MobilePathAddress(address string) string {
-	return i18n.Say(func(l string) string { return In(l).MobilePathAddress(address) })
-}
-
-// MobilePathAddress says "Via {address}"
-// in the language of msgs.
-func (msgs Messages) MobilePathAddress(address string) string {
-	return Catalog.Format(msgs.locale, "MobilePathAddress", map[string]any{"address": address})
-}
-
-// MobilePathDirect says "Direct"
-// in the language the app shows.
-func MobilePathDirect() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePathDirect() })
-}
-
-// MobilePathDirect says "Direct"
-// in the language of msgs.
-func (msgs Messages) MobilePathDirect() string {
-	return Catalog.Format(msgs.locale, "MobilePathDirect", nil)
-}
-
-// MobilePathLan says "Local network"
-// in the language the app shows.
-func MobilePathLan() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePathLan() })
-}
-
-// MobilePathLan says "Local network"
-// in the language of msgs.
-func (msgs Messages) MobilePathLan() string {
-	return Catalog.Format(msgs.locale, "MobilePathLan", nil)
-}
-
-// MobilePathRelay says "Relay"
-// in the language the app shows.
-func MobilePathRelay() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePathRelay() })
-}
-
-// MobilePathRelay says "Relay"
-// in the language of msgs.
-func (msgs Messages) MobilePathRelay() string {
-	return Catalog.Format(msgs.locale, "MobilePathRelay", nil)
-}
-
-// MobilePointerSpeed says "Pointer speed"
-// in the language the app shows.
-func MobilePointerSpeed() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePointerSpeed() })
-}
-
-// MobilePointerSpeed says "Pointer speed"
-// in the language of msgs.
-func (msgs Messages) MobilePointerSpeed() string {
-	return Catalog.Format(msgs.locale, "MobilePointerSpeed", nil)
-}
-
-// MobileCursorSize says "Cursor size"
-// in the language the app shows.
-func MobileCursorSize() string {
-	return i18n.Say(func(l string) string { return In(l).MobileCursorSize() })
-}
-
-// MobileCursorSize says "Cursor size"
-// in the language of msgs.
-func (msgs Messages) MobileCursorSize() string {
-	return Catalog.Format(msgs.locale, "MobileCursorSize", nil)
-}
-
-// MobilePointerTouch says "Touch"
-// in the language the app shows.
-func MobilePointerTouch() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePointerTouch() })
-}
-
-// MobilePointerTouch says "Touch"
-// in the language of msgs.
-func (msgs Messages) MobilePointerTouch() string {
-	return Catalog.Format(msgs.locale, "MobilePointerTouch", nil)
-}
-
-// MobilePointerTrackpad says "Trackpad"
-// in the language the app shows.
-func MobilePointerTrackpad() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePointerTrackpad() })
-}
-
-// MobilePointerTrackpad says "Trackpad"
-// in the language of msgs.
-func (msgs Messages) MobilePointerTrackpad() string {
-	return Catalog.Format(msgs.locale, "MobilePointerTrackpad", nil)
-}
-
-// MobilePrimary says "Primary"
-// in the language the app shows.
-func MobilePrimary() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePrimary() })
-}
-
-// MobilePrimary says "Primary"
-// in the language of msgs.
-func (msgs Messages) MobilePrimary() string {
-	return Catalog.Format(msgs.locale, "MobilePrimary", nil)
-}
-
-// MobilePublicKeyCopied says "Public key copied"
-// in the language the app shows.
-func MobilePublicKeyCopied() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePublicKeyCopied() })
-}
-
-// MobilePublicKeyCopied says "Public key copied"
-// in the language of msgs.
-func (msgs Messages) MobilePublicKeyCopied() string {
-	return Catalog.Format(msgs.locale, "MobilePublicKeyCopied", nil)
-}
-
-// MobileQuality says "Quality"
-// in the language the app shows.
-func MobileQuality() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQuality() })
-}
-
-// MobileQuality says "Quality"
-// in the language of msgs.
-func (msgs Messages) MobileQuality() string {
-	return Catalog.Format(msgs.locale, "MobileQuality", nil)
-}
-
-// MobileQualityBalanced says "Balanced"
-// in the language the app shows.
-func MobileQualityBalanced() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualityBalanced() })
-}
-
-// MobileQualityBalanced says "Balanced"
-// in the language of msgs.
-func (msgs Messages) MobileQualityBalanced() string {
-	return Catalog.Format(msgs.locale, "MobileQualityBalanced", nil)
-}
-
-// MobileQualityBest says "Best picture"
-// in the language the app shows.
-func MobileQualityBest() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualityBest() })
-}
-
-// MobileQualityBest says "Best picture"
-// in the language of msgs.
-func (msgs Messages) MobileQualityBest() string {
-	return Catalog.Format(msgs.locale, "MobileQualityBest", nil)
-}
-
-// MobileQualityCodec says "Codec"
-// in the language the app shows.
-func MobileQualityCodec() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualityCodec() })
-}
-
-// MobileQualityCodec says "Codec"
-// in the language of msgs.
-func (msgs Messages) MobileQualityCodec() string {
-	return Catalog.Format(msgs.locale, "MobileQualityCodec", nil)
-}
-
-// MobileQualityFps says "Frame rate"
-// in the language the app shows.
-func MobileQualityFps() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualityFps() })
-}
-
-// MobileQualityFps says "Frame rate"
-// in the language of msgs.
-func (msgs Messages) MobileQualityFps() string {
-	return Catalog.Format(msgs.locale, "MobileQualityFps", nil)
-}
-
-// MobileQualityPreset says "Preset"
-// in the language the app shows.
-func MobileQualityPreset() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualityPreset() })
-}
-
-// MobileQualityPreset says "Preset"
-// in the language of msgs.
-func (msgs Messages) MobileQualityPreset() string {
-	return Catalog.Format(msgs.locale, "MobileQualityPreset", nil)
-}
-
-// MobileQualityResolution says "Resolution"
-// in the language the app shows.
-func MobileQualityResolution() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualityResolution() })
-}
-
-// MobileQualityResolution says "Resolution"
-// in the language of msgs.
-func (msgs Messages) MobileQualityResolution() string {
-	return Catalog.Format(msgs.locale, "MobileQualityResolution", nil)
-}
-
-// MobileQualitySpeed says "Fastest"
-// in the language the app shows.
-func MobileQualitySpeed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileQualitySpeed() })
-}
-
-// MobileQualitySpeed says "Fastest"
-// in the language of msgs.
-func (msgs Messages) MobileQualitySpeed() string {
-	return Catalog.Format(msgs.locale, "MobileQualitySpeed", nil)
-}
-
-// MobileReconnecting says "Reconnecting…"
-// in the language the app shows.
-func MobileReconnecting() string {
-	return i18n.Say(func(l string) string { return In(l).MobileReconnecting() })
-}
-
-// MobileReconnecting says "Reconnecting…"
-// in the language of msgs.
-func (msgs Messages) MobileReconnecting() string {
-	return Catalog.Format(msgs.locale, "MobileReconnecting", nil)
-}
-
-// MobileRememberPassword says "Remember password"
-// in the language the app shows.
-func MobileRememberPassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRememberPassword() })
-}
-
-// MobileRememberPassword says "Remember password"
-// in the language of msgs.
-func (msgs Messages) MobileRememberPassword() string {
-	return Catalog.Format(msgs.locale, "MobileRememberPassword", nil)
-}
-
-// MobileRemove says "Remove"
-// in the language the app shows.
-func MobileRemove() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRemove() })
-}
-
-// MobileRemove says "Remove"
-// in the language of msgs.
-func (msgs Messages) MobileRemove() string {
-	return Catalog.Format(msgs.locale, "MobileRemove", nil)
-}
-
-// MobileRemoveDevice says "Remove device"
-// in the language the app shows.
-func MobileRemoveDevice() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRemoveDevice() })
-}
-
-// MobileRemoveDevice says "Remove device"
-// in the language of msgs.
-func (msgs Messages) MobileRemoveDevice() string {
-	return Catalog.Format(msgs.locale, "MobileRemoveDevice", nil)
-}
-
-// MobileRemoveDeviceHint says "Remove {name} and what this phone saved for it?"
-// in the language the app shows.
-func MobileRemoveDeviceHint(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileRemoveDeviceHint(name) })
-}
-
-// MobileRemoveDeviceHint says "Remove {name} and what this phone saved for it?"
-// in the language of msgs.
-func (msgs Messages) MobileRemoveDeviceHint(name string) string {
-	return Catalog.Format(msgs.locale, "MobileRemoveDeviceHint", map[string]any{"name": name})
-}
-
-// MobileRouteAdd says "Add an address"
-// in the language the app shows.
-func MobileRouteAdd() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRouteAdd() })
-}
-
-// MobileRouteAdd says "Add an address"
-// in the language of msgs.
-func (msgs Messages) MobileRouteAdd() string {
-	return Catalog.Format(msgs.locale, "MobileRouteAdd", nil)
-}
-
-// MobileRouteAddHint says "IP or host name, optionally with :port"
-// in the language the app shows.
-func MobileRouteAddHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRouteAddHint() })
-}
-
-// MobileRouteAddHint says "IP or host name, optionally with :port"
-// in the language of msgs.
-func (msgs Messages) MobileRouteAddHint() string {
-	return Catalog.Format(msgs.locale, "MobileRouteAddHint", nil)
-}
-
-// MobileRouteAuto says "Automatic"
-// in the language the app shows.
-func MobileRouteAuto() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRouteAuto() })
-}
-
-// MobileRouteAuto says "Automatic"
-// in the language of msgs.
-func (msgs Messages) MobileRouteAuto() string {
-	return Catalog.Format(msgs.locale, "MobileRouteAuto", nil)
-}
-
-// MobileRouteAutoHint says "Use the best path Kyokai finds"
-// in the language the app shows.
-func MobileRouteAutoHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRouteAutoHint() })
-}
-
-// MobileRouteAutoHint says "Use the best path Kyokai finds"
-// in the language of msgs.
-func (msgs Messages) MobileRouteAutoHint() string {
-	return Catalog.Format(msgs.locale, "MobileRouteAutoHint", nil)
-}
-
-// MobileRouteNetwork says "Through the network"
-// in the language the app shows.
-func MobileRouteNetwork() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRouteNetwork() })
-}
-
-// MobileRouteNetwork says "Through the network"
-// in the language of msgs.
-func (msgs Messages) MobileRouteNetwork() string {
-	return Catalog.Format(msgs.locale, "MobileRouteNetwork", nil)
-}
-
-// MobileRouteOk says "Reachable"
-// in the language the app shows.
-func MobileRouteOk() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRouteOk() })
-}
-
-// MobileRouteOk says "Reachable"
-// in the language of msgs.
-func (msgs Messages) MobileRouteOk() string {
-	return Catalog.Format(msgs.locale, "MobileRouteOk", nil)
-}
-
-// MobileSave says "Save"
-// in the language the app shows.
-func MobileSave() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSave() })
-}
-
-// MobileSave says "Save"
-// in the language of msgs.
-func (msgs Messages) MobileSave() string {
-	return Catalog.Format(msgs.locale, "MobileSave", nil)
-}
-
-// MobileSaved says "Saved"
-// in the language the app shows.
-func MobileSaved() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSaved() })
-}
-
-// MobileSaved says "Saved"
-// in the language of msgs.
-func (msgs Messages) MobileSaved() string {
-	return Catalog.Format(msgs.locale, "MobileSaved", nil)
-}
-
-// MobileSavedPassword says "Saved password"
-// in the language the app shows.
-func MobileSavedPassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSavedPassword() })
-}
-
-// MobileSavedPassword says "Saved password"
-// in the language of msgs.
-func (msgs Messages) MobileSavedPassword() string {
-	return Catalog.Format(msgs.locale, "MobileSavedPassword", nil)
-}
-
-// MobileScroll says "Scroll"
-// in the language the app shows.
-func MobileScroll() string {
-	return i18n.Say(func(l string) string { return In(l).MobileScroll() })
-}
-
-// MobileScroll says "Scroll"
-// in the language of msgs.
-func (msgs Messages) MobileScroll() string {
-	return Catalog.Format(msgs.locale, "MobileScroll", nil)
-}
-
-// MobileSectionAbout says "About"
-// in the language the app shows.
-func MobileSectionAbout() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionAbout() })
-}
-
-// MobileSectionAbout says "About"
-// in the language of msgs.
-func (msgs Messages) MobileSectionAbout() string {
-	return Catalog.Format(msgs.locale, "MobileSectionAbout", nil)
-}
-
-// MobileSectionAppearance says "Appearance"
-// in the language the app shows.
-func MobileSectionAppearance() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionAppearance() })
-}
-
-// MobileSectionAppearance says "Appearance"
-// in the language of msgs.
-func (msgs Messages) MobileSectionAppearance() string {
-	return Catalog.Format(msgs.locale, "MobileSectionAppearance", nil)
-}
-
-// MobileSectionInput says "Input"
-// in the language the app shows.
-func MobileSectionInput() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionInput() })
-}
-
-// MobileSectionInput says "Input"
-// in the language of msgs.
-func (msgs Messages) MobileSectionInput() string {
-	return Catalog.Format(msgs.locale, "MobileSectionInput", nil)
-}
-
-// MobileSectionKeys says "Sign-in keys"
-// in the language the app shows.
-func MobileSectionKeys() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionKeys() })
-}
-
-// MobileSectionKeys says "Sign-in keys"
-// in the language of msgs.
-func (msgs Messages) MobileSectionKeys() string {
-	return Catalog.Format(msgs.locale, "MobileSectionKeys", nil)
-}
-
-// MobileSectionNetworks says "Networks"
-// in the language the app shows.
-func MobileSectionNetworks() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionNetworks() })
-}
-
-// MobileSectionNetworks says "Networks"
-// in the language of msgs.
-func (msgs Messages) MobileSectionNetworks() string {
-	return Catalog.Format(msgs.locale, "MobileSectionNetworks", nil)
-}
-
-// MobileSectionRoutes says "Paths"
-// in the language the app shows.
-func MobileSectionRoutes() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionRoutes() })
-}
-
-// MobileSectionRoutes says "Paths"
-// in the language of msgs.
-func (msgs Messages) MobileSectionRoutes() string {
-	return Catalog.Format(msgs.locale, "MobileSectionRoutes", nil)
-}
-
-// MobileSectionSignIn says "Sign-in"
-// in the language the app shows.
-func MobileSectionSignIn() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionSignIn() })
-}
-
-// MobileSectionSignIn says "Sign-in"
-// in the language of msgs.
-func (msgs Messages) MobileSectionSignIn() string {
-	return Catalog.Format(msgs.locale, "MobileSectionSignIn", nil)
-}
-
-// MobileSectionStatus says "Status"
-// in the language the app shows.
-func MobileSectionStatus() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionStatus() })
-}
-
-// MobileSectionStatus says "Status"
-// in the language of msgs.
-func (msgs Messages) MobileSectionStatus() string {
-	return Catalog.Format(msgs.locale, "MobileSectionStatus", nil)
-}
-
-// MobileSectionThisDevice says "This device"
-// in the language the app shows.
-func MobileSectionThisDevice() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSectionThisDevice() })
-}
-
-// MobileSectionThisDevice says "This device"
-// in the language of msgs.
-func (msgs Messages) MobileSectionThisDevice() string {
-	return Catalog.Format(msgs.locale, "MobileSectionThisDevice", nil)
-}
-
-// MobileSend says "Send"
-// in the language the app shows.
-func MobileSend() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSend() })
-}
-
-// MobileSend says "Send"
-// in the language of msgs.
-func (msgs Messages) MobileSend() string {
-	return Catalog.Format(msgs.locale, "MobileSend", nil)
-}
-
-// MobileServiceRdp says "Remote Desktop (RDP)"
-// in the language the app shows.
-func MobileServiceRdp() string {
-	return i18n.Say(func(l string) string { return In(l).MobileServiceRdp() })
-}
-
-// MobileServiceRdp says "Remote Desktop (RDP)"
-// in the language of msgs.
-func (msgs Messages) MobileServiceRdp() string {
-	return Catalog.Format(msgs.locale, "MobileServiceRdp", nil)
-}
-
-// MobileServiceSsh says "Terminal (SSH)"
-// in the language the app shows.
-func MobileServiceSsh() string {
-	return i18n.Say(func(l string) string { return In(l).MobileServiceSsh() })
-}
-
-// MobileServiceSsh says "Terminal (SSH)"
-// in the language of msgs.
-func (msgs Messages) MobileServiceSsh() string {
-	return Catalog.Format(msgs.locale, "MobileServiceSsh", nil)
-}
-
-// MobileServiceVnc says "VNC"
-// in the language the app shows.
-func MobileServiceVnc() string {
-	return i18n.Say(func(l string) string { return In(l).MobileServiceVnc() })
-}
-
-// MobileServiceVnc says "VNC"
-// in the language of msgs.
-func (msgs Messages) MobileServiceVnc() string {
-	return Catalog.Format(msgs.locale, "MobileServiceVnc", nil)
-}
-
-// MobileSessionEnded says "Session ended"
-// in the language the app shows.
-func MobileSessionEnded() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSessionEnded() })
-}
-
-// MobileSessionEnded says "Session ended"
-// in the language of msgs.
-func (msgs Messages) MobileSessionEnded() string {
-	return Catalog.Format(msgs.locale, "MobileSessionEnded", nil)
-}
-
-// MobileShareClipboard says "Share clipboard"
-// in the language the app shows.
-func MobileShareClipboard() string {
-	return i18n.Say(func(l string) string { return In(l).MobileShareClipboard() })
-}
-
-// MobileShareClipboard says "Share clipboard"
-// in the language of msgs.
-func (msgs Messages) MobileShareClipboard() string {
-	return Catalog.Format(msgs.locale, "MobileShareClipboard", nil)
-}
-
-// MobileShareLogs says "Share logs"
-// in the language the app shows.
-func MobileShareLogs() string {
-	return i18n.Say(func(l string) string { return In(l).MobileShareLogs() })
-}
-
-// MobileShareLogs says "Share logs"
-// in the language of msgs.
-func (msgs Messages) MobileShareLogs() string {
-	return Catalog.Format(msgs.locale, "MobileShareLogs", nil)
-}
-
-// MobileSharePublicKey says "Share public key"
-// in the language the app shows.
-func MobileSharePublicKey() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSharePublicKey() })
-}
-
-// MobileSharePublicKey says "Share public key"
-// in the language of msgs.
-func (msgs Messages) MobileSharePublicKey() string {
-	return Catalog.Format(msgs.locale, "MobileSharePublicKey", nil)
-}
-
-// MobileShowVideoDetails says "Show video details"
-// in the language the app shows.
-func MobileShowVideoDetails() string {
-	return i18n.Say(func(l string) string { return In(l).MobileShowVideoDetails() })
-}
-
-// MobileShowVideoDetails says "Show video details"
-// in the language of msgs.
-func (msgs Messages) MobileShowVideoDetails() string {
-	return Catalog.Format(msgs.locale, "MobileShowVideoDetails", nil)
-}
-
-// MobileShowVideoDetailsHint says "Codec, decoder, frame rate and latency over the picture"
-// in the language the app shows.
-func MobileShowVideoDetailsHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileShowVideoDetailsHint() })
-}
-
-// MobileShowVideoDetailsHint says "Codec, decoder, frame rate and latency over the picture"
-// in the language of msgs.
-func (msgs Messages) MobileShowVideoDetailsHint() string {
-	return Catalog.Format(msgs.locale, "MobileShowVideoDetailsHint", nil)
-}
-
-// MobileSignInKey says "Sign-in key"
-// in the language the app shows.
-func MobileSignInKey() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSignInKey() })
-}
-
-// MobileSignInKey says "Sign-in key"
-// in the language of msgs.
-func (msgs Messages) MobileSignInKey() string {
-	return Catalog.Format(msgs.locale, "MobileSignInKey", nil)
-}
-
-// MobileSignInKeys says "Sign-in keys"
-// in the language the app shows.
-func MobileSignInKeys() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSignInKeys() })
-}
-
-// MobileSignInKeys says "Sign-in keys"
-// in the language of msgs.
-func (msgs Messages) MobileSignInKeys() string {
-	return Catalog.Format(msgs.locale, "MobileSignInKeys", nil)
-}
-
-// MobileSignInKeysExplain says "A key lets this phone sign in without a password once a host admits it."
-// in the language the app shows.
-func MobileSignInKeysExplain() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSignInKeysExplain() })
-}
-
-// MobileSignInKeysExplain says "A key lets this phone sign in without a password once a host admits it."
-// in the language of msgs.
-func (msgs Messages) MobileSignInKeysExplain() string {
-	return Catalog.Format(msgs.locale, "MobileSignInKeysExplain", nil)
-}
-
-// MobileSignInKeysHint says "Sign in without typing passwords"
-// in the language the app shows.
-func MobileSignInKeysHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSignInKeysHint() })
-}
-
-// MobileSignInKeysHint says "Sign in without typing passwords"
-// in the language of msgs.
-func (msgs Messages) MobileSignInKeysHint() string {
-	return Catalog.Format(msgs.locale, "MobileSignInKeysHint", nil)
-}
-
-// MobileSound says "Sound"
-// in the language the app shows.
-func MobileSound() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSound() })
-}
-
-// MobileSound says "Sound"
-// in the language of msgs.
-func (msgs Messages) MobileSound() string {
-	return Catalog.Format(msgs.locale, "MobileSound", nil)
-}
-
-// MobileSplitKeyboard says "Split keyboard"
-// in the language the app shows.
-func MobileSplitKeyboard() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSplitKeyboard() })
-}
-
-// MobileSplitKeyboard says "Split keyboard"
-// in the language of msgs.
-func (msgs Messages) MobileSplitKeyboard() string {
-	return Catalog.Format(msgs.locale, "MobileSplitKeyboard", nil)
-}
-
-// MobileSplitKeyboardHint says "On wide screens, split the keys with the touchpad between them"
-// in the language the app shows.
-func MobileSplitKeyboardHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSplitKeyboardHint() })
-}
-
-// MobileSplitKeyboardHint says "On wide screens, split the keys with the touchpad between them"
-// in the language of msgs.
-func (msgs Messages) MobileSplitKeyboardHint() string {
-	return Catalog.Format(msgs.locale, "MobileSplitKeyboardHint", nil)
-}
-
-// MobileStartFailed says "Kyokai couldn't start"
-// in the language the app shows.
-func MobileStartFailed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStartFailed() })
-}
-
-// MobileStartFailed says "Kyokai couldn't start"
-// in the language of msgs.
-func (msgs Messages) MobileStartFailed() string {
-	return Catalog.Format(msgs.locale, "MobileStartFailed", nil)
-}
-
-// MobileStarting says "Starting…"
-// in the language the app shows.
-func MobileStarting() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStarting() })
-}
-
-// MobileStarting says "Starting…"
-// in the language of msgs.
-func (msgs Messages) MobileStarting() string {
-	return Catalog.Format(msgs.locale, "MobileStarting", nil)
-}
-
-// MobileStatBattery says "Battery"
-// in the language the app shows.
-func MobileStatBattery() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatBattery() })
-}
-
-// MobileStatBattery says "Battery"
-// in the language of msgs.
-func (msgs Messages) MobileStatBattery() string {
-	return Catalog.Format(msgs.locale, "MobileStatBattery", nil)
-}
-
-// MobileStatCpu says "CPU"
-// in the language the app shows.
-func MobileStatCpu() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatCpu() })
-}
-
-// MobileStatCpu says "CPU"
-// in the language of msgs.
-func (msgs Messages) MobileStatCpu() string {
-	return Catalog.Format(msgs.locale, "MobileStatCpu", nil)
-}
-
-// MobileStatDisk says "Disk"
-// in the language the app shows.
-func MobileStatDisk() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatDisk() })
-}
-
-// MobileStatDisk says "Disk"
-// in the language of msgs.
-func (msgs Messages) MobileStatDisk() string {
-	return Catalog.Format(msgs.locale, "MobileStatDisk", nil)
-}
-
-// MobileStatGpu says "GPU"
-// in the language the app shows.
-func MobileStatGpu() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatGpu() })
-}
-
-// MobileStatGpu says "GPU"
-// in the language of msgs.
-func (msgs Messages) MobileStatGpu() string {
-	return Catalog.Format(msgs.locale, "MobileStatGpu", nil)
-}
-
-// MobileStatMemory says "Memory"
-// in the language the app shows.
-func MobileStatMemory() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatMemory() })
-}
-
-// MobileStatMemory says "Memory"
-// in the language of msgs.
-func (msgs Messages) MobileStatMemory() string {
-	return Catalog.Format(msgs.locale, "MobileStatMemory", nil)
-}
-
-// MobileStatUptime says "Uptime"
-// in the language the app shows.
-func MobileStatUptime() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatUptime() })
-}
-
-// MobileStatUptime says "Uptime"
-// in the language of msgs.
-func (msgs Messages) MobileStatUptime() string {
-	return Catalog.Format(msgs.locale, "MobileStatUptime", nil)
-}
-
-// MobileStateConfirming says "Waiting for the host"
-// in the language the app shows.
-func MobileStateConfirming() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStateConfirming() })
-}
-
-// MobileStateConfirming says "Waiting for the host"
-// in the language of msgs.
-func (msgs Messages) MobileStateConfirming() string {
-	return Catalog.Format(msgs.locale, "MobileStateConfirming", nil)
-}
-
-// MobileStateConnected says "Connected"
-// in the language the app shows.
-func MobileStateConnected() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStateConnected() })
-}
-
-// MobileStateConnected says "Connected"
-// in the language of msgs.
-func (msgs Messages) MobileStateConnected() string {
-	return Catalog.Format(msgs.locale, "MobileStateConnected", nil)
-}
-
-// MobileStatusNeedsSignIn says "Sign in once to see this device's status."
-// in the language the app shows.
-func MobileStatusNeedsSignIn() string {
-	return i18n.Say(func(l string) string { return In(l).MobileStatusNeedsSignIn() })
-}
-
-// MobileStatusNeedsSignIn says "Sign in once to see this device's status."
-// in the language of msgs.
-func (msgs Messages) MobileStatusNeedsSignIn() string {
-	return Catalog.Format(msgs.locale, "MobileStatusNeedsSignIn", nil)
-}
-
-// MobileTheme says "Theme"
-// in the language the app shows.
-func MobileTheme() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTheme() })
-}
-
-// MobileTheme says "Theme"
-// in the language of msgs.
-func (msgs Messages) MobileTheme() string {
-	return Catalog.Format(msgs.locale, "MobileTheme", nil)
-}
-
-// MobileThemeDark says "Dark"
-// in the language the app shows.
-func MobileThemeDark() string {
-	return i18n.Say(func(l string) string { return In(l).MobileThemeDark() })
-}
-
-// MobileThemeDark says "Dark"
-// in the language of msgs.
-func (msgs Messages) MobileThemeDark() string {
-	return Catalog.Format(msgs.locale, "MobileThemeDark", nil)
-}
-
-// MobileThemeLight says "Light"
-// in the language the app shows.
-func MobileThemeLight() string {
-	return i18n.Say(func(l string) string { return In(l).MobileThemeLight() })
-}
-
-// MobileThemeLight says "Light"
-// in the language of msgs.
-func (msgs Messages) MobileThemeLight() string {
-	return Catalog.Format(msgs.locale, "MobileThemeLight", nil)
-}
-
-// MobileThemeSystem says "System"
-// in the language the app shows.
-func MobileThemeSystem() string {
-	return i18n.Say(func(l string) string { return In(l).MobileThemeSystem() })
-}
-
-// MobileThemeSystem says "System"
-// in the language of msgs.
-func (msgs Messages) MobileThemeSystem() string {
-	return Catalog.Format(msgs.locale, "MobileThemeSystem", nil)
-}
-
-// MobileThinkHigh says "Thorough"
-// in the language the app shows.
-func MobileThinkHigh() string {
-	return i18n.Say(func(l string) string { return In(l).MobileThinkHigh() })
-}
-
-// MobileThinkHigh says "Thorough"
-// in the language of msgs.
-func (msgs Messages) MobileThinkHigh() string {
-	return Catalog.Format(msgs.locale, "MobileThinkHigh", nil)
-}
-
-// MobileThinkLow says "Quick"
-// in the language the app shows.
-func MobileThinkLow() string {
-	return i18n.Say(func(l string) string { return In(l).MobileThinkLow() })
-}
-
-// MobileThinkLow says "Quick"
-// in the language of msgs.
-func (msgs Messages) MobileThinkLow() string {
-	return Catalog.Format(msgs.locale, "MobileThinkLow", nil)
-}
-
-// MobileThinkMedium says "Normal"
-// in the language the app shows.
-func MobileThinkMedium() string {
-	return i18n.Say(func(l string) string { return In(l).MobileThinkMedium() })
-}
-
-// MobileThinkMedium says "Normal"
-// in the language of msgs.
-func (msgs Messages) MobileThinkMedium() string {
-	return Catalog.Format(msgs.locale, "MobileThinkMedium", nil)
-}
-
-// MobileThisDevice says "This device · {id}"
-// in the language the app shows.
-func MobileThisDevice(id string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileThisDevice(id) })
-}
-
-// MobileThisDevice says "This device · {id}"
-// in the language of msgs.
-func (msgs Messages) MobileThisDevice(id string) string {
-	return Catalog.Format(msgs.locale, "MobileThisDevice", map[string]any{"id": id})
-}
-
-// MobileTryAgain says "Try again"
-// in the language the app shows.
-func MobileTryAgain() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTryAgain() })
-}
-
-// MobileTryAgain says "Try again"
-// in the language of msgs.
-func (msgs Messages) MobileTryAgain() string {
-	return Catalog.Format(msgs.locale, "MobileTryAgain", nil)
-}
-
-// MobileTypePassword says "Enter password"
-// in the language the app shows.
-func MobileTypePassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTypePassword() })
-}
-
-// MobileTypePassword says "Enter password"
-// in the language of msgs.
-func (msgs Messages) MobileTypePassword() string {
-	return Catalog.Format(msgs.locale, "MobileTypePassword", nil)
-}
-
-// MobileTypeText says "Type text"
-// in the language the app shows.
-func MobileTypeText() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTypeText() })
-}
-
-// MobileTypeText says "Type text"
-// in the language of msgs.
-func (msgs Messages) MobileTypeText() string {
-	return Catalog.Format(msgs.locale, "MobileTypeText", nil)
-}
-
-// MobileTypeTextHint says "Sent to the host as typing"
-// in the language the app shows.
-func MobileTypeTextHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTypeTextHint() })
-}
-
-// MobileTypeTextHint says "Sent to the host as typing"
-// in the language of msgs.
-func (msgs Messages) MobileTypeTextHint() string {
-	return Catalog.Format(msgs.locale, "MobileTypeTextHint", nil)
-}
-
-// MobileVideoUnsupported says "This phone can't decode {codec} video"
-// in the language the app shows.
-func MobileVideoUnsupported(codec string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileVideoUnsupported(codec) })
-}
-
-// MobileVideoUnsupported says "This phone can't decode {codec} video"
-// in the language of msgs.
-func (msgs Messages) MobileVideoUnsupported(codec string) string {
-	return Catalog.Format(msgs.locale, "MobileVideoUnsupported", map[string]any{"codec": codec})
-}
-
-// MobileWaitingForPicture says "Waiting for the picture…"
-// in the language the app shows.
-func MobileWaitingForPicture() string {
-	return i18n.Say(func(l string) string { return In(l).MobileWaitingForPicture() })
-}
-
-// MobileWaitingForPicture says "Waiting for the picture…"
-// in the language of msgs.
-func (msgs Messages) MobileWaitingForPicture() string {
-	return Catalog.Format(msgs.locale, "MobileWaitingForPicture", nil)
-}
-
-// MobileWeakSecret says "Weak secret"
-// in the language the app shows.
-func MobileWeakSecret() string {
-	return i18n.Say(func(l string) string { return In(l).MobileWeakSecret() })
-}
-
-// MobileWeakSecret says "Weak secret"
-// in the language of msgs.
-func (msgs Messages) MobileWeakSecret() string {
-	return Catalog.Format(msgs.locale, "MobileWeakSecret", nil)
-}
-
-// MobileKeyAdd says "Add key"
-// in the language the app shows.
-func MobileKeyAdd() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyAdd() })
-}
-
-// MobileKeyAdd says "Add key"
-// in the language of msgs.
-func (msgs Messages) MobileKeyAdd() string {
-	return Catalog.Format(msgs.locale, "MobileKeyAdd", nil)
-}
-
-// MobileKeyImportFile says "Import a key file"
-// in the language the app shows.
-func MobileKeyImportFile() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyImportFile() })
-}
-
-// MobileKeyImportFile says "Import a key file"
-// in the language of msgs.
-func (msgs Messages) MobileKeyImportFile() string {
-	return Catalog.Format(msgs.locale, "MobileKeyImportFile", nil)
-}
-
-// MobileKeyImportHint says "OpenSSH or PEM, Ed25519 or RSA"
-// in the language the app shows.
-func MobileKeyImportHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyImportHint() })
-}
-
-// MobileKeyImportHint says "OpenSSH or PEM, Ed25519 or RSA"
-// in the language of msgs.
-func (msgs Messages) MobileKeyImportHint() string {
-	return Catalog.Format(msgs.locale, "MobileKeyImportHint", nil)
-}
-
-// MobileKeyImportPaste says "Paste a private key"
-// in the language the app shows.
-func MobileKeyImportPaste() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyImportPaste() })
-}
-
-// MobileKeyImportPaste says "Paste a private key"
-// in the language of msgs.
-func (msgs Messages) MobileKeyImportPaste() string {
-	return Catalog.Format(msgs.locale, "MobileKeyImportPaste", nil)
-}
-
-// MobileKeyLocked says "This key has a passphrase."
-// in the language the app shows.
-func MobileKeyLocked() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyLocked() })
-}
-
-// MobileKeyLocked says "This key has a passphrase."
-// in the language of msgs.
-func (msgs Messages) MobileKeyLocked() string {
-	return Catalog.Format(msgs.locale, "MobileKeyLocked", nil)
-}
-
-// MobileKeyNewHint says "Make an Ed25519 key on this phone"
-// in the language the app shows.
-func MobileKeyNewHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyNewHint() })
-}
-
-// MobileKeyNewHint says "Make an Ed25519 key on this phone"
-// in the language of msgs.
-func (msgs Messages) MobileKeyNewHint() string {
-	return Catalog.Format(msgs.locale, "MobileKeyNewHint", nil)
-}
-
-// MobileKeyNotAKey says "That isn't a private key"
-// in the language the app shows.
-func MobileKeyNotAKey() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyNotAKey() })
-}
-
-// MobileKeyNotAKey says "That isn't a private key"
-// in the language of msgs.
-func (msgs Messages) MobileKeyNotAKey() string {
-	return Catalog.Format(msgs.locale, "MobileKeyNotAKey", nil)
-}
-
-// MobileKeyUnsupported says "This kind of key can't be imported. Use Ed25519, RSA (2048 bits or more) or ECDSA P-256 or P-384."
-// in the language the app shows.
-func MobileKeyUnsupported() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyUnsupported() })
-}
-
-// MobileKeyUnsupported says "This kind of key can't be imported. Use Ed25519, RSA (2048 bits or more) or ECDSA P-256 or P-384."
-// in the language of msgs.
-func (msgs Messages) MobileKeyUnsupported() string {
-	return Catalog.Format(msgs.locale, "MobileKeyUnsupported", nil)
-}
-
-// MobileOthersInNetworks says "Others in my networks"
-// in the language the app shows.
-func MobileOthersInNetworks() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOthersInNetworks() })
-}
-
-// MobileOthersInNetworks says "Others in my networks"
-// in the language of msgs.
-func (msgs Messages) MobileOthersInNetworks() string {
-	return Catalog.Format(msgs.locale, "MobileOthersInNetworks", nil)
-}
-
-// MobileOthersNone says "No other Kyokai device is online in your networks."
-// in the language the app shows.
-func MobileOthersNone() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOthersNone() })
-}
-
-// MobileOthersNone says "No other Kyokai device is online in your networks."
-// in the language of msgs.
-func (msgs Messages) MobileOthersNone() string {
-	return Catalog.Format(msgs.locale, "MobileOthersNone", nil)
-}
-
-// MobileOthersNote says "Kyokai devices you haven't connected to"
-// in the language the app shows.
-func MobileOthersNote() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOthersNote() })
-}
-
-// MobileOthersNote says "Kyokai devices you haven't connected to"
-// in the language of msgs.
-func (msgs Messages) MobileOthersNote() string {
-	return Catalog.Format(msgs.locale, "MobileOthersNote", nil)
-}
-
-// MobileOthersTitle says "Others in my networks"
-// in the language the app shows.
-func MobileOthersTitle() string {
-	return i18n.Say(func(l string) string { return In(l).MobileOthersTitle() })
-}
-
-// MobileOthersTitle says "Others in my networks"
-// in the language of msgs.
-func (msgs Messages) MobileOthersTitle() string {
-	return Catalog.Format(msgs.locale, "MobileOthersTitle", nil)
-}
-
-// MobileLaptopMode says "Laptop mode on foldables"
-// in the language the app shows.
-func MobileLaptopMode() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLaptopMode() })
-}
-
-// MobileLaptopMode says "Laptop mode on foldables"
-// in the language of msgs.
-func (msgs Messages) MobileLaptopMode() string {
-	return Catalog.Format(msgs.locale, "MobileLaptopMode", nil)
-}
-
-// MobileLaptopModeHint says "Half-fold the phone like a laptop: the screen above the hinge, the keyboard and a touchpad below it"
-// in the language the app shows.
-func MobileLaptopModeHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLaptopModeHint() })
-}
-
-// MobileLaptopModeHint says "Half-fold the phone like a laptop: the screen above the hinge, the keyboard and a touchpad below it"
-// in the language of msgs.
-func (msgs Messages) MobileLaptopModeHint() string {
-	return Catalog.Format(msgs.locale, "MobileLaptopModeHint", nil)
-}
-
-// MobilePictureTop says "Picture at the top"
-// in the language the app shows.
-func MobilePictureTop() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePictureTop() })
-}
-
-// MobilePictureTop says "Picture at the top"
-// in the language of msgs.
-func (msgs Messages) MobilePictureTop() string {
-	return Catalog.Format(msgs.locale, "MobilePictureTop", nil)
-}
-
-// MobilePictureTopHint says "When the host's screen doesn't fill the view, keep it at the top instead of the middle"
-// in the language the app shows.
-func MobilePictureTopHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePictureTopHint() })
-}
-
-// MobilePictureTopHint says "When the host's screen doesn't fill the view, keep it at the top instead of the middle"
-// in the language of msgs.
-func (msgs Messages) MobilePictureTopHint() string {
-	return Catalog.Format(msgs.locale, "MobilePictureTopHint", nil)
-}
-
-// MobileSendClipboard says "Send clipboard"
-// in the language the app shows.
-func MobileSendClipboard() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSendClipboard() })
-}
-
-// MobileSendClipboard says "Send clipboard"
-// in the language of msgs.
-func (msgs Messages) MobileSendClipboard() string {
-	return Catalog.Format(msgs.locale, "MobileSendClipboard", nil)
-}
-
-// MobileHostKeyChanged says "The server's key changed"
-// in the language the app shows.
-func MobileHostKeyChanged() string {
-	return i18n.Say(func(l string) string { return In(l).MobileHostKeyChanged() })
-}
-
-// MobileHostKeyChanged says "The server's key changed"
-// in the language of msgs.
-func (msgs Messages) MobileHostKeyChanged() string {
-	return Catalog.Format(msgs.locale, "MobileHostKeyChanged", nil)
-}
-
-// MobileHostKeyChangedHint says "Trust the new key only if you know why it changed, such as a reinstalled system."
-// in the language the app shows.
-func MobileHostKeyChangedHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileHostKeyChangedHint() })
-}
-
-// MobileHostKeyChangedHint says "Trust the new key only if you know why it changed, such as a reinstalled system."
-// in the language of msgs.
-func (msgs Messages) MobileHostKeyChangedHint() string {
-	return Catalog.Format(msgs.locale, "MobileHostKeyChangedHint", nil)
-}
-
-// MobileTrustKey says "Trust the new key"
-// in the language the app shows.
-func MobileTrustKey() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTrustKey() })
-}
-
-// MobileTrustKey says "Trust the new key"
-// in the language of msgs.
-func (msgs Messages) MobileTrustKey() string {
-	return Catalog.Format(msgs.locale, "MobileTrustKey", nil)
-}
-
-// MobileSvcNeedSignIn says "Sign in to continue"
-// in the language the app shows.
-func MobileSvcNeedSignIn() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcNeedSignIn() })
-}
-
-// MobileSvcNeedSignIn says "Sign in to continue"
-// in the language of msgs.
-func (msgs Messages) MobileSvcNeedSignIn() string {
-	return Catalog.Format(msgs.locale, "MobileSvcNeedSignIn", nil)
-}
-
-// MobileSvcSignInRequired says "This server needs a sign-in"
-// in the language the app shows.
-func MobileSvcSignInRequired() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcSignInRequired() })
-}
-
-// MobileSvcSignInRequired says "This server needs a sign-in"
-// in the language of msgs.
-func (msgs Messages) MobileSvcSignInRequired() string {
-	return Catalog.Format(msgs.locale, "MobileSvcSignInRequired", nil)
-}
-
-// MobileSvcSignInFailed says "The user name or password was refused"
-// in the language the app shows.
-func MobileSvcSignInFailed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcSignInFailed() })
-}
-
-// MobileSvcSignInFailed says "The user name or password was refused"
-// in the language of msgs.
-func (msgs Messages) MobileSvcSignInFailed() string {
-	return Catalog.Format(msgs.locale, "MobileSvcSignInFailed", nil)
-}
-
-// MobileSvcNoAnswer says "The server didn't answer"
-// in the language the app shows.
-func MobileSvcNoAnswer() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcNoAnswer() })
-}
-
-// MobileSvcNoAnswer says "The server didn't answer"
-// in the language of msgs.
-func (msgs Messages) MobileSvcNoAnswer() string {
-	return Catalog.Format(msgs.locale, "MobileSvcNoAnswer", nil)
-}
-
-// MobileSvcNoSecureSignIn says "The server offers no secure sign-in, so the password wasn't sent"
-// in the language the app shows.
-func MobileSvcNoSecureSignIn() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcNoSecureSignIn() })
-}
-
-// MobileSvcNoSecureSignIn says "The server offers no secure sign-in, so the password wasn't sent"
-// in the language of msgs.
-func (msgs Messages) MobileSvcNoSecureSignIn() string {
-	return Catalog.Format(msgs.locale, "MobileSvcNoSecureSignIn", nil)
-}
-
-// MobileSvcReplaced says "Signed in elsewhere: this session ended"
-// in the language the app shows.
-func MobileSvcReplaced() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcReplaced() })
-}
-
-// MobileSvcReplaced says "Signed in elsewhere: this session ended"
-// in the language of msgs.
-func (msgs Messages) MobileSvcReplaced() string {
-	return Catalog.Format(msgs.locale, "MobileSvcReplaced", nil)
-}
-
-// MobileSvcUnreadable says "The server sent something this app can't read"
-// in the language the app shows.
-func MobileSvcUnreadable() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcUnreadable() })
-}
-
-// MobileSvcUnreadable says "The server sent something this app can't read"
-// in the language of msgs.
-func (msgs Messages) MobileSvcUnreadable() string {
-	return Catalog.Format(msgs.locale, "MobileSvcUnreadable", nil)
-}
-
-// MobileSvcNoTunnel says "This device's Kyokai has no service tunnels; update it"
-// in the language the app shows.
-func MobileSvcNoTunnel() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSvcNoTunnel() })
-}
-
-// MobileSvcNoTunnel says "This device's Kyokai has no service tunnels; update it"
-// in the language of msgs.
-func (msgs Messages) MobileSvcNoTunnel() string {
-	return Catalog.Format(msgs.locale, "MobileSvcNoTunnel", nil)
-}
-
-// MobileVncPassword says "VNC password"
-// in the language the app shows.
-func MobileVncPassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileVncPassword() })
-}
-
-// MobileVncPassword says "VNC password"
-// in the language of msgs.
-func (msgs Messages) MobileVncPassword() string {
-	return Catalog.Format(msgs.locale, "MobileVncPassword", nil)
-}
-
-// MobileMacAccount says "Mac account"
-// in the language the app shows.
-func MobileMacAccount() string {
-	return i18n.Say(func(l string) string { return In(l).MobileMacAccount() })
-}
-
-// MobileMacAccount says "Mac account"
-// in the language of msgs.
-func (msgs Messages) MobileMacAccount() string {
-	return Catalog.Format(msgs.locale, "MobileMacAccount", nil)
-}
-
-// MobileWindowsAccount says "Windows account"
-// in the language the app shows.
-func MobileWindowsAccount() string {
-	return i18n.Say(func(l string) string { return In(l).MobileWindowsAccount() })
-}
-
-// MobileWindowsAccount says "Windows account"
-// in the language of msgs.
-func (msgs Messages) MobileWindowsAccount() string {
-	return Catalog.Format(msgs.locale, "MobileWindowsAccount", nil)
-}
-
-// MobileNoSignIn says "No sign-in"
-// in the language the app shows.
-func MobileNoSignIn() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNoSignIn() })
-}
-
-// MobileNoSignIn says "No sign-in"
-// in the language of msgs.
-func (msgs Messages) MobileNoSignIn() string {
-	return Catalog.Format(msgs.locale, "MobileNoSignIn", nil)
-}
-
-// MobileUserName says "User name"
-// in the language the app shows.
-func MobileUserName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileUserName() })
-}
-
-// MobileUserName says "User name"
-// in the language of msgs.
-func (msgs Messages) MobileUserName() string {
-	return Catalog.Format(msgs.locale, "MobileUserName", nil)
-}
-
-// MobileDomainOptional says "Domain (optional)"
-// in the language the app shows.
-func MobileDomainOptional() string {
-	return i18n.Say(func(l string) string { return In(l).MobileDomainOptional() })
-}
-
-// MobileDomainOptional says "Domain (optional)"
-// in the language of msgs.
-func (msgs Messages) MobileDomainOptional() string {
-	return Catalog.Format(msgs.locale, "MobileDomainOptional", nil)
-}
-
-// MobileSshKeyHint says "Signs in with this phone's sign-in keys (Settings › Sign-in keys); the server must list the public key."
-// in the language the app shows.
-func MobileSshKeyHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSshKeyHint() })
-}
-
-// MobileSshKeyHint says "Signs in with this phone's sign-in keys (Settings › Sign-in keys); the server must list the public key."
-// in the language of msgs.
-func (msgs Messages) MobileSshKeyHint() string {
-	return Catalog.Format(msgs.locale, "MobileSshKeyHint", nil)
-}
-
-// MobileRememberSignIn says "Remember sign-in"
-// in the language the app shows.
-func MobileRememberSignIn() string {
-	return i18n.Say(func(l string) string { return In(l).MobileRememberSignIn() })
-}
-
-// MobileRememberSignIn says "Remember sign-in"
-// in the language of msgs.
-func (msgs Messages) MobileRememberSignIn() string {
-	return Catalog.Format(msgs.locale, "MobileRememberSignIn", nil)
-}
-
-// MobilePaste says "Paste"
-// in the language the app shows.
-func MobilePaste() string {
-	return i18n.Say(func(l string) string { return In(l).MobilePaste() })
-}
-
-// MobilePaste says "Paste"
-// in the language of msgs.
-func (msgs Messages) MobilePaste() string {
-	return Catalog.Format(msgs.locale, "MobilePaste", nil)
-}
-
-// MobileLaptopSafeArea says "Keep clear of system bars"
-// in the language the app shows.
-func MobileLaptopSafeArea() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLaptopSafeArea() })
-}
-
-// MobileLaptopSafeArea says "Keep clear of system bars"
-// in the language of msgs.
-func (msgs Messages) MobileLaptopSafeArea() string {
-	return Catalog.Format(msgs.locale, "MobileLaptopSafeArea", nil)
-}
-
-// MobileLaptopSafeAreaHint says "In laptop mode, leave room for the status bar at the top and the navigation bar at the bottom"
-// in the language the app shows.
-func MobileLaptopSafeAreaHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileLaptopSafeAreaHint() })
-}
-
-// MobileLaptopSafeAreaHint says "In laptop mode, leave room for the status bar at the top and the navigation bar at the bottom"
-// in the language of msgs.
-func (msgs Messages) MobileLaptopSafeAreaHint() string {
-	return Catalog.Format(msgs.locale, "MobileLaptopSafeAreaHint", nil)
-}
-
-// MobileSettingsNavPlacement says "Navigation position"
-// in the language the app shows.
-func MobileSettingsNavPlacement() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacement() })
-}
-
-// MobileSettingsNavPlacement says "Navigation position"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsNavPlacement() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacement", nil)
-}
-
-// MobileSettingsNavPlacementDesc says "Bottom everywhere, at the side on wide screens such as unfolded foldables and tablets, or at the side everywhere (not…"
-// in the language the app shows.
-func MobileSettingsNavPlacementDesc() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementDesc() })
-}
-
-// MobileSettingsNavPlacementDesc says "Bottom everywhere, at the side on wide screens such as unfolded foldables and tablets, or at the side everywhere (not…"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsNavPlacementDesc() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementDesc", nil)
-}
-
-// MobileSettingsNavPlacementBottom says "Bottom"
-// in the language the app shows.
-func MobileSettingsNavPlacementBottom() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementBottom() })
-}
-
-// MobileSettingsNavPlacementBottom says "Bottom"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsNavPlacementBottom() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementBottom", nil)
-}
-
-// MobileSettingsNavPlacementSideOnWide says "Side on wide"
-// in the language the app shows.
-func MobileSettingsNavPlacementSideOnWide() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementSideOnWide() })
-}
-
-// MobileSettingsNavPlacementSideOnWide says "Side on wide"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsNavPlacementSideOnWide() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementSideOnWide", nil)
-}
-
-// MobileSettingsNavPlacementSide says "Side"
-// in the language the app shows.
-func MobileSettingsNavPlacementSide() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsNavPlacementSide() })
-}
-
-// MobileSettingsNavPlacementSide says "Side"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsNavPlacementSide() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsNavPlacementSide", nil)
-}
-
-// MobileSettingsRailSide says "Side navigation position"
-// in the language the app shows.
-func MobileSettingsRailSide() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSide() })
-}
-
-// MobileSettingsRailSide says "Side navigation position"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsRailSide() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsRailSide", nil)
-}
-
-// MobileSettingsRailSideDesc says "Which side of the window the navigation rail sits on."
-// in the language the app shows.
-func MobileSettingsRailSideDesc() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSideDesc() })
-}
-
-// MobileSettingsRailSideDesc says "Which side of the window the navigation rail sits on."
-// in the language of msgs.
-func (msgs Messages) MobileSettingsRailSideDesc() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsRailSideDesc", nil)
-}
-
-// MobileSettingsRailSideLeft says "Left"
-// in the language the app shows.
-func MobileSettingsRailSideLeft() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSideLeft() })
-}
-
-// MobileSettingsRailSideLeft says "Left"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsRailSideLeft() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsRailSideLeft", nil)
-}
-
-// MobileSettingsRailSideRight says "Right"
-// in the language the app shows.
-func MobileSettingsRailSideRight() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsRailSideRight() })
-}
-
-// MobileSettingsRailSideRight says "Right"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsRailSideRight() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsRailSideRight", nil)
-}
-
-// MobileSettingsSelectItem says "Select an item from the list"
-// in the language the app shows.
-func MobileSettingsSelectItem() string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsSelectItem() })
-}
-
-// MobileSettingsSelectItem says "Select an item from the list"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsSelectItem() string {
-	return Catalog.Format(msgs.locale, "MobileSettingsSelectItem", nil)
-}
-
-// MobileAboutApp says "Kyokai for Android"
-// in the language the app shows.
-func MobileAboutApp() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutApp() })
-}
-
-// MobileAboutApp says "Kyokai for Android"
-// in the language of msgs.
-func (msgs Messages) MobileAboutApp() string {
-	return Catalog.Format(msgs.locale, "MobileAboutApp", nil)
-}
-
-// MobileAboutAppHint says "Connects to your Kyokai computers over your own networks."
-// in the language the app shows.
-func MobileAboutAppHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutAppHint() })
-}
-
-// MobileAboutAppHint says "Connects to your Kyokai computers over your own networks."
-// in the language of msgs.
-func (msgs Messages) MobileAboutAppHint() string {
-	return Catalog.Format(msgs.locale, "MobileAboutAppHint", nil)
-}
-
-// MobileAboutVersion says "Version"
-// in the language the app shows.
-func MobileAboutVersion() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutVersion() })
-}
-
-// MobileAboutVersion says "Version"
-// in the language of msgs.
-func (msgs Messages) MobileAboutVersion() string {
-	return Catalog.Format(msgs.locale, "MobileAboutVersion", nil)
-}
-
-// MobileAboutCore says "Kyokai Core"
-// in the language the app shows.
-func MobileAboutCore() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutCore() })
-}
-
-// MobileAboutCore says "Kyokai Core"
-// in the language of msgs.
-func (msgs Messages) MobileAboutCore() string {
-	return Catalog.Format(msgs.locale, "MobileAboutCore", nil)
-}
-
-// MobileAboutCoreHint says "The engine shared with Kyokai on the desktop: networks, sessions, keys"
-// in the language the app shows.
-func MobileAboutCoreHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutCoreHint() })
-}
-
-// MobileAboutCoreHint says "The engine shared with Kyokai on the desktop: networks, sessions, keys"
-// in the language of msgs.
-func (msgs Messages) MobileAboutCoreHint() string {
-	return Catalog.Format(msgs.locale, "MobileAboutCoreHint", nil)
-}
-
-// MobileAboutLicense says "License (AGPLv3)"
-// in the language the app shows.
-func MobileAboutLicense() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutLicense() })
-}
-
-// MobileAboutLicense says "License (AGPLv3)"
-// in the language of msgs.
-func (msgs Messages) MobileAboutLicense() string {
-	return Catalog.Format(msgs.locale, "MobileAboutLicense", nil)
-}
-
-// MobileAboutLicenses says "Open source licenses"
-// in the language the app shows.
-func MobileAboutLicenses() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutLicenses() })
-}
-
-// MobileAboutLicenses says "Open source licenses"
-// in the language of msgs.
-func (msgs Messages) MobileAboutLicenses() string {
-	return Catalog.Format(msgs.locale, "MobileAboutLicenses", nil)
-}
-
-// MobileAboutSource says "Source code"
-// in the language the app shows.
-func MobileAboutSource() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAboutSource() })
-}
-
-// MobileAboutSource says "Source code"
-// in the language of msgs.
-func (msgs Messages) MobileAboutSource() string {
-	return Catalog.Format(msgs.locale, "MobileAboutSource", nil)
-}
-
-// MobileNetworkServerHint says "Such as tcp://host:11010"
-// in the language the app shows.
-func MobileNetworkServerHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkServerHint() })
-}
-
-// MobileNetworkServerHint says "Such as tcp://host:11010"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkServerHint() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkServerHint", nil)
-}
-
-// MobileNetworkServerAdd says "Add server"
-// in the language the app shows.
-func MobileNetworkServerAdd() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNetworkServerAdd() })
-}
-
-// MobileNetworkServerAdd says "Add server"
-// in the language of msgs.
-func (msgs Messages) MobileNetworkServerAdd() string {
-	return Catalog.Format(msgs.locale, "MobileNetworkServerAdd", nil)
-}
-
-// MobileKeyPassphrase says "Key passphrase"
-// in the language the app shows.
-func MobileKeyPassphrase() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyPassphrase() })
-}
-
-// MobileKeyPassphrase says "Key passphrase"
-// in the language of msgs.
-func (msgs Messages) MobileKeyPassphrase() string {
-	return Catalog.Format(msgs.locale, "MobileKeyPassphrase", nil)
-}
-
-// MobileKeyWrongPassphrase says "That passphrase didn't open the key"
-// in the language the app shows.
-func MobileKeyWrongPassphrase() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyWrongPassphrase() })
-}
-
-// MobileKeyWrongPassphrase says "That passphrase didn't open the key"
-// in the language of msgs.
-func (msgs Messages) MobileKeyWrongPassphrase() string {
-	return Catalog.Format(msgs.locale, "MobileKeyWrongPassphrase", nil)
-}
-
-// MobileClipHistory says "Clipboard history"
-// in the language the app shows.
-func MobileClipHistory() string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipHistory() })
-}
-
-// MobileClipHistory says "Clipboard history"
-// in the language of msgs.
-func (msgs Messages) MobileClipHistory() string {
-	return Catalog.Format(msgs.locale, "MobileClipHistory", nil)
-}
-
-// MobileClipHistoryClear says "Clear history"
-// in the language the app shows.
-func MobileClipHistoryClear() string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipHistoryClear() })
-}
-
-// MobileClipHistoryClear says "Clear history"
-// in the language of msgs.
-func (msgs Messages) MobileClipHistoryClear() string {
-	return Catalog.Format(msgs.locale, "MobileClipHistoryClear", nil)
-}
-
-// MobileClipHistoryEmpty says "Nothing has been copied between this phone and your devices yet."
-// in the language the app shows.
-func MobileClipHistoryEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipHistoryEmpty() })
-}
-
-// MobileClipHistoryEmpty says "Nothing has been copied between this phone and your devices yet."
-// in the language of msgs.
-func (msgs Messages) MobileClipHistoryEmpty() string {
-	return Catalog.Format(msgs.locale, "MobileClipHistoryEmpty", nil)
-}
-
-// MobileClipFromHost says "Copied on {name}"
-// in the language the app shows.
-func MobileClipFromHost(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipFromHost(name) })
-}
-
-// MobileClipFromHost says "Copied on {name}"
-// in the language of msgs.
-func (msgs Messages) MobileClipFromHost(name string) string {
-	return Catalog.Format(msgs.locale, "MobileClipFromHost", map[string]any{"name": name})
-}
-
-// MobileClipToHost says "Sent to {name}"
-// in the language the app shows.
-func MobileClipToHost(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipToHost(name) })
-}
-
-// MobileClipToHost says "Sent to {name}"
-// in the language of msgs.
-func (msgs Messages) MobileClipToHost(name string) string {
-	return Catalog.Format(msgs.locale, "MobileClipToHost", map[string]any{"name": name})
-}
-
-// MobileClipFromPhone says "Copied on this phone"
-// in the language the app shows.
-func MobileClipFromPhone() string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipFromPhone() })
-}
-
-// MobileClipFromPhone says "Copied on this phone"
-// in the language of msgs.
-func (msgs Messages) MobileClipFromPhone() string {
-	return Catalog.Format(msgs.locale, "MobileClipFromPhone", nil)
-}
-
-// MobileClipFiles says "{count, plural, one {1 file} other {# files}}"
-// in the language the app shows.
-func MobileClipFiles(count int) string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipFiles(count) })
-}
-
-// MobileClipFiles says "{count, plural, one {1 file} other {# files}}"
-// in the language of msgs.
-func (msgs Messages) MobileClipFiles(count int) string {
-	return Catalog.Format(msgs.locale, "MobileClipFiles", map[string]any{"count": count})
-}
-
-// MobileClipFilesGone says "These files are no longer on this phone."
-// in the language the app shows.
-func MobileClipFilesGone() string {
-	return i18n.Say(func(l string) string { return In(l).MobileClipFilesGone() })
-}
-
-// MobileClipFilesGone says "These files are no longer on this phone."
-// in the language of msgs.
-func (msgs Messages) MobileClipFilesGone() string {
-	return Catalog.Format(msgs.locale, "MobileClipFilesGone", nil)
-}
-
-// MobileAiHistory says "Task history"
-// in the language the app shows.
-func MobileAiHistory() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiHistory() })
-}
-
-// MobileAiHistory says "Task history"
-// in the language of msgs.
-func (msgs Messages) MobileAiHistory() string {
-	return Catalog.Format(msgs.locale, "MobileAiHistory", nil)
-}
-
-// MobileAiHistoryEmpty says "Tasks this device showed while you were connected appear here."
-// in the language the app shows.
-func MobileAiHistoryEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiHistoryEmpty() })
-}
-
-// MobileAiHistoryEmpty says "Tasks this device showed while you were connected appear here."
-// in the language of msgs.
-func (msgs Messages) MobileAiHistoryEmpty() string {
-	return Catalog.Format(msgs.locale, "MobileAiHistoryEmpty", nil)
-}
-
-// MobileAiTokens says "{input} tokens in, {output} out"
-// in the language the app shows.
-func MobileAiTokens(input int, output int) string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiTokens(input, output) })
-}
-
-// MobileAiTokens says "{input} tokens in, {output} out"
-// in the language of msgs.
-func (msgs Messages) MobileAiTokens(input int, output int) string {
-	return Catalog.Format(msgs.locale, "MobileAiTokens", map[string]any{"input": input, "output": output})
-}
-
-// MobileSwitchTo says "Switch to {name}"
-// in the language the app shows.
-func MobileSwitchTo(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileSwitchTo(name) })
-}
-
-// MobileSwitchTo says "Switch to {name}"
-// in the language of msgs.
-func (msgs Messages) MobileSwitchTo(name string) string {
-	return Catalog.Format(msgs.locale, "MobileSwitchTo", map[string]any{"name": name})
-}
-
-// MobileNanokvm says "NanoKVM"
-// in the language the app shows.
-func MobileNanokvm() string {
-	return i18n.Say(func(l string) string { return In(l).MobileNanokvm() })
-}
-
-// MobileNanokvm says "NanoKVM"
-// in the language of msgs.
-func (msgs Messages) MobileNanokvm() string {
-	return Catalog.Format(msgs.locale, "MobileNanokvm", nil)
-}
-
-// MobileHostAsleep says "The screen is asleep"
-// in the language the app shows.
-func MobileHostAsleep() string {
-	return i18n.Say(func(l string) string { return In(l).MobileHostAsleep() })
-}
-
-// MobileHostAsleep says "The screen is asleep"
-// in the language of msgs.
-func (msgs Messages) MobileHostAsleep() string {
-	return Catalog.Format(msgs.locale, "MobileHostAsleep", nil)
-}
-
-// MobileWaking says "Waking the screen…"
-// in the language the app shows.
-func MobileWaking() string {
-	return i18n.Say(func(l string) string { return In(l).MobileWaking() })
-}
-
-// MobileWaking says "Waking the screen…"
-// in the language of msgs.
-func (msgs Messages) MobileWaking() string {
-	return Catalog.Format(msgs.locale, "MobileWaking", nil)
-}
-
-// MobileWakeSent says "Asked the device to wake its screen"
-// in the language the app shows.
-func MobileWakeSent() string {
-	return i18n.Say(func(l string) string { return In(l).MobileWakeSent() })
-}
-
-// MobileWakeSent says "Asked the device to wake its screen"
-// in the language of msgs.
-func (msgs Messages) MobileWakeSent() string {
-	return Catalog.Format(msgs.locale, "MobileWakeSent", nil)
-}
-
-// MobileWakeFailed says "Couldn't wake it"
-// in the language the app shows.
-func MobileWakeFailed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileWakeFailed() })
-}
-
-// MobileWakeFailed says "Couldn't wake it"
-// in the language of msgs.
-func (msgs Messages) MobileWakeFailed() string {
-	return Catalog.Format(msgs.locale, "MobileWakeFailed", nil)
-}
-
-// MobileAiSend says "Send"
-// in the language the app shows.
-func MobileAiSend() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAiSend() })
-}
-
-// MobileAiSend says "Send"
-// in the language of msgs.
-func (msgs Messages) MobileAiSend() string {
-	return Catalog.Format(msgs.locale, "MobileAiSend", nil)
-}
-
-// MobileA11yShowPassword says "Show password"
-// in the language the app shows.
-func MobileA11yShowPassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileA11yShowPassword() })
-}
-
-// MobileA11yShowPassword says "Show password"
-// in the language of msgs.
-func (msgs Messages) MobileA11yShowPassword() string {
-	return Catalog.Format(msgs.locale, "MobileA11yShowPassword", nil)
-}
-
-// MobileA11yHidePassword says "Hide password"
-// in the language the app shows.
-func MobileA11yHidePassword() string {
-	return i18n.Say(func(l string) string { return In(l).MobileA11yHidePassword() })
-}
-
-// MobileA11yHidePassword says "Hide password"
-// in the language of msgs.
-func (msgs Messages) MobileA11yHidePassword() string {
-	return Catalog.Format(msgs.locale, "MobileA11yHidePassword", nil)
-}
-
-// MobileA11yShowToolbar says "Show the toolbar"
-// in the language the app shows.
-func MobileA11yShowToolbar() string {
-	return i18n.Say(func(l string) string { return In(l).MobileA11yShowToolbar() })
-}
-
-// MobileA11yShowToolbar says "Show the toolbar"
-// in the language of msgs.
-func (msgs Messages) MobileA11yShowToolbar() string {
-	return Catalog.Format(msgs.locale, "MobileA11yShowToolbar", nil)
-}
-
-// MobileA11yHideToolbar says "Hide the toolbar"
-// in the language the app shows.
-func MobileA11yHideToolbar() string {
-	return i18n.Say(func(l string) string { return In(l).MobileA11yHideToolbar() })
-}
-
-// MobileA11yHideToolbar says "Hide the toolbar"
-// in the language of msgs.
-func (msgs Messages) MobileA11yHideToolbar() string {
-	return Catalog.Format(msgs.locale, "MobileA11yHideToolbar", nil)
-}
-
-// MobileA11yResetZoom says "Zoom out to the whole screen"
-// in the language the app shows.
-func MobileA11yResetZoom() string {
-	return i18n.Say(func(l string) string { return In(l).MobileA11yResetZoom() })
-}
-
-// MobileA11yResetZoom says "Zoom out to the whole screen"
-// in the language of msgs.
-func (msgs Messages) MobileA11yResetZoom() string {
-	return Catalog.Format(msgs.locale, "MobileA11yResetZoom", nil)
-}
-
-// MobileA11yRemoteScreen says "Screen of {name}"
-// in the language the app shows.
-func MobileA11yRemoteScreen(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileA11yRemoteScreen(name) })
-}
-
-// MobileA11yRemoteScreen says "Screen of {name}"
-// in the language of msgs.
-func (msgs Messages) MobileA11yRemoteScreen(name string) string {
-	return Catalog.Format(msgs.locale, "MobileA11yRemoteScreen", map[string]any{"name": name})
-}
-
-// MobileFilesTitle says "Files"
-// in the language the app shows.
-func MobileFilesTitle() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesTitle() })
-}
-
-// MobileFilesTitle says "Files"
-// in the language of msgs.
-func (msgs Messages) MobileFilesTitle() string {
-	return Catalog.Format(msgs.locale, "MobileFilesTitle", nil)
-}
-
-// MobileFilesNoSftp says "This computer's SSH server does not offer file access (SFTP)."
-// in the language the app shows.
-func MobileFilesNoSftp() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesNoSftp() })
-}
-
-// MobileFilesNoSftp says "This computer's SSH server does not offer file access (SFTP)."
-// in the language of msgs.
-func (msgs Messages) MobileFilesNoSftp() string {
-	return Catalog.Format(msgs.locale, "MobileFilesNoSftp", nil)
-}
-
-// MobileFilesErrPermission says "You don't have permission to do that on the server."
-// in the language the app shows.
-func MobileFilesErrPermission() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesErrPermission() })
-}
-
-// MobileFilesErrPermission says "You don't have permission to do that on the server."
-// in the language of msgs.
-func (msgs Messages) MobileFilesErrPermission() string {
-	return Catalog.Format(msgs.locale, "MobileFilesErrPermission", nil)
-}
-
-// MobileFilesErrNotFound says "It's no longer there."
-// in the language the app shows.
-func MobileFilesErrNotFound() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesErrNotFound() })
-}
-
-// MobileFilesErrNotFound says "It's no longer there."
-// in the language of msgs.
-func (msgs Messages) MobileFilesErrNotFound() string {
-	return Catalog.Format(msgs.locale, "MobileFilesErrNotFound", nil)
-}
-
-// MobileFilesErrExists says "That name is already taken here."
-// in the language the app shows.
-func MobileFilesErrExists() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesErrExists() })
-}
-
-// MobileFilesErrExists says "That name is already taken here."
-// in the language of msgs.
-func (msgs Messages) MobileFilesErrExists() string {
-	return Catalog.Format(msgs.locale, "MobileFilesErrExists", nil)
-}
-
-// MobileFilesErrIsFolder says "Folders can't be copied, only files."
-// in the language the app shows.
-func MobileFilesErrIsFolder() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesErrIsFolder() })
-}
-
-// MobileFilesErrIsFolder says "Folders can't be copied, only files."
-// in the language of msgs.
-func (msgs Messages) MobileFilesErrIsFolder() string {
-	return Catalog.Format(msgs.locale, "MobileFilesErrIsFolder", nil)
-}
-
-// MobileFilesErrConnectionLost says "The connection to the server was lost."
-// in the language the app shows.
-func MobileFilesErrConnectionLost() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesErrConnectionLost() })
-}
-
-// MobileFilesErrConnectionLost says "The connection to the server was lost."
-// in the language of msgs.
-func (msgs Messages) MobileFilesErrConnectionLost() string {
-	return Catalog.Format(msgs.locale, "MobileFilesErrConnectionLost", nil)
-}
-
-// MobileFilesErrOther says "The server refused: {error}"
-// in the language the app shows.
-func MobileFilesErrOther(error string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesErrOther(error) })
-}
-
-// MobileFilesErrOther says "The server refused: {error}"
-// in the language of msgs.
-func (msgs Messages) MobileFilesErrOther(error string) string {
-	return Catalog.Format(msgs.locale, "MobileFilesErrOther", map[string]any{"error": error})
-}
-
-// MobileFilesListFailed says "Couldn't read this folder"
-// in the language the app shows.
-func MobileFilesListFailed() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesListFailed() })
-}
-
-// MobileFilesListFailed says "Couldn't read this folder"
-// in the language of msgs.
-func (msgs Messages) MobileFilesListFailed() string {
-	return Catalog.Format(msgs.locale, "MobileFilesListFailed", nil)
-}
-
-// MobileFilesEmpty says "This folder is empty"
-// in the language the app shows.
-func MobileFilesEmpty() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesEmpty() })
-}
-
-// MobileFilesEmpty says "This folder is empty"
-// in the language of msgs.
-func (msgs Messages) MobileFilesEmpty() string {
-	return Catalog.Format(msgs.locale, "MobileFilesEmpty", nil)
-}
-
-// MobileFilesUp says "Up"
-// in the language the app shows.
-func MobileFilesUp() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesUp() })
-}
-
-// MobileFilesUp says "Up"
-// in the language of msgs.
-func (msgs Messages) MobileFilesUp() string {
-	return Catalog.Format(msgs.locale, "MobileFilesUp", nil)
-}
-
-// MobileFilesUpload says "Upload"
-// in the language the app shows.
-func MobileFilesUpload() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesUpload() })
-}
-
-// MobileFilesUpload says "Upload"
-// in the language of msgs.
-func (msgs Messages) MobileFilesUpload() string {
-	return Catalog.Format(msgs.locale, "MobileFilesUpload", nil)
-}
-
-// MobileFilesDownload says "Download"
-// in the language the app shows.
-func MobileFilesDownload() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDownload() })
-}
-
-// MobileFilesDownload says "Download"
-// in the language of msgs.
-func (msgs Messages) MobileFilesDownload() string {
-	return Catalog.Format(msgs.locale, "MobileFilesDownload", nil)
-}
-
-// MobileFilesDownloading says "Downloading {name}…"
-// in the language the app shows.
-func MobileFilesDownloading(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDownloading(name) })
-}
-
-// MobileFilesDownloading says "Downloading {name}…"
-// in the language of msgs.
-func (msgs Messages) MobileFilesDownloading(name string) string {
-	return Catalog.Format(msgs.locale, "MobileFilesDownloading", map[string]any{"name": name})
-}
-
-// MobileFilesDownloaded says "{name} downloaded"
-// in the language the app shows.
-func MobileFilesDownloaded(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDownloaded(name) })
-}
-
-// MobileFilesDownloaded says "{name} downloaded"
-// in the language of msgs.
-func (msgs Messages) MobileFilesDownloaded(name string) string {
-	return Catalog.Format(msgs.locale, "MobileFilesDownloaded", map[string]any{"name": name})
-}
-
-// MobileFilesShare says "Share"
-// in the language the app shows.
-func MobileFilesShare() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesShare() })
-}
-
-// MobileFilesShare says "Share"
-// in the language of msgs.
-func (msgs Messages) MobileFilesShare() string {
-	return Catalog.Format(msgs.locale, "MobileFilesShare", nil)
-}
-
-// MobileFilesSaved says "Saved"
-// in the language the app shows.
-func MobileFilesSaved() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesSaved() })
-}
-
-// MobileFilesSaved says "Saved"
-// in the language of msgs.
-func (msgs Messages) MobileFilesSaved() string {
-	return Catalog.Format(msgs.locale, "MobileFilesSaved", nil)
-}
-
-// MobileFilesTooBigToSave says "This file is too large to save from here. Use Share instead."
-// in the language the app shows.
-func MobileFilesTooBigToSave() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesTooBigToSave() })
-}
-
-// MobileFilesTooBigToSave says "This file is too large to save from here. Use Share instead."
-// in the language of msgs.
-func (msgs Messages) MobileFilesTooBigToSave() string {
-	return Catalog.Format(msgs.locale, "MobileFilesTooBigToSave", nil)
-}
-
-// MobileFilesNewFolder says "New folder"
-// in the language the app shows.
-func MobileFilesNewFolder() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesNewFolder() })
-}
-
-// MobileFilesNewFolder says "New folder"
-// in the language of msgs.
-func (msgs Messages) MobileFilesNewFolder() string {
-	return Catalog.Format(msgs.locale, "MobileFilesNewFolder", nil)
-}
-
-// MobileFilesFolderName says "Folder name"
-// in the language the app shows.
-func MobileFilesFolderName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesFolderName() })
-}
-
-// MobileFilesFolderName says "Folder name"
-// in the language of msgs.
-func (msgs Messages) MobileFilesFolderName() string {
-	return Catalog.Format(msgs.locale, "MobileFilesFolderName", nil)
-}
-
-// MobileFilesCreate says "Create"
-// in the language the app shows.
-func MobileFilesCreate() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesCreate() })
-}
-
-// MobileFilesCreate says "Create"
-// in the language of msgs.
-func (msgs Messages) MobileFilesCreate() string {
-	return Catalog.Format(msgs.locale, "MobileFilesCreate", nil)
-}
-
-// MobileFilesRename says "Rename"
-// in the language the app shows.
-func MobileFilesRename() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesRename() })
-}
-
-// MobileFilesRename says "Rename"
-// in the language of msgs.
-func (msgs Messages) MobileFilesRename() string {
-	return Catalog.Format(msgs.locale, "MobileFilesRename", nil)
-}
-
-// MobileFilesNewName says "New name"
-// in the language the app shows.
-func MobileFilesNewName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesNewName() })
-}
-
-// MobileFilesNewName says "New name"
-// in the language of msgs.
-func (msgs Messages) MobileFilesNewName() string {
-	return Catalog.Format(msgs.locale, "MobileFilesNewName", nil)
-}
-
-// MobileFilesBadName says "A name can't contain /"
-// in the language the app shows.
-func MobileFilesBadName() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesBadName() })
-}
-
-// MobileFilesBadName says "A name can't contain /"
-// in the language of msgs.
-func (msgs Messages) MobileFilesBadName() string {
-	return Catalog.Format(msgs.locale, "MobileFilesBadName", nil)
-}
-
-// MobileFilesDelete says "Delete"
-// in the language the app shows.
-func MobileFilesDelete() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDelete() })
-}
-
-// MobileFilesDelete says "Delete"
-// in the language of msgs.
-func (msgs Messages) MobileFilesDelete() string {
-	return Catalog.Format(msgs.locale, "MobileFilesDelete", nil)
-}
-
-// MobileFilesDeleteAsk says "Delete {name}?"
-// in the language the app shows.
-func MobileFilesDeleteAsk(name string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDeleteAsk(name) })
-}
-
-// MobileFilesDeleteAsk says "Delete {name}?"
-// in the language of msgs.
-func (msgs Messages) MobileFilesDeleteAsk(name string) string {
-	return Catalog.Format(msgs.locale, "MobileFilesDeleteAsk", map[string]any{"name": name})
-}
-
-// MobileFilesDeleteFolderHint says "Only an empty folder can be deleted."
-// in the language the app shows.
-func MobileFilesDeleteFolderHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDeleteFolderHint() })
-}
-
-// MobileFilesDeleteFolderHint says "Only an empty folder can be deleted."
-// in the language of msgs.
-func (msgs Messages) MobileFilesDeleteFolderHint() string {
-	return Catalog.Format(msgs.locale, "MobileFilesDeleteFolderHint", nil)
-}
-
-// MobileFilesTransfers says "Transfers"
-// in the language the app shows.
-func MobileFilesTransfers() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesTransfers() })
-}
-
-// MobileFilesTransfers says "Transfers"
-// in the language of msgs.
-func (msgs Messages) MobileFilesTransfers() string {
-	return Catalog.Format(msgs.locale, "MobileFilesTransfers", nil)
-}
-
-// MobileFilesClearEnded says "Clear finished"
-// in the language the app shows.
-func MobileFilesClearEnded() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesClearEnded() })
-}
-
-// MobileFilesClearEnded says "Clear finished"
-// in the language of msgs.
-func (msgs Messages) MobileFilesClearEnded() string {
-	return Catalog.Format(msgs.locale, "MobileFilesClearEnded", nil)
-}
-
-// MobileFilesWaiting says "Waiting"
-// in the language the app shows.
-func MobileFilesWaiting() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesWaiting() })
-}
-
-// MobileFilesWaiting says "Waiting"
-// in the language of msgs.
-func (msgs Messages) MobileFilesWaiting() string {
-	return Catalog.Format(msgs.locale, "MobileFilesWaiting", nil)
-}
-
-// MobileFilesProgress says "{done} of {total}"
-// in the language the app shows.
-func MobileFilesProgress(done string, total string) string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesProgress(done, total) })
-}
-
-// MobileFilesProgress says "{done} of {total}"
-// in the language of msgs.
-func (msgs Messages) MobileFilesProgress(done string, total string) string {
-	return Catalog.Format(msgs.locale, "MobileFilesProgress", map[string]any{"done": done, "total": total})
-}
-
-// MobileFilesDone says "Done"
-// in the language the app shows.
-func MobileFilesDone() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesDone() })
-}
-
-// MobileFilesDone says "Done"
-// in the language of msgs.
-func (msgs Messages) MobileFilesDone() string {
-	return Catalog.Format(msgs.locale, "MobileFilesDone", nil)
-}
-
-// MobileFilesCancelled says "Cancelled"
-// in the language the app shows.
-func MobileFilesCancelled() string {
-	return i18n.Say(func(l string) string { return In(l).MobileFilesCancelled() })
-}
-
-// MobileFilesCancelled says "Cancelled"
-// in the language of msgs.
-func (msgs Messages) MobileFilesCancelled() string {
-	return Catalog.Format(msgs.locale, "MobileFilesCancelled", nil)
-}
-
-// MobileAutoKeyboard says "Auto-open keyboard"
-// in the language the app shows.
-func MobileAutoKeyboard() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAutoKeyboard() })
-}
-
-// MobileAutoKeyboard says "Auto-open keyboard"
-// in the language of msgs.
-func (msgs Messages) MobileAutoKeyboard() string {
-	return Catalog.Format(msgs.locale, "MobileAutoKeyboard", nil)
-}
-
-// MobileAutoKeyboardHint says "Open the on-screen keyboard automatically when the screen has generous blank space"
-// in the language the app shows.
-func MobileAutoKeyboardHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileAutoKeyboardHint() })
-}
-
-// MobileAutoKeyboardHint says "Open the on-screen keyboard automatically when the screen has generous blank space"
-// in the language of msgs.
-func (msgs Messages) MobileAutoKeyboardHint() string {
-	return Catalog.Format(msgs.locale, "MobileAutoKeyboardHint", nil)
-}
-
-// MobileKeepBackground says "Keep connections in background"
-// in the language the app shows.
-func MobileKeepBackground() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeepBackground() })
-}
-
-// MobileKeepBackground says "Keep connections in background"
-// in the language of msgs.
-func (msgs Messages) MobileKeepBackground() string {
-	return Catalog.Format(msgs.locale, "MobileKeepBackground", nil)
-}
-
-// MobileKeepBackgroundHint says "Off by default to save battery and data: active sessions disconnect when Kyokai moves to the background. Closing Kyok…"
-// in the language the app shows.
-func MobileKeepBackgroundHint() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeepBackgroundHint() })
-}
-
-// MobileKeepBackgroundHint says "Off by default to save battery and data: active sessions disconnect when Kyokai moves to the background. Closing Kyok…"
-// in the language of msgs.
-func (msgs Messages) MobileKeepBackgroundHint() string {
-	return Catalog.Format(msgs.locale, "MobileKeepBackgroundHint", nil)
-}
-
-// MobileTouchpad says "Touchpad"
-// in the language the app shows.
-func MobileTouchpad() string {
-	return i18n.Say(func(l string) string { return In(l).MobileTouchpad() })
-}
-
-// MobileTouchpad says "Touchpad"
-// in the language of msgs.
-func (msgs Messages) MobileTouchpad() string {
-	return Catalog.Format(msgs.locale, "MobileTouchpad", nil)
-}
-
-// MobileKeyboardFull says "Full"
-// in the language the app shows.
-func MobileKeyboardFull() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyboardFull() })
-}
-
-// MobileKeyboardFull says "Full"
-// in the language of msgs.
-func (msgs Messages) MobileKeyboardFull() string {
-	return Catalog.Format(msgs.locale, "MobileKeyboardFull", nil)
-}
-
-// MobileKeyboardSplit says "Split"
-// in the language the app shows.
-func MobileKeyboardSplit() string {
-	return i18n.Say(func(l string) string { return In(l).MobileKeyboardSplit() })
-}
-
-// MobileKeyboardSplit says "Split"
-// in the language of msgs.
-func (msgs Messages) MobileKeyboardSplit() string {
-	return Catalog.Format(msgs.locale, "MobileKeyboardSplit", nil)
-}
-
-// MobileSettingsSummaryKeys says "{count, plural, one {1 key} other {# keys}}"
-// in the language the app shows.
-func MobileSettingsSummaryKeys(count int) string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsSummaryKeys(count) })
-}
-
-// MobileSettingsSummaryKeys says "{count, plural, one {1 key} other {# keys}}"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsSummaryKeys(count int) string {
-	return Catalog.Format(msgs.locale, "MobileSettingsSummaryKeys", map[string]any{"count": count})
-}
-
-// MobileSettingsSummaryNetworks says "{count, plural, one {1 network} other {# networks}}"
-// in the language the app shows.
-func MobileSettingsSummaryNetworks(count int) string {
-	return i18n.Say(func(l string) string { return In(l).MobileSettingsSummaryNetworks(count) })
-}
-
-// MobileSettingsSummaryNetworks says "{count, plural, one {1 network} other {# networks}}"
-// in the language of msgs.
-func (msgs Messages) MobileSettingsSummaryNetworks(count int) string {
-	return Catalog.Format(msgs.locale, "MobileSettingsSummaryNetworks", map[string]any{"count": count})
-}
-
-// IdentityPQFingerprint says "Post-quantum fingerprint"
-// in the language the app shows.
-func IdentityPQFingerprint() string {
-	return i18n.Say(func(l string) string { return In(l).IdentityPQFingerprint() })
-}
-
-// IdentityPQFingerprint says "Post-quantum fingerprint"
-// in the language of msgs.
-func (msgs Messages) IdentityPQFingerprint() string {
-	return Catalog.Format(msgs.locale, "IdentityPQFingerprint", nil)
-}
-
-// IdentityPQFingerprintHint says "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your E…"
-// in the language the app shows.
-func IdentityPQFingerprintHint() string {
-	return i18n.Say(func(l string) string { return In(l).IdentityPQFingerprintHint() })
-}
-
-// IdentityPQFingerprintHint says "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your E…"
-// in the language of msgs.
-func (msgs Messages) IdentityPQFingerprintHint() string {
-	return Catalog.Format(msgs.locale, "IdentityPQFingerprintHint", nil)
-}
-
-// RequirePQTitle says "Require post-quantum encryption"
-// in the language the app shows.
-func RequirePQTitle() string {
-	return i18n.Say(func(l string) string { return In(l).RequirePQTitle() })
-}
-
-// RequirePQTitle says "Require post-quantum encryption"
-// in the language of msgs.
-func (msgs Messages) RequirePQTitle() string {
-	return Catalog.Format(msgs.locale, "RequirePQTitle", nil)
-}
-
-// RequirePQAbout says "Refuse connections with older Kyokai devices that only support traditional encryption."
-// in the language the app shows.
-func RequirePQAbout() string {
-	return i18n.Say(func(l string) string { return In(l).RequirePQAbout() })
-}
-
-// RequirePQAbout says "Refuse connections with older Kyokai devices that only support traditional encryption."
-// in the language of msgs.
-func (msgs Messages) RequirePQAbout() string {
-	return Catalog.Format(msgs.locale, "RequirePQAbout", nil)
-}
-
-// RequirePQHint says "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65…"
-// in the language the app shows.
-func RequirePQHint() string {
-	return i18n.Say(func(l string) string { return In(l).RequirePQHint() })
-}
-
-// RequirePQHint says "Current Kyokai sessions combine X25519 with ML-KEM-1024 and authenticate device identities with Ed25519 and ML-DSA-65…"
-// in the language of msgs.
-func (msgs Messages) RequirePQHint() string {
-	return Catalog.Format(msgs.locale, "RequirePQHint", nil)
-}
-
-// FailPQRequired says "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption."
-// in the language the app shows.
-func FailPQRequired() string {
-	return i18n.Say(func(l string) string { return In(l).FailPQRequired() })
-}
-
-// FailPQRequired says "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption."
-// in the language of msgs.
-func (msgs Messages) FailPQRequired() string {
-	return Catalog.Format(msgs.locale, "FailPQRequired", nil)
-}
-
-// ViewerPQActive says "Post-quantum encrypted (ML-KEM-1024)"
-// in the language the app shows.
-func ViewerPQActive() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPQActive() })
-}
-
-// ViewerPQActive says "Post-quantum encrypted (ML-KEM-1024)"
-// in the language of msgs.
-func (msgs Messages) ViewerPQActive() string {
-	return Catalog.Format(msgs.locale, "ViewerPQActive", nil)
-}
-
-// ViewerPQLegacyWarning says "Traditional encryption only — update the other device for post-quantum protection"
-// in the language the app shows.
-func ViewerPQLegacyWarning() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPQLegacyWarning() })
-}
-
-// ViewerPQLegacyWarning says "Traditional encryption only — update the other device for post-quantum protection"
-// in the language of msgs.
-func (msgs Messages) ViewerPQLegacyWarning() string {
-	return Catalog.Format(msgs.locale, "ViewerPQLegacyWarning", nil)
-}
-
-// ViewerPQLegacyChip says "Legacy encryption"
-// in the language the app shows.
-func ViewerPQLegacyChip() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPQLegacyChip() })
-}
-
-// ViewerPQLegacyChip says "Legacy encryption"
-// in the language of msgs.
-func (msgs Messages) ViewerPQLegacyChip() string {
-	return Catalog.Format(msgs.locale, "ViewerPQLegacyChip", nil)
-}
-
-// KeysAlgoLabel says "Key algorithm"
-// in the language the app shows.
-func KeysAlgoLabel() string {
-	return i18n.Say(func(l string) string { return In(l).KeysAlgoLabel() })
-}
-
-// KeysAlgoLabel says "Key algorithm"
-// in the language of msgs.
-func (msgs Messages) KeysAlgoLabel() string {
-	return Catalog.Format(msgs.locale, "KeysAlgoLabel", nil)
-}
-
-// KeysAlgoPQ says "ML-DSA-65 (Post-quantum, Kyokai)"
-// in the language the app shows.
-func KeysAlgoPQ() string {
-	return i18n.Say(func(l string) string { return In(l).KeysAlgoPQ() })
-}
-
-// KeysAlgoPQ says "ML-DSA-65 (Post-quantum, Kyokai)"
-// in the language of msgs.
-func (msgs Messages) KeysAlgoPQ() string {
-	return Catalog.Format(msgs.locale, "KeysAlgoPQ", nil)
-}
-
-// KeysAlgoEd25519 says "Ed25519 (Kyokai & SSH)"
-// in the language the app shows.
-func KeysAlgoEd25519() string {
-	return i18n.Say(func(l string) string { return In(l).KeysAlgoEd25519() })
-}
-
-// KeysAlgoEd25519 says "Ed25519 (Kyokai & SSH)"
-// in the language of msgs.
-func (msgs Messages) KeysAlgoEd25519() string {
-	return Catalog.Format(msgs.locale, "KeysAlgoEd25519", nil)
-}
-
-// ViewerAllDisplays says "All displays"
-// in the language the app shows.
-func ViewerAllDisplays() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerAllDisplays() })
-}
-
-// ViewerAllDisplays says "All displays"
-// in the language of msgs.
-func (msgs Messages) ViewerAllDisplays() string {
-	return Catalog.Format(msgs.locale, "ViewerAllDisplays", nil)
-}
-
-// ViewerArrangeDisplays says "Select & arrange displays…"
-// in the language the app shows.
-func ViewerArrangeDisplays() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerArrangeDisplays() })
-}
-
-// ViewerArrangeDisplays says "Select & arrange displays…"
-// in the language of msgs.
-func (msgs Messages) ViewerArrangeDisplays() string {
-	return Catalog.Format(msgs.locale, "ViewerArrangeDisplays", nil)
-}
-
-// ViewerArrangeTitle says "Displays in this view"
-// in the language the app shows.
-func ViewerArrangeTitle() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerArrangeTitle() })
-}
-
-// ViewerArrangeTitle says "Displays in this view"
-// in the language of msgs.
-func (msgs Messages) ViewerArrangeTitle() string {
-	return Catalog.Format(msgs.locale, "ViewerArrangeTitle", nil)
-}
-
-// ViewerArrangeHint says "Choose which monitors to show together and drag tiles to customize their arrangement."
-// in the language the app shows.
-func ViewerArrangeHint() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerArrangeHint() })
-}
-
-// ViewerArrangeHint says "Choose which monitors to show together and drag tiles to customize their arrangement."
-// in the language of msgs.
-func (msgs Messages) ViewerArrangeHint() string {
-	return Catalog.Format(msgs.locale, "ViewerArrangeHint", nil)
-}
-
-// ViewerLayoutHost says "Host layout"
-// in the language the app shows.
-func ViewerLayoutHost() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerLayoutHost() })
-}
-
-// ViewerLayoutHost says "Host layout"
-// in the language of msgs.
-func (msgs Messages) ViewerLayoutHost() string {
-	return Catalog.Format(msgs.locale, "ViewerLayoutHost", nil)
-}
-
-// ViewerLayoutHorizontal says "Side by side"
-// in the language the app shows.
-func ViewerLayoutHorizontal() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerLayoutHorizontal() })
-}
-
-// ViewerLayoutHorizontal says "Side by side"
-// in the language of msgs.
-func (msgs Messages) ViewerLayoutHorizontal() string {
-	return Catalog.Format(msgs.locale, "ViewerLayoutHorizontal", nil)
-}
-
-// ViewerLayoutVertical says "Stacked"
-// in the language the app shows.
-func ViewerLayoutVertical() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerLayoutVertical() })
-}
-
-// ViewerLayoutVertical says "Stacked"
-// in the language of msgs.
-func (msgs Messages) ViewerLayoutVertical() string {
-	return Catalog.Format(msgs.locale, "ViewerLayoutVertical", nil)
-}
-
-// ViewerLayoutGrid says "Grid"
-// in the language the app shows.
-func ViewerLayoutGrid() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerLayoutGrid() })
-}
-
-// ViewerLayoutGrid says "Grid"
-// in the language of msgs.
-func (msgs Messages) ViewerLayoutGrid() string {
-	return Catalog.Format(msgs.locale, "ViewerLayoutGrid", nil)
-}
-
-// ViewerLayoutCustom says "Custom"
-// in the language the app shows.
-func ViewerLayoutCustom() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerLayoutCustom() })
-}
-
-// ViewerLayoutCustom says "Custom"
-// in the language of msgs.
-func (msgs Messages) ViewerLayoutCustom() string {
-	return Catalog.Format(msgs.locale, "ViewerLayoutCustom", nil)
-}
-
-// ViewerLayoutReset says "Reset to host layout"
-// in the language the app shows.
-func ViewerLayoutReset() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerLayoutReset() })
-}
-
-// ViewerLayoutReset says "Reset to host layout"
-// in the language of msgs.
-func (msgs Messages) ViewerLayoutReset() string {
-	return Catalog.Format(msgs.locale, "ViewerLayoutReset", nil)
-}
-
-// ViewerDisplayPrimary says "Primary"
-// in the language the app shows.
-func ViewerDisplayPrimary() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerDisplayPrimary() })
-}
-
-// ViewerDisplayPrimary says "Primary"
-// in the language of msgs.
-func (msgs Messages) ViewerDisplayPrimary() string {
-	return Catalog.Format(msgs.locale, "ViewerDisplayPrimary", nil)
-}
-
-// QualityAuto says "Auto"
-// in the language the app shows.
-func QualityAuto() string {
-	return i18n.Say(func(l string) string { return In(l).QualityAuto() })
-}
-
-// QualityAuto says "Auto"
-// in the language of msgs.
-func (msgs Messages) QualityAuto() string {
-	return Catalog.Format(msgs.locale, "QualityAuto", nil)
-}
-
-// QualityLow says "Low"
-// in the language the app shows.
-func QualityLow() string {
-	return i18n.Say(func(l string) string { return In(l).QualityLow() })
-}
-
-// QualityLow says "Low"
-// in the language of msgs.
-func (msgs Messages) QualityLow() string {
-	return Catalog.Format(msgs.locale, "QualityLow", nil)
-}
-
-// QualityHigh says "High"
-// in the language the app shows.
-func QualityHigh() string {
-	return i18n.Say(func(l string) string { return In(l).QualityHigh() })
-}
-
-// QualityHigh says "High"
-// in the language of msgs.
-func (msgs Messages) QualityHigh() string {
-	return Catalog.Format(msgs.locale, "QualityHigh", nil)
-}
-
-// QualityUltra says "Ultra"
-// in the language the app shows.
-func QualityUltra() string {
-	return i18n.Say(func(l string) string { return In(l).QualityUltra() })
-}
-
-// QualityUltra says "Ultra"
-// in the language of msgs.
-func (msgs Messages) QualityUltra() string {
-	return Catalog.Format(msgs.locale, "QualityUltra", nil)
-}
-
-// QualityLossless says "Lossless"
-// in the language the app shows.
-func QualityLossless() string {
-	return i18n.Say(func(l string) string { return In(l).QualityLossless() })
-}
-
-// QualityLossless says "Lossless"
-// in the language of msgs.
-func (msgs Messages) QualityLossless() string {
-	return Catalog.Format(msgs.locale, "QualityLossless", nil)
-}
-
-// ViewerVolume says "Volume"
-// in the language the app shows.
-func ViewerVolume() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerVolume() })
-}
-
-// ViewerVolume says "Volume"
-// in the language of msgs.
-func (msgs Messages) ViewerVolume() string {
-	return Catalog.Format(msgs.locale, "ViewerVolume", nil)
-}
-
-// ViewerVolumeMute says "Mute"
-// in the language the app shows.
-func ViewerVolumeMute() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerVolumeMute() })
-}
-
-// ViewerVolumeMute says "Mute"
-// in the language of msgs.
-func (msgs Messages) ViewerVolumeMute() string {
-	return Catalog.Format(msgs.locale, "ViewerVolumeMute", nil)
-}
-
-// ViewerPointerLock says "Relative mouse (3D games)"
-// in the language the app shows.
-func ViewerPointerLock() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPointerLock() })
-}
-
-// ViewerPointerLock says "Relative mouse (3D games)"
-// in the language of msgs.
-func (msgs Messages) ViewerPointerLock() string {
-	return Catalog.Format(msgs.locale, "ViewerPointerLock", nil)
-}
-
-// ViewerPointerLockExitHint says "Pointer locked · Ctrl+Alt+Shift+M to release"
-// in the language the app shows.
-func ViewerPointerLockExitHint() string {
-	return i18n.Say(func(l string) string { return In(l).ViewerPointerLockExitHint() })
-}
-
-// ViewerPointerLockExitHint says "Pointer locked · Ctrl+Alt+Shift+M to release"
-// in the language of msgs.
-func (msgs Messages) ViewerPointerLockExitHint() string {
-	return Catalog.Format(msgs.locale, "ViewerPointerLockExitHint", nil)
-}
-
-// SettingsNavLayout says "Navigation layout"
-// in the language the app shows.
-func SettingsNavLayout() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsNavLayout() })
-}
-
-// SettingsNavLayout says "Navigation layout"
-// in the language of msgs.
-func (msgs Messages) SettingsNavLayout() string {
-	return Catalog.Format(msgs.locale, "SettingsNavLayout", nil)
-}
-
-// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
-// in the language the app shows.
-func SettingsNavLayoutAbout() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsNavLayoutAbout() })
-}
-
-// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
-// in the language of msgs.
-func (msgs Messages) SettingsNavLayoutAbout() string {
-	return Catalog.Format(msgs.locale, "SettingsNavLayoutAbout", nil)
-}
-
-// SettingsNavSidebar says "Sidebar"
-// in the language the app shows.
-func SettingsNavSidebar() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsNavSidebar() })
-}
-
-// SettingsNavSidebar says "Sidebar"
-// in the language of msgs.
-func (msgs Messages) SettingsNavSidebar() string {
-	return Catalog.Format(msgs.locale, "SettingsNavSidebar", nil)
-}
-
-// SettingsNavTop says "Top tabs"
-// in the language the app shows.
-func SettingsNavTop() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsNavTop() })
-}
-
-// SettingsNavTop says "Top tabs"
-// in the language of msgs.
-func (msgs Messages) SettingsNavTop() string {
-	return Catalog.Format(msgs.locale, "SettingsNavTop", nil)
-}
-
-// PaletteNavSidebar says "Switch to sidebar navigation"
-// in the language the app shows.
-func PaletteNavSidebar() string {
-	return i18n.Say(func(l string) string { return In(l).PaletteNavSidebar() })
-}
-
-// PaletteNavSidebar says "Switch to sidebar navigation"
-// in the language of msgs.
-func (msgs Messages) PaletteNavSidebar() string {
-	return Catalog.Format(msgs.locale, "PaletteNavSidebar", nil)
-}
-
-// PaletteNavTop says "Switch to top tab bar"
-// in the language the app shows.
-func PaletteNavTop() string {
-	return i18n.Say(func(l string) string { return In(l).PaletteNavTop() })
-}
-
-// PaletteNavTop says "Switch to top tab bar"
-// in the language of msgs.
-func (msgs Messages) PaletteNavTop() string {
-	return Catalog.Format(msgs.locale, "PaletteNavTop", nil)
 }

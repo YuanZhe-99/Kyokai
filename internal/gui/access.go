@@ -86,7 +86,6 @@ func privacyRows(p *localapi.Permissions) []privacyRow {
 	return []privacyRow{
 		{"screen", L.PermissionScreen(), L.PermissionScreenHint(), rowEye, p.Screen},
 		{"accessibility", L.PermissionAccessibility(), L.PermissionAccessibilityHint(), rowMouse, p.Accessibility},
-		{"input-monitoring", L.PermissionInputMonitoring(), L.PermissionInputMonitoringHint(), barKeyboard, p.InputMonitoring},
 		{"keychain", L.PermissionKeychain(), L.PermissionKeychainHint(), rowLock, p.Keychain},
 	}
 }
@@ -428,10 +427,6 @@ func permissionIcon(p string) *ui.SVG {
 		return rowFolder
 	case localapi.PermHearSound:
 		return barSound
-	case localapi.PermRunAITask:
-		return navAI
-	case localapi.PermApproveAIAction:
-		return rowCheck
 	case localapi.PermSeeStatus:
 		return rowPulse
 	case localapi.PermUseSSH:

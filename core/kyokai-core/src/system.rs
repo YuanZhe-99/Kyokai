@@ -1,4 +1,4 @@
-//! The host's own status for quiet status watchers (doc/en-us/computer-use.md,
+//! The host's own status for quiet status watchers (doc/en-us/remote-desktop.md,
 //! "Host status"): the processor, memory, graphics, the system disk and its
 //! reads and writes, the network's rates, the battery, the uptime, and which
 //! of its SSH, Remote Desktop and VNC answer on loopback. Sampled on a thread
@@ -54,12 +54,8 @@ pub struct Sample {
     /// What the watcher's password or key grants without asking, filled
     /// in per watcher (empty while the host asks for everything), so the
     /// controller offers only what will work.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::access::known_permissions")]
     pub offers: Vec<Permission>,
-    /// Whether the host's AI can start a task (a model chosen, its key
-    /// present), filled in per watcher.
-    #[serde(default)]
-    pub ai: bool,
 }
 
 /// The processor's load, 0–100, over its logical cores: in all, and the
@@ -341,7 +337,6 @@ impl Probe {
             services: Vec::new(),
             nanokvm: false,
             offers: Vec::new(),
-            ai: false,
         }
     }
 }

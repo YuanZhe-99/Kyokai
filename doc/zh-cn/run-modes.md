@@ -59,7 +59,7 @@ Kyokai 沿用 Easytier-MyGo 的做法：管理员授权只在安装特权助手�
 
 ## 助手（Linux）
 
-`kyokai-svc helper install --from BIN --operator-uid N`（root 身份，经 `pkexec`，由桌面的 polkit 代理询问：唯一一次管理员提示）把应用的 `kyokai-svc`、`libkyokai_core.so` 与 `kyokai-agent`（agent sidecar） 复制到只有 root 可写的 `/usr/local/lib/kyokai/helper`，把操作者的 uid 与应用的文件夹记录在 `/var/lib/kyokai/helper.json`（仅 root），并写入两个 systemd 单元：系统服务 `kyokai-helper.service`（以 root 运行 `run --host helper`，开机即运行，结束后重新启动；systemd 为它的套接字创建所有本地用户都能进入的 `/run/kyokai`，以及仅 root 可用的 `/var/lib/kyokai`），以及 `/etc/systemd/user` 中的用户服务 `kyokai-agent.service`（`agent --socket /run/kyokai/agent.sock`，属于 `graphical-session.target`，以 `systemctl --global` 为所有用户启用，并立即在每个运行中的用户管理器里启动），它像 macOS 的代理一样在用户的图形会话中采集与注入。代理的链路与 macOS 相同：助手只接受由第一个座席上活动会话的用户（logind 的 `/run/systemd/seats/seat0`）运行的自己的 `kyokai-svc`（`SO_PEERCRED`、`/proc/<pid>/exe`）的连接，代理只连接由 root 持有的套接字。登录界面上没有代理：GDM 与 SDDM 不允许任何程序采集它。`helper uninstall` 停止并停用两个单元，删除文件与套接字（`--purge`：还删除状态）。
+`kyokai-svc helper install --from BIN --operator-uid N`（root 身份，经 `pkexec`，由桌面的 polkit 代理询问：唯一一次管理员提示）把应用的 `kyokai-svc` 与 `libkyokai_core.so` 复制到只有 root 可写的 `/usr/local/lib/kyokai/helper`，把操作者的 uid 与应用的文件夹记录在 `/var/lib/kyokai/helper.json`（仅 root），并写入两个 systemd 单元：系统服务 `kyokai-helper.service`（以 root 运行 `run --host helper`，开机即运行，结束后重新启动；systemd 为它的套接字创建所有本地用户都能进入的 `/run/kyokai`，以及仅 root 可用的 `/var/lib/kyokai`），以及 `/etc/systemd/user` 中的用户服务 `kyokai-agent.service`（`agent --socket /run/kyokai/agent.sock`，属于 `graphical-session.target`，以 `systemctl --global` 为所有用户启用，并立即在每个运行中的用户管理器里启动），它像 macOS 的代理一样在用户的图形会话中采集与注入。代理的链路与 macOS 相同：助手只接受由第一个座席上活动会话的用户（logind 的 `/run/systemd/seats/seat0`）运行的自己的 `kyokai-svc`（`SO_PEERCRED`、`/proc/<pid>/exe`）的连接，代理只连接由 root 持有的套接字。登录界面上没有代理：GDM 与 SDDM 不允许任何程序采集它。`helper uninstall` 停止并停用两个单元，删除文件与套接字（`--purge`：还删除状态）。
 
 助手把身份保存在 `/var/lib/kyokai` 中，存储的密钥由 `systemd-creds` 封存（`master.cred`：主机的凭据密钥，电脑没有时由第一次封存创建，有 TPM 时同时使用 TPM），因为 root 没有 Secret Service。它的套接字 `/run/kyokai/ctl.sock` 所有本地用户都能打开；助手只为 root、操作者与本地 `kyokai` 组的成员服务，按 uid 与 gid 判断（[security.md](security.md)）。更新使用与 Windows 相同的签名包（应用的 `kyokai-svc` 旁边的 `bundle.json` 与 `bundle.sig`），自我停用会停止单元并删除一切，服务最后。AppImage 的文件夹是退出时就消失的挂载点，因此从它安装的助手不记录应用文件夹（`--app-dir=`），永远不会自行移除：切回“无特权”时移除它。
 
@@ -67,13 +67,13 @@ Kyokai 沿用 Easytier-MyGo 的做法：管理员授权只在安装特权助手�
 
 助手以 SYSTEM 身份运行在没有桌面的会话 0 中。它在当前的控制台会话里以 SYSTEM 身份保持运行一个自身的副本（`kyokai-svc agent`，用移到该会话的
 自身令牌在 `winsta0\default` 上启动），每 2 秒检查一次控制台会话，会话变化时替换代理。代理在每个请求时以及采集丢失显示器时都会跟随正在接收输入的桌面
-——用户的桌面、UAC 安全桌面或锁屏——并在那里完成桌面上的工作：采集与编码、输入、指针、剪贴板以及 AI 的桌面调用。助手的视频、输入、指针、剪贴板与 AI 桌面
-都把工作交给它（`agent::link`）；会话与 AI 的代码在各种运行方式下都相同。
+——用户的桌面、UAC 安全桌面或锁屏——并在那里完成桌面上的工作：采集与编码、输入、指针与剪贴板。助手的视频、输入、指针与剪贴板
+都把工作交给它（`agent::link`）；会话代码在各种运行方式下都相同。
 
 无论采集到什么，采集都会每半秒把输入桌面与自己的桌面比较，并把变化当作显示器丢失来跟随（锁屏的细节见
-[computer-use.md](computer-use.md) 的“视频”）。无法移到输入桌面的线程（拥有窗口或钩子的线程，
+[remote-desktop.md](remote-desktop.md) 的“视频”）。无法移到输入桌面的线程（拥有窗口或钩子的线程，
 Windows 会拒绝它的 `SetThreadDesktop`）对每个桌面只记录一次；这时无法跟随的采集线程会结束，代理告诉助手（`{"ended": stream}`），
-会话的帧随之结束，会话在一个新线程上重新打开视频（[computer-use.md](computer-use.md) 的“视频”）。助手把会话容纳帧的空位连同帧率与码率
+会话的帧随之结束，会话在一个新线程上重新打开视频（[remote-desktop.md](remote-desktop.md) 的“视频”）。助手把会话容纳帧的空位连同帧率与码率
 一起告诉代理（`video.targets`），因此代理只采集会话能发送的画面；它来自代理的通道能容纳与被控端领先帧数一样多的帧。代理把它的日志——内核的
 日志行与崩溃跟踪——写入助手状态文件夹中的 `logs\agent.log`，除非打开了“不保留日志”（[security.md](security.md) 的“日志”）；更改
 “不保留日志”会重启代理，新的代理遵循这一选择（连接上来的界面会再次发送它的选择，这不会改变任何东西，也不会重启任何东西）。
@@ -82,14 +82,14 @@ macOS 的代理所用的用户无法写入助手的文件夹，因此它经链�
 
 两者通过两条单向命名管道通信（同一个管道句柄上的同步 I/O 会被串行化，一个等待中的读取会阻塞所有写入），每条管道都有随机名称，以第一个实例的方式创建，
 并带有只允许 SYSTEM 的 DACL；助手检查客户端是否为它启动的代理进程，代理检查服务端是否为命令行上指明的助手。消息由 u32 长度、类型（JSON 请求或答复、
-一帧视频、一张截图）与正文组成。人的输入发给代理后不等待答复，指针位置则在会话自己的一个线程上询问，因此两者都不会拖住网络的线程。只有编码后的视频、输入事件、剪贴板文本、剪贴板图片（PNG：本机复制的由代理编码，发往被控端的由助手原样转发给代理）、所复制文件的路径以及 AI 的截图会在两者之间传递。
-特权助手本身从不解码远程媒体：在 macOS 与 Linux 上由无特权的用户会话代理负责解码并写入收到的剪贴板图片（若以 root 身份运行则拒绝）；在 Windows 上，以 SYSTEM 运行的代理会以当前控制台已登录用户的非提权受限令牌（经 `WTSQueryUserToken` / `TokenLinkedToken` 在 `winsta0\default` 上，通过标准输入传递 PNG 字节并设 4 秒超时）启动受保护的 `kyokai-svc clip-image` 子进程，确保远程 PNG 绝不在特权进程中解码。剪贴板中的文件由 Windows 助手在模拟控制台上已登录用户身份的情况下读写，以 root 运行的 macOS 与 Linux 助手不收发文件（[computer-use.md](computer-use.md) 的“文件”）。没有代理时，视频在会话重试期间显示占位画面（Kyokai Helper 正在准备）（[computer-use.md](computer-use.md) 的“视频”），输入被拒绝，AI 任务则视之为被控端用户接管。代理答复得太晚的打开会在那里再次关闭，没有代理连接时请求的唤醒会交给下一个代理，并且只有最新代理的连接结束才会断开链路。
+一帧视频、一张截图）与正文组成。人的输入发给代理后不等待答复，指针位置则在会话自己的一个线程上询问，因此两者都不会拖住网络的线程。只有编码后的视频、输入事件、剪贴板文本、剪贴板图片（PNG：本机复制的由代理编码，发往被控端的由助手原样转发给代理）与所复制文件的路径会在两者之间传递。
+特权助手本身从不解码远程媒体：在 macOS 与 Linux 上由无特权的用户会话代理负责解码并写入收到的剪贴板图片（若以 root 身份运行则拒绝）；在 Windows 上，以 SYSTEM 运行的代理会以当前控制台已登录用户的非提权受限令牌（经 `WTSQueryUserToken` / `TokenLinkedToken` 在 `winsta0\default` 上，通过标准输入传递 PNG 字节并设 4 秒超时）启动受保护的 `kyokai-svc clip-image` 子进程，确保远程 PNG 绝不在特权进程中解码。剪贴板中的文件由 Windows 助手在模拟控制台上已登录用户身份的情况下读写，以 root 运行的 macOS 与 Linux 助手不收发文件（[remote-desktop.md](remote-desktop.md) 的“文件”）。没有代理时，视频在会话重试期间显示占位画面（Kyokai Helper 正在准备）（[remote-desktop.md](remote-desktop.md) 的“视频”），输入被拒绝。代理答复得太晚的打开会在那里再次关闭，没有代理连接时请求的唤醒会交给下一个代理，并且只有最新代理的连接结束才会断开链路。
 
 在 macOS 上由 launchd 而不是助手启动代理：它连接助手文件夹中的 `agent.sock`（属于 root，因此只有 root 能占用；代理会确认对端是 root），助手只接受由屏幕前的用户或登录窗口的 root 运行的、它自己的 `kyokai-svc` 发来的连接（`LOCAL_PEERPID`、`proc_pidpath`）；较新的代理会替换较旧的，而较旧代理的连接之后结束时不会影响较新代理的视频流。链路上的消息相同。代理以它自己的权限注入；在那里不提供阻止用户输入、隐私模式与锁定。在助手模式下，状态中的 `permissions` 是代理的权限，在那里请求的权限也由代理请求；macOS 只在授权之后启动的代理中计入新授权，因此权限卡片提供**重启 Kyokai Helper**（`helper.agent_restart`：代理退出，launchd 再次启动它）。
 
 ## 更新
 
-发布版本会为助手的文件签名：`scripts/build.sh` 在它们旁边写入 `bundle.json`（版本以及 `kyokai-svc.exe`、`kyokai_core.dll` 与 `kyokai-agent.exe` 的 SHA-256）
+发布版本会为助手的文件签名：`scripts/build.sh` 在它们旁边写入 `bundle.json`（版本以及 `kyokai-svc.exe` 与 `kyokai_core.dll` 的 SHA-256）
 与 `bundle.sig`（Ed25519，`KYOKAI_SIGNING_KEY`）。助手比应用旧时，“通用”中的“运行方式”会提供**更新助手**（`helper.update`）：助手**只读取一次**
 该 bundle，用内置的密钥（`internal/bundlesig/release.pub`）检查签名、检查每个哈希、确认两个文件都在且版本不更旧，然后把这些已验证的字节原样写入
 自己的文件夹（先把正在运行的文件改名移开）并退出；服务会重新启动它。从 0.8.4 起，内置了 ML-DSA-65 发布密钥的版本

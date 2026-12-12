@@ -54,13 +54,8 @@ pub mod feature {
     /// The viewer chooses the stream's size (`quality`'s `size`); the
     /// host says the size in force in `video-start`.
     pub const RESOLUTION: &str = "resolution";
-    /// A resume that moves a session to another connection: the host keeps
-    /// the controller's AI task going (`client_hello`'s `move`).
+    /// A resume that moves a session to another connection (`client_hello`'s `move`).
     pub const MOVE: &str = "move";
-    /// The host's AI tasks as sessions: `ai-start`'s and `reply`'s
-    /// `thinking`, the `fork`, `compact`, `rename` and `export` commands,
-    /// and the host's `ai-export`.
-    pub const AI_SESSIONS: &str = "ai-sessions";
     /// `quality`'s `custom` preset and percentage.
     pub const CUSTOM_QUALITY: &str = "custom-quality";
     /// The `lock-after` message: the host locks its screen when the session
@@ -91,7 +86,6 @@ pub const FEATURES: &[&str] = &[
     feature::NANOKVM,
     feature::RESOLUTION,
     feature::MOVE,
-    feature::AI_SESSIONS,
     feature::CUSTOM_QUALITY,
     feature::PQ_KEM,
     feature::PQ_IDENTITY,
@@ -208,14 +202,48 @@ struct HostHello {
     pq_signature: Option<String>,
 }
 
+/// Permissions requested in `ClientHello`: keeps known permissions while
+/// recording whether the peer sent any entries at all, so a legacy controller
+/// asking only for discontinued permissions (for example `run-ai-task`) is
+/// refused cleanly while a login-only `want: []` session still works.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ClientWant {
+    known: Vec<Permission>,
+    had_entries: bool,
+}
+
+impl From<Vec<Permission>> for ClientWant {
+    fn from(known: Vec<Permission>) -> Self {
+        let had_entries = !known.is_empty();
+        Self { known, had_entries }
+    }
+}
+
+impl Serialize for ClientWant {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.known.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ClientWant {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+        let had_entries = !raw.is_empty();
+        let known = raw
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<Permission>(v).ok())
+            .collect();
+        Ok(Self { known, had_entries })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ClientHello {
     protocol: u32,
     version: String,
     device_key: String,
     signature: String,
-    #[serde(deserialize_with = "crate::access::known_permissions")]
-    want: Vec<Permission>,
+    want: ClientWant,
     /// One OPAQUE credential request per password slot; None asks the
     /// host's user without a password.
     requests: Option<[String; 2]>,
@@ -389,56 +417,6 @@ enum Message {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         video: String,
     },
-    /// controller → host (`run-ai-task`): start an AI task on the host; the
-    /// key makes a repeated start (after a reconnect) start one task.
-    AiStart {
-        key: String,
-        instruction: String,
-        /// How much the model thinks (`ai-sessions`; none: the usual).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        thinking: Option<crate::ai::Thinking>,
-    },
-    /// controller → host (`run-ai-task`): steer a task this controller
-    /// started; `text` is the reply's.
-    AiCommand {
-        id: u64,
-        command: Steer,
-        /// The reply's text, or `rename`'s name.
-        #[serde(default)]
-        text: String,
-        /// `fork`: the run to begin after (none: the latest, a clone).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        run: Option<usize>,
-        /// `reply`: how much the model thinks from now on.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        thinking: Option<crate::ai::Thinking>,
-    },
-    /// controller → host (`approve-ai-action`): answer the approval of a
-    /// task this controller started.
-    AiDecide {
-        id: u64,
-        approve: bool,
-    },
-    /// host → controller: the newest task this controller started, whenever
-    /// it changes and when a session (re)starts.
-    AiTask {
-        task: Value,
-    },
-    /// host → controller: why an AI request was refused.
-    AiError {
-        error: String,
-    },
-    /// host → controller (`ai-sessions`): a task as Markdown, the answer
-    /// to the `export` command.
-    AiExport {
-        id: u64,
-        markdown: String,
-    },
-    /// either way (`run-ai-task`): the shared draft of the next instruction,
-    /// as typed on any side; the host passes it to every controller.
-    AiDraft {
-        text: String,
-    },
     /// either way (`clipboard`): text copied on the sender's side.
     Clipboard {
         text: String,
@@ -583,27 +561,6 @@ fn offered(inj: &crate::input::Injector) -> Message {
     }
 }
 
-/// What a controller may do to its AI task.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Steer {
-    Pause,
-    Resume,
-    Cancel,
-    Reply,
-    /// A copy of the task after one of its runs, or as it is (`ai-sessions`).
-    Fork,
-    /// Summarise the task's conversation (`ai-sessions`).
-    Compact,
-    /// Name the task (`ai-sessions`).
-    Rename,
-    /// The task as Markdown, answered with `ai-export` (`ai-sessions`).
-    Export,
-    /// A command of a newer controller: ignored.
-    #[serde(other)]
-    Unknown,
-}
-
 /// How long a host waits for the controller's codecs before it starts the
 /// video as for a controller that names none (H.264 on Windows).
 const CODECS_WAIT: Duration = Duration::from_secs(1);
@@ -630,24 +587,21 @@ fn area(d: video::Display) -> crate::input::Area {
 
 /// Whether a person's input from a session may reach Kyokai's own windows:
 /// only while the host user lets it (`allowed`: Hide Kyokai from capture is
-/// off), and not while a controller waits for the host user's answer or the
-/// AI for approval, so that nobody answers those in the host user's place
-/// through Kyokai's window. The host's AI never may (its own injector).
+/// off), and not while a controller waits for the host user's answer, so
+/// that nobody answers confirmations in the host user's place through
+/// Kyokai's window.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn kyokai_reachable(allowed: bool, access: &Access, ai: &crate::ai::Ai) -> bool {
-    allowed && !access.asking() && !ai.awaiting_approval()
+fn kyokai_reachable(allowed: bool, access: &Access) -> bool {
+    allowed && !access.asking()
 }
 
 /// The `kyokai_reachable` decision as a check asked later: the X11
 /// injector's thread asks it just before each event, so input queued
-/// before a connection request or an AI approval appeared stays out.
+/// before a connection request appeared stays out.
 /// Returns: a check that reads the current state each time it is asked.
 #[cfg(any(target_os = "linux", test))]
-fn kyokai_gate(
-    access: Arc<Access>,
-    ai: Arc<crate::ai::Ai>,
-) -> impl Fn() -> bool + Send + Sync + 'static {
-    move || kyokai_reachable(crate::input::kyokai_input(), &access, &ai)
+fn kyokai_gate(access: Arc<Access>) -> impl Fn() -> bool + Send + Sync + 'static {
+    move || kyokai_reachable(crate::input::kyokai_input(), &access)
 }
 
 /// The displays message for a source, when there is a choice and it shows
@@ -1026,7 +980,7 @@ const PROBE_MAX: Duration = Duration::from_secs(10);
 
 /// What a host does next for a stream whose picture does not reach the
 /// viewer: it ended, did not open, sends nothing although a picture is due,
-/// or the viewer says it shows none (doc/en-us/computer-use.md, "Video").
+/// or the viewer says it shows none (doc/en-us/remote-desktop.md, "Video").
 #[derive(Debug, PartialEq, Eq)]
 enum Recovery {
     /// Open the capture and its encoder again, after this long.
@@ -1057,9 +1011,6 @@ fn recovery(trouble: u32) -> Recovery {
         ),
     }
 }
-
-/// How often the host looks for changes of a controller's AI task.
-const AI_SYNC: Duration = Duration::from_millis(400);
 
 /// Why a session ended or never started, as shown to people.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1121,12 +1072,12 @@ pub enum Role {
 /// What a session carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
-    /// The desktop: video, input, sound, the clipboard and AI tasks.
+    /// The desktop: video, input, sound, and the clipboard.
     #[default]
     Desktop,
     /// A tunnel to the host's own service (doc/en-us/remote-services.md).
     Tunnel(crate::tunnel::Service),
-    /// A quiet watch of the host's status (doc/en-us/computer-use.md,
+    /// A quiet watch of the host's status (doc/en-us/remote-desktop.md,
     /// "Host status"): left out of the sessions listed.
     Watch,
     /// The computer wired to the host's NanoKVM USB, as a desktop of its
@@ -1232,7 +1183,7 @@ pub struct Choices {
 }
 
 /// A controller session's input on its way to the host
-/// (doc/en-us/computer-use.md, "Input"): input is a stream, so the GUI's
+/// (doc/en-us/remote-desktop.md, "Input"): input is a stream, so the GUI's
 /// writes never wait. While the session cannot take input (reconnecting,
 /// or no word from a host that sends video for STALL) presses, clicks and
 /// text are refused as behind and dropped, never delivered late; releases
@@ -1396,7 +1347,7 @@ impl InputGate {
 /// A viewer's clipboard choice for its session (the GUI's local
 /// `clipboard-use` message, never sent to the host): whether the session
 /// shares the clipboard at all, and whether its tab is the one in front,
-/// which alone exchanges it (doc/en-us/computer-use.md, "Clipboard").
+/// which alone exchanges it (doc/en-us/remote-desktop.md, "Clipboard").
 /// Both are on until the viewer says otherwise, as an older GUI never does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipUse {
@@ -1763,19 +1714,6 @@ impl Sessions {
         }
     }
 
-    /// Whether a host session was replaced by a connection it moved to.
-    fn moved(&self, id: u64) -> bool {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|s| {
-                s.1.iter()
-                    .find(|e| e.id == id)
-                    .map(|e| e.moved.load(Ordering::Relaxed))
-            })
-            .unwrap_or(false)
-    }
-
     /// What tells a host session that a resumed connection replaced it
     /// (`supersede`).
     fn cut(&self, id: u64) -> Arc<Notify> {
@@ -1915,8 +1853,6 @@ impl Sessions {
 pub struct Ctx {
     /// Opens this side's clipboard for a session that may share it.
     pub clipboard: crate::clipboard::Open,
-    /// The host's AI tasks, which controllers may start and steer.
-    pub ai: Arc<crate::ai::Ai>,
     pub identity: Arc<Identity>,
     pub access: Arc<Access>,
     pub sessions: Arc<Sessions>,
@@ -2417,7 +2353,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 e.since = since;
             });
             let Channel { stream, noise, .. } = ch;
-            let failure = crate::watch::host(stream, noise, &stop, &ctx.access, &ctx.ai)
+            let failure = crate::watch::host(stream, noise, &stop, &ctx.access)
                 .await
                 .err();
             ctx.sessions.end(id, failure);
@@ -2438,12 +2374,6 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let input = granted.contains(&Permission::ControlInput) || wired;
             let sound = granted.contains(&Permission::HearSound) && !wired;
             let clipboard = if wired { None } else { shared(&ctx, &granted) };
-            let ai = HostAi {
-                ai: ctx.ai.clone(),
-                peer: device_id.clone(),
-                run: granted.contains(&Permission::RunAiTask),
-                approve: granted.contains(&Permission::ApproveAiAction),
-            };
             ctx.sessions.update(id, |e| {
                 e.state = State::Connected;
                 e.granted = granted;
@@ -2456,7 +2386,6 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         video,
                         sound,
                         input,
-                        ai,
                         access: ctx.access.clone(),
                         says_no_picture: client.features.iter().any(|f| f == feature::RECOVERY),
                         path: Some(from),
@@ -2470,12 +2399,6 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 // letting go of its capture and encoder.
                 () = cut.notified() => None,
             };
-            // The controller's AI task does not go on without it (as after
-            // any drop, a resumed one too), unless the session moved to
-            // another connection (`move`).
-            if !ctx.sessions.moved(id) {
-                ctx.ai.controller_left(&device_id);
-            }
             end_host(&ctx, id, failure);
         }
         Err(f) => {
@@ -2485,11 +2408,6 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 Failure::Refused(_) | Failure::PqRequired | Failure::KeyChanged
             ) {
                 ch.linger().await;
-            }
-            // A move that failed here may have ended the session it moved
-            // from without pausing the controller's AI task: paused now.
-            if client.moves && client.resume.is_some() {
-                ctx.ai.controller_left(&device_id);
             }
             end_host(&ctx, id, Some(f));
             if kind.hidden() {
@@ -2731,10 +2649,18 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         Kind::Tunnel(s) => vec![s.permission()],
         Kind::Watch => vec![Permission::SeeStatus],
         Kind::Nanokvm => vec![Permission::UseNanokvm],
-        Kind::Desktop => client.want.clone(),
+        Kind::Desktop => client.want.known.clone(),
     };
     want.sort();
     want.dedup();
+    // An older controller that asked only for discontinued permissions (for
+    // example `run-ai-task`) sent a non-empty `want` list that has nothing
+    // known left: refuse it cleanly rather than admitting an empty session
+    // or asking the user.
+    if kind == Kind::Desktop && client.want.had_entries && want.is_empty() {
+        let _ = ch.send(&refuse(Refusal::Denied)).await;
+        return Err(Failure::Refused(Refusal::Denied));
+    }
     // Nobody at the computer (Background service): the permanent password
     // or a key admits while Connect without asking is on.
     let lasting = matches!(
@@ -3000,12 +2926,6 @@ pub fn local_kvm(
             video: true,
             sound: false,
             input: true,
-            ai: HostAi {
-                ai: ctx.ai.clone(),
-                peer: own,
-                run: false,
-                approve: false,
-            },
             access: ctx.access.clone(),
             says_no_picture: true,
             path: None,
@@ -3213,7 +3133,8 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 Kind::Watch => vec![Permission::SeeStatus],
                 Kind::Nanokvm => vec![Permission::UseNanokvm],
                 Kind::Desktop => crate::access::wire_want(&want, &peer),
-            },
+            }
+            .into(),
             // Its description goes with a key or without a password, as
             // the host may admit or ask before any login.
             about: (half.is_none() || !keys.is_empty()).then(|| ctx.about()),
@@ -3332,7 +3253,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let granted: Vec<Permission> = verdict
             .granted
             .into_iter()
-            .filter(|p| asked.contains(p))
+            .filter(|p| asked.known.contains(p))
             .collect();
         let peer = verdict.about.unwrap_or_default().clean();
         let mut address = String::new();
@@ -3748,7 +3669,6 @@ pub enum Side {
             allow(dead_code)
         )]
         input: bool,
-        ai: HostAi,
         /// The host's access state: while a controller waits for the host
         /// user, nobody's input reaches Kyokai's windows (`kyokai_reachable`).
         #[cfg_attr(
@@ -3809,70 +3729,6 @@ impl Side {
             input,
             host,
             meter,
-        }
-    }
-}
-
-/// The host's AI as one session sees it: which controller it serves and
-/// what that controller may do.
-pub struct HostAi {
-    ai: Arc<crate::ai::Ai>,
-    /// The controller's Device ID: the origin of the tasks it starts.
-    peer: String,
-    /// `run-ai-task`: start tasks and steer the host's task, whoever
-    /// started it (one record for every controller).
-    run: bool,
-    /// `approve-ai-action`: answer the host's task's approvals.
-    approve: bool,
-}
-
-impl HostAi {
-    /// Answers an AI request from the controller.
-    /// Returns: the message that answers it, if any (`ai-export`), or why
-    /// it was refused, safe to show.
-    fn handle(&self, msg: Message) -> Result<Option<Message>, String> {
-        let not_allowed = || "this session may not do that".to_string();
-        let thinking = |thinking| crate::ai::Choice {
-            thinking,
-            ..Default::default()
-        };
-        match msg {
-            Message::AiStart {
-                key,
-                instruction,
-                thinking: k,
-            } if self.run => self
-                .ai
-                .start_with(&key, &instruction, Some(&self.peer), thinking(k))
-                .map(|_| None),
-            Message::AiCommand {
-                id,
-                command,
-                text,
-                run,
-                thinking: k,
-            } if self.run => match command {
-                Steer::Pause => self
-                    .ai
-                    .pause(id, crate::ai::Pause::Controller)
-                    .map(|()| None),
-                Steer::Resume => self.ai.resume(id).map(|()| None),
-                Steer::Cancel => self.ai.cancel(id).map(|()| None),
-                Steer::Reply => self.ai.reply_with(id, &text, thinking(k)).map(|()| None),
-                Steer::Fork => self.ai.fork(id, run).map(|_| None),
-                Steer::Compact => self.ai.compact(id).map(|()| None),
-                Steer::Rename => self.ai.rename(id, &text).map(|()| None),
-                Steer::Export => self
-                    .ai
-                    .export(id)
-                    .map(|markdown| Some(Message::AiExport { id, markdown })),
-                Steer::Unknown => Ok(None),
-            },
-            Message::AiDecide { id, approve } if self.approve => {
-                self.ai.decide(id, approve).map(|()| None)
-            }
-            Message::AiDraft { text } if self.run => self.ai.set_draft(&text).map(|()| None),
-            _ => Err(not_allowed()),
         }
     }
 }
@@ -4398,8 +4254,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // On X11 the injector's thread asks again, just before each event,
     // whether a person's input may reach Kyokai's windows.
     #[cfg(target_os = "linux")]
-    if let (Some(inj), Side::Host { ai, access, .. }) = (injector.as_mut(), &side) {
-        inj.set_gate(Arc::new(kyokai_gate(access.clone(), ai.ai.clone())));
+    if let (Some(inj), Side::Host { access, .. }) = (injector.as_mut(), &side) {
+        inj.set_gate(Arc::new(kyokai_gate(access.clone())));
     }
     // What this Mac lets the session do, for the log (the helper's agent
     // has grants of its own).
@@ -4407,10 +4263,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     if matches!(side, Side::Host { .. }) && crate::agent::link().is_none() {
         let p = crate::mac::permissions(false);
         log::info!(
-            "host session: screen recording {}, accessibility {}, input monitoring {}",
+            "host session: screen recording {}, accessibility {}",
             p.screen,
-            p.accessibility,
-            p.input_monitoring
+            p.accessibility
         );
     }
     // A controller says which codecs it decodes before anything else;
@@ -4476,10 +4331,6 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let meter = match &side {
         Side::Controller { meter, .. } => Some(meter.clone()),
         Side::Host { .. } => None,
-    };
-    let host_ai = match &side {
-        Side::Host { ai, .. } if ai.run || ai.approve => Some(ai),
-        _ => None,
     };
     // Clipboard sharing, when the session may: local copies go out, the
     // other side's items are put on the local clipboard; files go through
@@ -4550,14 +4401,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut dynamic_size_active = false;
     #[cfg(target_os = "macos")]
     let mut headless_tried = false;
-    let mut ai_sync = tokio::time::interval(AI_SYNC);
     // The host's pointer, which the captured picture leaves out (a
     // NanoKVM's picture has the wired computer's own).
     let mut pointer = (wants_video && !wired).then(PointerWatch::start);
     let mut pointer_sent: Option<(Option<usize>, (i32, i32), bool)> = None;
-    let mut ai_sent: Option<Value> = None;
-    // The serial of the shared draft this controller has (host side).
-    let mut draft_sent: u64 = 0;
     let mut control = match &control {
         Some(c) => Some(c.lock().await),
         None => None,
@@ -5042,24 +4889,6 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 multi_cursor = 0;
                 pointer_sent = None;
             }
-            _ = ai_sync.tick(), if host_ai.is_some() => {
-                // The host's task as it is now, the same for every
-                // controller; sent again after a reconnect, never replayed
-                // as commands.
-                let h = host_ai.expect("checked");
-                let now = h.ai.latest();
-                if now.is_some() && now != ai_sent {
-                    let task = now.clone().expect("checked");
-                    out.json(&Message::AiTask { task })?;
-                    ai_sent = now;
-                }
-                // The shared draft, as anyone typed it last.
-                let (serial, text) = h.ai.draft();
-                if serial != draft_sent {
-                    out.json(&Message::AiDraft { text })?;
-                    draft_sent = serial;
-                }
-            }
             Some(item) = async {
                 match clip.as_mut() {
                     Some(c) => c.offers.recv().await,
@@ -5480,7 +5309,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     continue;
                 }
                 // Only messages a GUI may send pass on to the host.
-                if let Ok(m @ (Message::KeyFrame { .. } | Message::Display { .. } | Message::DisplaysWatch { .. } | Message::DisplayConfig { .. } | Message::Codecs { .. } | Message::Input { .. } | Message::Action { .. } | Message::Quality { .. } | Message::Codec { .. } | Message::Audio { .. } | Message::LockAfter { .. } | Message::AiStart { .. } | Message::AiCommand { .. } | Message::AiDecide { .. } | Message::AiDraft { .. } | Message::NoPicture { .. })) = serde_json::from_value::<Message>(msg) {
+                if let Ok(m @ (Message::KeyFrame { .. } | Message::Display { .. } | Message::DisplaysWatch { .. } | Message::DisplayConfig { .. } | Message::Codecs { .. } | Message::Input { .. } | Message::Action { .. } | Message::Quality { .. } | Message::Codec { .. } | Message::Audio { .. } | Message::LockAfter { .. } | Message::NoPicture { .. })) = serde_json::from_value::<Message>(msg) {
                     // The viewer's latest choices, for a resumed session.
                     if let (Some(c), Ok(v)) = (&choices, serde_json::to_value(&m))
                         && let Ok(mut c) = c.lock()
@@ -5728,24 +5557,6 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                     }
                     Message::Bye => return Ok(()),
-                    // A controller shows the host's shared draft.
-                    Message::AiDraft { text } if matches!(side, Side::Controller { .. }) => {
-                        if let Some(q) = &queue {
-                            let mut packet = vec![media::packet::AI_DRAFT];
-                            packet.extend(serde_json::to_vec(&json!({"text": text})).map_err(|_| Failure::Broken)?);
-                            q.push(packet);
-                        }
-                    }
-                    m @ (Message::AiStart { .. } | Message::AiCommand { .. } | Message::AiDecide { .. } | Message::AiDraft { .. }) => {
-                        // Only a host answers AI requests.
-                        if let Side::Host { ai, .. } = &side {
-                            match ai.handle(m) {
-                                Ok(Some(answer)) => out.json(&answer)?,
-                                Ok(None) => {}
-                                Err(error) => out.json(&Message::AiError { error })?,
-                            }
-                        }
-                    }
                     Message::Clipboard { text } => {
                         if let Some(c) = &clip
                             && text_ok
@@ -5823,27 +5634,6 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                 obj["display"] = json!(d);
                             }
                             packet.extend(serde_json::to_vec(&obj).map_err(|_| Failure::Broken)?);
-                            q.push(packet);
-                        }
-                    }
-                    Message::AiTask { task } => {
-                        if let Some(q) = &queue {
-                            let mut packet = vec![media::packet::AI_TASK];
-                            packet.extend(serde_json::to_vec(&task).map_err(|_| Failure::Broken)?);
-                            q.push(packet);
-                        }
-                    }
-                    Message::AiExport { id, markdown } => {
-                        if let Some(q) = &queue {
-                            let mut packet = vec![media::packet::AI_EXPORT];
-                            packet.extend(serde_json::to_vec(&json!({"id": id, "markdown": markdown})).map_err(|_| Failure::Broken)?);
-                            q.push(packet);
-                        }
-                    }
-                    Message::AiError { error } => {
-                        if let Some(q) = &queue {
-                            let mut packet = vec![media::packet::AI_ERROR];
-                            packet.extend(serde_json::to_vec(&json!({"error": error})).map_err(|_| Failure::Broken)?);
                             q.push(packet);
                         }
                     }
@@ -6142,7 +5932,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     Message::Input { event } if event["kind"] == "sync" => {
-                        if let (Some(inj), Ok(s), Side::Host { ai, access, .. }) = (injector.as_mut(), serde_json::from_value::<crate::input::Sync>(event), &side)
+                        if let (Some(inj), Ok(s), Side::Host { access, .. }) = (injector.as_mut(), serde_json::from_value::<crate::input::Sync>(event), &side)
                             && s.held.valid()
                         {
                             for e in held.releases_beyond_on(&s.held, pointer_at, pointer_display) {
@@ -6152,44 +5942,40 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     &e,
                                     default_area,
                                     &mut displays,
-                                    kyokai_reachable(crate::input::kyokai_input(), access, &ai.ai),
+                                    kyokai_reachable(crate::input::kyokai_input(), access),
                                 );
                             }
                         }
                     }
                     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     Message::Input { event } => {
-                        if let (Some(inj), Ok(e), Side::Host { ai, access, .. }) = (injector.as_mut(), serde_json::from_value::<crate::input::Event>(event), &side) {
-                            let hover = matches!(e, crate::input::Event::Pointer { action: crate::input::PointerAction::Move, .. });
+                        if let (Some(inj), Ok(e), Side::Host { access, .. }) = (injector.as_mut(), serde_json::from_value::<crate::input::Event>(event), &side) {
                             if let crate::input::Event::Pointer { x, y, display, .. } = e {
                                 pointer_at = (x, y);
                                 pointer_display = display;
                             }
-                            if !(hover && ai.ai.acting()) {
-                                held.follow(&e);
-                                ai.ai.take_over();
-                                inject_event(
-                                    inj,
-                                    &e,
-                                    default_area,
-                                    &mut displays,
-                                    kyokai_reachable(crate::input::kyokai_input(), access, &ai.ai),
-                                );
-                                note_remote_input();
-                                // The first input after a quiet spell raises
-                                // the frame rate now, not at the next probe.
-                                let quiet = input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST);
-                                input_at = Some(Instant::now());
-                                if quiet && last_kbps > 0 {
-                                    let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
-                                    if !multi_streams.is_empty() {
-                                        let rates = multi_stream_bitrates(&multi_streams, qos.ratio());
-                                        for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
-                                            ms.source.set_targets(fps, rate.saturating_mul(1000));
-                                        }
-                                    } else if let Some(s) = &source {
-                                        s.set_targets(fps, last_kbps.saturating_mul(1000));
+                            held.follow(&e);
+                            inject_event(
+                                inj,
+                                &e,
+                                default_area,
+                                &mut displays,
+                                kyokai_reachable(crate::input::kyokai_input(), access),
+                            );
+                            note_remote_input();
+                            // The first input after a quiet spell raises
+                            // the frame rate now, not at the next probe.
+                            let quiet = input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST);
+                            input_at = Some(Instant::now());
+                            if quiet && last_kbps > 0 {
+                                let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
+                                if !multi_streams.is_empty() {
+                                    let rates = multi_stream_bitrates(&multi_streams, qos.ratio());
+                                    for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
+                                        ms.source.set_targets(fps, rate.saturating_mul(1000));
                                     }
+                                } else if let Some(s) = &source {
+                                    s.set_targets(fps, last_kbps.saturating_mul(1000));
                                 }
                             }
                         }
@@ -6236,8 +6022,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     #[cfg(windows)]
                     Message::Action { action } => {
-                        if let (Some(inj), Side::Host { ai, .. }) = (injector.as_mut(), &side) {
-                            ai.ai.take_over();
+                        if let (Some(inj), Side::Host { .. }) = (injector.as_mut(), &side) {
                             match action {
                                 SessionAction::Lock => {
                                     inj.lock_screen();
@@ -6394,7 +6179,7 @@ mod compat_tests {
             version: "0.4.1".into(),
             device_key: "k".into(),
             signature: "s".into(),
-            want,
+            want: want.into(),
             requests: None,
             about: None,
             resume: None,
@@ -6477,16 +6262,14 @@ mod compat_tests {
         ));
         let m: Message =
             serde_json::from_str(r#"{"type":"ai-command","id":1,"command":"dance"}"#).unwrap();
-        assert!(matches!(
-            m,
-            Message::AiCommand {
-                command: Steer::Unknown,
-                ..
-            }
-        ));
-        let v: Verdict =
-            serde_json::from_str(r#"{"accepted":true,"granted":["view-screen","levitate"]}"#)
-                .unwrap();
+        assert!(matches!(m, Message::Unknown));
+        let m: Message =
+            serde_json::from_str(r#"{"type":"ai-start","key":"k","instruction":"hi"}"#).unwrap();
+        assert!(matches!(m, Message::Unknown));
+        let v: Verdict = serde_json::from_str(
+            r#"{"accepted":true,"granted":["view-screen","run-ai-task","levitate"]}"#,
+        )
+        .unwrap();
         assert_eq!(v.granted, vec![Permission::ViewScreen]);
         // A protocol outside the range is still refused.
         assert!(speaks(10) && !speaks(9) && !speaks(PROTOCOL + 1));
@@ -6638,36 +6421,23 @@ mod tests {
             assert_eq!(is_version(v), ok, "{v:?}");
         }
     }
-    use crate::ai::fake;
     use crate::store::Secrets;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::Ordering;
 
-    /// A device whose AI runs on the fake desktop and reaches no provider.
+    /// A test device with an empty clipboard.
     pub(super) fn device(version: &str) -> Arc<Ctx> {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let rig = fake::rig(&format!("session-{n}"), "claude", "http://127.0.0.1:9");
-        device_with(rig.ai.clone(), version)
-    }
-
-    fn device_with(ai: Arc<crate::ai::Ai>, version: &str) -> Arc<Ctx> {
-        device_full(ai, Arc::default(), version)
+        device_full(Arc::default(), version)
     }
 
     /// A device whose clipboard is `board`. A password grants nothing
     /// without asking, so every login here is confirmed unless a test
     /// sets the password grants.
-    fn device_full(
-        ai: Arc<crate::ai::Ai>,
-        board: crate::clipboard::fake::Board,
-        version: &str,
-    ) -> Arc<Ctx> {
+    fn device_full(board: crate::clipboard::fake::Board, version: &str) -> Arc<Ctx> {
         let secrets = Arc::new(Secrets::memory());
         let access = Access::load(secrets.clone()).unwrap();
         access.set_password_grants(Vec::new()).unwrap();
         Arc::new(Ctx {
             clipboard: crate::clipboard::fake::opener(board),
-            ai,
             identity: Arc::new(Identity::load_or_create(&secrets).unwrap()),
             access: Arc::new(access),
             sessions: Arc::new(Sessions::default()),
@@ -6839,7 +6609,7 @@ mod tests {
         assert_eq!(s["granted"], json!(["view-screen", "control-input"]));
         controller.sessions.close(id).unwrap();
         // More than the grants: the host's user is asked and chooses.
-        let want = vec![ViewScreen, RunAiTask];
+        let want = vec![ViewScreen, UseSsh];
         let id = attempt_with(
             &host,
             &controller,
@@ -7163,182 +6933,49 @@ mod tests {
             .clone()
     }
 
-    /// Reads the controller's media until an AI packet satisfies `f`.
-    fn ai_packet(queue: &media::Queue, what: &str, f: impl Fn(u8, &Value) -> bool) -> Value {
-        // The host starts its agent sidecar from source: slow on a cold runner.
-        let until = Instant::now() + Duration::from_secs(60);
-        while Instant::now() < until {
-            let Ok(p) = queue.pop(Duration::from_millis(200)) else {
-                continue;
-            };
-            if let kind @ (media::packet::AI_TASK
-            | media::packet::AI_ERROR
-            | media::packet::AI_EXPORT) = p[0]
-            {
-                let v: Value = serde_json::from_slice(&p[1..]).unwrap();
-                if f(kind, &v) {
-                    return v;
-                }
-            }
-        }
-        panic!("no AI packet: {what}");
-    }
-
+    /// Regression: an older 1.1.x controller requesting only discontinued AI
+    /// permissions (`"want": ["run-ai-task"]`) filters down to an empty `want`
+    /// and must be refused with `Refusal::Denied` rather than vacuously admitted.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_controller_runs_and_approves_an_ai_task_on_the_host() {
-        let server = fake::server(vec![
-            (0, fake::claude_turn("m1", fake::click_save())),
-            (0, fake::claude_end("Saved the file.")),
-        ]);
-        let rig = fake::rig("session-ai", "claude", &server.url);
-        rig.ai
-            .set_settings(&json!({"approval": "every-action"}))
-            .unwrap();
-        let host = device_with(rig.ai.clone(), "1.0.0");
-        let controller = device("1.0.1");
-        host.access
-            .slots
-            .lock()
-            .unwrap()
-            .set_temporary("k7mq2xpa", &host.identity.public_key())
-            .unwrap();
-        let dialed = host.identity.device_id();
-        let ai = vec![Permission::RunAiTask, Permission::ApproveAiAction];
-        let id = attempt_with(
-            &host,
-            &controller,
-            &dialed,
-            "k7mq2xpa",
-            Some(ai.clone()),
-            ai,
-        )
-        .await;
-        assert_eq!(session(&controller, id)["state"], "connected");
-        let (queue, control) = controller.sessions.media(id).unwrap();
-        let start = json!({"type": "ai-start", "key": "k1", "instruction": "Save the file"});
-        control.try_send(start.clone()).unwrap();
-        // A repeated start (as after a reconnect) starts one task.
-        control.try_send(start).unwrap();
-        let task = ai_packet(&queue, "approval", |_, t| t["state"] == "approval");
-        assert_eq!(task["origin"], controller.identity.device_id());
-        assert_eq!(task["approval"]["action"]["kind"], "click");
-        let tid = task["id"].as_u64().unwrap();
-        // The click, then the screenshot, each approved from the controller.
-        let approve = json!({"type": "ai-decide", "id": tid, "approve": true});
-        control.try_send(approve.clone()).unwrap();
-        ai_packet(&queue, "the screenshot's approval", |_, t| {
-            t["state"] == "approval" && t["steps"].as_array().unwrap().len() == 1
-        });
-        control.try_send(approve).unwrap();
-        let done = ai_packet(&queue, "done", |_, t| t["state"] == "done");
-        assert_eq!(done["text"], "Saved the file.");
-        assert!(
-            rig.log.lock().unwrap().pressed,
-            "the AI pressed SAVE on the host"
-        );
-        assert_eq!(
-            rig.ai.tasks().as_array().unwrap().len(),
-            1,
-            "one task for one key"
-        );
-        // The host keeps one AI record: a task its own user starts shows
-        // to the controller too, which may stop it.
-        let own = rig.ai.start("host", "Something else", None).unwrap();
-        let shown = ai_packet(&queue, "the host user's task", |k, t| {
-            k == media::packet::AI_TASK && t["id"] == own
-        });
-        assert!(shown["origin"].is_null(), "started here: {shown}");
-        control
-            .try_send(json!({"type": "ai-command", "id": own, "command": "cancel"}))
-            .unwrap();
-        ai_packet(&queue, "the host user's task, stopped", |k, t| {
-            k == media::packet::AI_TASK && t["id"] == own && t["state"] == "cancelled"
-        });
-        // The draft of the next instruction is shared: the controller's
-        // reaches the host, the host's (or another controller's) reaches it.
-        control
-            .try_send(json!({"type": "ai-draft", "text": "Rename the"}))
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while rig.ai.draft().1 != "Rename the" {
-            assert!(Instant::now() < until, "the host never got the draft");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        rig.ai.set_draft("Rename the report").unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        loop {
-            assert!(Instant::now() < until, "the controller never got the draft");
-            let Ok(p) = queue.pop(Duration::from_millis(200)) else {
-                continue;
-            };
-            if p[0] == media::packet::AI_DRAFT
-                && serde_json::from_slice::<Value>(&p[1..]).unwrap()["text"] == "Rename the report"
-            {
-                break;
-            }
-        }
-        // With `ai-sessions` the controller names, exports and forks the
-        // host's finished task.
-        control
-            .try_send(
-                json!({"type": "ai-command", "id": tid, "command": "rename", "text": "Saving"}),
-            )
-            .unwrap();
-        control
-            .try_send(json!({"type": "ai-command", "id": tid, "command": "export"}))
-            .unwrap();
-        let export = ai_packet(&queue, "the export", |k, _| k == media::packet::AI_EXPORT);
-        assert_eq!(export["id"], tid);
-        assert!(
-            export["markdown"]
-                .as_str()
-                .unwrap()
-                .starts_with("# Saving\n"),
-            "{export}"
-        );
-        control
-            .try_send(json!({"type": "ai-command", "id": tid, "command": "fork"}))
-            .unwrap();
-        let fork = ai_packet(&queue, "the fork", |k, t| {
-            k == media::packet::AI_TASK && t["id"] != tid && t["id"] != own && t["state"] == "done"
-        });
-        assert_eq!(fork["instruction"], "Save the file");
-        assert_eq!(fork["text"], "Saved the file.");
-        assert_eq!(fork["origin"], Value::Null, "a fork is the host's own");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn ai_requests_need_their_permissions() {
+    async fn legacy_ai_only_want_is_refused_cleanly() {
         let host = device("1.0.0");
         let controller = device("1.0.1");
         host.access
-            .slots
-            .lock()
-            .unwrap()
-            .set_temporary("k7mq2xpa", &host.identity.public_key())
+            .set_password_grants(vec![Permission::ViewScreen])
             .unwrap();
-        let dialed = host.identity.device_id();
-        let want = vec![Permission::ViewScreen];
-        let id = attempt_with(
-            &host,
-            &controller,
-            &dialed,
-            "k7mq2xpa",
-            Some(want.clone()),
-            want,
-        )
-        .await;
-        let (queue, control) = controller.sessions.media(id).unwrap();
-        control
-            .try_send(json!({"type": "ai-start", "key": "k", "instruction": "Open the settings"}))
+        let (mut a, b) = tokio::io::duplex(1 << 16);
+        let from = Source {
+            network: 1,
+            ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        };
+        let server = tokio::spawn(serve(host.clone(), b, from));
+        let (mut chs, cstatic) = noise(true).unwrap();
+        let mut cbuf = vec![0u8; MAX_FRAME];
+        let n = chs.write_message(&[], &mut cbuf).unwrap();
+        write_frame(&mut a, &cbuf[..n]).await.unwrap();
+        let f2 = read_frame(&mut a).await.unwrap();
+        let n = chs.read_message(&f2, &mut cbuf).unwrap();
+        let _: HostHello = serde_json::from_slice(&cbuf[..n]).unwrap();
+        let raw_client = json!({
+            "protocol": PROTOCOL,
+            "version": "1.1.6",
+            "device_key": STANDARD.encode(controller.identity.public_key()),
+            "signature": sign_static(&controller.identity, &cstatic),
+            "want": ["run-ai-task"],
+            "requests": null,
+        });
+        let n = chs
+            .write_message(&serde_json::to_vec(&raw_client).unwrap(), &mut cbuf)
             .unwrap();
-        let refused = ai_packet(&queue, "refusal", |k, _| k == media::packet::AI_ERROR);
-        assert!(refused["error"].as_str().unwrap().contains("may not"));
-        assert_eq!(
-            host.ai.tasks(),
-            json!([]),
-            "view-screen alone starts no AI task"
-        );
+        write_frame(&mut a, &cbuf[..n]).await.unwrap();
+        let mut transport = Transport::Classical(chs.into_transport_mode().unwrap());
+        let f4 = read_frame(&mut a).await.unwrap();
+        let n = transport.read_message(&f4, &mut cbuf).unwrap();
+        let verdict: Verdict = serde_json::from_slice(&cbuf[..n]).unwrap();
+        assert!(!verdict.accepted);
+        assert_eq!(verdict.reason, Some(Refusal::Denied));
+        drop(a);
+        let _ = server.await;
     }
 
     // Multithreaded: the test waits for media with a blocking pop, which
@@ -8093,42 +7730,6 @@ mod tests {
         assert!(untrust(&host, &key).is_err(), "already revoked");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_controllers_task_pauses_when_its_session_ends() {
-        let server = fake::server(vec![(3000, fake::claude_end("late"))]);
-        let rig = fake::rig("session-left", "claude", &server.url);
-        let host = device_with(rig.ai.clone(), "1.0.0");
-        let controller = device("1.0.1");
-        host.access
-            .slots
-            .lock()
-            .unwrap()
-            .set_temporary("k7mq2xpa", &host.identity.public_key())
-            .unwrap();
-        let dialed = host.identity.device_id();
-        let want = vec![Permission::RunAiTask];
-        let id = attempt_with(
-            &host,
-            &controller,
-            &dialed,
-            "k7mq2xpa",
-            Some(want.clone()),
-            want,
-        )
-        .await;
-        let (queue, control) = controller.sessions.media(id).unwrap();
-        control
-            .try_send(json!({"type": "ai-start", "key": "k", "instruction": "Save the file"}))
-            .unwrap();
-        let task = ai_packet(&queue, "running", |_, t| t["state"] == "running");
-        server.wait_for(1);
-        controller.sessions.close(id).unwrap();
-        let t = rig.until(task["id"].as_u64().unwrap(), "paused", |t| {
-            t["state"] == "paused"
-        });
-        assert_eq!(t["paused"], "disconnected");
-    }
-
     /// Waits until a fake clipboard holds `want`.
     async fn board_holds(board: &crate::clipboard::fake::Board, want: &str) -> bool {
         board_has(board, &crate::clipboard::Item::Text(want.into())).await
@@ -8156,9 +7757,8 @@ mod tests {
             )))),
             Arc::new(std::sync::Mutex::new(None)),
         );
-        let rig = fake::rig("session-clip", "claude", "http://127.0.0.1:9");
-        let host = device_full(rig.ai.clone(), host_board.clone(), "1.0.0");
-        let controller = device_full(rig.ai.clone(), controller_board.clone(), "1.0.1");
+        let host = device_full(host_board.clone(), "1.0.0");
+        let controller = device_full(controller_board.clone(), "1.0.1");
         host.access
             .slots
             .lock()
@@ -8199,7 +7799,7 @@ mod tests {
 
         // Without the permission nothing crosses (a second controller).
         let other_board: crate::clipboard::fake::Board = Arc::default();
-        let other = device_full(rig.ai.clone(), other_board.clone(), "1.0.2");
+        let other = device_full(other_board.clone(), "1.0.2");
         let want = vec![Permission::ViewScreen];
         let id = attempt_with(&host, &other, &dialed, "k7mq2xpa", Some(want.clone()), want).await;
         assert_eq!(session(&other, id)["state"], "connected");
@@ -8215,9 +7815,8 @@ mod tests {
             crate::clipboard::fake::Board,
             crate::clipboard::fake::Board,
         ) = (Arc::default(), Arc::default());
-        let rig = fake::rig("session-clip-use", "claude", "http://127.0.0.1:9");
-        let host = device_full(rig.ai.clone(), host_board.clone(), "1.0.0");
-        let controller = device_full(rig.ai.clone(), controller_board.clone(), "1.0.1");
+        let host = device_full(host_board.clone(), "1.0.0");
+        let controller = device_full(controller_board.clone(), "1.0.1");
         host.access
             .slots
             .lock()
@@ -8364,9 +7963,8 @@ mod tests {
             crate::clipboard::fake::Board,
             crate::clipboard::fake::Board,
         ) = (Arc::default(), Arc::default());
-        let rig = fake::rig("session-long", "claude", "http://127.0.0.1:9");
-        let host = device_full(rig.ai.clone(), host_board.clone(), "1.0.0");
-        let controller = device_full(rig.ai.clone(), controller_board.clone(), "1.0.1");
+        let host = device_full(host_board.clone(), "1.0.0");
+        let controller = device_full(controller_board.clone(), "1.0.1");
         host.access
             .slots
             .lock()
@@ -8434,9 +8032,8 @@ mod tests {
             crate::clipboard::fake::Board,
             crate::clipboard::fake::Board,
         ) = (Arc::default(), Arc::default());
-        let rig = fake::rig("session-files", "claude", "http://127.0.0.1:9");
-        let host = device_full(rig.ai.clone(), host_board.clone(), "1.0.0");
-        let controller = device_full(rig.ai.clone(), controller_board.clone(), "1.0.1");
+        let host = device_full(host_board.clone(), "1.0.0");
+        let controller = device_full(controller_board.clone(), "1.0.1");
         host.access
             .slots
             .lock()
@@ -8502,7 +8099,7 @@ mod tests {
 
         // `clipboard` alone carries no files (a second controller).
         let other_board: crate::clipboard::fake::Board = Arc::default();
-        let other = device_full(rig.ai.clone(), other_board.clone(), "1.0.2");
+        let other = device_full(other_board.clone(), "1.0.2");
         let want = vec![Permission::Clipboard];
         let id = attempt_with(&host, &other, &dialed, "k7mq2xpa", Some(want.clone()), want).await;
         assert_eq!(session(&other, id)["state"], "connected");
@@ -8607,12 +8204,6 @@ mod tests {
             video: true,
             sound: false,
             input: false,
-            ai: HostAi {
-                ai: host.ai.clone(),
-                peer: "123456789".into(),
-                run: false,
-                approve: false,
-            },
             access: host.access.clone(),
             says_no_picture: true,
             path: None,
@@ -8670,12 +8261,6 @@ mod tests {
             video: true,
             sound: false,
             input: false,
-            ai: HostAi {
-                ai: host.ai.clone(),
-                peer: "123456789".into(),
-                run: false,
-                approve: false,
-            },
             access: host.access.clone(),
             says_no_picture: true,
             path: None,
@@ -8956,12 +8541,6 @@ mod tests {
             video: false,
             sound: false,
             input: false,
-            ai: HostAi {
-                ai: host.ai.clone(),
-                peer: "123456789".into(),
-                run: false,
-                approve: false,
-            },
             access: host.access.clone(),
             says_no_picture: true,
             path: None,
@@ -9387,10 +8966,10 @@ mod login_tests {
         assert!(crate::keys::authorized(host.access.secrets())[0].last > 0);
         close(&controller, id);
         // More than the grants: the host's user is asked (and allows).
-        let want = vec![ViewScreen, RunAiTask];
+        let want = vec![ViewScreen, UseSsh];
         let id = attempt_with(&host, &controller, &dialed, "", Some(want.clone()), want).await;
         let s = session(&controller, id);
-        assert_eq!(s["granted"], json!(["view-screen", "run-ai-task"]), "{s}");
+        assert_eq!(s["granted"], json!(["view-screen", "use-ssh"]), "{s}");
         close(&controller, id);
         // The key no longer authorized: the password gets in, and the key
         // remembered for this host is forgotten.
@@ -9841,7 +9420,7 @@ mod tunnel_tests {
     }
 }
 
-/// Quiet status watchers (doc/en-us/computer-use.md, "Host status").
+/// Quiet status watchers (doc/en-us/remote-desktop.md, "Host status").
 #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod nanokvm_tests {
     use super::tests::{device, session};
@@ -10339,11 +9918,11 @@ mod watch_tests {
         assert_eq!(listed[0]["device_id"], json!(dialed), "{listed}");
         assert!(listed[0]["sample"]["memory"]["total"].as_u64().unwrap() > 0);
         // The sample says what the password grants without asking, so the
-        // controller offers only that, and whether the host's AI is ready.
+        // controller offers only that.
         let offers = listed[0]["sample"]["offers"].as_array().unwrap();
         assert!(offers.contains(&json!("view-screen")), "{listed}");
         assert!(!offers.contains(&json!("run-ai-task")), "{listed}");
-        assert!(listed[0]["sample"]["ai"].is_boolean(), "{listed}");
+        assert!(listed[0]["sample"]["ai"].is_null(), "{listed}");
         // Quiet on both sides: not among the sessions, no trace among the
         // host's trusted devices, nobody asked; the host lists its watcher.
         assert_eq!(controller.sessions.list(), json!([]));
@@ -10803,11 +10382,7 @@ mod hardening_tests {
         }
         ch.send(&Verdict {
             accepted: true,
-            granted: vec![
-                Permission::ViewScreen,
-                Permission::ControlInput,
-                Permission::RunAiTask,
-            ],
+            granted: vec![Permission::ViewScreen, Permission::ControlInput],
             reason: None,
             resume: None,
             about: None,
@@ -10846,12 +10421,12 @@ mod hardening_tests {
     #[test]
     fn the_kyokai_gate_reads_the_state_when_asked() {
         let host = device("1.0.0");
-        let gate = kyokai_gate(host.access.clone(), host.ai.clone());
+        let gate = kyokai_gate(host.access.clone());
         assert_eq!(
             gate(),
-            kyokai_reachable(crate::input::kyokai_input(), &host.access, &host.ai)
+            kyokai_reachable(crate::input::kyokai_input(), &host.access)
         );
-        assert!(kyokai_reachable(true, &host.access, &host.ai));
+        assert!(kyokai_reachable(true, &host.access));
         let _asked = host
             .access
             .ask(
@@ -10864,7 +10439,7 @@ mod hardening_tests {
                 None,
             )
             .unwrap();
-        assert!(!kyokai_reachable(true, &host.access, &host.ai));
+        assert!(!kyokai_reachable(true, &host.access));
         assert!(!gate(), "a connection request appeared after it was made");
     }
 
@@ -11414,7 +10989,7 @@ mod hardening_tests {
             version: "0.8.3".into(),
             device_key: STANDARD.encode(legacy_ctrl.identity.public_key()),
             signature: sign_static(&legacy_ctrl.identity, &cstatic),
-            want: vec![Permission::ViewScreen],
+            want: vec![Permission::ViewScreen].into(),
             requests: None,
             about: None,
             resume: None,

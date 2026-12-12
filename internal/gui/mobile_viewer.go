@@ -798,13 +798,6 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 						u.bump()
 						ms.bump()
 					}, func() {
-						if !v.kvm {
-							_ = a.useAILink(v.device, "")
-							ms.aiSheetDevice = v.device
-							ms.aiSheetOpen = true
-							ms.bump()
-						}
-					}, func() {
 						ms.menuSheetOpen = true
 						ms.bump()
 					})
@@ -879,7 +872,7 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					stState := v.state
 					hasPic := (v.bm != nil && v.start.Placeholder == "") || (len(v.watched) >= 2 && (v.hasAnyStreamBitmapLocked() || len(multiTiles) > 0))
 					v.mu.Unlock()
-					sheetOpen := ms.clipSheetOpen || ms.aiSheetOpen || ms.aiHistOpen || ms.typeTextOpen || ms.menuSheetOpen
+					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen
 					canCapture := !sheetOpen && stState == "" && hasPic && sb.W > 0 && sb.H > 0
 					var padRect ui.Rect
 					if u.kbOpen || laptopActive {
@@ -956,7 +949,7 @@ func (a *App) setMobileKeyboardOS(kbKey, choice string) {
 // mobileFloatingToolbar renders either the collapsed draggable edge handle or
 // the Material 3 pill toolbar inside stage, keeping u.lastBarRect and barRectSig
 // synchronized for TouchBridge hit exclusion.
-func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewerUI, stage ui.Element, barRectSig *ui.Signal[ui.Rect], onKB, onAI, onMenu func()) {
+func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewerUI, stage ui.Element, barRectSig *ui.Signal[ui.Rect], onKB, onMenu func()) {
 	c := ui.Current()
 	ms := a.mobile
 	u.ensureSigs()
@@ -1091,9 +1084,6 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 		}
 
 		slots := 4
-		if onAI != nil {
-			slots = 5
-		}
 		wantW := float32(slots)*50 + 20
 		barW := wantW
 		barLeft := float32(12)
@@ -1127,9 +1117,6 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 				a.homeVisibilityChanged()
 			})
 			btn("kb", L.MobileKeyboard(), barKeyboard, u.kbOpen, onKB)
-			if onAI != nil {
-				btn("ai", L.MobileAiTask(), navAI, ms.aiSheetOpen, onAI)
-			}
 			btn("fold", L.MobileA11yHideToolbar(), barFold, false, func() {
 				u.barFolded = true
 				u.bump()
@@ -1524,7 +1511,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 						u.kbOpen = !u.kbOpen
 						u.bump()
 						ms.bump()
-					}, nil, func() {
+					}, func() {
 						ms.menuSheetOpen = true
 						ms.bump()
 					})
@@ -1594,7 +1581,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 					sc.mu.Lock()
 					hasBM := sc.bm != nil
 					sc.mu.Unlock()
-					sheetOpen := ms.clipSheetOpen || ms.aiSheetOpen || ms.aiHistOpen || ms.typeTextOpen || ms.menuSheetOpen
+					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen
 					canCapture := !sheetOpen && hasBM && sb.W > 0 && sb.H > 0
 					var padRect ui.Rect
 					if u.kbOpen || laptopActive {
@@ -2192,7 +2179,7 @@ func (a *App) mobileDownloadAndShare(rf *remoteFiles, remotePath string) {
 	}()
 }
 
-// ---- Bottom Sheets: Menu, Type Text, Clipboard History, AI Task & History ---
+// ---- Bottom Sheets: Menu, Type Text, Clipboard History ----------------------
 
 func (a *App) mobileSheets() {
 	ms := a.mobile
@@ -2214,18 +2201,6 @@ func (a *App) mobileSheets() {
 	ui.Watch(ms.clipSheetSig.Get, func(open, _ bool) {
 		if ms.clipSheetOpen != open {
 			ms.clipSheetOpen = open
-			ms.bump()
-		}
-	})
-	ui.Watch(ms.aiSheetSig.Get, func(open, _ bool) {
-		if ms.aiSheetOpen != open {
-			ms.aiSheetOpen = open
-			ms.bump()
-		}
-	})
-	ui.Watch(ms.aiHistSig.Get, func(open, _ bool) {
-		if ms.aiHistOpen != open {
-			ms.aiHistOpen = open
 			ms.bump()
 		}
 	})
@@ -2662,234 +2637,6 @@ func (a *App) mobileSheets() {
 						})
 					}
 				})
-			})
-		})
-	})
-
-	// 4. Host AI Task sheet.
-	mobile.Sheet(ms.aiSheetSig, mobile.SheetOptions{Detents: []float32{0.76, 0.94}, Label: L.MobileAiOnHost()}, func() {
-		ui.DynamicOn(func() string {
-			ms.rev.Get()
-			return ms.aiSheetDevice
-		}, func(device string) {
-			a.mobileAISheetBody(device)
-		})
-	})
-
-	// 5. Persisted AI Task History sheet.
-	mobile.Sheet(ms.aiHistSig, mobile.SheetOptions{Detents: []float32{0.55, 0.9}, Label: L.MobileAiHistory()}, func() {
-		ui.Dynamic(func() {
-			ms.rev.Get()
-			a.prefsRev.Get()
-			mc := a.mobilePaletteFor()
-			dev := ms.aiHistDevice
-			a.mu.Lock()
-			list := slices.Clone(a.prefs.MobileAIHistory[dev])
-			p := a.prefs
-			a.mu.Unlock()
-
-			ui.Column().Key("mob-aihist-body").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8, 16, 20, 16), style.Gap(10)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-					ui.Text(L.MobileAiHistory()).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mc.OnSurface), style.Grow(1))
-					if len(list) > 0 {
-						m3TonalButton(mc, "mob-aihist-clr", L.MobileClipHistoryClear(), false).Style(style.Height(38)).OnClick(func() {
-							hist := make(map[string][]MobileAITaskSummary, len(p.MobileAIHistory))
-							for k, v := range p.MobileAIHistory {
-								if k != dev {
-									hist[k] = v
-								}
-							}
-							p.MobileAIHistory = hist
-							a.setPrefs(p)
-						})
-					}
-				})
-				if len(list) == 0 {
-					ui.Text(L.MobileAiHistoryEmpty()).Style(style.TextColor(mc.OnSurfaceVariant))
-					return
-				}
-				ui.ScrollView().Key("mob-aihist-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Gap(8)).Children(func() {
-					for _, item := range list {
-						m3Card(mc, "mob-aih-"+strconv.FormatUint(item.ID, 10)).Style(style.Padding(14), style.Gap(4)).Children(func() {
-							ui.Text(item.Instruction).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
-							meta := fmt.Sprintf("#%d · %s · %d steps", item.ID, item.State, item.Steps)
-							if item.InputTokens > 0 || item.OutTokens > 0 {
-								meta += " · " + L.MobileAiTokens(item.InputTokens, item.OutTokens)
-							}
-							ui.Text(meta).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-						})
-					}
-				})
-			})
-		})
-	})
-}
-
-func (a *App) mobileAISheetBody(device string) {
-	mc := a.mobilePaletteFor()
-
-	ui.Column().Key("mob-ai-sheet-"+device).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8, 16, 16, 16), style.Gap(10)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(L.MobileAiOnHost()).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mc.OnSurface), style.Grow(1))
-			m3TonalButton(mc, "mob-ai-openhist", L.MobileAiHistory(), false).Style(style.Height(38)).OnClick(func() {
-				a.mobile.aiHistDevice = device
-				a.mobile.aiHistOpen = true
-				a.mobile.bump()
-			})
-		})
-
-		// Conversation body updates live without remounting the prompt input below.
-		ui.Dynamic(func() {
-			a.uiRev.Get()
-			a.mu.Lock()
-			link := a.aiLinks[device]
-			a.mu.Unlock()
-			if link == nil {
-				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Padding(20)).Children(func() {
-					ui.Text(L.MobileConnecting()).Style(style.TextColor(mc.OnSurfaceVariant))
-				})
-				return
-			}
-			snap := link.snapshot()
-			if snap.task != nil {
-				a.recordMobileAIHistory(device, snap.task)
-			}
-			if snap.phase.State != "connected" {
-				ui.Text(L.MobileConnecting() + " (" + snap.phase.State + ")").Style(style.TextColor(mc.OnSurfaceVariant))
-				return
-			}
-			if !snap.run && !snap.approve {
-				ui.Text(L.MobileAiNotAllowed()).Style(style.TextColor(mc.Error))
-				return
-			}
-			if snap.err != "" {
-				ui.Text(snap.err).Style(style.FontSize(12), style.TextColor(mc.Error))
-			}
-
-			ui.ScrollView().Key("mob-ai-conv-"+device).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0), style.Gap(8)).Children(func() {
-				task := snap.task
-				if task == nil {
-					ui.Text(L.MobileAiNoTask()).Style(style.TextColor(mc.OnSurfaceVariant))
-					return
-				}
-				m3Card(mc, "mob-ai-taskcard").Style(style.Padding(14), style.Gap(6)).Children(func() {
-					ui.Text(task.Instruction).Style(style.FontWeight(700), style.TextColor(mc.OnSurface))
-					ui.Textf("State: %s · Steps: %d", task.State, len(task.Steps)).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-					if task.Tokens.Input > 0 || task.Tokens.Output > 0 {
-						ui.Text(L.MobileAiTokens(int(task.Tokens.Input), int(task.Tokens.Output))).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-					}
-					if task.Text != "" {
-						ui.Text(task.Text).Style(style.FontSize(13), style.TextColor(mc.OnSurface)).Selectable()
-					}
-				})
-
-				// Safety confirmation banner when waiting for approval.
-				if task.Approval != nil && snap.approve {
-					ui.Column().Key("mob-ai-approve").Style(style.Width(style.Fill), style.Padding(14), style.Radius(mobileCardRadius), style.Background(mc.Warning.Alpha(0.14)), style.BorderWidth(1), style.BorderColor(mc.Warning), style.Gap(8)).Children(func() {
-						ui.Text(L.MobileAiWaitingApproval()).Style(style.FontWeight(700), toneTextColor(mc.Warning))
-						ui.Text(describeAction(task.Approval.Action)).Style(style.FontSize(13), style.TextColor(mc.OnSurface))
-						ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-							m3OutlinedButton(mc, "mob-ai-dec-no", L.MobileDecline(), mc.Error, false).Style(style.Grow(1)).OnClick(func() {
-								link.send(map[string]any{"type": "ai-decide", "id": task.ID, "approve": false})
-							})
-							m3FilledButton(mc, "mob-ai-dec-yes", L.MobileApprove(), false).Style(style.Grow(1)).OnClick(func() {
-								link.send(map[string]any{"type": "ai-decide", "id": task.ID, "approve": true})
-							})
-						})
-					})
-				}
-
-				// Task controls: Pause / Resume / Stop / Export Markdown.
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
-					switch task.State {
-					case "running":
-						m3TonalButton(mc, "mob-ai-pause", L.MobileAiPause(), false).Style(style.Height(42)).OnClick(func() {
-							link.send(map[string]any{"type": "ai-command", "id": task.ID, "command": "pause"})
-						})
-						m3OutlinedButton(mc, "mob-ai-stop", L.MobileAiStop(), mc.Error, false).Style(style.Height(42)).OnClick(func() {
-							link.send(map[string]any{"type": "ai-command", "id": task.ID, "command": "cancel"})
-						})
-					case "paused":
-						m3FilledButton(mc, "mob-ai-resume", L.MobileAiResume(), false).Style(style.Height(42)).OnClick(func() {
-							link.send(map[string]any{"type": "ai-command", "id": task.ID, "command": "resume"})
-						})
-						m3OutlinedButton(mc, "mob-ai-stop2", L.MobileAiStop(), mc.Error, false).Style(style.Height(42)).OnClick(func() {
-							link.send(map[string]any{"type": "ai-command", "id": task.ID, "command": "cancel"})
-						})
-					}
-					if a.hostHas(device, featureAISessions) {
-						m3OutlinedButton(mc, "mob-ai-export", L.AIExport(), mc.OnSurface, false).Style(style.Height(42)).OnClick(func() {
-							outPath := filepath.Join(os.TempDir(), fmt.Sprintf("kyokai-task-%d.md", task.ID))
-							link.exportTo(task.ID, outPath)
-						})
-					}
-				})
-
-				for i, step := range task.Steps {
-					ui.Row().Key("mob-aistep-"+strconv.Itoa(i)).Style(style.Width(style.Fill), style.Padding(8, 12), style.Radius(12), style.Background(mc.SurfaceContainerLow)).Children(func() {
-						ui.Text(describeAction(step.Action)).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-					})
-				}
-			})
-		})
-
-		// Composer mounts once when connected with run permission so typing never loses focus.
-		ui.DynamicOn(func() bool {
-			a.uiRev.Get()
-			a.mu.Lock()
-			link := a.aiLinks[device]
-			a.mu.Unlock()
-			if link == nil {
-				return false
-			}
-			snap := link.snapshot()
-			return snap.phase.State == "connected" && snap.run
-		}, func(canRun bool) {
-			if !canRun {
-				return
-			}
-			a.mu.Lock()
-			link := a.aiLinks[device]
-			a.mu.Unlock()
-			if link == nil {
-				return
-			}
-			draftSig := ui.NewSignal(link.snapshot().draft)
-			submitAI := func() {
-				txt := strings.TrimSpace(draftSig.Peek())
-				if txt == "" {
-					return
-				}
-				a.mu.Lock()
-				curLink := a.aiLinks[device]
-				a.mu.Unlock()
-				if curLink == nil {
-					return
-				}
-				snap := curLink.snapshot()
-				curLink.setDraft("")
-				draftSig.Set("")
-				activeTask := snap.task != nil && (snap.task.State == "running" || snap.task.State == "paused" || snap.task.State == "approval")
-				if activeTask || (snap.task != nil && snap.task.State == "done") {
-					curLink.send(map[string]any{"type": "ai-reply", "id": snap.task.ID, "text": txt})
-				} else {
-					key := strconv.FormatInt(time.Now().UnixNano(), 36)
-					curLink.send(map[string]any{"type": "ai-start", "key": key, "instruction": txt})
-				}
-			}
-			ui.TextInput(draftSig).Placeholder(L.MobileAiTaskHint()).
-				OnSubmit(submitAI).OnChange(func() {
-				a.mu.Lock()
-				curLink := a.aiLinks[device]
-				a.mu.Unlock()
-				if curLink != nil {
-					curLink.setDraft(draftSig.Peek())
-				}
-			}).
-				Key("mob-ai-input-" + device).Style(style.Width(style.Fill))
-			ui.Dynamic(func() {
-				empty := strings.TrimSpace(draftSig.Get()) == ""
-				m3FilledButton(mc, "mob-ai-send-"+device, L.MobileAiSend(), empty).Style(style.Width(style.Fill)).OnClick(submitAI)
 			})
 		})
 	})

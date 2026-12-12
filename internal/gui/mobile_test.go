@@ -40,7 +40,7 @@ func TestMobileViewsResponsiveAndLocales(t *testing.T) {
 				{
 					DeviceID: "657365333",
 					Last:     1797400000,
-					Features: []string{"wake", "tunnel", "nanokvm", "ai-sessions"},
+					Features: []string{"wake", "tunnel", "nanokvm"},
 					Saved:    localapi.Saved{Password: true, SSH: true},
 					About:    localapi.About{Name: "Studio Mac", Maker: "Apple", Model: "Mac14,13", OS: "macos"},
 				},
@@ -756,7 +756,6 @@ func TestMobileBackgroundPowerSavingDefault(t *testing.T) {
 	svc := &serviceTab{app: a, device: "222333444", service: serviceRDP, name: "Win", kind: "Remote Desktop", phase: svcRunning}
 	a.services[svc.tabKey()] = svc
 	a.mobile.terms["555000555:ssh:1"] = &mobileTermSession{app: a, device: "555000555", name: "Linux", state: "connected"}
-	a.aiLinks["333444555"] = &aiLink{app: a, device: "333444555", panes: 2}
 
 	a.mobileSyncSessions()
 	if calls := h.calls(); len(calls) != 0 {
@@ -783,8 +782,8 @@ func TestMobileBackgroundPowerSavingDefault(t *testing.T) {
 	if _, ok := a.viewers[v.tabKey()]; ok {
 		t.Fatal("viewer remained open after backgrounding in power-saving mode")
 	}
-	if len(a.services) != 0 || len(a.mobile.terms) != 0 || len(a.aiLinks) != 0 {
-		t.Fatalf("expected all sessions closed, got services=%d terms=%d aiLinks=%d", len(a.services), len(a.mobile.terms), len(a.aiLinks))
+	if len(a.services) != 0 || len(a.mobile.terms) != 0 {
+		t.Fatalf("expected all sessions closed, got services=%d terms=%d", len(a.services), len(a.mobile.terms))
 	}
 }
 
@@ -848,7 +847,6 @@ func TestMobileTaskRemovedStopsEngineAndSessions(t *testing.T) {
 	svc := &serviceTab{app: a, device: "222333444", service: serviceVNC, name: "Mac", kind: "VNC", phase: svcRunning}
 	a.services[svc.tabKey()] = svc
 	a.mobile.terms["555000555:ssh:1"] = &mobileTermSession{app: a, device: "555000555", name: "Linux", state: "connected"}
-	a.aiLinks["333444555"] = &aiLink{app: a, device: "333444555", panes: 1}
 
 	a.mobileOnTaskRemoved()
 
@@ -898,5 +896,149 @@ func TestMobileSettingsKeepBackgroundToggle(t *testing.T) {
 	tt.Frame()
 	if a.prefs.KeepBackgroundSessions {
 		t.Fatal("tapping KeepBackgroundSessions switch again did not disable it")
+	}
+}
+
+// TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates guards against the
+// scroll-jump-to-top regression where periodic status refreshes tore down and
+// recreated mob-det-scroll-<device> at scrollY = 0.
+func TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.initMobile()
+	a.status.Network.State = "online"
+	now := time.Now().UnixMilli()
+	a.status.Recent = []localapi.RecentDevice{{
+		DeviceID: "657365333",
+		Last:     1797400000,
+		Features: []string{"wake", "tunnel", "nanokvm"},
+		Saved:    localapi.Saved{Password: true, SSH: true, VNC: true},
+		Routes:   []localapi.Route{{Address: "192.168.1.20"}, {Address: "mac-mini.local"}},
+		About:    localapi.About{Name: "Mac mini (2024)", Maker: "Apple", Model: "Mac16,10", OS: "macos"},
+	}}
+	a.status.Network.Devices = []localapi.NetworkDevice{{DeviceID: "657365333", Path: "direct", LatencyMS: 5}}
+	makeSample := func(cpu float64, memUsed uint64) *localapi.SystemSample {
+		return &localapi.SystemSample{
+			UptimeS:  27 * 86400,
+			CPU:      localapi.CPUUse{Usage: cpu, Cores: 10, User: cpu * 0.7, System: cpu * 0.3},
+			Memory:   localapi.Usage{Used: memUsed, Total: 17_000_000_000},
+			GPU:      &localapi.GPUUse{Usage: 14},
+			Disk:     localapi.Usage{Used: 420_000_000_000, Total: 512_000_000_000},
+			Net:      localapi.NetRates{RxBps: 500_000, TxBps: 120_000},
+			Services: []string{serviceSSH, serviceVNC},
+			Offers:   []string{localapi.PermViewScreen, localapi.PermSeeStatus, localapi.PermUseSSH, localapi.PermUseVNC},
+		}
+	}
+	a.status.Watching = []localapi.Watched{{DeviceID: "657365333", State: "watching", ReceivedAt: now, Sample: makeSample(13, 13_700_000_000)}}
+	a.mobile.selectedDev = "657365333"
+
+	tt := ui.NewTester(a.MobileView, 390, 640)
+	tt.Frame()
+	tt.Frame()
+
+	before, ok := tt.Find(L.MobileRemoveDevice())
+	if !ok {
+		t.Fatalf("Remove device button not found in device detail: %q", tt.Texts())
+	}
+
+	// Scroll downward on the device detail ScrollView.
+	tt.Scroll(ui.Point{X: 195, Y: 320}, 0, 240)
+	tt.Frame()
+	tt.Frame()
+
+	scrolled, ok := tt.Find(L.MobileRemoveDevice())
+	if !ok {
+		t.Fatal("Remove device button disappeared after scrolling")
+	}
+	if scrolled.Y >= before.Y-50 {
+		t.Fatalf("ScrollView did not scroll down: before.Y=%v, scrolled.Y=%v", before.Y, scrolled.Y)
+	}
+
+	// Simulate several periodic telemetry refreshes and a toast update.
+	for i := range 3 {
+		st := *a.status
+		st.Network.Devices = []localapi.NetworkDevice{{DeviceID: "657365333", Path: "direct", LatencyMS: 6 + i}}
+		st.Watching = []localapi.Watched{{
+			DeviceID:   "657365333",
+			State:      "watching",
+			ReceivedAt: time.Now().UnixMilli(),
+			Sample:     makeSample(18+float64(i*5), 14_000_000_000+uint64(i)*100_000_000),
+		}}
+		a.statusPushed(&st)
+		a.update(func() { a.setToast("updated", false) })
+		tt.Frame()
+		tt.Frame()
+	}
+
+	after, ok := tt.Find(L.MobileRemoveDevice())
+	if !ok {
+		t.Fatal("Remove device button disappeared after status refreshes")
+	}
+	if after.Y > scrolled.Y+10 {
+		t.Fatalf("ScrollView jumped back toward top after status updates: before.Y=%v, scrolled.Y=%v, after.Y=%v", before.Y, scrolled.Y, after.Y)
+	}
+}
+
+// TestMobileFloatingIslandAndDeviceDetailActions verifies the Material 3
+// Expressive floating navigation island on compact screens and the icon-backed
+// Device Detail actions with zero discontinued AI buttons.
+func TestMobileFloatingIslandAndDeviceDetailActions(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.initMobile()
+	a.status.Network.State = "online"
+	a.status.Recent = []localapi.RecentDevice{{
+		DeviceID: "657365333",
+		Last:     1797400000,
+		Features: []string{"wake", "tunnel"},
+		About:    localapi.About{Name: "Mac mini (2024)", Maker: "Apple", Model: "Mac16,10", OS: "macos"},
+	}}
+	a.status.Watching = []localapi.Watched{{
+		DeviceID:   "657365333",
+		State:      "watching",
+		ReceivedAt: time.Now().UnixMilli(),
+		Sample: &localapi.SystemSample{
+			Services: []string{serviceSSH, serviceVNC},
+			Offers:   []string{localapi.PermUseSSH, localapi.PermUseVNC},
+		},
+	}}
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+	tt.Frame()
+
+	// Floating island tab switching via accessible RoleTab labels.
+	sessTab, ok := tt.AccessByRole(ui.RoleTab, L.MobileNavSessions())
+	if !ok {
+		t.Fatalf("floating island Sessions tab not found")
+	}
+	tt.ClickAt(sessTab.Bounds.Center())
+	tt.Frame()
+	if a.mobile.navTab != 1 {
+		t.Fatalf("navTab = %d after tapping Sessions tab, want 1", a.mobile.navTab)
+	}
+	devTab, ok := tt.AccessByRole(ui.RoleTab, L.MobileNavDevices())
+	if !ok {
+		t.Fatalf("floating island Devices tab not found")
+	}
+	tt.ClickAt(devTab.Bounds.Center())
+	tt.Frame()
+
+	// Open Device Detail and verify action buttons (no AI buttons).
+	a.mobile.selectedDev = "657365333"
+	a.mobile.bump()
+	tt.Frame()
+	tt.Frame()
+	for _, want := range []string{L.MobileOpenDesktop(), L.MobileActionWake(), L.MobileServiceSsh(), L.MobileServiceVnc()} {
+		if !tt.HasText(want) {
+			t.Errorf("Device Detail missing expected action %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("AI task") {
+		t.Error("Device Detail still renders discontinued AI task button")
 	}
 }

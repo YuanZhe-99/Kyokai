@@ -15,7 +15,7 @@ import (
 // topTabsDesktop is a demo app in the top tab bar with a desktop's picture
 // alone in the main window.
 func topTabsDesktop(t *testing.T) (*App, *viewer) {
-	a := aiDemoApp(t)
+	a := demoApp(t)
 	a.prefs.NavLayout = "top"
 	v := &viewer{app: a, device: "657365333", title: "Studio Mac · 657 365 333", preset: 1, fpsCap: "30 fps",
 		start: videoStart{Codec: "h264", Width: 320, Height: 180}, bm: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 320, 180))),
@@ -107,7 +107,10 @@ func TestTopTabControls(t *testing.T) {
 	}
 
 	// Two panes shown keep their headers, however wide.
-	tb := addAITab(a, "657365333", AIRecord{ID: "h", Device: "657365333", Title: "Rename the report", Updated: 1})
+	tb := &viewer{app: a, device: "402118905", title: "NUC · 402 118 905",
+		phase: localapi.SessionInfo{ID: 2, DeviceID: "402118905", State: "connected"}}
+	a.viewers[tb.tabKey()] = tb
+	a.main.tabs = append(a.main.tabs, tb)
 	a.main.mu.Lock()
 	a.main.placeLocked(tb, v, zoneRight)
 	a.main.mu.Unlock()
@@ -140,31 +143,6 @@ func TestTopTabControls(t *testing.T) {
 	}
 }
 
-// TestTopTabControlsAI checks an AI session's Rename and Watch its screen
-// going into its top tab with its splits, and its header back while its
-// title is typed.
-func TestTopTabControlsAI(t *testing.T) {
-	a := aiDemoApp(t)
-	a.prefs.NavLayout = "top"
-	tb := addAITab(a, "657365333", AIRecord{ID: "h", Device: "657365333", Title: "Rename the report", Updated: 1})
-	tt := ui.NewTester(a.main.view, 1500, 860)
-	settleFrames(tt)
-	shot(t, tt, "toptabs-ai")
-	if a.main.inTab != tb.tabKey() {
-		t.Fatalf("controls in the tab of %q, want the AI session's", a.main.inTab)
-	}
-	if r, ok := tt.Find(L.AIRename()); !ok || r.Y > 46 {
-		t.Errorf("Rename at %+v (found %v), want in the tab bar", r, ok)
-	}
-	name := "Q3"
-	tb.renaming = &name
-	a.bumpUI()
-	settleFrames(tt)
-	if a.main.inTab != "" {
-		t.Errorf("renaming: controls in the tab of %q, want the header", a.main.inTab)
-	}
-}
-
 // TestTopTabControlsHome checks that Home alone, as a fresh start shows it,
 // gives its splits to its tab.
 func TestTopTabControlsHome(t *testing.T) {
@@ -186,9 +164,7 @@ func TestTopTabControlsHome(t *testing.T) {
 // the choice remounts the tab, and a list counted open froze the top tabs
 // (and kept the keyboard from the panes) for good.
 func TestTopTabSplitListCloses(t *testing.T) {
-	a := aiDemoApp(t)
-	a.prefs.NavLayout = "top"
-	tb := addAITab(a, "657365333", AIRecord{ID: "s", Device: "657365333", Title: "Tidy up", Updated: 1})
+	a, tb := topTabsDesktop(t)
 	tt := ui.NewTester(a.main.view, 1600, 900)
 	settleFrames(tt)
 	if a.main.inTab != tb.tabKey() {

@@ -25,12 +25,10 @@
   trusted devices, the known hosts, the hosts' saved passwords and what else is saved for them (their
   services' sign-ins, [remote-services.md](remote-services.md)), the
   sign-in keys (this device's, private parts included, and those that can connect to it)
-  ([identity-and-access.md](identity-and-access.md)) and the AI
-  providers' API keys. The local API carries the network secret only from the GUI (or
+  ([identity-and-access.md](identity-and-access.md)). The local API carries the network secret only from the GUI (or
   `ctl`) to the engine, never back; `ctl` reads it from the environment, not the command line. The same
   holds for the permanent password and the password typed to connect (`KYOKAI_PERMANENT_PASSWORD`,
   `KYOKAI_PASSWORD`); the core keeps a typed password in memory only until that session ends and then zeroizes it.
-  A provider key travels the same way (`KYOKAI_AI_KEY` for `ctl ai-key`) and is never returned.
   A sign-in key's private part goes only from the GUI to the engine (`keys.add`) and never leaves the
   core again: the engine signs with it — a Kyokai key login, or an SSH user-auth request for the
   engine's owner — and never returns it.
@@ -38,7 +36,7 @@
 ## Clipboard
 
 Sharing needs the `clipboard` permission, starts with copies made after the session began and
-never offers text that Kyokai itself copied ([computer-use.md](computer-use.md)): on Windows by the
+never offers text that Kyokai itself copied ([remote-desktop.md](remote-desktop.md)): on Windows by the
 clipboard's owner, and on every system by its SHA-256, which the GUI records with the engine
 (`clipboard.mine`) before each copy of its own, the last 8 kept.
 
@@ -69,39 +67,11 @@ signing in right then, never in the status, a log or another device.
 ## Status watchers
 
 A device that holds a password or a key within the password grants may watch this computer's
-status ([computer-use.md](computer-use.md), "Host status"): its load, memory, disk, network rates,
+status ([remote-desktop.md](remote-desktop.md), "Host status"): its load, memory, disk, network rates,
 battery, uptime and which of its remote services listen — nothing on the screen, no input, no
 files. Watchers are never asked about, so the host's user turns `see-status` off in the password
 grants to keep everyone out, and Access lists who watches now. On the controller the samples
 stay in memory, and only for the hosts its GUI shows while its main window is open.
-
-## AI tasks
-
-- The model runs on the host's provider account: each source's key goes only to that source, over
-  HTTPS (plain HTTP is allowed only to a server on this computer, which is never sent a key);
-  changing a source's address or protocol deletes its key,
-  and never into a log, an error, the status, the history or another device.
-- Screenshots exist in memory for the task's conversation and go only to the chosen provider; the
-  history (`ai-tasks.json`) keeps instructions, the model's text and the actions, never a picture.
-  Kyokai's own windows are excluded from capture (`SetContentProtection`), so the AI sessions and
-  approvals never reach the model. The host user can turn this off in Security (Privacy, "Hide
-  Kyokai from screen capture", on by default) to see and change Kyokai through another
-  remote-desktop tool, or through Kyokai itself, on an unattended computer (turning it off asks
-  first); the windows then appear in every capture, including Kyokai's own video and the AI's
-  screenshots, and a person's input from a session with `control-input` reaches them too — the
-  host's AI never, and nobody while a controller waits for the host user's answer or the AI for
-  an approval, so no one answers those in the host user's place. The GUI tells the engine with
-  `input.kyokai`; an engine of an older version refuses it and keeps them guarded.
-- The model's proposals are only input: every action is parsed, bounds-checked against the latest
-  screenshot and executed by the host's own executor; the approval policy decides from facts the
-  system gives about the action's target, never from the model ([computer-use.md](computer-use.md#approvals)); nothing runs commands or code, and nothing
-  the AI does is injected into a Kyokai window, whatever the host user lets people do (pointer input
-  by the window under it, keys by the focused window).
-- Local input, pause, cancel and the emergency stop revoke the task's input lease at once; a
-  response that arrives afterwards never acts ([computer-use.md](computer-use.md)).
-- A controller's task runs with the host's key under the host's approval policy; the controller
-  needs `run-ai-task` to start or steer and `approve-ai-action` to approve; the host keeps one AI
-  record, so any such controller steers the host's task, whoever started it. The host's user sees every task and can pause, stop or approve any of them.
 
 ## Device identity
 
@@ -127,8 +97,7 @@ one were broken.
 | Device identity | Ed25519 | ML-DSA-65, pinned beside the device key ([identity-and-access.md](identity-and-access.md)) |
 | Sign-in keys | Ed25519 | ML-DSA-65 keys (`kyokai-mldsa65`) |
 | Helper bundles | Ed25519 (`bundle.sig`) | ML-DSA-65 (`bundle.pqsig`), both required once the build embeds its release key ([run-modes.md](run-modes.md), "Updates") |
-| HTTPS from the Rust core (AI providers) | X25519 | `X25519MLKEM768` (TLS 1.3, `rustls`), offered first |
-| HTTPS from Go and the sidecar | X25519 | `X25519MLKEM768`, the default of Go 1.27 and Bun 1.4 |
+| HTTPS from Go | X25519 | `X25519MLKEM768`, the default of Go 1.27 |
 | The built-in SSH client | curve25519 | `mlkem768x25519-sha256` where the server offers it |
 
 A session with a peer that has no post-quantum support still works, encrypted classically; the
@@ -158,7 +127,7 @@ stderr there; the GUI points its own at `logs/gui-crash.log`. Audited on 2026-10
 (the capture method, the codec, the encoder and whether it runs in hardware), why video or sound
 did not open (with the system's error), and on a Mac host the privacy permissions it has — never a
 password, key, address or Device ID; a panic in the core is recorded with its thread, place and
-backtrace; a provider's error carries its status and message, never the key. A Go crash trace (in
+backtrace. A Go crash trace (in
 `engine.log`, and `gui-crash.log` for the GUI, which also notes an engine that ended with an
 error and every goroutine's stack when its main thread has not answered for 10 seconds) holds the stack and the runtime's message, which never include secrets. The macOS helper's
 launchd job sends its stderr to `helper.log` in its state directory until the engine points it at
@@ -187,12 +156,9 @@ change with `logs.set`) then:
 - keep the connection history only in memory (`access.history`): trusted devices and known hosts
   move out of the secrets store and are gone when the engine stops, so after a restart a known
   Device ID with a new key is no longer flagged and Recent starts empty. The choice itself
-  (`no_history`) is kept, so the next start keeps none either;
-- keep the GUI's AI sessions (`ai_sessions` in `gui.json`: which device each ran on, and when)
-  and the AI tasks' kept conversations (`ai-conversations`) only in memory.
+  (`no_history`) is kept, so the next start keeps none either.
 
-Saved passwords, names given to devices, per-device viewer settings and this computer's AI task
-history (`ai-tasks.json`) are the user's own settings and stay. Reports the system writes itself (macOS crash reports in
+Saved passwords, names given to devices and per-device viewer settings are the user's own settings and stay. Reports the system writes itself (macOS crash reports in
 `~/Library/Logs/DiagnosticReports`, Windows Error Reporting) are outside Kyokai's control. Turning
 No logs off writes this run's history to the store again and logs from then on.
 
@@ -233,10 +199,8 @@ reads only the app folder recorded at install, on a local disk, and only regular
 | A session with a host | a network member or relay impersonating a device, reading or changing traffic | Noise XX end to end over EasyTier, each static key signed by the device key; host keys pinned on first use; a changed key is refused |
 | The host's passwords | guessing them online or offline | OPAQUE (nothing to guess offline from the wire), rate limits per address with a global backoff that spares pinned keys, the host's confirmation for anything beyond the password grants |
 | Permissions | a controller doing more than it was granted | each request checked against the session's permissions on the host; no permission implies another; network membership grants none |
-| Provider keys and secrets | leaking through logs, the status, sessions or files | only towards the engine on the local API, kept in the secrets store, never logged or returned; a provider key reaches the agent sidecar over its pipe for one request at a time and is never written ([architecture.md](architecture.md#the-agent-sidecar)) |
-| The host's desktop under AI | a model (or text on the screen steering it) acting against the user | proposals are only input, validated and executed by the host; approvals; local input and take-over pause at once; late responses never act; Kyokai's windows are neither captured nor injected into by the AI (people controlling the host reach them only while the host user lets it, and never while a request or an approval waits) |
-| Old messages | replaying input, commands or logins | Noise nonces; resume tokens single-use, bound to the controller's key and valid 2 minutes; commands never re-sent after a reconnect; idempotent task start |
-| A revoked device | coming back | revoking ends its live sessions and drops its resume tokens; its task pauses when its session ends |
+| Old messages | replaying input, commands or logins | Noise nonces; resume tokens single-use, bound to the controller's key and valid 2 minutes; commands never re-sent after a reconnect |
+| A revoked device | coming back | revoking ends its live sessions and drops its resume tokens |
 | Services behind tunnels | a controller reaching a host's SSH, Remote Desktop or VNC, or a service trusting its loopback | each service its own permission, off by default and asking the host's user; tunnels only to the loopback port of the service named; a service that does not answer is refused by name; buffers bounded both ways; saved service passwords returned only to the owner or operator at a client's sign-in |
 | Sign-in keys | a proof replayed into another session, a key put to other uses, a private key leaking | a proof signs the handshake after frame 2 and both device keys; private keys never leave the core; the engine signs SSH only for an SSH user-auth request with that key, for the owner or operator only; removing a key that can connect keeps it out at once |
 | The local API | another local user driving the engine | peer credentials, the engine's own user only |
@@ -246,8 +210,8 @@ reads only the app folder recorded at install, on a local disk, and only regular
 | Files on the clipboard | a peer writing outside the receiving folder, overwriting files, filling the disk, or making the helper read files as SYSTEM | the `files` permission; every path checked (no `..`, absolute paths, reserved names or devices) and written only as new files inside the session's folder, deleted when the session ends; 1000 entries and 1 GiB per offer, checked on both sides and while receiving; the helper reads and writes as the console's user and never interprets the bytes |
 | The host user's control | a controller locking them out with the input block or privacy mode | both need `control-input`, end with the session, and the host user lifts them with Ctrl+Alt+Shift+Esc (seen by the block's own hook) or Ctrl+Alt+Del (never hookable); Ctrl+Alt+Del is sent only by the helper, with the services policy switched on just for the call |
 
-Out of scope: malware running as the same user (it can drive the desktop anyway), someone at the
-unlocked desktop, and a compromised provider.
+Out of scope: malware running as the same user (it can drive the desktop anyway) and someone at the
+unlocked desktop.
 
 ## Known limitations
 
@@ -266,6 +230,3 @@ unlocked desktop, and a compromised provider.
 - A device that knows the password gets the password grants without anyone confirming; turning the
   grants off in Access (or a password change) keeps it out. A device without the password
   can still ask, and is held back by the confirmation and the rate limits.
-- An AI task sends the screen to the provider the host's user chose, including whatever other
-  apps show; the approval policy and local input are defence in depth, not a classifier of every
-  sensitive action.

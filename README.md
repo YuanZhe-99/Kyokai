@@ -1,55 +1,35 @@
 # Kyokai (鏡界)
 
-**AI Computer Use across devices.**
+**Remote desktop and encrypted service tunnels across devices.**
 
-Kyokai lets a person, or an AI agent, operate another computer. Devices find each other by a
-Device ID over standard [EasyTier](https://github.com/EasyTier/EasyTier) networks, every connection
-is end-to-end encrypted and authorized by the host, and AI tasks always run on the computer being
-operated, with that computer's own provider key, policies and approvals. On desktops one app does
-both sides (let others in, and reach your other machines); on Android it acts as a controller.
+Kyokai lets you view and control another computer over standard
+[EasyTier](https://github.com/EasyTier/EasyTier) networks or direct addresses. Devices find each
+other by a persistent Device ID, every connection is end-to-end encrypted and authorized by the
+host, and one desktop app handles both sides (let others in, and reach your other machines); on
+Android it acts as a controller.
 
 [Download](https://github.com/YuanZhe-99/Kyokai/releases/latest) ·
 [User guide](doc/en-us/user-guide.md) · [Documentation](doc/en-us/README.md) ·
 [中文文档](doc/zh-cn/README.md)
 
-> **1.1.6** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
+> **1.2.0** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
 > and Wayland) and Android 8.0+ (`arm64-v8a`, controller only; merged from the archived
 > [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). Since
 > `1.0.0`: sound and quality presets for Apple Screen Sharing, upgraded VNC, RDP and SSH/SFTP
 > clients, a choice of sidebar or top tabs, and a Virtual Retina display with Dynamic resize for
-> Mac hosts. `1.1` keeps sessions smooth on lossy paths, `1.1.1` fixes an abort on macOS when
-> EasyTier starts a helper program, `1.1.2` fixes severe crackling in Windows host sound,
-> `1.1.3` folds a pane's header into its top tab when there is room, `1.1.4` reconnects to a
-> device whose network lost its way back to this one, `1.1.5` reconnects after a helper update
-> without asking and keeps the toolbar still, and `1.1.6` evens the room round a top tab and switches
-> tabs without a flash. What was verified where,
-> and how, is in the [platform notes](doc/en-us/platform-notes.md).
+> Mac hosts. `1.1.x` kept sessions smooth on lossy paths, fixed macOS helper subprocess exits and
+> Windows loopback sound crackling, folded pane headers into top tabs, and recovered one-way
+> EasyTier routes. `1.2.0` removes AI computer use and its Bun/Pi sidecar to focus on remote
+> desktop and encrypted service tunnels (offering a **Clean up** action for leftover local AI
+> files), overhauls the Android interface with a Material 3 Expressive floating bottom dock and
+> icon actions (fixing Device Detail scrolling during status updates), and adds OS-specific release
+> shortcut hints (`Ctrl+Alt+Shift+M` / `Control+Option+Shift+M`) plus a customizable release
+> shortcut for Relative mouse (3D games). What was verified where, and how, is in the
+> [platform notes](doc/en-us/platform-notes.md).
 
 ## What it does
 
-### AI Computer Use
-
-Send a task in plain language to another computer. The host captures its own screen, asks its AI
-provider for the next actions, checks each one against its own policy and performs the allowed
-ones itself. The controller never sees the host's key and never runs anything on the host; both
-desktop and Android controllers can start tasks, reply, approve or decline actions and review task
-history.
-
-- Claude, OpenAI and 20+ templates (OpenRouter, Gemini, Qwen, Ollama, LM Studio, …) or any
-  OpenAI-compatible server that sees images and calls tools; the agent loop runs on
-  [Pi](https://github.com/earendil-works/pi).
-- AI sessions: conversations kept across replies and restarts, with fork, compact and export to
-  Markdown, and a model and thinking level per task.
-- Approvals: ask for every action, or **Auto**, where routine actions run and risky ones (system
-  shortcuts, settings, terminals, deleting, sending, paying, installing, …) still ask.
-- Scope: the host user grants apps, windows and folders; the rest of the screen is dimmed for the
-  AI and actions there are refused.
-- The host user always wins: their own keyboard or mouse takes over at once; pause, cancel and
-  emergency stop are always there, and tasks pause when the computer sleeps.
-- An element list beside each screenshot (UI Automation, AX, AT-SPI, with the system's OCR) and,
-  on Windows, an AI that works in its window while the person uses another.
-
-### Manual control
+### Remote Desktop
 
 - The host's screen in H.264, HEVC, VP9, AV1 or VP8, in hardware where the system has it (Media
   Foundation, VideoToolbox, VA-API and Android `MediaCodec`), full colour 4:4:4, with adaptive
@@ -59,7 +39,8 @@ history.
   with your layout; **Legacy**. **Swap Ctrl and Cmd** is enabled by default between macOS and
   Windows or Linux.
 - Clipboard text, images and files; sound; the remote pointer; several displays, each in a pane of
-  its own; waking a dark display, on the lock screen too.
+  its own; waking a dark display, on the lock screen too; Virtual Retina display with Dynamic
+  resize for Mac hosts.
 - Session actions on Windows hosts: lock, Ctrl+Alt+Del, block the host's input, privacy mode, lock
   when the session ends.
 
@@ -79,10 +60,10 @@ history.
   aligned) built from the same Go/MyGo UI and embedded Rust core (`libkyokai_core.so`), replacing
   the archived [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) Flutter repository and
   upgrading in place over `0.1.3` with your Device ID, networks and saved credentials preserved.
-- Adaptive Material Design 3 interface with Android 12+ Material You dynamic colors (falling back
-  to Kyokai's jade-teal theme): bottom navigation on phones, side rail with two-pane master-detail
-  (or floating capsule dock) on tablets and unfolded foldables, and live host status telemetry
-  cards and charts.
+- Adaptive Material Design 3 Expressive interface with Android 12+ Material You dynamic colors
+  (falling back to Kyokai's jade-teal theme): floating stadium navigation island on phones, side
+  rail with two-pane master-detail on tablets and unfolded foldables, icon-backed device actions,
+  and live host status telemetry cards and charts.
 - Hardware H.264/HEVC decoding (`AMediaCodec`), 48 kHz Opus sound, foreground session service,
   multi-touch on-screen touchpad (tap, double-tap, two-finger right-click, three-finger
   middle-click, inertia scroll, tap-hold drag), and a computer keyboard with `Shift` and macOS
@@ -90,8 +71,8 @@ history.
 - **Foldable Laptop Mode**: half-folded horizontal hinge posture puts the remote display above the
   hinge and a full 5-row ANSI keyboard above a centered palmrest touchpad below it across Kyokai
   desktops, NanoKVM, RDP and VNC.
-- Full controller support for host AI tasks, bidirectional clipboard (text, images and received
-  files with Save and Share), and built-in SSH, SFTP/SCP, Remote Desktop, VNC and NanoKVM USB.
+- Bidirectional clipboard (text, images and received files with Save and Share), and built-in SSH,
+  SFTP/SCP, Remote Desktop, VNC and NanoKVM USB.
 
 ### Getting there
 
@@ -100,7 +81,7 @@ history.
 - Up to 8 EasyTier networks at once, on standard, unmodified EasyTier servers, with no TUN device,
   no administrator rights and no Kyokai server; or by IP address or domain name. At every
   connection Kyokai picks the best route by latency and past throughput, and moves a healthy
-  session to a clearly better one, AI task and tunnels included.
+  session to a clearly better one, tunnels included.
 - Sessions hold up on lossy Wi-Fi and long paths: Kyokai's transport repairs lost packets within a
   round trip or two, tells random loss from a full queue, and asks EasyTier for forward error
   correction, still with any standard server. In Kyokai's link tests at 40 ms and 0.5 % loss, about
@@ -115,8 +96,8 @@ history.
 
 - The desktop viewer: tabs that tear out into windows or split one window into up to four panes, a
   floating toolbar, full screen, codec, resolution, quality and frame rate, the route in use.
-- The `kyokai` command line: status, devices, sessions, screenshots, AI tasks and tunnels on a
-  local port (OpenSSH's `sftp` and `scp` go through them), with `--json` and exit codes.
+- The `kyokai` command line: status, devices, sessions, screenshots and tunnels on a local port
+  (OpenSSH's `sftp` and `scp` go through them), with `--json` and exit codes.
 - An optional privileged helper for UAC prompts, the lock and sign-in screens and unattended
   access; run modes switch both ways and keep everything.
 - English, Simplified Chinese, Traditional Chinese and Japanese.
@@ -124,15 +105,15 @@ history.
 ## Security and privacy
 
 - **Network membership grants nothing.** Every connection is authenticated, and each permission
-  stands alone: viewing does not imply control, control does not imply AI tasks or SSH.
-- **Secrets never travel.** The device key, passwords, private keys, the network secret and API
-  keys live encrypted in the system's credential store; they are never logged or sent.
-- **The AI cannot grant itself anything.** Screen content is untrusted data; the host's executor
-  validates every action; a model answer that arrives after a pause or cancel never acts.
+  stands alone: viewing does not imply control, control does not imply SSH or Remote Desktop.
+- **Secrets never travel.** The device key, passwords, private keys and the network secret live
+  encrypted in the system's credential store; they are never logged or sent.
 - **Kyokai's own windows stay out of the picture**, and remote input never reaches them, unless
   the host user turns that off.
-- **Nothing by default:** no autostart, no service, no elevation and no AI after exit. The
-  privileged helper asks for administrator rights once, when you install it.
+- **Protected mode** locks settings and outgoing connections behind the permanent password while
+  keeping host safety controls (connection requests and disconnect) available.
+- **Nothing by default:** no autostart, no service, no elevation. The privileged helper asks for
+  administrator rights once, when you install it.
 - **Logs hold no secrets**, and **No logs** (Security) keeps none at all: no log, no crash trace,
   the connection history in memory only.
 
@@ -156,8 +137,7 @@ and the AppImage; Android updates by installing the newer APK from Releases. The
 
 ## Build from source
 
-Go 1.27.5 and Rust 1.100.1 (`rust-toolchain.toml`), plus Bun (`sidecar/package.json`) and
-`cargo-about` for desktop packages:
+Go 1.27.5 and Rust 1.100.1 (`rust-toolchain.toml`), plus `cargo-about` for desktop packages:
 
 - **Windows:** Visual Studio 2026 with the C++ tools for your architecture and the "C++ Clang
   Compiler for Windows" component.
@@ -169,7 +149,7 @@ Go 1.27.5 and Rust 1.100.1 (`rust-toolchain.toml`), plus Bun (`sidecar/package.j
 ```bash
 # Desktop (this platform)
 scripts/codecs.sh   # once: libvpx, libaom and Opus through vcpkg
-scripts/build.sh    # the Rust core, the engine, the AI sidecar, then `mygo build`
+scripts/build.sh    # the Rust core, the engine, the CLI, then `mygo build`
 
 # Android (arm64-v8a)
 scripts/build-android-core.sh arm64-v8a
@@ -183,10 +163,10 @@ integration and releases run on GitHub Actions: [ci-cd.md](doc/en-us/ci-cd.md).
 
 A Go GUI on [MyGo](https://github.com/egoist/mygo), a headless engine (`kyokai-svc`), the `kyokai`
 command line and a Rust core library that the GUI and the engine both load, which embeds EasyTier
-and RustDesk's capture, codecs and input; AI tasks run in an agent sidecar (`kyokai-agent`). On
-Android, the app runs `internal/engine` in-process (`host.serve = "none"`), loads
-`libkyokai_core.so` directly and bridges Keystore, `AMediaCodec`, foreground sessions and foldable
-posture through `internal/androidhost`. See [architecture.md](doc/en-us/architecture.md).
+and RustDesk's capture, codecs and input. On Android, the app runs `internal/engine` in-process
+(`host.serve = "none"`), loads `libkyokai_core.so` directly and bridges Keystore, `AMediaCodec`,
+foreground sessions and foldable posture through `internal/androidhost`. See
+[architecture.md](doc/en-us/architecture.md).
 
 ## Acknowledgements
 
@@ -202,7 +182,6 @@ posture through `internal/androidhost`. See [architecture.md](doc/en-us/architec
   NAT traversal and connectivity.
 - **[MyGo](https://github.com/egoist/mygo)**: its cross-platform desktop and mobile application
   framework and application integration.
-- **[Pi](https://github.com/earendil-works/pi)**: the agent loop that runs Kyokai's AI tasks.
 - **[Arion](https://github.com/AstraFoundry/Arion)**: the design of Kyokai's first-run tour draws
   on Arion's onboarding; no code from Arion is used.
 

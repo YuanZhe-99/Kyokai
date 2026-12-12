@@ -1,4 +1,4 @@
-//! Opus for the host's sound (doc/en-us/computer-use.md, "Sound"): 48 kHz
+//! Opus for the host's sound (doc/en-us/remote-desktop.md, "Sound"): 48 kHz
 //! stereo in 10 ms frames in Opus' low-delay mode, through the static libopus that
 //! scripts/codecs.sh builds with vcpkg (linked by rustdesk-codec's build
 //! script with the video codecs).

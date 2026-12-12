@@ -1,4 +1,4 @@
-//! Sleep and wake (doc/en-us/computer-use.md, "Sleep").
+//! Sleep and wake (doc/en-us/remote-desktop.md, "Sleep").
 //!
 //! While someone is connected to this host, the computer and its displays
 //! stay awake, so a session is not cut by the idle timer and the captured
@@ -24,7 +24,6 @@
     allow(dead_code)
 )]
 
-use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a capture goes without a picture (none yet, or its display
@@ -187,56 +186,11 @@ fn busy_holders() -> usize {
     BUSY.lock().expect("busy").0
 }
 
-/// Pauses the AI task in progress whenever the computer goes to sleep,
-/// until dropped.
-pub struct Suspend {
-    #[cfg(windows)]
-    _registration: Option<windows_impl::Registration>,
-    /// Ends the watch's thread (logind's PrepareForSleep).
-    #[cfg(target_os = "linux")]
-    _watch: linux_impl::SleepWatch,
-}
-
-impl Suspend {
-    /// Starts watching for sleep on behalf of `ai`.
-    /// Notes: macOS watches nothing yet (the Mac pass).
-    pub fn watch(ai: &Arc<crate::ai::Ai>) -> Suspend {
-        #[cfg(windows)]
-        {
-            Suspend {
-                _registration: windows_impl::Registration::new(Arc::downgrade(ai)),
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            Suspend {
-                _watch: linux_impl::SleepWatch::start(Arc::downgrade(ai)),
-            }
-        }
-        #[cfg(any(target_os = "macos", target_os = "android"))]
-        {
-            let _ = ai;
-            Suspend {}
-        }
-    }
-}
-
-/// What the sleep notification calls: the AI pauses, if it still exists.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn going_to_sleep(ai: &Weak<crate::ai::Ai>) {
-    if let Some(ai) = ai.upgrade() {
-        ai.pause_current(crate::ai::Pause::Sleep);
-    }
-}
-
 /// Linux: logind's inhibitor and the desktop's screen saver for the hold,
-/// logind's PrepareForSleep for the sleep watch, all over D-Bus on threads
-/// of their own.
+/// over D-Bus on threads of their own.
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::*;
-    use futures_util::StreamExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Why the hold is there, as `systemd-inhibit --list` and the desktop
     /// show it.
@@ -338,73 +292,16 @@ mod linux_impl {
     pub fn wake() {
         crate::linux::wake_display();
     }
-
-    /// Watches logind's PrepareForSleep until dropped.
-    pub struct SleepWatch(Arc<AtomicBool>);
-
-    impl SleepWatch {
-        pub fn start(ai: Weak<crate::ai::Ai>) -> SleepWatch {
-            let ended = Arc::new(AtomicBool::new(false));
-            let stop = ended.clone();
-            std::thread::spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                rt.block_on(async move {
-                    let Ok(c) = zbus::Connection::system().await else {
-                        return;
-                    };
-                    let Ok(rule) = zbus::MatchRule::builder()
-                        .msg_type(zbus::message::Type::Signal)
-                        .interface("org.freedesktop.login1.Manager")
-                        .member("PrepareForSleep")
-                        .build()
-                    else {
-                        return;
-                    };
-                    let Ok(mut signals) = zbus::MessageStream::for_match_rule(rule, &c, None).await
-                    else {
-                        return;
-                    };
-                    while !stop.load(Ordering::Relaxed) {
-                        let next =
-                            tokio::time::timeout(Duration::from_secs(1), signals.next()).await;
-                        match next {
-                            Ok(Some(Ok(m))) => {
-                                if m.body().deserialize::<bool>().unwrap_or(false) {
-                                    going_to_sleep(&ai);
-                                }
-                            }
-                            Ok(_) => return,
-                            Err(_) => {}
-                        }
-                    }
-                });
-            });
-            SleepWatch(ended)
-        }
-    }
-
-    impl Drop for SleepWatch {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
-        }
-    }
 }
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::*;
     use std::ffi::c_void;
     use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
     use windows::Win32::System::Power::{
-        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
-        PowerClearRequest, PowerCreateRequest, PowerRegisterSuspendResumeNotification,
-        PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
-        PowerSettingRegisterNotification, PowerUnregisterSuspendResumeNotification,
+        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, PowerClearRequest,
+        PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
+        PowerSetRequest, PowerSettingRegisterNotification,
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, POWER_REQUEST_CONTEXT_SIMPLE_STRING,
@@ -412,9 +309,7 @@ mod windows_impl {
         PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, REASON_CONTEXT, REASON_CONTEXT_0,
         SetProcessInformation,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE};
     use windows::core::PWSTR;
 
     /// The power request's handle, as an integer so the static is Send.
@@ -608,77 +503,6 @@ mod windows_impl {
         }
         .expect("GetProcessInformation");
         (state.ControlMask, state.StateMask)
-    }
-
-    /// A registration for sleep notifications; its context is a boxed
-    /// `Weak<Ai>` freed after unregistering.
-    pub struct Registration {
-        handle: *mut c_void,
-        context: *mut Weak<crate::ai::Ai>,
-        // Windows keeps a pointer to the parameters while registered.
-        params: Box<DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS>,
-    }
-
-    // SAFETY: the handle and the context are used only to unregister and
-    // free them, once, in Drop; the callback only reads the Weak.
-    unsafe impl Send for Registration {}
-    // SAFETY: as above; shared references never touch the pointers.
-    unsafe impl Sync for Registration {}
-
-    impl Registration {
-        /// Registers for sleep notifications.
-        /// Returns: None when Windows refused (the AI is then not paused
-        /// at sleep; a stale screen is still rejected).
-        pub fn new(ai: Weak<crate::ai::Ai>) -> Option<Registration> {
-            let context = Box::into_raw(Box::new(ai));
-            let mut params = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
-                Callback: Some(notified),
-                Context: context as *mut c_void,
-            });
-            let mut handle = std::ptr::null_mut();
-            // SAFETY: `params` and `context` stay alive until unregistered
-            // in Drop; with DEVICE_NOTIFY_CALLBACK the recipient is the
-            // parameters.
-            let r = unsafe {
-                PowerRegisterSuspendResumeNotification(
-                    DEVICE_NOTIFY_CALLBACK,
-                    HANDLE(&mut *params as *mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS as *mut c_void),
-                    &mut handle,
-                )
-            };
-            if r != ERROR_SUCCESS {
-                // SAFETY: not registered, so nothing else holds the context.
-                drop(unsafe { Box::from_raw(context) });
-                return None;
-            }
-            Some(Registration {
-                handle,
-                context,
-                params,
-            })
-        }
-    }
-
-    impl Drop for Registration {
-        fn drop(&mut self) {
-            // SAFETY: unregisters the handle from `new`; after it returns no
-            // callback runs, so the context can be freed.
-            unsafe {
-                let _ = PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY(self.handle as _));
-                drop(Box::from_raw(self.context));
-            }
-            let _ = &self.params;
-        }
-    }
-
-    /// The sleep notification.
-    unsafe extern "system" fn notified(context: *const c_void, kind: u32, _: *const c_void) -> u32 {
-        if kind == PBT_APMSUSPEND {
-            // SAFETY: the context is the registration's live Weak<Ai>.
-            let ai = unsafe { &*(context as *const Weak<crate::ai::Ai>) };
-            going_to_sleep(ai);
-        }
-        ERROR_SUCCESS.0
     }
 }
 

@@ -1,6 +1,6 @@
 //! The viewer's conversion of decoded pictures (NV12, planar I420 and I444,
 //! RGBA) into the GUI's own buffer, at full size or at half
-//! (doc/en-us/computer-use.md, "Video"). BT.601 limited range with the
+//! (doc/en-us/remote-desktop.md, "Video"). BT.601 limited range with the
 //! integer arithmetic of `video::nv12_to_rgba`, so the bytes are the same;
 //! sixteen pixels at a time in fixed-size arrays, which the compiler turns
 //! into vector instructions (NEON, SSE2 or AVX2) without `unsafe`.

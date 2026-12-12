@@ -177,62 +177,6 @@ Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版�
   因此无需冲刷；VP9 profile 1 与 AV1 profile 1 接受 I444 输入，其解码器按格式报告 I444 画面。vcpkg 把 Windows ARM64 的
   aom 构建为通用 C 代码（`AOM_TARGET_CPU=generic`），Windows ARM64 的 libvpx 不含 SVE。
 
-
-## OpenAI 电脑操作
-
-2026-10-16 依据 computer use 指南与 openai-python 的类型定义核实。
-
-- Responses API，`tools: [{"type": "computer"}]`（没有其他字段）。指南中点名的模型：computer 工具用 `gpt-6.1-sol`；
-  `gpt-6-astra` 更推荐代码执行，Kyokai 不使用。`computer-use-preview` 仍供旧集成使用。
-- 输出项 `computer_call`：`id`、`call_id`、`status`、`pending_safety_checks`（`id`、`code`、`message`），以及有序的
-  `actions` 列表（另有旧式的单个 `action`）。
-- 动作：`click`（`button`：left、right、wheel、back、forward；`x`、`y`；可选 `keys`）、`double_click`（`x`、`y`、`keys`）、
-  `drag`（点组成的 `path`、`keys`）、`keypress`（`keys`）、`move`（`x`、`y`、`keys`）、`screenshot`、`scroll`
-  （`x`、`y`、`scroll_x`、`scroll_y`、`keys`）、`type`（`text`）、`wait`。
-- 回复为 `computer_call_output`，带 `call_id`、`output: {type: "computer_screenshot", image_url: "data:image/png;base64,…"}`，
-  批准后还有 `acknowledged_safety_checks`；请求带上 `previous_response_id`。坐标位于截图的像素空间；截图缩小后，
-  坐标需要换算回去。
-
-## Claude 电脑操作
-
-2026-10-16 依据 Anthropic 的 computer use 文档与 API 参考核实。
-
-- 工具项 `{"type": "computer_toolset_20260801"}`：在 Claude API 上正式可用，无需 beta 头，没有 `name` 也没有显示尺寸；
-  可选的 `configs` 用来关闭成员（17 个默认全开）；不能与 `computer_20251124` 出现在同一请求中。Claude Opus 5.5 与
-  Sonnet 5.5 在 Claude API 上只接受该 toolset。支持的模型：Fable 5.1、Fable 5、Opus 5.5、Opus 5、Sonnet 5.5、
-  Sonnet 5、Opus 4.8、Haiku 5.5。
-- 调用是 `tool_use` 块，其 `name` 即成员名，带 `"toolset_name": "computer"`；一轮可以有多个，按顺序执行。每个块在下一条
-  用户消息中对应一个 `tool_result`，并都回显 `"toolset_name": "computer"`；第一次失败之后的其余块以 `is_error`
-  （“Not executed …”）作答。`screenshot` 与 `zoom` 返回图片，`cursor_position` 返回文本，其余返回简短的 `OK`。
-
-| 成员 | 输入 |
-|---|---|
-| `screenshot`、`cursor_position`、`left_mouse_down`、`left_mouse_up` | 无 |
-| `zoom` | `region` `[x0, y0, x1, y1]` |
-| `left_click`、`right_click`、`middle_click`、`double_click`、`triple_click` | 可选 `coordinate` `[x, y]`，可选修饰键 `text`（`shift`、`ctrl`、`alt`、`super`，以 `+` 连接） |
-| `left_click_drag` | `start_coordinate`、`coordinate`，可选 `text` |
-| `mouse_move` | `coordinate` |
-| `scroll` | `scroll_direction`（up、down、left、right）、`scroll_amount`，可选 `coordinate`、`text` |
-| `type` | `text` |
-| `key` | `text`（`Return`、`ctrl+s`、`alt+Tab`），可选 `repeat` 1–100 |
-| `hold_key` | `text`、`duration` 秒，最多 300 |
-| `wait` | `duration` 秒，最多 300 |
-
-- 坐标位于所返回完整截图的像素空间，`zoom` 之后也是如此。图片：长边最多 2576 像素、约 3.75 MP，API 不会替你缩小；
-  一个请求中超过 20 张图片后，每边最多 2000 像素。建议约 1280×720 到 1366×768；macOS Retina 截图要缩小，或把坐标减半。
-- 历史只能追加：修改或删除较早的轮次（例如裁掉旧截图）会使之后的思考块失效，新账号上会被拒绝；用服务端清除工具结果
-  （`context-management-2025-06-27`）或压缩来控制上下文。
-- Claude Opus 5.5：自适应思考无法关闭，effort 默认为 `medium`，强制 `tool_choice` 返回 400，拒绝以
-  `stop_reason: "refusal"` 和 `stop_details` 返回；服务端回退（`server-side-fallback-2026-07-01`、`fallbacks: "default"`）
-  会换模型重试。工具调用之间的进度说明以 `thinking` 块返回，用 `thinking.display: "updates"`
-  （`thinking-display-updates-2026-08-18`）即可读取。
-- 分类器会扫描返回的截图以发现提示注入，并引导模型向用户确认；Anthropic 仍要求对有后果的操作进行人工确认。
-- **实测（S4，`spikes/s4-providers`）。** 用 `claude-opus-5-5` 完成一次真实的两轮往返：第 1 轮针对合成的 1280×720 截图返回三个批量成员
-  （`left_click`、`wait`、`screenshot`）；我们带第二张截图的 `tool_result` 被接受，第 2 轮以 `end_turn` 结束任务。两次请求都带上
-  `fallbacks: "default"` 与两个 beta 头且无报错。
-- **实测（核心的运行时，2026-10-17）。** 经产品自己的客户端完成同样的往返，同时带上 `context_management`（`clear_tool_uses_20250919`）
-  与 `context-management-2025-06-27` beta；请求被接受，任务在三个操作后结束。
-
 ## NanoKVM USB
 
 在 USB2 款上（2026-10-30）对照 `sipeed/NanoKVM-USB` `1d1dd5e` 检查：

@@ -1,7 +1,7 @@
 //! H.264 and HEVC through the GPU on Linux hosts (VA-API): H.264 through
 //! `cros-codecs`' stateless encoder on the driver's own surfaces, each
 //! frame's picture copied into a new one; HEVC on libva directly (`hevc`)
-//! (doc/en-us/computer-use.md, "Linux").
+//! (doc/en-us/remote-desktop.md, "Linux").
 //!
 //! Only encoding: `cros-codecs` decodes into GBM buffers, and Mesa allocates
 //! no NV12 buffers through GBM, so a Linux controller decodes H.264 and HEVC

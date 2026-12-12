@@ -51,30 +51,6 @@ var commands = []struct{ name, summary string }{
 	{"watch", "watch a controlled host's stream and report on it (for testing)"},
 	{"watch-status", "watch hosts' status, printing each sample"},
 	{"", ""},
-	{"ai", "show the AI settings"},
-	{"ai-set", "choose the model, the approval mode or the AI sources"},
-	{"ai-key", "save an AI source's key (KYOKAI_AI_KEY), or --remove it"},
-	{"ai-models", "list an AI source's models"},
-	{"ai-start", "start an AI task on this device"},
-	{"ai-reply", "answer an AI task's question"},
-	{"ai-tasks", "list the AI tasks"},
-	{"ai-follow", "print an AI task as it goes, until it ends"},
-	{"ai-rename", "name an AI task"},
-	{"ai-fork", "copy an AI task, as it is or as it was after one of its runs"},
-	{"ai-compact", "summarise an AI task's conversation, which a reply then continues"},
-	{"ai-export", "write an AI task as Markdown, without screenshots"},
-	{"ai-pause", "pause the AI task"},
-	{"ai-resume", "resume the AI task"},
-	{"ai-cancel", "cancel the AI task"},
-	{"ai-approve", "approve the action the AI waits on"},
-	{"ai-decline", "decline the action the AI waits on"},
-	{"ai-apps", "list the programs with windows on the screen"},
-	{"ai-scope", "let the AI work only in these programs (--apps), or anywhere"},
-	{"ai-folders", "let the AI work only in these folders (--folders; checked, not enforced), or anywhere"},
-	{"ai-beside", "let the AI work in its granted window beside you (--on), or not; steps it cannot take that way pause and ask"},
-	{"ai-clear", "clear the AI history"},
-	{"ai-stop", "stop all AI work at once"},
-	{"", ""},
 	{"keys", "list this device's sign-in keys"},
 	{"keys-generate", "make a sign-in key"},
 	{"keys-remove", "remove a sign-in key"},
@@ -92,6 +68,7 @@ var commands = []struct{ name, summary string }{
 	{"capture-show", "show Kyokai's own windows in captures (--on), or hide them"},
 	{"no-logs", "keep no logs or connection history (--on), or keep them"},
 	{"protect", "turn protected mode on (--on), or off (KYOKAI_PERMANENT_PASSWORD)"},
+	{"legacy-ai-clear", "remove leftover local files and API keys from the discontinued AI feature"},
 	{"clipboard-mine", "tell whether the clipboard holds what this device put there"},
 	{"logs", "print the engine's logs"},
 	{"shutdown", "stop the engine"},
@@ -102,7 +79,7 @@ var commands = []struct{ name, summary string }{
 
 // streams are the commands that print as things arrive, which --json does
 // not cover.
-var streams = map[string]bool{"watch": true, "watch-status": true, "tunnel": true, "logs": true, "ai-follow": true}
+var streams = map[string]bool{"watch": true, "watch-status": true, "tunnel": true, "logs": true}
 
 // summary is what cmd does; empty for an unknown command.
 func summary(cmd string) string {
@@ -149,8 +126,8 @@ func help(args []string) error {
 }
 
 // commandHelp writes what cmd does and the flags it takes: those whose
-// description starts by naming it ("ai-set, ai-key: …") and those every
-// command takes.
+// description starts by naming it ("network-set, network-profile: …") and
+// those every command takes.
 func commandHelp(fs *flag.FlagSet, cmd string) {
 	w := fs.Output()
 	fmt.Fprintf(w, "usage: %s %s [flags]\n  %s\n", prog, cmd, summary(cmd))
@@ -172,9 +149,9 @@ func commandHelp(fs *flag.FlagSet, cmd string) {
 }
 
 // flagFor reads a flag's description for cmd. A description made of
-// clauses that each start by naming commands ("ai-key, ai-models: the
-// source; ai-set: …") applies to those commands, each seeing its own
-// clauses; one that names none applies to every command.
+// clauses that each start by naming commands ("network-set, network-profile:
+// the network name; name-set: …") applies to those commands, each seeing its
+// own clauses; one that names none applies to every command.
 // Returns: the text cmd shows, and whether the flag applies to cmd.
 func flagFor(usage, cmd string) (string, bool) {
 	var mine []string

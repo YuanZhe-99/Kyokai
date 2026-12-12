@@ -1,4 +1,4 @@
-//! Clipboard sharing in a session (doc/en-us/computer-use.md,
+//! Clipboard sharing in a session (doc/en-us/remote-desktop.md,
 //! "Clipboard"): while a session may share the clipboard, text or an image
 //! copied on either side is offered to the other, and with `files` copied
 //! files (crate::files moves them). What Kyokai itself put there (the

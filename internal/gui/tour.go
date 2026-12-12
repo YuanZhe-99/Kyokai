@@ -27,7 +27,6 @@ const (
 	tourNetwork          // join a network: through the server or direct
 	tourConnect          // connect to a device: what Open as opens
 	tourLetIn            // this Device ID and password; with a password or asking
-	tourAI               // AI on this computer
 	tourPrivacy          // macOS only: the privacy permissions
 	tourAway             // when nobody is at this computer: the run modes
 	tourAwake            // sleep takes it offline; Windows needs a display
@@ -37,7 +36,7 @@ const (
 // tourSteps are the tour's steps on a system: the privacy permissions only
 // on macOS.
 func tourSteps(goos string) []tourStep {
-	steps := []tourStep{tourWelcome, tourNetwork, tourConnect, tourLetIn, tourAI}
+	steps := []tourStep{tourWelcome, tourNetwork, tourConnect, tourLetIn}
 	if goos == "darwin" {
 		steps = append(steps, tourPrivacy)
 	}
@@ -84,7 +83,6 @@ type tour struct {
 	direct  bool // the network step shows direct connections
 	kind    int  // the connect step's Open as choice (openAs)
 	ask     bool // letting others in shows a device without a password
-	openAI  bool // finishing opens AI providers
 	replay  bool // opened from Settings: closing it changes nothing
 	askSkip bool // Skip asks before it skips
 	failure string
@@ -142,19 +140,15 @@ func (a *App) leaveTour(p page) {
 	a.openSettings(p)
 }
 
-// endTour ends the first run: the tour is done and Home shows, AI
-// providers over it when the person asked.
+// endTour ends the first run: the tour is done and Home shows.
 // Side effects: writes gui.json.
-func (a *App) endTour(openAI bool) {
+func (a *App) endTour() {
 	a.mu.Lock()
 	a.tour = nil
 	p := a.prefs
 	a.mu.Unlock()
 	p.Tour = tourDone
 	a.setPrefs(p)
-	if openAI {
-		a.openSettings(pageAI)
-	}
 }
 
 // finishTour applies the run mode chosen, when it is not the one in use
@@ -166,7 +160,7 @@ func (a *App) finishTour() {
 	tr := *a.tour
 	a.mu.Unlock()
 	if tr.mode == cur {
-		a.endTour(tr.openAI)
+		a.endTour()
 		return
 	}
 	a.update(func() {
@@ -188,7 +182,7 @@ func (a *App) finishTour() {
 			a.setToast(L.RunModeChanged(), false)
 		})
 		if err == nil {
-			a.later(func() { a.endTour(tr.openAI) })
+			a.later(func() { a.endTour() })
 		}
 	}()
 }
@@ -474,7 +468,7 @@ func (a *App) tourSkipCard() {
 				a.tourEdit(func(tr *tour) { tr.askSkip = false })
 			})
 			ui.PrimaryButton(L.TourSkip()).Key("tour-skip-go").OnClick(func() {
-				a.endTour(false)
+				a.endTour()
 			})
 		})
 	})
@@ -560,12 +554,12 @@ func (a *App) tourArt() {
 				if a.tour != nil {
 					tr = *a.tour
 				}
-				var granted [4]bool
+				var granted [3]bool
 				device := ""
 				if a.status != nil {
 					device = groupDigits(a.status.DeviceID)
 					if pm := a.status.Permissions; pm != nil {
-						granted = [4]bool{pm.Screen, pm.Accessibility, pm.InputMonitoring, pm.Keychain}
+						granted = [3]bool{pm.Screen, pm.Accessibility, pm.Keychain}
 					}
 				}
 				a.mu.Unlock()
@@ -629,8 +623,6 @@ func (a *App) tourStepView(step tourStep) {
 		a.tourConnectStep()
 	case tourLetIn:
 		a.tourLetInStep()
-	case tourAI:
-		a.tourAIStep()
 	case tourPrivacy:
 		a.tourPrivacyStep()
 	case tourAway:
@@ -649,7 +641,7 @@ func tourWelcomeStep() {
 	})
 	ui.Text(L.TourWelcomeTitle()).Style(style.FontSize(sizeTitle+8), style.FontWeight(style.Bold), style.Margin(16, 0, 0, 0))
 	ui.Text(L.TourWelcomeBody()).Style(style.FontSize(tourLead), style.TextColor(style.Palette.TextMuted), style.Margin(10, 0, 0, 0))
-	topics := []string{L.TourTopicNetwork(), L.TourTopicConnect(), L.TourTopicLetIn(), L.TourTopicAI()}
+	topics := []string{L.TourTopicNetwork(), L.TourTopicConnect(), L.TourTopicLetIn()}
 	if artPlatform == "darwin" {
 		topics = append(topics, L.TourTopicPrivacy())
 	}
@@ -820,12 +812,12 @@ func (a *App) tourConnectStep() {
 		return a.tour.kind
 	}, a.uiRev)
 	ui.Row().Style(style.Margin(18, 0, 6, 0)).Children(func() {
-		kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC(), L.HomeOpenAI()}
+		kinds := []string{L.PaneDesktop(), L.ServiceSSH(), L.ServiceRDP(), L.ServiceVNC()}
 		ui.Segmented(idx, kinds...).Key("tour-kind").OnChange(func() {
 			a.tourEdit(func(tr *tour) { tr.kind = idx.Peek() })
 		})
 	})
-	lines := []string{L.TourKindDesktop(), L.TourKindSSH(), L.TourKindRDP(), L.TourKindVNC(), L.TourKindAI()}
+	lines := []string{L.TourKindDesktop(), L.TourKindSSH(), L.TourKindRDP(), L.TourKindVNC()}
 	ui.DynamicOn(idx.Get, func(cur int) {
 		tourFact(0, lines[min(max(cur, 0), len(lines)-1)])
 	})
@@ -889,57 +881,6 @@ func (a *App) tourLetInStep() {
 		}
 	})
 	tourFact(1, L.TourYouWin())
-}
-
-// stopKeys is the shortcut that stops a running AI task, as this system
-// names its keys.
-func stopKeys(goos string) string {
-	if goos == "darwin" {
-		return "Control+Option+Shift+Esc"
-	}
-	return "Ctrl+Alt+Shift+Esc"
-}
-
-// tourAIStep: an AI task on this computer, with its provider's key, its
-// approvals and the person's own input that pauses it; the first run may
-// open AI providers when it ends (no key is typed in the tour).
-func (a *App) tourAIStep() {
-	a.ensureSigs()
-	c := ui.Current()
-	tourHeading(L.TourAITitle(), L.TourAIBody())
-	ui.Box().Style(style.Height(8))
-	tourFact(1, L.TourAIKey())
-	tourFact(1, L.TourAIApprove())
-	tourFact(1, L.TourAIPause())
-	tourFact(0, L.TourAIStop(stopKeys(artPlatform)))
-	a.mu.Lock()
-	replay := a.tour != nil && a.tour.replay
-	a.mu.Unlock()
-	if replay {
-		ui.Row().Style(style.Margin(18, 0, 0, 0)).Children(func() {
-			ui.Button(L.TourOpenAINow()).Key("tour-open-ai").OnClick(func() {
-				a.leaveTour(pageAI)
-			})
-		})
-		return
-	}
-	on := syncedSignal(func() bool {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.tour != nil && a.tour.openAI
-	}, a.uiRev)
-	ui.Row().Key("tour-ai-row").Style(style.Width(style.Fill), style.Gap(14), style.Padding(12, 16), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Margin(20, 0, 0, 0)).Children(func() {
-		ui.Box().Style(style.Width(tileSize), style.Height(tileSize), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(func() style.Color { return tileBackground(c.Theme()) })).Children(func() {
-			ui.Icon(navAI).Style(style.Width(16), style.Height(16), style.TextColor(style.Palette.TextMuted))
-		})
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(L.TourOpenAI())
-			ui.Text(L.TourOpenAIAbout()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
-		})
-		ui.Switch(on, "").Key("tour-ai-sw").Label(L.TourOpenAI()).OnChange(func() {
-			a.tourEdit(func(tr *tour) { tr.openAI = on.Peek() })
-		})
-	})
 }
 
 // tourPrivacyStep (macOS): the permissions macOS asks for, as Access lists
@@ -1185,13 +1126,6 @@ func (a *App) tourReadyStep() {
 				r.row("tour-sum-net", tile(rowGlobe), setting{title: L.NetworkTitle()}, value(nets))
 				r.row("tour-sum-mode", tile(navSecurity), setting{title: L.SettingsRunMode()}, value(modeTitle(shown)))
 				r.row("tour-sum-login", tile(rowPower), setting{title: L.SettingsOpenAtLogin()}, value(opens))
-				if !tr.replay {
-					ai := L.TourAILater()
-					if tr.openAI {
-						ai = L.TourAIAfter()
-					}
-					r.row("tour-sum-ai", tile(navAI), setting{title: L.TourTopicAI()}, value(ai))
-				}
 			})
 		})
 		if tr.replay && tr.mode != cur {

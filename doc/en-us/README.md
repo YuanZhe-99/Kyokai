@@ -4,24 +4,25 @@
 `doc/zh-cn/` mirrors it file for file. Plans and open work are not documented here; while a
 multi-step plan is active it lives only in the repository's `PLAN.md`.
 
-Kyokai is an AI Computer Use application: a person or an AI agent operates another computer over an
-embedded EasyTier P2P network, and AI tasks run on the computer being operated. It runs on Windows
-(x64, ARM64), macOS (Apple silicon, Intel), Linux (x64, ARM64; X11 and Wayland) and Android
-(`arm64-v8a`, Android 8.0+, controller only).
+Kyokai is a cross-platform remote desktop and encrypted service-tunnel application: view and
+control another computer over an embedded EasyTier P2P network or direct address, or open built-in
+SSH, Remote Desktop, VNC and NanoKVM sessions. It runs on Windows (x64, ARM64), macOS (Apple
+silicon, Intel), Linux (x64, ARM64; X11 and Wayland) and Android (`arm64-v8a`, Android 8.0+,
+controller only).
 
 | Document | Covers |
 |---|---|
-| [user-guide.md](user-guide.md) | Using Kyokai, step by step: connecting, control, AI tasks, safety |
+| [user-guide.md](user-guide.md) | Using Kyokai, step by step: connecting, control, services, safety |
 | [architecture.md](architecture.md) | Processes, run modes, packages and crates, the FFI, the local API, state |
-| [security.md](security.md) | Secrets store, device identity, temporary password, logging, clipboard, AI tasks, threat model |
+| [security.md](security.md) | Secrets store, device identity, temporary password, logging, clipboard, threat model |
 | [networking.md](networking.md) | The embedded EasyTier node: settings, status, trust, build |
 | [protocol.md](protocol.md) | The session wire protocol: framing, Noise handshake, OPAQUE login, messages |
 | [identity-and-access.md](identity-and-access.md) | Passwords, permissions, admission and host confirmation, pinned keys, rate limits |
-| [computer-use.md](computer-use.md) | Seeing and operating a host: video, quality, input, clipboard, AI tasks |
+| [remote-desktop.md](remote-desktop.md) | Seeing and operating a host: video, quality, input, clipboard, sound, host status |
 | [cli.md](cli.md) | The `kyokai` command line: commands, output, exit codes, secrets, screenshots |
 | [remote-services.md](remote-services.md) | The host's own SSH, Remote Desktop and VNC through tunnels, and their saved sign-ins |
-| [gui.md](gui.md) | Interface structure, wording, tray, languages |
-| [upstream.md](upstream.md) | Verified upstream contracts and quirks: MyGo, EasyTier, RustDesk, OpenAI, Claude |
+| [gui.md](gui.md) | Interface structure, wording, tray, languages, Android controller |
+| [upstream.md](upstream.md) | Verified upstream contracts and quirks: MyGo, EasyTier, RustDesk |
 | [third-party.md](third-party.md) | Reused code and dependencies, licenses and obligations |
 | [platform-notes.md](platform-notes.md) | What is implemented and verified on each platform |
 | [acceptance.md](acceptance.md) | The specification's test scenarios and two-computer acceptance, with evidence |

@@ -370,7 +370,6 @@ func (a *App) useSocket(socket string, helperMode bool) error {
 	p := a.prefs
 	reattach := a.reattach
 	a.net = netState{}
-	a.ai = aiState{}
 	a.soundDevices, a.soundDevicesLoaded = nil, false
 	a.mu.Unlock()
 	p.Helper = helperMode

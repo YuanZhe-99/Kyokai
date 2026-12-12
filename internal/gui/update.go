@@ -69,7 +69,7 @@ type autoFacts struct {
 	idle time.Duration
 	// found: an update is known that has not failed to install in this run.
 	found bool
-	// live: a session, a connection request, an AI task, a live tab or
+	// live: a session, a connection request, a live tab or
 	// another update is under way, or the engine's state is not known.
 	live bool
 }
@@ -99,7 +99,7 @@ func (a *App) autoInstall() {
 	p, up, st := a.prefs, a.appUpdate, a.status
 	f := autoFacts{mode: p.AutoInstall, hour: p.AutoInstallHour, now: time.Now(),
 		found: up != nil && up.Version != a.autoFailed,
-		live:  a.updating || a.busy["app-update"] || st == nil || st.AI != nil || len(st.Requests) > 0}
+		live:  a.updating || a.busy["app-update"] || st == nil || len(st.Requests) > 0}
 	if st != nil {
 		for _, s := range st.Sessions {
 			if s.State != "closed" && s.State != "failed" {

@@ -19,7 +19,7 @@ import (
 // in focus; on which side).
 type pickerState struct {
 	at     string
-	kind   string // as openAs: "" the desktop, a service, actionAI
+	kind   string // as openAs: "" the desktop, or a service
 	query  string
 	chosen string // a pickRow's key
 	beside bool
@@ -27,7 +27,7 @@ type pickerState struct {
 	zone   dropZone
 }
 
-// selfID is the picker's row of this computer (an AI task here).
+// selfID is the picker's row of this computer (e.g. its own NanoKVM USB).
 const selfID = "self"
 
 // pickRow is a device the picker lists: its key (a Device ID, an address
@@ -43,14 +43,11 @@ type pickRow struct {
 
 // kindOffered reports whether a device opens a kind of pane: the desktop
 // always; a service when its last status says it answers and the saved
-// sign-in grants it; AI when its AI is ready and granted. Without a status,
-// nothing is known, so everything is offered.
+// sign-in grants it. Without a status, nothing is known, so everything is
+// offered.
 func kindOffered(kind string, s *localapi.SystemSample, tunnels bool) bool {
 	if kind == "" || s == nil {
 		return true
-	}
-	if kind == actionAI {
-		return s.AI && slices.Contains(s.Offers, localapi.PermRunAITask)
 	}
 	if kind == serviceNanokvm {
 		return s.Nanokvm && slices.Contains(s.Offers, localapi.PermUseNanokvm)
@@ -60,13 +57,11 @@ func kindOffered(kind string, s *localapi.SystemSample, tunnels bool) bool {
 }
 
 // kindName is a kind of pane in words: Desktop, SSH, Remote Desktop, VNC,
-// AI task.
+// NanoKVM USB.
 func kindName(kind string) string {
 	switch kind {
 	case serviceSSH, serviceRDP, serviceVNC, serviceNanokvm:
 		return serviceName(kind)
-	case actionAI:
-		return L.HomeOpenAI()
 	}
 	return L.PaneDesktop()
 }
@@ -76,20 +71,17 @@ func kindIcon(kind string) *ui.SVG {
 	switch kind {
 	case serviceSSH, serviceRDP, serviceVNC, serviceNanokvm:
 		return serviceIcon(kind)
-	case actionAI:
-		return navAI
 	}
 	return kindDesktop
 }
 
 // pickRows are the rows the picker lists for a kind and the words typed:
-// for an AI task, and for a NanoKVM USB when ownKvm (its devices are
-// chosen here), this computer first; a Device ID typed that no row has,
-// or an address typed (with a dot or a colon, or anything without spaces
-// that nothing else matches); the devices this one knows (greyed with the
-// reason when they do not offer the kind); then for the desktop, the
-// devices of my networks never connected to. The words match a name, a
-// Device ID (spaces aside) or an address.
+// for a NanoKVM USB when ownKvm (its devices are chosen here), this computer
+// first; a Device ID typed that no row has, or an address typed (with a dot
+// or a colon, or anything without spaces that nothing else matches); the
+// devices this one knows (greyed with the reason when they do not offer the
+// kind); then for the desktop, the devices of my networks never connected
+// to. The words match a name, a Device ID (spaces aside) or an address.
 func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[string]*localapi.SystemSample, online map[string]localapi.NetworkDevice, others []networkOther, success, warning, muted style.Color) []pickRow {
 	words := strings.Fields(strings.ToLower(query))
 	match := func(texts ...string) bool {
@@ -102,9 +94,6 @@ func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[str
 		return true
 	}
 	var out, found []pickRow
-	if kind == actionAI && match(L.PickThisComputer()) {
-		out = append(out, pickRow{key: selfID, device: selfID, name: L.PickThisComputer(), note: L.PickThisComputerNote(), dot: success, ok: true})
-	}
 	if kind == serviceNanokvm && ownKvm && match(L.PickThisComputer()) {
 		out = append(out, pickRow{key: selfID, device: selfID, name: L.PickThisComputer(), note: L.PickThisComputerKvm(), dot: success, ok: true})
 	}
@@ -367,9 +356,6 @@ func (a *App) pickerView(at string, anchor ui.Element) {
 					if slices.IndexFunc(list, func(r pickRow) bool { return r.key == chosenKey && r.ok }) < 0 {
 						return L.PickChoose()
 					}
-					if kind == actionAI {
-						return L.PickStartAI()
-					}
 					return L.PickOpenKind(kindName(kind))
 				}).Key("picker-go").Disabled(func() bool {
 					kindSig.Get()
@@ -506,10 +492,6 @@ func (a *App) pickOpen(p pickerState, r pickRow) {
 		if target != nil && a.tabFor(key) != target {
 			a.dropTab(key, a.main, target, z)
 		}
-		return
-	}
-	if r.device == selfID {
-		a.openAISession("", "", "", target, z)
 		return
 	}
 	a.connectAs(r.device, r.address, p.kind, func(key string) {

@@ -17,8 +17,6 @@ var (
 	homeSVG []byte
 	//go:embed assets/icons/network.svg
 	networkSVG []byte
-	//go:embed assets/icons/ai.svg
-	aiSVG []byte
 	//go:embed assets/icons/permissions.svg
 	permissionsSVG []byte
 	//go:embed assets/icons/security.svg
@@ -32,7 +30,6 @@ var (
 
 	navHome        = ui.MustParseSVG(homeSVG)
 	navNetwork     = ui.MustParseSVG(networkSVG)
-	navAI          = ui.MustParseSVG(aiSVG)
 	navPermissions = ui.MustParseSVG(permissionsSVG)
 	navSecurity    = ui.MustParseSVG(securitySVG)
 	navGeneral     = ui.MustParseSVG(generalSVG)

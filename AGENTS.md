@@ -4,10 +4,11 @@ Operating guide for agents working on **Kyokai (鏡界)**. This file holds **onl
 work here. Everything describing what the code *is* or *does* lives in `doc/en-us/` — see
 [Where to read what](#where-to-read-what).
 
-Kyokai is an AI Computer Use application: a person or an AI agent operates another computer over an
-embedded EasyTier P2P network, and AI tasks always run on the computer being operated. It is a Go +
-MyGo GUI, a headless engine (`kyokai-svc`) and a Rust core library that both load; Windows, macOS and
-Linux. Treat the user's message as the change request: plan, implement, verify, report.
+Kyokai is a cross-platform remote desktop and encrypted service-tunnel application: view and
+control another computer over an embedded EasyTier P2P network or direct address, or open built-in
+SSH, Remote Desktop, VNC and NanoKVM sessions. It is a Go + MyGo GUI, a headless engine
+(`kyokai-svc`) and a Rust core library that both load; Windows, macOS, Linux and Android
+(controller only). Treat the user's message as the change request: plan, implement, verify, report.
 
 ## Reading order
 
@@ -33,12 +34,12 @@ about to change, verify against the code, then fix the docs in the same commit.
 | The session wire protocol: framing, handshake, login, messages | `doc/en-us/protocol.md` |
 | Passwords, permissions, confirmation, pinned keys, rate limits | `doc/en-us/identity-and-access.md` |
 | Run modes, the privileged helper and its authorization | `doc/en-us/run-modes.md` |
-| Seeing and operating a host: video, input, AI | `doc/en-us/computer-use.md` |
+| Seeing and operating a host: video, input, clipboard, sound, host status | `doc/en-us/remote-desktop.md` |
 | The host's own SSH, Remote Desktop and VNC through tunnels: the built-in clients, saved service sign-ins, files over SSH (SFTP, SCP); the NanoKVM USB | `doc/en-us/remote-services.md` |
 | How people use Kyokai, step by step | `doc/en-us/user-guide.md` |
 | The `kyokai` command line: commands, `--json`, exit codes, screenshots | `doc/en-us/cli.md` |
 | Interface structure, wording, tray, languages | `doc/en-us/gui.md` |
-| Verified upstream contracts (MyGo, EasyTier, RustDesk, OpenAI, Claude) and quirks | `doc/en-us/upstream.md` |
+| Verified upstream contracts (MyGo, EasyTier, RustDesk) and quirks | `doc/en-us/upstream.md` |
 | Reused third-party code, licenses and obligations | `doc/en-us/third-party.md` |
 | What is implemented and verified per platform | `doc/en-us/platform-notes.md` |
 | The specification's test scenarios and acceptance, with evidence | `doc/en-us/acceptance.md` |
@@ -113,7 +114,7 @@ who owns each pointer it takes or returns.
   objects, no helpers for one-time operations; fewer cohesive files beat many thin wrappers; keep
   implementation details private.
 - Do not over-defend: validate at true boundaries — FFI entry points, the local API, the network
-  protocol, provider responses, files read from disk — and trust internal callers.
+  protocol, files read from disk — and trust internal callers.
 - Use the pinned language versions idiomatically (Go 1.27, Rust 2024 edition): exhaustive matches,
   enums with data, generics where they remove duplication.
 - Name concisely; reuse existing helpers and conventions; when removing code, remove it completely.
@@ -141,25 +142,20 @@ Other conventions:
 
 Do not change these without the user explicitly deciding to:
 
-- **AI runs only on the host.** A controller never needs or receives the host's provider keys.
-  The model's proposals are validated and executed by the host's own executor; nothing runs shell
-  commands or code on the user's desktop.
-- **Secrets never travel.** Provider keys, the network secret, passwords, private keys and session
-  keys are never logged, sent, cached into snapshots or stored in plaintext; without a working OS
-  credential store they are not persisted at all.
+- **Secrets never travel.** The network secret, passwords, private keys and session keys are never
+  logged, sent, cached into snapshots or stored in plaintext; without a working OS credential store
+  they are not persisted at all.
 - **Network membership grants nothing.** Every session is authenticated and authorized per
-  permission; permissions never imply each other; the model cannot grant itself anything.
-- **The host user always wins.** Local input, take-over and emergency stop revoke the AI input
-  lease at once; a model response that arrives after a pause or cancel never acts.
+  permission; permissions never imply each other.
+- **The host user always wins.** Local input and disconnect controls stay under the host user's
+  control.
 - **Kyokai's own windows are excluded from capture, and remote input never reaches them**, unless
-  the host user turns Hide Kyokai from capture off in Security (on by default); even then the host's
-  AI never operates them, and nobody does while a connection request or an AI approval waits.
-- **No replay.** Input events and AI actions are never re-sent after a reconnect; task creation is
-  idempotent; stale observations are rejected.
-- **Default posture.** No autostart, no service, no elevation, no TUN, no unattended access, no AI
-  after exit. Administrator prompts appear only when installing or uninstalling the privileged
-  helper or updating it from an unsigned build — never when the GUI starts. The GUI never runs
-  elevated.
+  the host user turns Hide Kyokai from capture off in Security (on by default); even then nobody
+  can operate them while a connection request waits.
+- **No replay.** Input events are never re-sent after a reconnect.
+- **Default posture.** No autostart, no service, no elevation, no TUN, no unattended access.
+  Administrator prompts appear only when installing or uninstalling the privileged helper or
+  updating it from an unsigned build — never when the GUI starts. The GUI never runs elevated.
 - **The privileged helper** authorizes only the operator and the `kyokai` group, runs only its
   protected copies, verifies the bytes it installs, and never decodes remote media.
 - **Standard EasyTier servers only.** No custom coordination server; nothing from RustDesk's
@@ -173,7 +169,7 @@ Do not change these without the user explicitly deciding to:
 Every change set keeps the upstreams current: the latest MyGo tag; EasyTier at the latest tag of
 the line Kyokai embeds (the v2.7 prerelease line, pinned by commit, until a v2.7.x stable ships;
 the moving `nightly` tag is never used); RustDesk's vendored code reviewed against its latest
-release; the Rust toolchain in `rust-toolchain.toml`; Bun and Pi as `sidecar/package.json` pins them. When `go run ./tools/deps check` reports
+release; the Rust toolchain in `rust-toolchain.toml`. When `go run ./tools/deps check` reports
 an update, move it following `doc/en-us/ci-cd.md`, re-run the EasyTier integration test when
 EasyTier moves, and add a `version-history.md` line naming the versions. Record "checked,
 unchanged" too.
@@ -194,8 +190,8 @@ cargo test --manifest-path core/Cargo.toml --workspace
 cargo deny --manifest-path core/Cargo.toml check
 ```
 
-- Gated live tests (EasyTier against an official core, OpenAI, Claude) run only when their
-  environment variables are set; keys are set by the user in their own terminal, never committed.
+- Gated live tests (EasyTier against an official core) run only when their environment variables
+  are set; secrets are set by the user in their own terminal, never committed.
 - Run a real session when a change touches the engine, the local API or a run mode. Inspect the
   native app (screenshots) when a change touches layout.
 - Input and capture tests need two machines: one desktop feeds injected input back to itself.

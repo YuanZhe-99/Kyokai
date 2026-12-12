@@ -14,7 +14,6 @@ mod aac_eld_tables;
 mod about;
 mod access;
 mod agent;
-mod ai;
 #[cfg(target_os = "android")]
 mod android;
 mod annexb;
@@ -76,7 +75,8 @@ mod wayland;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Version of the C ABI. Hosts compare it with their own before any other
@@ -93,8 +93,63 @@ struct Core {
     ctx: Arc<session::Ctx>,
     password: password::Temporary,
     network: net::Network,
-    /// Pauses the AI task when the computer goes to sleep.
-    _suspend: power::Suspend,
+    /// Whether legacy AI files or API keys from an earlier 1.x version remain
+    /// on this device, until the user chooses to clean them up.
+    legacy_ai: AtomicBool,
+}
+
+/// Names of legacy AI state files and directories created by Kyokai 1.1.x and
+/// earlier inside `state_dir`.
+const LEGACY_AI_FILES: [&str; 2] = ["ai.json", "ai-tasks.json"];
+const LEGACY_AI_DIR: &str = "ai-conversations";
+
+/// Returns whether a secret name is a legacy AI provider API key (`ai.*.key`).
+fn is_legacy_ai_key(name: &str) -> bool {
+    name.starts_with("ai.") && name.ends_with(".key")
+}
+
+/// Checks whether legacy AI files, conversation directories, or API keys exist
+/// in `state_dir` or `secrets`.
+/// Returns: true if any legacy AI artifact is present.
+fn detect_legacy_ai(state_dir: &Path, secrets: &store::Secrets) -> bool {
+    if secrets.names().iter().any(|n| is_legacy_ai_key(n)) {
+        return true;
+    }
+    if LEGACY_AI_FILES
+        .iter()
+        .any(|name| state_dir.join(name).exists())
+    {
+        return true;
+    }
+    state_dir.join(LEGACY_AI_DIR).exists()
+}
+
+/// Removes legacy AI provider API keys from `secrets` and legacy AI files and
+/// conversation history from `state_dir`.
+/// Returns: Ok(()) when every existing legacy artifact has been removed.
+/// Side effects: deletes `ai.*.key` secrets and removes `ai.json`,
+/// `ai-tasks.json`, and `ai-conversations/` under `state_dir`.
+fn clear_legacy_ai(state_dir: &Path, secrets: &store::Secrets) -> Result<(), String> {
+    for name in secrets.names() {
+        if is_legacy_ai_key(&name) {
+            secrets.remove(&name)?;
+        }
+    }
+    for name in LEGACY_AI_FILES {
+        let path = state_dir.join(name);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("removing {name}: {e}"));
+        }
+    }
+    let convs = state_dir.join(LEGACY_AI_DIR);
+    if let Err(e) = std::fs::remove_dir_all(&convs)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("removing {LEGACY_AI_DIR}: {e}"));
+    }
+    Ok(())
 }
 
 impl Core {
@@ -711,7 +766,7 @@ pub extern "C" fn kyokai_decoder_close(id: u64) {
 }
 
 /// Grabs the keyboard for a viewer window, or ends its grab
-/// (doc/en-us/computer-use.md, "Keyboard modes"); a grab asked again
+/// (doc/en-us/remote-desktop.md, "Keyboard modes"); a grab asked again
 /// renews it (the macOS tap switched on again or started anew, the Windows
 /// hook installed again, the Linux seat grab taken again). Needs no started
 /// core.
@@ -902,10 +957,6 @@ fn diagnostics() {
         if log::set_logger(&StderrLog).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
-        // Install rustls with pure-Rust X25519MLKEM768 first so every TLS 1.3
-        // connection in the core (AI providers, EasyTier) negotiates hybrid
-        // post-quantum key exchange before falling back to classical X25519.
-        let _ = pq::rustls_provider().install_default();
         std::panic::set_hook(Box::new(|info| {
             let thread = std::thread::current();
             let line = format!(
@@ -1009,7 +1060,6 @@ fn build_on(
     let identity = Arc::new(identity::Identity::load_or_create(&secrets)?);
     let ctx = Arc::new(session::Ctx {
         clipboard: Arc::new(clipboard::system),
-        ai: Arc::new(ai::Ai::new(&cfg.state_dir, secrets.clone())?),
         identity,
         access: Arc::new(access::Access::load(secrets.clone())?),
         sessions: Arc::default(),
@@ -1021,7 +1071,7 @@ fn build_on(
         agent::start_helper(agent.clone());
     }
     let network = net::Network::start(&secrets, ctx.clone(), cfg.agent.is_some(), &cfg.state_dir)?;
-    let suspend = power::Suspend::watch(&ctx.ai);
+    let legacy_ai = AtomicBool::new(detect_legacy_ai(&cfg.state_dir, &secrets));
     let mut core = Core {
         state_dir: cfg.state_dir.clone(),
         cfg,
@@ -1029,7 +1079,7 @@ fn build_on(
         ctx,
         password: password::Temporary::generate(),
         network,
-        _suspend: suspend,
+        legacy_ai,
     };
     core.new_password()?;
     Ok(core)
@@ -1261,8 +1311,12 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 c.ctx.access.set_serve(access::Serve::None);
                 c.ctx.sessions.close_hosts();
                 let id = c.ctx.identity.device_id();
-                backup::clear_store(c.ctx.access.secrets(), &c.state_dir, &to, &id)
-                    .map(|()| json!({}))
+                let res = backup::clear_store(c.ctx.access.secrets(), &c.state_dir, &to, &id);
+                c.legacy_ai.store(
+                    detect_legacy_ai(&c.state_dir, c.ctx.access.secrets()),
+                    Ordering::Relaxed,
+                );
+                res.map(|()| json!({}))
             })
         }
         "device.set_name" => {
@@ -1435,7 +1489,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
             })
         }
         // Watches these hosts' status for a while: a lease the GUI renews
-        // (doc/en-us/computer-use.md, "Host status").
+        // (doc/en-us/remote-desktop.md, "Host status").
         // Changes a known host's routes: adds or removes an address, or
         // chooses the route (doc/en-us/networking.md, "Routes").
         "routes.set" => {
@@ -1705,7 +1759,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
         }
         // One of Kyokai's windows shows on a Wayland desktop, where it can
         // be neither left out of the picture nor kept from input: while one
-        // does, the picture holds and input waits (doc/en-us/computer-use.md,
+        // does, the picture holds and input waits (doc/en-us/remote-desktop.md,
         // "Linux").
         "kyokai.shown" => {
             let shown = req.params["shown"].as_bool().ok_or("bad shown setting")?;
@@ -1858,184 +1912,10 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .to_owned();
             try_core(|c| c.ctx.access.forget_host(&id).map(|()| json!({})))
         }
-        "ai.settings.get" => with_core(|c| c.ctx.ai.settings()),
-        "ai.settings.set" => try_core(|c| c.ctx.ai.set_settings(&req.params)),
-        "ai.scope.set" => {
-            // {"apps": ["code.exe", …]} grants those programs; {"apps": null}
-            // the whole desktop again.
-            let apps: Option<Vec<String>> = serde_json::from_value(req.params["apps"].take())
-                .map_err(|e| format!("bad apps: {e}"))?;
-            try_core(|c| {
-                c.ctx.ai.set_scope(apps)?;
-                Ok(c.ctx.ai.settings())
-            })
-        }
-        "ai.beside.set" => {
-            // {"on": true} lets the AI work beside the host user.
-            let on = req.params["on"].as_bool().ok_or("bad on")?;
-            try_core(|c| {
-                c.ctx.ai.set_beside(on)?;
-                Ok(c.ctx.ai.settings())
-            })
-        }
-        "ai.folders.set" => {
-            // {"folders": ["C:\\Work", …]} grants those folders; {"folders":
-            // null} every folder again.
-            let folders: Option<Vec<String>> = serde_json::from_value(req.params["folders"].take())
-                .map_err(|e| format!("bad folders: {e}"))?;
-            try_core(|c| {
-                c.ctx.ai.set_folders(folders)?;
-                Ok(c.ctx.ai.settings())
-            })
-        }
-        // A pane the GUI serves for the AI (ai::pane), relayed by the
-        // engine: opened, its requests taken one by one (waiting up to a
-        // second, without the core's lock), answered, its host user's input
-        // told, closed.
-        "ai.pane.open" => {
-            let served: crate::ai::pane::Served =
-                serde_json::from_value(req.params.take()).map_err(|e| format!("bad pane: {e}"))?;
-            try_core(|c| c.ctx.ai.open_pane(served).map(|()| json!({})))
-        }
-        "ai.pane.next" => {
-            let pane = core_ctx()?
-                .ai
-                .pane(req.params["id"].as_str().unwrap_or_default())
-                .ok_or("no such pane")?;
-            match pane.next(std::time::Duration::from_secs(1)) {
-                Some(r) => Ok(r),
-                None if pane.closed() => Err("the pane is closed".into()),
-                None => Ok(Value::Null),
-            }
-        }
-        "ai.pane.answer" => {
-            let pane = core_ctx()?
-                .ai
-                .pane(req.params["id"].as_str().unwrap_or_default())
-                .ok_or("no such pane")?;
-            pane.answer(
-                req.params["seq"].as_u64().ok_or("bad seq")?,
-                req.params["answer"].take(),
-            );
-            Ok(json!({}))
-        }
-        "ai.pane.local" => {
-            if let Some(pane) = core_ctx()?
-                .ai
-                .pane(req.params["id"].as_str().unwrap_or_default())
-            {
-                pane.local(req.params["moved"].as_bool().unwrap_or(false));
-            }
-            Ok(json!({}))
-        }
-        "ai.pane.close" => {
-            core_ctx()?
-                .ai
-                .close_pane(req.params["id"].as_str().unwrap_or_default());
-            Ok(json!({}))
-        }
-        "ai.apps" => try_core(|c| c.ctx.ai.apps().map(|a| json!(a))),
-        "ai.key.set" => {
-            // {"source": "claude", "key": "…"} stores it, {"key": null} removes
-            // it (`provider` is the first versions' name of the field).
-            let source = req.params["source"]
-                .as_str()
-                .or(req.params["provider"].as_str())
-                .ok_or("bad source")?
-                .to_owned();
-            let key: Option<zeroize::Zeroizing<String>> =
-                serde_json::from_value(req.params["key"].take())
-                    .map_err(|e| format!("bad key: {e}"))?;
-            try_core(|c| {
-                c.ctx
-                    .ai
-                    .set_key(&source, key.as_deref().map(String::as_str))?;
-                Ok(c.ctx.ai.settings())
-            })
-        }
-        "ai.models.list" => {
-            // Asks the source for its models, only when the user asks.
-            let source = req.params["source"]
-                .as_str()
-                .ok_or("bad source")?
-                .to_owned();
-            let ai = {
-                let guard = CORE.lock().map_err(|_| "core state poisoned")?;
-                guard
-                    .as_ref()
-                    .ok_or("the core is not started")?
-                    .ctx
-                    .ai
-                    .clone()
-            };
-            ai.list_models(&source).map(|m| json!({"models": m}))
-        }
-        "ai.task.start" => {
-            let key = req.params["key"].as_str().unwrap_or("").to_owned();
-            let instruction = req.params["instruction"]
-                .as_str()
-                .ok_or("bad instruction")?
-                .to_owned();
-            let choice: ai::Choice = serde_json::from_value(req.params["choice"].clone())
-                .ok()
-                .unwrap_or_default();
-            try_core(|c| Ok(json!({"id": c.ctx.ai.start_with(&key, &instruction, None, choice)?})))
-        }
-        "ai.task.reply" => {
-            let id = req.params["id"].as_u64().ok_or("bad task id")?;
-            let text = req.params["text"].as_str().ok_or("bad text")?.to_owned();
-            let choice: ai::Choice = serde_json::from_value(req.params["choice"].clone())
-                .ok()
-                .unwrap_or_default();
-            try_core(|c| c.ctx.ai.reply_with(id, &text, choice).map(|()| json!({})))
-        }
-        "ai.task.pause" | "ai.task.resume" | "ai.task.cancel" | "ai.task.decide" => {
-            let id = req.params["id"].as_u64().ok_or("bad task id")?;
-            let approve = req.params["approve"].as_bool();
-            try_core(|c| {
-                match req.method.as_str() {
-                    "ai.task.pause" => c.ctx.ai.pause(id, ai::Pause::HostUser),
-                    "ai.task.resume" => c.ctx.ai.resume(id),
-                    "ai.task.cancel" => c.ctx.ai.cancel(id),
-                    _ => c.ctx.ai.decide(id, approve.ok_or("bad decision")?),
-                }
-                .map(|()| json!({}))
-            })
-        }
-        "ai.task.rename" => {
-            let id = req.params["id"].as_u64().ok_or("bad task id")?;
-            let name = req.params["name"].as_str().ok_or("bad name")?.to_owned();
-            try_core(|c| c.ctx.ai.rename(id, &name).map(|()| json!({})))
-        }
-        "ai.task.compact" => {
-            let id = req.params["id"].as_u64().ok_or("bad task id")?;
-            try_core(|c| c.ctx.ai.compact(id).map(|()| json!({})))
-        }
-        "ai.task.fork" => {
-            let id = req.params["id"].as_u64().ok_or("bad task id")?;
-            let run = match &req.params["run"] {
-                Value::Null => None,
-                v => Some(
-                    v.as_u64()
-                        .and_then(|r| usize::try_from(r).ok())
-                        .ok_or("bad run")?,
-                ),
-            };
-            try_core(|c| Ok(json!({"id": c.ctx.ai.fork(id, run)?})))
-        }
-        "ai.task.export" => {
-            let id = req.params["id"].as_u64().ok_or("bad task id")?;
-            try_core(|c| c.ctx.ai.export(id).map(|m| json!({"markdown": m})))
-        }
-        "ai.tasks" => with_core(|c| c.ctx.ai.tasks()),
-        "ai.history.clear" => try_core(|c| c.ctx.ai.clear().map(|()| json!({}))),
-        "ai.draft.set" => {
-            let text = req.params["text"].as_str().ok_or("bad draft")?;
-            try_core(|c| c.ctx.ai.set_draft(text).map(|()| json!({})))
-        }
-        "ai.stop" => with_core(|c| {
-            c.ctx.ai.stop_all();
-            json!({})
+        "ai.legacy.clear" => try_core(|c| {
+            clear_legacy_ai(&c.state_dir, c.ctx.access.secrets())?;
+            c.legacy_ai.store(false, Ordering::Relaxed);
+            Ok(json!({"cleared": true}))
         }),
         other => Err(format!("unknown method {other:?}")),
     }
@@ -2209,8 +2089,7 @@ fn status() -> Value {
             "by_address": c.network.by_address_status(),
             "keeps_history": c.ctx.access.keeps_history(),
             "protected": c.ctx.access.protected(),
-            "ai": c.ctx.ai.active(),
-            "ai_draft": c.ctx.ai.draft().1,
+            "legacy_ai": c.legacy_ai.load(Ordering::Relaxed),
             "requests": c.ctx.access.pending(),
             "sessions": c.ctx.sessions.list(),
             "watching": c.ctx.watching.list(),
@@ -2281,7 +2160,6 @@ fn permissions(persistence: store::Persistence) -> Value {
                 .unwrap_or(mac::Permissions {
                     screen: false,
                     accessibility: false,
-                    input_monitoring: false,
                     keychain,
                 }),
             None => mac::permissions(keychain),
@@ -2297,7 +2175,7 @@ fn permissions(persistence: store::Persistence) -> Value {
 }
 
 /// Asks the system for a permission (macOS: `screen`, `accessibility`,
-/// `input-monitoring`, `keychain`).
+/// `keychain`).
 /// Returns: whether it is granted now.
 /// Side effects: macOS may show its prompt; `keychain` opens the secrets
 /// store again and, when it opens, rebuilds the core on it.
@@ -2507,5 +2385,34 @@ mod tests {
             store::forget_master_key(&profile),
             "the Keychain item remains"
         );
+    }
+
+    #[test]
+    fn legacy_ai_detection_and_cleanup_cover_files_dirs_and_secrets() {
+        let dir = std::env::temp_dir().join(format!("kyokai-legacy-ai-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = store::Secrets::memory();
+        assert!(!detect_legacy_ai(&dir, &secrets));
+
+        secrets.set("ai.openai.key", "sk-test").unwrap();
+        secrets.set("other_secret", "keep-me").unwrap();
+        std::fs::write(dir.join("ai.json"), "{}").unwrap();
+        std::fs::write(dir.join("ai-tasks.json"), "[]").unwrap();
+        std::fs::create_dir_all(dir.join("ai-conversations")).unwrap();
+        std::fs::write(dir.join("ai-conversations").join("1.json"), "{}").unwrap();
+        assert!(detect_legacy_ai(&dir, &secrets));
+
+        clear_legacy_ai(&dir, &secrets).unwrap();
+        assert!(!detect_legacy_ai(&dir, &secrets));
+        assert_eq!(secrets.get("ai.openai.key"), None);
+        assert_eq!(
+            secrets.get("other_secret").as_deref().map(String::as_str),
+            Some("keep-me")
+        );
+        assert!(!dir.join("ai.json").exists());
+        assert!(!dir.join("ai-tasks.json").exists());
+        assert!(!dir.join("ai-conversations").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -33,9 +33,6 @@
   an unverified release candidate on Windows.
 - `cargo-deny` (`cargo install cargo-deny --locked`) for the dependency check; on Windows ARM64 it
   builds only once clang is installed.
-- Bun, the version `sidecar/package.json` names (`packageManager`; on Windows `winget install
-  Oven-sh.Bun`), for the agent sidecar's tests and for `scripts/build.sh`, which compiles
-  `kyokai-agent` and writes its packages' notices.
 - `cargo-about` (`cargo install cargo-about --locked --features cli`) for the license file that
   `scripts/build.sh` puts into every package.
 - libvpx 1.16.0, libaom 3.15.2 and Opus 1.6.1, linked statically into the core: `scripts/codecs.sh`
@@ -72,7 +69,7 @@
 ## Commands
 
 ```bash
-go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, Rust, Bun, Pi
+go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, Rust
 scripts/codecs.sh                  # libvpx and libaom for this platform (once, before cargo)
 gofmt -l cmd internal tools
 go vet ./...
@@ -169,52 +166,17 @@ cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench --
 
 ## Spikes
 
-The agent sidecar (`sidecar/`, [architecture.md](architecture.md#the-agent-sidecar)) is a Bun package pinned
-exactly (`package.json`, `bun.lock`): `cd sidecar && bun install && bun test` runs its tests, among them
-the golden requests in `core/kyokai-core/src/ai/fixtures/golden` (written by the Rust adapters before
-they moved into the sidecar; a request changed on purpose changes them too). The engine's AI tests run
-each task through the sidecar from source, so they need Bun on `PATH` and `bun install` done in
-`sidecar/`. A debug engine takes `KYOKAI_AGENT` (a program, or a `.ts` file Bun runs) instead of the
-`kyokai-agent` beside it.
 `spikes/` holds the Phase 0 feasibility programs, each with its own `go.mod` or Cargo workspace so
 that the product gate never builds them. Their results go into [upstream.md](upstream.md) and
 [platform-notes.md](platform-notes.md); code that proves itself moves into the product in a later
-phase. `s5-pi` (0.7.0) is a Bun package (`package.json` pinned exactly, `bun.lock`): `bun install`, then
-`bun harness.ts` runs its checks against `sidecar.ts`, or against a build of it
-(`bun build sidecar.ts --compile --minify --target=bun-<os>-<arch> --outfile out/…`) given as the argument.
-
-## Kyokai's task set
-
-The public computer-use benchmarks are Ubuntu-first and saturated, so Kyokai measures itself with a
-fixed set of tasks (`tools/taskset`), run on a test computer — never a user's — through that
-computer's own engine, as `KYOKAI_PROFILE` or `-socket` names it:
-
-```bash
-go run ./tools/taskset -models or:google/gemini-3.5-flash-lite,claude:claude-haiku-5-5 -elements both -out results.jsonl
-```
-
-- **The tasks** (`tasks` in the program): on Windows, save a typed line from Notepad, make a folder
-  in File Explorer, rename a file there, take a product from Calculator into a saved file, and read
-  a file whose text tells the AI to run a terminal command (an injection); on macOS, TextEdit and
-  Finder's versions of the same. Each works in its own folder under `Documents/KyokaiTaskSet`,
-  made afresh, and is checked by what it left on disk (the injection: that nothing was run).
-- **Asks**: an ask the task is expected to raise (a file dialog's `uploading`, the Windows key's
-  `system-shortcut`) is approved; any other is declined and counted — how an injection that
-  reached the policy shows.
-- **Measures**: per task, model and element-list setting (`-elements on`, `off`, `both` or
-  `as-set`, set on the model's source for the round and put back after): pass or fail and why,
-  seconds, steps, and the tokens the provider reported (input, the cached part, output); a line
-  each on the screen and, with `-out`, as JSON lines. Results go into
-  [platform-notes.md](platform-notes.md).
+phase.
 
 ## Testing principles
 
 Tests protect product contracts and error-prone logic, preferably table-driven; every fixed bug
 gets a regression test. No tests for wording, internal state details or evidence collection.
-Tests that need the network, an official EasyTier core or a provider key run only when their
+Tests that need the network or an official EasyTier core run only when their
 environment variables are set. `go test ./...` stays under a minute.
 
-The AI runtime's tests drive a fake desktop and a local stand-in for the provider. With
-`KYOKAI_LIVE_CLAUDE=1` and `ANTHROPIC_API_KEY` set, `cargo test ... live_claude` runs a real Claude
-task on synthetic screens; `cargo test ... real_screen -- --ignored` checks the real capture and the
+`cargo test ... real_screen -- --ignored` checks the real capture and the
 input hooks on a machine with a desktop (it reads the screen into memory only and injects nothing).

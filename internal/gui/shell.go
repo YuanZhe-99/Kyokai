@@ -59,10 +59,9 @@ func (h *homeTab) setFront(bool) {}
 
 // shellView is the main window (doc/en-us/gui.md, "Windows"): the sidebar
 // on the window's material, and beside it the cards that need the user
-// (connection requests, a connection here, an AI task waiting) above the
-// group shown; the Settings sheet over everything while open. In protected
-// mode one pane: the card that turns it off over this computer's AI
-// session (protectedSession), Settings holding only its AI page.
+// (connection requests, a connection here) above the group shown; the
+// Settings sheet over everything while open. In protected mode one pane:
+// the host's safety controls and the card that unlocks protected mode.
 func (a *App) shellView(vw *viewerWindow) {
 	c := ui.Current()
 	a.ensureSigs()
@@ -102,25 +101,20 @@ func (a *App) shellView(vw *viewerWindow) {
 				})).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(paneCorner(runtime.GOOS)), s.Overflow(s.Clip), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
 						ui.Row().Key("protected-head").Style(s.Height(paneHeaderH), s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 8, 0, 14), s.Gap(4), s.Align(s.Center)).Children(func() {
-							ui.Icon(navAI).Style(s.FontSize(navIconSize), s.TextColor(s.Palette.TextMuted))
-							ui.Text(L.PickThisComputer()).Style(s.FontSize(sizeBody), s.FontWeight(s.Bold))
+							ui.Icon(navSecurity).Style(s.FontSize(navIconSize), s.TextColor(s.Palette.TextMuted))
+							ui.Text(L.ProtectedTitle()).Style(s.FontSize(sizeBody), s.FontWeight(s.Bold))
 							ui.Box().Style(s.Grow(1), s.Height(s.Fill)).DragWindow()
-							iconButton("protected-settings", shellGear, L.NavSettings(), func() {
-								a.openSettings(pageAI)
-							})
 							windowButtons("protected-win", vw.win, false)
 						})
-						ui.Column().Key("protected-cards").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 20, 0, 20)).Children(func() {
+						ui.Column().Key("protected-cards").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 20, 0, 20), s.Gap(gap)).Children(func() {
 							a.requestsView()
 							a.hostBanner()
 							a.protectedCard()
 						})
-						a.protectedSession().view()
 						a.toastView()
 					})
 				})
 			})
-			a.settingsSheet(vw.win)
 		default:
 			navMode := func() string {
 				a.prefsRev.Get()
@@ -176,13 +170,40 @@ func (a *App) shellView(vw *viewerWindow) {
 }
 
 // bannersView is what needs the user whatever shows: the connection
-// requests waiting for them, a device connected here, an AI task waiting
-// or working here — each a card of its own (noticeCard).
+// requests waiting for them, a device connected here, and any leftover
+// legacy AI data notice — each a card of its own (noticeCard).
 func (a *App) bannersView() {
 	ui.Column().Key("banners").Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
 		a.requestsView()
 		a.hostBanner()
-		a.aiBanner()
+		a.legacyAIBanner()
+	})
+}
+
+// legacyAIBanner informs the user when leftover local files, saved API keys,
+// or preference fields from the discontinued AI Computer Use feature remain
+// on disk, with an explicit Clean up button. Shows nothing when none remain.
+func (a *App) legacyAIBanner() {
+	a.ensureSigs()
+	ui.Show(func() bool {
+		a.statusRev.Get()
+		a.prefsRev.Get()
+		a.uiRev.Get()
+		return a.hasLegacyAI()
+	}, func() {
+		a.noticeCard("legacy-ai-card", s.Palette.Warning, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+					ui.Text(L.LegacyAiTitle()).Style(s.FontWeight(s.Bold))
+					ui.Text(L.LegacyAiBody()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+				})
+				ui.Button(L.LegacyAiClean()).Key("legacy-ai-clean").Disabled(func() bool {
+					return a.isBusy("legacy-ai")
+				}).OnClick(func() {
+					a.cleanLegacyAI()
+				})
+			})
+		})
 	})
 }
 
