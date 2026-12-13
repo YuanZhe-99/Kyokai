@@ -2,3 +2,5 @@
 c2943c7997aaab0280ac66e4933136301de99021:internal/gui/home_test.go:private-key:170
 # Public algorithm identifier string for Kyokai ML-DSA-65 SSH-framed public keys (no key material).
 f5f12656569050abc742d246c24ce19189f67bb2:internal/gui/keys.go:generic-api-key:87
+# Prose in security docs (no secret material), since reworded.
+e506433ca063080dafc496addb0fbcb70b6c0109:doc/en-us/security.md:generic-api-key:203
