@@ -1,8 +1,9 @@
 //! Sign-in keys (doc/en-us/identity-and-access.md, "Keys"): the public keys
 //! that can connect to this host (`authorized_keys`), this device's own keys
-//! (`login_keys`), the proof a controller gives with an Ed25519 key in its
-//! hello, and SSH user-auth signatures for the built-in SSH client. Private
-//! keys stay in the secrets store and never leave the core.
+//! (`login_keys`), the proof a controller gives with an ML-DSA-65 (or legacy
+//! stored Ed25519) key in its hello, and SSH user-auth signatures for the
+//! built-in SSH client. Private keys stay in the secrets store and never leave
+//! the core; adding new Ed25519 keys is refused.
 
 use crate::store::Secrets;
 use base64::Engine;
@@ -77,9 +78,9 @@ struct LoginKey {
     name: String,
     #[serde(rename = "type")]
     kind: KeyType,
-    /// The OpenSSH public key line.
+    /// The Kyokai ML-DSA-65 or OpenSSH public key line.
     public: String,
-    /// The Ed25519 seed or the PKCS#8 DER, base64.
+    /// The 32-byte ML-DSA-65 (or legacy Ed25519) seed, or the PKCS#8 DER, base64.
     private: Zeroizing<String>,
     /// Unix seconds.
     added: u64,
@@ -90,7 +91,7 @@ struct LoginKey {
 pub struct Authorized {
     pub id: String,
     pub name: String,
-    /// The OpenSSH public key line (Ed25519).
+    /// The Kyokai ML-DSA-65 (or legacy stored Ed25519) public key line.
     pub public: String,
     /// Unix seconds; `last` is its last sign-in, 0 before the first.
     pub added: u64,
@@ -298,10 +299,10 @@ pub fn list_login(secrets: &Secrets) -> Value {
 }
 
 /// Keeps a sign-in key (`keys.add`).
-/// Inputs: `private`, the 32-byte Ed25519/ML-DSA-65 seed or a PKCS#8 DER (RSA
-/// of at least 2048 bits, ECDSA P-256 or P-384), base64; `name`, empty for the
-/// kind's name; `hint`, explicit key type (required to distinguish an ML-DSA-65
-/// 32-byte seed from Ed25519).
+/// Inputs: `private`, the 32-byte ML-DSA-65 seed (`hint == Some(KeyType::MlDsa65)`)
+/// or a PKCS#8 DER (RSA of at least 2048 bits, ECDSA P-256 or P-384), base64;
+/// `name`, empty for the kind's name. New Ed25519 keys are refused; existing
+/// stored Ed25519 keys remain usable.
 /// Returns: the key's public parts.
 /// Side effects: rewrites the secrets store.
 pub fn add_login(
@@ -358,13 +359,14 @@ pub fn authorized(secrets: &Secrets) -> Vec<Authorized> {
 }
 
 /// Lets a public key connect (`authorized.add`).
-/// Inputs: a public key line (OpenSSH Ed25519 or Kyokai ML-DSA-65); `name`,
-/// empty for the line's comment.
+/// Inputs: a Kyokai ML-DSA-65 public key line (`kyokai-mldsa65 ...`); `name`,
+/// empty for the line's comment. New Ed25519 keys are refused; existing stored
+/// Ed25519 entries remain usable.
 /// Side effects: rewrites the secrets store.
 pub fn add_authorized(secrets: &Secrets, name: &str, line: &str) -> Result<Authorized, String> {
     let (kind, blob, comment) = parse_public(line)?;
-    if !matches!(kind, KeyType::Ed25519 | KeyType::MlDsa65) {
-        return Err("only Ed25519 and ML-DSA-65 keys sign in to Kyokai".into());
+    if kind != KeyType::MlDsa65 {
+        return Err("only ML-DSA-65 keys can be added to sign in to Kyokai".into());
     }
     let mut all = authorized(secrets);
     if all.len() >= MAX_AUTHORIZED {
@@ -379,13 +381,9 @@ pub fn add_authorized(secrets: &Secrets, name: &str, line: &str) -> Result<Autho
     } else {
         name
     };
-    let fallback = match kind {
-        KeyType::MlDsa65 => "ML-DSA-65",
-        _ => "Ed25519",
-    };
     let a = Authorized {
         id,
-        name: named(name, fallback)?,
+        name: named(name, "ML-DSA-65")?,
         public: format!("{} {}", kind.ssh_name(), STANDARD.encode(&blob)),
         added: unix_now(),
         last: 0,
@@ -542,11 +540,14 @@ fn put_mpint(out: &mut Vec<u8>, n: &[u8]) {
     out.extend_from_slice(n);
 }
 
-/// Reads a private key: a 32-byte Ed25519 or ML-DSA-65 seed (selected by
-/// `hint`), or a PKCS#8 DER of an RSA (at least 2048 bits), ECDSA P-256 or
-/// P-384 key.
+/// Reads a private key: a 32-byte ML-DSA-65 seed (`hint == Some(KeyType::MlDsa65)`),
+/// or a PKCS#8 DER of an RSA (at least 2048 bits), ECDSA P-256 or P-384 key.
+/// New Ed25519 keys are refused.
 /// Returns: its kind and framed public key blob.
 fn parse_private(der: &[u8], hint: Option<KeyType>) -> Result<(KeyType, Vec<u8>), String> {
+    if hint == Some(KeyType::Ed25519) {
+        return Err("new Ed25519 keys are no longer supported; use ML-DSA-65".into());
+    }
     let mut blob = Vec::new();
     if hint == Some(KeyType::MlDsa65) {
         let seed: [u8; 32] = der
@@ -557,14 +558,8 @@ fn parse_private(der: &[u8], hint: Option<KeyType>) -> Result<(KeyType, Vec<u8>)
         put_string(&mut blob, &public);
         return Ok((KeyType::MlDsa65, blob));
     }
-    if let Ok(seed) = <[u8; 32]>::try_from(der) {
-        if hint.is_some_and(|h| h != KeyType::Ed25519) {
-            return Err("the key does not match its type".into());
-        }
-        let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
-        put_string(&mut blob, b"ssh-ed25519");
-        put_string(&mut blob, public.as_bytes());
-        return Ok((KeyType::Ed25519, blob));
+    if der.len() == 32 {
+        return Err("new Ed25519 keys are no longer supported; use ML-DSA-65".into());
     }
     if let Ok(pair) = ring::rsa::KeyPair::from_pkcs8(der) {
         if hint.is_some_and(|h| h != KeyType::Rsa) {
@@ -601,7 +596,7 @@ fn parse_private(der: &[u8], hint: Option<KeyType>) -> Result<(KeyType, Vec<u8>)
         }
     }
     Err(
-        "not an Ed25519 or ML-DSA-65 seed, nor an RSA (2048 bits or more) or ECDSA P-256/P-384 key in PKCS#8"
+        "not an ML-DSA-65 seed, nor an RSA (2048 bits or more) or ECDSA P-256/P-384 key in PKCS#8"
             .into(),
     )
 }
@@ -781,6 +776,54 @@ mod tests {
         (added["id"].as_str().unwrap().into(), blob_of(line).unwrap())
     }
 
+    /// Keeps an ML-DSA-65 sign-in key from a 32-byte seed and returns its id
+    /// and public line.
+    fn keep_pq(s: &Secrets, seed: [u8; 32]) -> (String, String) {
+        let added = add_login(s, "", &STANDARD.encode(seed), Some(KeyType::MlDsa65)).unwrap();
+        (
+            added["id"].as_str().unwrap().into(),
+            added["public"].as_str().unwrap().into(),
+        )
+    }
+
+    /// Inserts a pre-existing legacy Ed25519 login key directly into the store
+    /// (simulating an upgrade from before 1.3.0) and returns its id and blob.
+    fn seed_legacy_ed25519(s: &Secrets, seed: [u8; 32]) -> (String, Vec<u8>) {
+        let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+        let mut blob = Vec::new();
+        put_string(&mut blob, b"ssh-ed25519");
+        put_string(&mut blob, public.as_bytes());
+        let id = key_id(&blob);
+        let mut all = login(s);
+        all.push(LoginKey {
+            id: id.clone(),
+            name: "legacy-ed25519".into(),
+            kind: KeyType::Ed25519,
+            public: format!("ssh-ed25519 {}", STANDARD.encode(&blob)),
+            private: Zeroizing::new(STANDARD.encode(seed)),
+            added: 1,
+        });
+        store(s, LOGIN_NAME, &all).unwrap();
+        (id, blob)
+    }
+
+    /// Inserts a pre-existing legacy Ed25519 authorized key directly into the
+    /// store (simulating an upgrade from before 1.3.0).
+    fn seed_legacy_authorized_ed25519(s: &Secrets, name: &str, blob: &[u8]) -> String {
+        let id = key_id(blob);
+        let mut all = authorized(s);
+        all.push(Authorized {
+            id: id.clone(),
+            name: name.into(),
+            public: format!("ssh-ed25519 {}", STANDARD.encode(blob)),
+            added: 1,
+            last: 0,
+            off: false,
+        });
+        store(s, AUTHORIZED_NAME, &all).unwrap();
+        id
+    }
+
     /// Reads a signature as `sign_ssh` returns it: its format and blob.
     fn signature(b64: &str) -> (String, Vec<u8>) {
         let raw = STANDARD.decode(b64).unwrap();
@@ -792,17 +835,30 @@ mod tests {
     }
 
     #[test]
-    fn openssh_lines_parse_or_are_refused() {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
-        let mut blob = Vec::new();
-        put_string(&mut blob, b"ssh-ed25519");
-        put_string(&mut blob, key.as_bytes());
-        let good = format!("ssh-ed25519 {} alice@laptop", STANDARD.encode(&blob));
+    fn public_lines_parse_or_are_refused() {
+        let pq_pub = crate::pq::DsaKey::from_seed(&[7; 32]).public_key();
+        let mut pq_blob = Vec::new();
+        put_string(&mut pq_blob, b"kyokai-mldsa65");
+        put_string(&mut pq_blob, &pq_pub);
+        let good = format!("kyokai-mldsa65 {} alice@laptop", STANDARD.encode(&pq_blob));
         let s = secrets();
         let a = add_authorized(&s, "", &good).unwrap();
         assert_eq!(a.name, "alice@laptop", "the comment names it");
-        assert_eq!(ed25519_of(&a.public), Some(key.to_bytes()));
+        assert_eq!(mldsa65_of(&a.public).as_deref(), Some(pq_pub.as_slice()));
         assert!(add_authorized(&s, "again", &good).is_err(), "kept once");
+
+        // New Ed25519 keys are refused for authorization.
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
+        let mut ed_blob = Vec::new();
+        put_string(&mut ed_blob, b"ssh-ed25519");
+        put_string(&mut ed_blob, key.as_bytes());
+        let ed_line = format!("ssh-ed25519 {} alice@laptop", STANDARD.encode(&ed_blob));
+        assert_eq!(parse_public(&ed_line).unwrap().0, KeyType::Ed25519);
+        assert!(
+            add_authorized(&s, "", &ed_line).is_err(),
+            "new Ed25519 keys must be refused"
+        );
+
         let mut rsa = Vec::new();
         put_string(&mut rsa, b"ssh-rsa");
         put_mpint(&mut rsa, &[1, 0, 1]);
@@ -811,22 +867,25 @@ mod tests {
         assert_eq!(parse_public(&rsa).unwrap().0, KeyType::Rsa);
         assert!(
             add_authorized(&s, "", &rsa).is_err(),
-            "only Ed25519 signs in"
+            "only ML-DSA-65 signs in"
         );
         let short = {
             let mut b = Vec::new();
-            put_string(&mut b, b"ssh-ed25519");
+            put_string(&mut b, b"kyokai-mldsa65");
             put_string(&mut b, &[7; 31]);
-            format!("ssh-ed25519 {}", STANDARD.encode(b))
+            format!("kyokai-mldsa65 {}", STANDARD.encode(b))
         };
         for bad in [
             "".to_string(),
-            "ssh-ed25519".into(),
-            "ssh-ed25519 not-base64!".into(),
+            "kyokai-mldsa65".into(),
+            "kyokai-mldsa65 not-base64!".into(),
             short,
-            format!("ssh-dss {}", STANDARD.encode(&blob)),
-            format!("ecdsa-sha2-nistp256 {}", STANDARD.encode(&blob)),
-            format!("ssh-ed25519 {}", STANDARD.encode(&blob[..blob.len() - 1])),
+            format!("ssh-dss {}", STANDARD.encode(&ed_blob)),
+            format!("ecdsa-sha2-nistp256 {}", STANDARD.encode(&ed_blob)),
+            format!(
+                "kyokai-mldsa65 {}",
+                STANDARD.encode(&pq_blob[..pq_blob.len() - 1])
+            ),
         ] {
             assert!(add_authorized(&s, "", &bad).is_err(), "{bad:?}");
         }
@@ -836,12 +895,51 @@ mod tests {
     }
 
     #[test]
+    fn new_ed25519_keys_are_refused_while_existing_stored_ones_still_work() {
+        let controller = secrets();
+        let host = secrets();
+        assert!(
+            add_login(&controller, "ed", &STANDARD.encode([9; 32]), None).is_err(),
+            "unhinted 32-byte Ed25519 seed refused"
+        );
+        assert!(
+            add_login(
+                &controller,
+                "ed",
+                &STANDARD.encode([9; 32]),
+                Some(KeyType::Ed25519)
+            )
+            .is_err(),
+            "explicit Ed25519 seed refused"
+        );
+        // Existing legacy Ed25519 keys already in secrets.bin continue to work.
+        let (id, blob) = seed_legacy_ed25519(&controller, [9; 32]);
+        let auth_id = seed_legacy_authorized_ed25519(&host, "old-laptop", &blob);
+        let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        let offered = proofs(&controller, None, &h2, &hk, &ck, true);
+        assert_eq!(offered.len(), 1);
+        let Verified::Key(k) = verify(&host, &offered, &h2, &hk, &ck) else {
+            panic!("pre-existing stored Ed25519 key should still verify");
+        };
+        assert_eq!(k.name, "old-laptop");
+        let data = userauth("ssh-ed25519", &blob);
+        assert!(sign_ssh(&controller, &id, "ssh-ed25519", &STANDARD.encode(&data)).is_ok());
+        set_authorized(&host, &auth_id, true).unwrap();
+        assert!(matches!(
+            verify(&host, &offered, &h2, &hk, &ck),
+            Verified::None
+        ));
+        remove_authorized(&host, &auth_id).unwrap();
+        remove_login(&controller, &id).unwrap();
+    }
+
+    #[test]
     fn signatures_verify_per_algorithm() {
         use ring::signature::{self as sig, KeyPair};
         let s = secrets();
         let rng = ring::rand::SystemRandom::new();
-        // Ed25519
-        let (id, blob) = keep(&s, &[9; 32]);
+        // Legacy stored Ed25519 still signs SSH user-auth requests.
+        let (id, blob) = seed_legacy_ed25519(&s, [9; 32]);
         let data = userauth("ssh-ed25519", &blob);
         let signed = sign_ssh(&s, &id, "ssh-ed25519", &STANDARD.encode(&data)).unwrap();
         let (format, raw) = signature(&signed);
@@ -907,7 +1005,7 @@ mod tests {
         }
         assert_eq!(login(&s).len(), 4);
         assert!(
-            add_login(&s, "", &STANDARD.encode([9; 32]), None).is_err(),
+            add_login(&s, "", &STANDARD.encode(&der), None).is_err(),
             "kept once"
         );
         assert!(
@@ -919,8 +1017,8 @@ mod tests {
     #[test]
     fn only_a_user_auth_request_for_the_key_is_signed() {
         let s = secrets();
-        let (id, blob) = keep(&s, &[9; 32]);
-        let (_, other) = keep(&s, &[8; 32]);
+        let (id, blob) = seed_legacy_ed25519(&s, [9; 32]);
+        let (_, other) = seed_legacy_ed25519(&s, [8; 32]);
         let good = userauth("ssh-ed25519", &blob);
         assert!(sign_ssh(&s, &id, "ssh-ed25519", &STANDARD.encode(&good)).is_ok());
         let session = 4 + b"session-id-of-the-connection".len();
@@ -971,13 +1069,16 @@ mod tests {
     fn a_proof_holds_only_for_its_handshake() {
         let host = secrets();
         let controller = secrets();
-        let (id, blob) = keep(&controller, &[9; 32]);
-        let (other, _) = keep(&controller, &[8; 32]);
-        let line = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
+        let (id, line) = keep_pq(&controller, [9; 32]);
+        let (other, _) = keep_pq(&controller, [8; 32]);
         add_authorized(&host, "laptop", &line).unwrap();
         let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let offered = proofs(&controller, None, &h2, &hk, &ck, false);
-        assert_eq!(offered.len(), 2, "every Ed25519 key without one remembered");
+        let offered = proofs(&controller, None, &h2, &hk, &ck, true);
+        assert_eq!(
+            offered.len(),
+            2,
+            "every ML-DSA-65 key without one remembered"
+        );
         let Verified::Key(k) = verify(&host, &offered, &h2, &hk, &ck) else {
             panic!("the authorized key admits");
         };
@@ -993,22 +1094,22 @@ mod tests {
         }
         // Keys the host does not know are ignored.
         let stranger = secrets();
-        keep(&stranger, &[5; 32]);
-        let theirs = proofs(&stranger, None, &h2, &hk, &ck, false);
+        keep_pq(&stranger, [5; 32]);
+        let theirs = proofs(&stranger, None, &h2, &hk, &ck, true);
         assert!(matches!(
             verify(&host, &theirs, &h2, &hk, &ck),
             Verified::None
         ));
         // The key remembered for a host goes first, the others after it.
         let first = |remembered: &str| {
-            let offered = proofs(&controller, Some(remembered), &h2, &hk, &ck, false);
+            let offered = proofs(&controller, Some(remembered), &h2, &hk, &ck, true);
             assert_eq!(offered.len(), 2, "every key, remembered {remembered}");
             login_id(&controller, &offered[0].key).unwrap()
         };
         assert_eq!(first(&id), id);
         assert_eq!(first(&other), other);
         assert_eq!(
-            proofs(&controller, Some("gone"), &h2, &hk, &ck, false).len(),
+            proofs(&controller, Some("gone"), &h2, &hk, &ck, true).len(),
             2
         );
     }
@@ -1020,16 +1121,11 @@ mod tests {
     fn a_dropped_remembered_key_does_not_hide_the_others() {
         let host = secrets();
         let controller = secrets();
-        let (old, _) = keep(&controller, &[9; 32]);
-        let (_, blob) = keep(&controller, &[8; 32]);
-        add_authorized(
-            &host,
-            "new",
-            &format!("ssh-ed25519 {}", STANDARD.encode(&blob)),
-        )
-        .unwrap();
+        let (old, _) = keep_pq(&controller, [9; 32]);
+        let (_, line) = keep_pq(&controller, [8; 32]);
+        add_authorized(&host, "new", &line).unwrap();
         let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let offered = proofs(&controller, Some(&old), &h2, &hk, &ck, false);
+        let offered = proofs(&controller, Some(&old), &h2, &hk, &ck, true);
         let Verified::Key(k) = verify(&host, &offered, &h2, &hk, &ck) else {
             panic!("the authorized key behind the remembered one admits");
         };
@@ -1042,11 +1138,10 @@ mod tests {
     fn a_key_turned_off_admits_no_one() {
         let host = secrets();
         let controller = secrets();
-        let (_, blob) = keep(&controller, &[9; 32]);
-        let line = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
+        let (_, line) = keep_pq(&controller, [9; 32]);
         let id = add_authorized(&host, "laptop", &line).unwrap().id;
         let (h2, hk, ck) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let offered = proofs(&controller, None, &h2, &hk, &ck, false);
+        let offered = proofs(&controller, None, &h2, &hk, &ck, true);
         set_authorized(&host, &id, true).unwrap();
         assert!(authorized(&host)[0].off, "kept, off");
         assert!(matches!(

@@ -76,11 +76,12 @@ Switching back to Kyokai Network asks first only when a network has such options
 them; without any, you can switch back and forth freely. Other devices reach this one through
 EasyTier only while no other program here uses port 47310 (the network then says so).
 
-Connections go through the server unless you switch on **Try direct connections** (under Advanced in Network; it applies
-at once), which is faster where both networks allow it; Windows may then ask to let Kyokai through
-its firewall, and a Mac to let it find devices on the local network. On one network it is enough on
-one of the two computers; turn it on on both for computers on different networks. Each device in
-the list has Copy and Connect. Without a network you can still connect by address (below).
+**Try direct connections** (under Advanced in Network; on by default, applied at once) tries direct
+paths wherever both networks allow it; Windows may ask to let Kyokai through its firewall, and a Mac
+to let it find devices on the local network. Turning it off routes connections through the server
+instead without listening. On one network it is enough on one of the two computers; keep it on on
+both for computers on different networks. Each device in the list has Copy and Connect. Without a
+network you can still connect by address (below).
 
 ## Control another device
 
@@ -281,12 +282,14 @@ shown. The other computer sees who is watching in its Access settings and can tu
 
 ### Sign in with keys
 
-Security & privacy, **Your keys**: **Generate a key** makes an Ed25519 key and shows its private part once, to
-copy or save (with an optional passphrase) for other SSH clients; Kyokai keeps it and never lets it
-out. **Import a key** takes an existing OpenSSH or PEM key. To let a key sign in to this device, go
-to Access, **Keys**, **Manage**, and **Add a key** with its public key, or **Generate a
-pair** there and take the private part away. A key that can connect counts as a correct password;
-switching it off keeps it but stops it signing in. **Saved passwords and keys** (Security & privacy) lists what
+Security & privacy, **Your keys**: **Generate a key** makes a post-quantum ML-DSA-65 key and shows
+its private part once, to copy or save (with an optional passphrase); Kyokai keeps it and never lets
+it out. **Import a key** takes an existing ML-DSA-65 key for Kyokai, or an OpenSSH/PEM RSA (2048
+bits or more) or ECDSA P-256/P-384 key for SSH (new Ed25519 keys are no longer generated or
+imported; existing stored ones continue to work). To let a key sign in to this device, go to Access,
+**Keys**, **Manage**, and **Add a key** with its ML-DSA-65 public key, or **Generate a pair** there
+and take the private part away. A key that can connect counts as a correct password; switching it
+off keeps it but stops it signing in. **Saved passwords and keys** (Security & privacy) lists what
 is kept for each device you connect to, with × to forget one — the Kyokai password, the key, or a
 service's sign-in — or **Forget all**.
 

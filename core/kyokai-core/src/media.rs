@@ -29,8 +29,19 @@ const STREAM_HEADER: usize = 1 + 1 + 4 + 2 + 2 + 1 + 8;
 const MAX_STREAMS: usize = 16;
 /// The frame is a key frame (decodable on its own).
 pub const KEY_FRAME: u8 = 1;
-/// Largest frame accepted (a 4K frame of raw test pattern fits).
-pub const MAX_FRAME_BYTES: usize = 64 << 20;
+/// Largest frame accepted on the wire and deliverable over the local API
+/// (`localapi.MaxPacket` = 32 MiB, minus room for the 11-byte local header).
+/// A 4K raw RGBA picture (3840×2160×4 = 33 177 600 bytes) still fits.
+pub const MAX_FRAME_BYTES: usize = (32 << 20) - 64;
+/// Total in-progress reassembly bytes budgeted across all concurrent streams
+/// of one session, preventing a peer from pinning memory across many streams.
+pub const MAX_REASSEMBLY_BYTES: usize = 48 << 20;
+/// Total queued media bytes budgeted per controller session (`Queue`), so a
+/// slow reader or multi-display burst has a strict memory ceiling.
+pub const MAX_QUEUE_BYTES: usize = 64 << 20;
+/// Buffer capacity ceiling retained by an idle `Reassembler` after a frame
+/// fails or is abandoned (prevents a large aborted frame pinning capacity).
+const MAX_IDLE_REASSEMBLY_CAP: usize = 2 << 20;
 
 /// Packet kinds between the engine and its GUI (one per packet, first byte).
 pub mod packet {
@@ -105,7 +116,64 @@ pub struct VideoStart {
     pub stream: Option<usize>,
 }
 
+/// Calls `emit` with each chunk of one frame that fits `max_plaintext`
+/// without allocating an outer `Vec<Vec<u8>>`.
+pub fn for_each_chunk<E>(
+    frame: u32,
+    flags: u8,
+    pts_us: u64,
+    data: &[u8],
+    max_plaintext: usize,
+    mut emit: impl FnMut(Vec<u8>) -> Result<(), E>,
+) -> Result<(), E> {
+    let room = max_plaintext.saturating_sub(HEADER).max(1);
+    let count = data.len().div_ceil(room).max(1);
+    for i in 0..count {
+        let part = &data[(i * room).min(data.len())..((i + 1) * room).min(data.len())];
+        let mut c = Vec::with_capacity(HEADER + part.len());
+        c.push(CHUNK_TAG);
+        c.extend_from_slice(&frame.to_be_bytes());
+        c.extend_from_slice(&(i as u16).to_be_bytes());
+        c.extend_from_slice(&(count as u16).to_be_bytes());
+        c.push(flags);
+        c.extend_from_slice(&pts_us.to_be_bytes());
+        c.extend_from_slice(part);
+        emit(c)?;
+    }
+    Ok(())
+}
+
+/// Calls `emit` with each multiplexed display chunk (`STREAM_CHUNK_TAG`) that
+/// fits `max_plaintext` without allocating an outer `Vec<Vec<u8>>`.
+pub fn for_each_stream_chunk<E>(
+    stream_id: u8,
+    frame: u32,
+    flags: u8,
+    pts_us: u64,
+    data: &[u8],
+    max_plaintext: usize,
+    mut emit: impl FnMut(Vec<u8>) -> Result<(), E>,
+) -> Result<(), E> {
+    let room = max_plaintext.saturating_sub(STREAM_HEADER).max(1);
+    let count = data.len().div_ceil(room).max(1);
+    for i in 0..count {
+        let part = &data[(i * room).min(data.len())..((i + 1) * room).min(data.len())];
+        let mut c = Vec::with_capacity(STREAM_HEADER + part.len());
+        c.push(STREAM_CHUNK_TAG);
+        c.push(stream_id);
+        c.extend_from_slice(&frame.to_be_bytes());
+        c.extend_from_slice(&(i as u16).to_be_bytes());
+        c.extend_from_slice(&(count as u16).to_be_bytes());
+        c.push(flags);
+        c.extend_from_slice(&pts_us.to_be_bytes());
+        c.extend_from_slice(part);
+        emit(c)?;
+    }
+    Ok(())
+}
+
 /// Splits one frame into chunks that each fit one Noise message.
+#[cfg(test)]
 pub fn chunks(
     frame: u32,
     flags: u8,
@@ -113,25 +181,16 @@ pub fn chunks(
     data: &[u8],
     max_plaintext: usize,
 ) -> Vec<Vec<u8>> {
-    let room = max_plaintext - HEADER;
-    let count = data.len().div_ceil(room).max(1);
-    (0..count)
-        .map(|i| {
-            let part = &data[(i * room).min(data.len())..((i + 1) * room).min(data.len())];
-            let mut c = Vec::with_capacity(HEADER + part.len());
-            c.push(CHUNK_TAG);
-            c.extend_from_slice(&frame.to_be_bytes());
-            c.extend_from_slice(&(i as u16).to_be_bytes());
-            c.extend_from_slice(&(count as u16).to_be_bytes());
-            c.push(flags);
-            c.extend_from_slice(&pts_us.to_be_bytes());
-            c.extend_from_slice(part);
-            c
-        })
-        .collect()
+    let mut out = Vec::new();
+    let _ = for_each_chunk::<()>(frame, flags, pts_us, data, max_plaintext, |c| {
+        out.push(c);
+        Ok(())
+    });
+    out
 }
 
 /// Splits one multiplexed display frame into `STREAM_CHUNK_TAG` chunks.
+#[cfg(test)]
 pub fn stream_chunks(
     stream_id: u8,
     frame: u32,
@@ -140,23 +199,13 @@ pub fn stream_chunks(
     data: &[u8],
     max_plaintext: usize,
 ) -> Vec<Vec<u8>> {
-    let room = max_plaintext - STREAM_HEADER;
-    let count = data.len().div_ceil(room).max(1);
-    (0..count)
-        .map(|i| {
-            let part = &data[(i * room).min(data.len())..((i + 1) * room).min(data.len())];
-            let mut c = Vec::with_capacity(STREAM_HEADER + part.len());
-            c.push(STREAM_CHUNK_TAG);
-            c.push(stream_id);
-            c.extend_from_slice(&frame.to_be_bytes());
-            c.extend_from_slice(&(i as u16).to_be_bytes());
-            c.extend_from_slice(&(count as u16).to_be_bytes());
-            c.push(flags);
-            c.extend_from_slice(&pts_us.to_be_bytes());
-            c.extend_from_slice(part);
-            c
-        })
-        .collect()
+    let mut out = Vec::new();
+    let _ =
+        for_each_stream_chunk::<()>(stream_id, frame, flags, pts_us, data, max_plaintext, |c| {
+            out.push(c);
+            Ok(())
+        });
+    out
 }
 
 /// A frame put back together from its chunks.
@@ -219,10 +268,36 @@ impl Reassembler {
         let count = u16::from_be_bytes(chunk[7..9].try_into().ok()?);
         let flags = chunk[9];
         let pts_us = u64::from_be_bytes(chunk[10..18].try_into().ok()?);
-        self.push_parts(frame, index, count, flags, pts_us, &chunk[HEADER..])
+        self.push_parts(
+            frame,
+            index,
+            count,
+            flags,
+            pts_us,
+            &chunk[HEADER..],
+            MAX_FRAME_BYTES,
+        )
     }
 
-    /// Reassembles a parsed chunk payload into a complete `Frame`.
+    /// Drops the partial frame and releases oversized capacity so aborted
+    /// frames never pin memory.
+    fn reset(&mut self) {
+        self.frame = None;
+        self.next = 0;
+        self.data.clear();
+        if self.data.capacity() > MAX_IDLE_REASSEMBLY_CAP {
+            self.data = Vec::new();
+        }
+    }
+
+    /// Bytes currently held in the incomplete frame buffer.
+    fn buffered_bytes(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Reassembles a parsed chunk payload into a complete `Frame` within
+    /// `limit` bytes.
+    #[allow(clippy::too_many_arguments)]
     fn push_parts(
         &mut self,
         frame: u32,
@@ -231,6 +306,7 @@ impl Reassembler {
         flags: u8,
         pts_us: u64,
         part: &[u8],
+        limit: usize,
     ) -> Option<Frame> {
         if index == 0 {
             self.frame = Some(frame);
@@ -240,11 +316,16 @@ impl Reassembler {
             self.data.clear();
         }
         if self.frame != Some(frame) || index != self.next || index >= count {
-            self.frame = None;
+            self.reset();
             return None;
         }
-        if self.data.len() + part.len() > MAX_FRAME_BYTES {
-            self.frame = None;
+        if self
+            .data
+            .len()
+            .checked_add(part.len())
+            .is_none_or(|n| n > limit)
+        {
+            self.reset();
             return None;
         }
         self.data.extend_from_slice(part);
@@ -261,15 +342,54 @@ impl Reassembler {
     }
 }
 
-/// Reassembles multiplexed multi-display frames independently per stream ID.
-#[derive(Default)]
+/// Reassembles multiplexed multi-display frames independently per stream ID,
+/// enforcing a shared total memory ceiling (`max_bytes`) across all streams.
 pub struct StreamReassemblers {
     streams: HashMap<u8, Reassembler>,
+    max_bytes: usize,
+    total_bytes: usize,
+}
+
+impl Default for StreamReassemblers {
+    fn default() -> Self {
+        StreamReassemblers {
+            streams: HashMap::new(),
+            max_bytes: MAX_REASSEMBLY_BYTES,
+            total_bytes: 0,
+        }
+    }
 }
 
 impl StreamReassemblers {
+    /// Creates a reassembler set with a custom total memory budget (for tests).
+    #[cfg(test)]
+    pub fn with_budget(max_bytes: usize) -> Self {
+        StreamReassemblers {
+            streams: HashMap::new(),
+            max_bytes,
+            total_bytes: 0,
+        }
+    }
+
+    /// Drops buffered state for streams not in `keep`, freeing their memory
+    /// when the watched display set changes.
+    pub fn retain_streams(&mut self, keep: &[usize]) {
+        self.streams
+            .retain(|&id, _| keep.contains(&usize::from(id)));
+        self.total_bytes = self.streams.values().map(Reassembler::buffered_bytes).sum();
+    }
+
+    /// Current total in-progress reassembly bytes held across all streams.
+    #[cfg(test)]
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
     /// Adds one multiplexed chunk (`STREAM_CHUNK_TAG`).
     /// Returns: `(stream_id, Frame)` when that stream's frame is complete.
+    /// Notes: if accepting the chunk would exceed `max_bytes` across all
+    /// streams, only that stream's partial frame is reset while other streams
+    /// continue unaffected.
     pub fn push(&mut self, chunk: &[u8]) -> Option<(u8, Frame)> {
         if chunk.len() < STREAM_HEADER || chunk[0] != STREAM_CHUNK_TAG {
             return None;
@@ -283,15 +403,15 @@ impl StreamReassemblers {
         let count = u16::from_be_bytes(chunk[8..10].try_into().ok()?);
         let flags = chunk[10];
         let pts_us = u64::from_be_bytes(chunk[11..19].try_into().ok()?);
-        let assembled = self.streams.entry(stream_id).or_default().push_parts(
-            frame,
-            index,
-            count,
-            flags,
-            pts_us,
-            &chunk[STREAM_HEADER..],
-        )?;
-        Some((stream_id, assembled))
+        let part = &chunk[STREAM_HEADER..];
+        let entry = self.streams.entry(stream_id).or_default();
+        let before = entry.buffered_bytes();
+        let other = self.total_bytes.saturating_sub(before);
+        let stream_limit = MAX_FRAME_BYTES.min(self.max_bytes.saturating_sub(other));
+        let assembled = entry.push_parts(frame, index, count, flags, pts_us, part, stream_limit);
+        let after = entry.buffered_bytes();
+        self.total_bytes = other + after;
+        assembled.map(|f| (stream_id, f))
     }
 }
 
@@ -304,9 +424,11 @@ pub struct Queue {
 }
 
 /// A queue's packets and state.
-#[derive(Default)]
 struct Inner {
     packets: VecDeque<Vec<u8>>,
+    queued_bytes: usize,
+    keep_frames: usize,
+    max_bytes: usize,
     closed: bool,
     /// Frames were dropped for a slow reader: the frames up to the next
     /// key frame cannot be decoded without them, so they are left out too.
@@ -320,15 +442,52 @@ struct Inner {
     read: Option<Instant>,
 }
 
+impl Inner {
+    fn new(keep_frames: usize, max_bytes: usize) -> Self {
+        Inner {
+            packets: VecDeque::new(),
+            queued_bytes: 0,
+            keep_frames,
+            max_bytes,
+            closed: false,
+            skipping: false,
+            skipping_streams: HashMap::new(),
+            read: None,
+        }
+    }
+
+    fn retain_packets(&mut self, mut keep: impl FnMut(usize, &Vec<u8>) -> bool) {
+        let mut idx = 0usize;
+        let mut bytes = 0usize;
+        self.packets.retain(|p| {
+            let ok = keep(idx, p);
+            idx += 1;
+            if ok {
+                bytes += p.len();
+            }
+            ok
+        });
+        self.queued_bytes = bytes;
+    }
+
+    fn remove_packet(&mut self, idx: usize) {
+        if let Some(p) = self.packets.remove(idx) {
+            self.queued_bytes = self.queued_bytes.saturating_sub(p.len());
+        }
+    }
+}
+
 /// How long after its last packet a reader counts as gone.
 const READER_GONE: Duration = Duration::from_secs(2);
 
-/// Frames kept for a slow reader; older ones are dropped first. As many as
-/// the host may send ahead (`video::MAX_IN_FLIGHT`): a burst after a stall
-/// on a long round trip is not taken for a reader that fell behind.
+/// Production per-stream frame limit: matches `video::MAX_IN_FLIGHT` so a
+/// burst after a stall on a long round trip is not taken for a slow reader.
+pub const PROD_KEEP_FRAMES: usize = crate::video::MAX_IN_FLIGHT as usize;
+/// Frames kept for a slow reader; older ones are dropped first.
 #[cfg(not(test))]
-const KEEP_FRAMES: usize = crate::video::MAX_IN_FLIGHT as usize;
-/// The tests' queue keeps the old 3, which their frame counts are built on.
+const KEEP_FRAMES: usize = PROD_KEEP_FRAMES;
+/// The unit tests' default queue keeps 3 frames, which their counts rely on;
+/// production depth (`PROD_KEEP_FRAMES`) is exercised via `Queue::with_limits`.
 #[cfg(test)]
 const KEEP_FRAMES: usize = 3;
 /// Sound packets kept for a reader that fell behind: 200 ms; older ones go.
@@ -346,19 +505,31 @@ pub enum Empty {
 
 impl Default for Queue {
     fn default() -> Self {
-        Queue {
-            inner: Mutex::default(),
-            ready: Condvar::new(),
-        }
+        Queue::with_limits(KEEP_FRAMES, MAX_QUEUE_BYTES)
     }
 }
 
 impl Queue {
-    /// Adds a packet. A newer stats, AI task, pointer, displays, actions or
-    /// codecs packet replaces one still waiting. A frame that finds
-    /// KEEP_FRAMES waiting finds a reader that fell behind: they all go, and
-    /// so does every frame up to the next key frame (`waiting_for_key`); a
-    /// key frame is kept.
+    /// Creates a media queue enforcing per-stream frame count `keep_frames` and
+    /// total queued byte budget `max_bytes`.
+    pub fn with_limits(keep_frames: usize, max_bytes: usize) -> Self {
+        Queue {
+            inner: Mutex::new(Inner::new(keep_frames.max(1), max_bytes.max(1))),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Current total packet bytes waiting in the queue (for diagnostics/tests).
+    #[cfg(test)]
+    pub fn queued_bytes(&self) -> usize {
+        self.inner.lock().map(|q| q.queued_bytes).unwrap_or(0)
+    }
+
+    /// Adds a packet. A newer stats, pointer, displays, actions or codecs
+    /// packet replaces one still waiting. A frame that exceeds `keep_frames` or
+    /// the total byte budget (`max_bytes`) drops waiting frames of that stream
+    /// (keeping the newest key frame when it fits) and skips until the next key
+    /// frame (`waiting_for_key`).
     pub fn push(&self, packet: Vec<u8>) {
         let Ok(mut q) = self.inner.lock() else {
             return;
@@ -385,7 +556,7 @@ impl Queue {
                 | packet::ACTIONS
                 | packet::CODECS
                 | packet::INPUT),
-            ) => q.packets.retain(|p| p.first() != Some(&kind)),
+            ) => q.retain_packets(|_, p| p.first() != Some(&kind)),
             Some(&kind @ (packet::AUDIO | packet::CLIPBOARD)) => {
                 let keep = if kind == packet::AUDIO {
                     KEEP_SOUND
@@ -400,7 +571,7 @@ impl Queue {
                 if waiting >= keep
                     && let Some(i) = q.packets.iter().position(|p| p.first() == Some(&kind))
                 {
-                    q.packets.remove(i);
+                    q.remove_packet(i);
                 }
             }
             Some(&packet::FRAME) => {
@@ -415,7 +586,8 @@ impl Queue {
                     .iter()
                     .filter(|p| p.first() == Some(&packet::FRAME))
                     .count();
-                if frames >= KEEP_FRAMES {
+                let over_bytes = q.queued_bytes.saturating_add(packet.len()) > q.max_bytes;
+                if frames >= q.keep_frames || over_bytes {
                     // Before a frame that is not a key frame, the newest key
                     // frame waiting stays, alone: a reader that has not
                     // caught up (a viewer still opening) gets one picture it
@@ -429,12 +601,16 @@ impl Queue {
                                 && p.get(1).is_some_and(|f| f & KEY_FRAME != 0)
                         })
                     };
-                    let mut at = 0;
-                    q.packets.retain(|p| {
-                        at += 1;
-                        p.first() != Some(&packet::FRAME) || Some(at - 1) == keep
+                    q.retain_packets(|idx, p| {
+                        p.first() != Some(&packet::FRAME) || Some(idx) == keep
                     });
                     if !key {
+                        q.skipping = true;
+                        return;
+                    }
+                    // Even a key frame cannot push the queue past max_bytes: if
+                    // it still does not fit, skip and wait for a smaller one.
+                    if q.queued_bytes.saturating_add(packet.len()) > q.max_bytes {
                         q.skipping = true;
                         return;
                     }
@@ -455,7 +631,8 @@ impl Queue {
                         p.first() == Some(&packet::STREAM_FRAME) && p.get(1) == Some(&stream)
                     })
                     .count();
-                if frames >= KEEP_FRAMES {
+                let over_bytes = q.queued_bytes.saturating_add(packet.len()) > q.max_bytes;
+                if frames >= q.keep_frames || over_bytes {
                     let keep = if key {
                         None
                     } else {
@@ -465,14 +642,16 @@ impl Queue {
                                 && p.get(2).is_some_and(|f| f & KEY_FRAME != 0)
                         })
                     };
-                    let mut at = 0;
-                    q.packets.retain(|p| {
-                        at += 1;
+                    q.retain_packets(|idx, p| {
                         p.first() != Some(&packet::STREAM_FRAME)
                             || p.get(1) != Some(&stream)
-                            || Some(at - 1) == keep
+                            || Some(idx) == keep
                     });
                     if !key {
+                        q.skipping_streams.insert(stream, true);
+                        return;
+                    }
+                    if q.queued_bytes.saturating_add(packet.len()) > q.max_bytes {
                         q.skipping_streams.insert(stream, true);
                         return;
                     }
@@ -480,6 +659,7 @@ impl Queue {
             }
             _ => {}
         }
+        q.queued_bytes = q.queued_bytes.saturating_add(packet.len());
         q.packets.push_back(packet);
         self.ready.notify_one();
     }
@@ -519,6 +699,7 @@ impl Queue {
         let mut q = self.inner.lock().map_err(|_| Empty::Closed)?;
         loop {
             if let Some(p) = q.packets.pop_front() {
+                q.queued_bytes = q.queued_bytes.saturating_sub(p.len());
                 q.read = Some(Instant::now());
                 return Ok(p);
             }
@@ -840,5 +1021,76 @@ mod tests {
                 sf(0, 5, true)
             ]
         );
+    }
+
+    #[test]
+    fn max_frame_bytes_fits_local_api_packet_and_4k_raw_rgba() {
+        // 4K raw RGBA (3840x2160x4) fits, and with the 11-byte STREAM_FRAME
+        // local API header stays inside localapi.MaxPacket (32 MiB).
+        const {
+            assert!(3840 * 2160 * 4 <= MAX_FRAME_BYTES);
+            assert!(11 + MAX_FRAME_BYTES <= (32 << 20));
+        }
+    }
+
+    #[test]
+    fn stream_reassemblers_enforce_shared_total_budget_without_starving_peers() {
+        let mut r = StreamReassemblers::with_budget(1_000);
+        // Stream 0 buffers 600 bytes (incomplete).
+        let big0 = vec![0xAAu8; 900];
+        let c0 = stream_chunks(0, 1, KEY_FRAME, 10, &big0, 320);
+        assert!(r.push(&c0[0]).is_none());
+        assert!(r.push(&c0[1]).is_none());
+        let held0 = r.total_bytes();
+        assert!(held0 > 500 && held0 <= 1_000);
+        // Stream 1 tries to buffer 600 bytes which would push total over 1000:
+        // stream 1 is reset cleanly while stream 0 completes intact!
+        let big1 = vec![0xBBu8; 700];
+        let c1 = stream_chunks(1, 1, KEY_FRAME, 20, &big1, 320);
+        assert!(r.push(&c1[0]).is_none());
+        assert!(r.push(&c1[1]).is_none()); // exceeds budget -> stream 1 resets
+        assert_eq!(r.total_bytes(), held0);
+        // Stream 0 finishes its remaining chunk cleanly.
+        let (sid, done0) = r.push(&c0[2]).expect("stream 0 must complete");
+        assert_eq!((sid, done0.data.len()), (0, 900));
+        assert_eq!(r.total_bytes(), 0);
+        // Stream 1 can now complete a fresh frame within budget.
+        let ok1 = vec![0xCCu8; 500];
+        let c1_ok = stream_chunks(1, 2, KEY_FRAME, 30, &ok1, 320);
+        assert!(r.push(&c1_ok[0]).is_none());
+        let (sid, done1) = r.push(&c1_ok[1]).expect("stream 1 recovers");
+        assert_eq!((sid, done1.data.len()), (1, 500));
+        assert_eq!(r.total_bytes(), 0);
+    }
+
+    #[test]
+    fn queue_enforces_production_depth_and_total_byte_budget() {
+        // Production queue depth (48) with a tight byte budget (10 KiB).
+        let q = Queue::with_limits(PROD_KEEP_FRAMES, 10_000);
+        q.push(vec![packet::VIDEO_START, 1]);
+        let _ = q.pop(Duration::ZERO).unwrap();
+
+        let mk = |stream: u8, key: bool, size: usize| {
+            let mut v = vec![0u8; size];
+            v[0] = packet::STREAM_FRAME;
+            v[1] = stream;
+            v[2] = if key { KEY_FRAME } else { 0 };
+            v
+        };
+        // Stream 0 pushes two 3 KiB frames (6 KiB total), stream 1 pushes one 3 KiB keyframe (9 KiB).
+        q.push(mk(0, true, 3_000));
+        q.push(mk(0, false, 3_000));
+        q.push(mk(1, true, 3_000));
+        assert!(q.queued_bytes() <= 10_000);
+
+        // Stream 0 pushing another 3 KiB non-key frame breaches the 10 KiB budget:
+        // stream 0 drops its non-key frame and requests a key frame; stream 1 stays intact.
+        q.push(mk(0, false, 3_000));
+        assert!(q.queued_bytes() <= 10_000);
+        assert_eq!(q.waiting_for_key_streams(), vec![0]);
+
+        // Draining frees queued_bytes back to 0.
+        while q.pop(Duration::ZERO).is_ok() {}
+        assert_eq!(q.queued_bytes(), 0);
     }
 }

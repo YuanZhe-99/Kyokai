@@ -164,6 +164,14 @@ bottleneck), `LINKBENCH_FEC` (`0,1`), `LINKBENCH_MBIT` and `LINKBENCH_SECONDS` c
 cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench -- --ignored --nocapture
 ```
 
+The core's `streambench` test runs the full Kyokai session path (PQ/Noise framing, chunking,
+`DeliveryControl`, `VideoQoS`, frame acknowledgements, input probes and optional bulk transfer)
+over `testproxy`'s simulated links (`STREAMBENCH_SECONDS` controls duration per scenario):
+
+```bash
+cargo test --release --manifest-path core/Cargo.toml -p kyokai-core streambench -- --ignored --nocapture
+```
+
 ## Spikes
 
 `spikes/` holds the Phase 0 feasibility programs, each with its own `go.mod` or Cargo workspace so

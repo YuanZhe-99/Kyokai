@@ -2653,13 +2653,13 @@ func (msgs Messages) KeysImported() string {
 	return Catalog.Format(msgs.locale, "KeysImported", nil)
 }
 
-// KeysMineHint says "This device signs in with these keys to other Kyokai devices (Ed25519) and to SSH. Their private parts stay in Kyokai…"
+// KeysMineHint says "This device signs in with these keys to other Kyokai devices (ML-DSA-65) and to SSH (RSA or ECDSA). Their private par…"
 // in the language the app shows.
 func KeysMineHint() string {
 	return i18n.Say(func(l string) string { return In(l).KeysMineHint() })
 }
 
-// KeysMineHint says "This device signs in with these keys to other Kyokai devices (Ed25519) and to SSH. Their private parts stay in Kyokai…"
+// KeysMineHint says "This device signs in with these keys to other Kyokai devices (ML-DSA-65) and to SSH (RSA or ECDSA). Their private par…"
 // in the language of msgs.
 func (msgs Messages) KeysMineHint() string {
 	return Catalog.Format(msgs.locale, "KeysMineHint", nil)
@@ -2737,13 +2737,13 @@ func (msgs Messages) KeysPastePrivate() string {
 	return Catalog.Format(msgs.locale, "KeysPastePrivate", nil)
 }
 
-// KeysPastePublic says "Paste a public key line (ssh-ed25519 …), or choose a .pub file."
+// KeysPastePublic says "Paste an ML-DSA-65 public key line (kyokai-mldsa65 …), or choose a .pub file."
 // in the language the app shows.
 func KeysPastePublic() string {
 	return i18n.Say(func(l string) string { return In(l).KeysPastePublic() })
 }
 
-// KeysPastePublic says "Paste a public key line (ssh-ed25519 …), or choose a .pub file."
+// KeysPastePublic says "Paste an ML-DSA-65 public key line (kyokai-mldsa65 …), or choose a .pub file."
 // in the language of msgs.
 func (msgs Messages) KeysPastePublic() string {
 	return Catalog.Format(msgs.locale, "KeysPastePublic", nil)
@@ -2833,13 +2833,13 @@ func (msgs Messages) KeysUnreadable() string {
 	return Catalog.Format(msgs.locale, "KeysUnreadable", nil)
 }
 
-// KeysUnsupported says "Kyokai keeps Ed25519 keys, RSA keys of 2048 bits or more, and ECDSA P-256 or P-384 keys."
+// KeysUnsupported says "Kyokai keeps ML-DSA-65 keys for Kyokai sign-in, and RSA (2048 bits or more) or ECDSA P-256/P-384 keys for SSH. New Ed…"
 // in the language the app shows.
 func KeysUnsupported() string {
 	return i18n.Say(func(l string) string { return In(l).KeysUnsupported() })
 }
 
-// KeysUnsupported says "Kyokai keeps Ed25519 keys, RSA keys of 2048 bits or more, and ECDSA P-256 or P-384 keys."
+// KeysUnsupported says "Kyokai keeps ML-DSA-65 keys for Kyokai sign-in, and RSA (2048 bits or more) or ECDSA P-256/P-384 keys for SSH. New Ed…"
 // in the language of msgs.
 func (msgs Messages) KeysUnsupported() string {
 	return Catalog.Format(msgs.locale, "KeysUnsupported", nil)
@@ -4417,13 +4417,13 @@ func (msgs Messages) MobileKeyImportFile() string {
 	return Catalog.Format(msgs.locale, "MobileKeyImportFile", nil)
 }
 
-// MobileKeyImportHint says "OpenSSH or PEM, Ed25519 or RSA"
+// MobileKeyImportHint says "PKCS#8 ML-DSA-65, or OpenSSH/PEM RSA or ECDSA"
 // in the language the app shows.
 func MobileKeyImportHint() string {
 	return i18n.Say(func(l string) string { return In(l).MobileKeyImportHint() })
 }
 
-// MobileKeyImportHint says "OpenSSH or PEM, Ed25519 or RSA"
+// MobileKeyImportHint says "PKCS#8 ML-DSA-65, or OpenSSH/PEM RSA or ECDSA"
 // in the language of msgs.
 func (msgs Messages) MobileKeyImportHint() string {
 	return Catalog.Format(msgs.locale, "MobileKeyImportHint", nil)
@@ -4477,13 +4477,13 @@ func (msgs Messages) MobileKeyNew() string {
 	return Catalog.Format(msgs.locale, "MobileKeyNew", nil)
 }
 
-// MobileKeyNewHint says "Make an Ed25519 key on this phone"
+// MobileKeyNewHint says "Make an ML-DSA-65 key on this phone"
 // in the language the app shows.
 func MobileKeyNewHint() string {
 	return i18n.Say(func(l string) string { return In(l).MobileKeyNewHint() })
 }
 
-// MobileKeyNewHint says "Make an Ed25519 key on this phone"
+// MobileKeyNewHint says "Make an ML-DSA-65 key on this phone"
 // in the language of msgs.
 func (msgs Messages) MobileKeyNewHint() string {
 	return Catalog.Format(msgs.locale, "MobileKeyNewHint", nil)
@@ -4513,13 +4513,13 @@ func (msgs Messages) MobileKeyPassphrase() string {
 	return Catalog.Format(msgs.locale, "MobileKeyPassphrase", nil)
 }
 
-// MobileKeyUnsupported says "This kind of key can't be imported. Use Ed25519, RSA (2048 bits or more) or ECDSA P-256 or P-384."
+// MobileKeyUnsupported says "This kind of key can't be imported. Use ML-DSA-65 for Kyokai, or RSA (2048 bits or more) or ECDSA P-256 or P-384 for …"
 // in the language the app shows.
 func MobileKeyUnsupported() string {
 	return i18n.Say(func(l string) string { return In(l).MobileKeyUnsupported() })
 }
 
-// MobileKeyUnsupported says "This kind of key can't be imported. Use Ed25519, RSA (2048 bits or more) or ECDSA P-256 or P-384."
+// MobileKeyUnsupported says "This kind of key can't be imported. Use ML-DSA-65 for Kyokai, or RSA (2048 bits or more) or ECDSA P-256 or P-384 for …"
 // in the language of msgs.
 func (msgs Messages) MobileKeyUnsupported() string {
 	return Catalog.Format(msgs.locale, "MobileKeyUnsupported", nil)
@@ -7009,13 +7009,13 @@ func (msgs Messages) NetworkDirect() string {
 	return Catalog.Format(msgs.locale, "NetworkDirect", nil)
 }
 
-// NetworkDirectAbout says "Faster where both networks allow it. Off by default."
+// NetworkDirectAbout says "Faster where both networks allow it. On by default."
 // in the language the app shows.
 func NetworkDirectAbout() string {
 	return i18n.Say(func(l string) string { return In(l).NetworkDirectAbout() })
 }
 
-// NetworkDirectAbout says "Faster where both networks allow it. Off by default."
+// NetworkDirectAbout says "Faster where both networks allow it. On by default."
 // in the language of msgs.
 func (msgs Messages) NetworkDirectAbout() string {
 	return Catalog.Format(msgs.locale, "NetworkDirectAbout", nil)
@@ -12613,13 +12613,13 @@ func (msgs Messages) TourDirectListens() string {
 	return Catalog.Format(msgs.locale, "TourDirectListens", nil)
 }
 
-// TourDirectOff says "Off until you switch on Try direct connections in Settings › Network."
+// TourDirectOff says "On by default; you can switch Try direct connections off in Settings › Network."
 // in the language the app shows.
 func TourDirectOff() string {
 	return i18n.Say(func(l string) string { return In(l).TourDirectOff() })
 }
 
-// TourDirectOff says "Off until you switch on Try direct connections in Settings › Network."
+// TourDirectOff says "On by default; you can switch Try direct connections off in Settings › Network."
 // in the language of msgs.
 func (msgs Messages) TourDirectOff() string {
 	return Catalog.Format(msgs.locale, "TourDirectOff", nil)

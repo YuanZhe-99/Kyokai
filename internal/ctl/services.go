@@ -2,7 +2,6 @@ package ctl
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -189,12 +188,13 @@ func ctlKeys(args []string) error {
 	case "keys":
 		req.Type = localapi.RequestKeysList
 	case "keys-generate":
-		_, private, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
 			return err
 		}
-		seed := base64.StdEncoding.EncodeToString(private.Seed())
-		req.Type, req.LoginKey = localapi.RequestKeysAdd, &localapi.LoginKey{Name: *name, Private: &seed}
+		seed := base64.StdEncoding.EncodeToString(raw[:])
+		clear(raw[:])
+		req.Type, req.LoginKey = localapi.RequestKeysAdd, &localapi.LoginKey{Name: *name, Type: "ml-dsa-65", Private: &seed}
 	case "keys-remove":
 		req.Type, req.LoginKey = localapi.RequestKeysRemove, &localapi.LoginKey{ID: *id}
 	case "authorized":

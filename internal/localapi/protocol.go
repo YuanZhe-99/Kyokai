@@ -252,12 +252,13 @@ type Request struct {
 type LoginKey struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
-	// Type is "ed25519", "ml-dsa-65", "rsa", "ecdsa-p256" or "ecdsa-p384";
-	// Ed25519 and ML-DSA-65 sign in to Kyokai, classical SSH types to SSH.
+	// Type is "ml-dsa-65", "rsa", "ecdsa-p256", "ecdsa-p384" (or legacy stored
+	// "ed25519"); ML-DSA-65 signs in to Kyokai (new Ed25519 keys are refused),
+	// classical SSH types to SSH.
 	Type string `json:"type,omitempty"`
-	// Public is the OpenSSH or Kyokai ML-DSA-65 public key line.
+	// Public is the Kyokai ML-DSA-65 or OpenSSH public key line.
 	Public string `json:"public,omitempty"`
-	// Private is the 32-byte Ed25519/ML-DSA-65 seed or the PKCS#8 DER, base64.
+	// Private is the 32-byte ML-DSA-65 seed or PKCS#8 DER, base64.
 	Private *string `json:"private,omitempty"`
 	Added   int64   `json:"added,omitempty"` // Unix seconds
 }
@@ -266,8 +267,8 @@ type LoginKey struct {
 // key: the session id and the request's fields, never arbitrary data.
 type SignRequest struct {
 	KeyID string `json:"key_id"`
-	// Algorithm is the SSH signature algorithm ("ssh-ed25519",
-	// "rsa-sha2-256", "rsa-sha2-512", "ecdsa-sha2-nistp256", …).
+	// Algorithm is the SSH signature algorithm ("rsa-sha2-256", "rsa-sha2-512",
+	// "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", or legacy "ssh-ed25519").
 	Algorithm string `json:"algorithm"`
 	// Data is the exact SSH user-auth request to sign, base64.
 	Data string `json:"data"`
@@ -277,7 +278,7 @@ type SignRequest struct {
 type AuthorizedKey struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
-	// Public is the OpenSSH public key line (Ed25519).
+	// Public is the Kyokai ML-DSA-65 public key line (or a legacy stored Ed25519 line).
 	Public string `json:"public,omitempty"`
 	Added  int64  `json:"added,omitempty"` // Unix seconds
 	Last   int64  `json:"last,omitempty"`  // Unix seconds, its last sign-in

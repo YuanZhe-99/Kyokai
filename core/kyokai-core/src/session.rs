@@ -416,6 +416,16 @@ enum Message {
         /// screen is tried again meanwhile); empty from 0.5.2 and older.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         video: String,
+        /// Actual encoded video bit/s sent in the last second (0 omitted for
+        /// backward compatibility with older peers).
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        sent_bitrate: u32,
+        /// Actual encrypted session wire bit/s written in the last second.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        wire_bitrate: u32,
+        /// Excess delivery/writer queuing delay in ms above baseline RTT.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        queue_ms: u32,
     },
     /// either way (`clipboard`): text copied on the sender's side.
     Clipboard {
@@ -740,17 +750,34 @@ struct MultiStream {
     key_sent: Option<(u32, Instant)>,
 }
 
-/// Polls all active multi-display sources round-robin, yielding the next
-/// encoded frame from a stream with window room.
+/// Helper for `serde(skip_serializing_if)` on optional diagnostic metrics.
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Polls all active multi-display sources with priority for `active_display`
+/// (the display receiving recent input), then round-robin across the rest,
+/// yielding the next encoded frame from a stream with window room.
 async fn recv_multi(
     streams: &mut [MultiStream],
     window: u32,
     cursor: &mut usize,
+    active_display: Option<usize>,
 ) -> (usize, Option<video::Encoded>) {
     std::future::poll_fn(|cx| {
         let n = streams.len();
         if n == 0 {
             return std::task::Poll::Pending;
+        }
+        if let Some(active) = active_display
+            && let Some(i) = streams.iter().position(|m| m.index == active)
+        {
+            let ms = &mut streams[i];
+            if ms.frame_no.wrapping_sub(ms.acked) < window
+                && let std::task::Poll::Ready(item) = ms.source.frames.poll_recv(cx)
+            {
+                return std::task::Poll::Ready((i, item));
+            }
         }
         for offset in 0..n {
             let i = (*cursor + offset) % n;
@@ -807,23 +834,64 @@ fn inject_event(
     }
 }
 
-/// Computes per-stream target bitrates (kbit/s) for a multi-display session,
-/// scaling gently by display count with a 250 kbit/s floor per display.
-fn multi_stream_bitrates(streams: &[MultiStream], ratio: f32) -> Vec<u32> {
-    let n = streams.len().max(1) as f32;
-    let scale = 1.0 / n.powf(0.35);
-    streams
+/// Computes per-stream target bitrates (kbit/s) for a multi-display session
+/// within a bounded total session budget, giving the display currently
+/// receiving input (`active_display`) 1.5× weight and keeping a 250 kbit/s
+/// floor per display.
+fn multi_stream_bitrates(
+    streams: &[MultiStream],
+    ratio: f32,
+    fps: u32,
+    budget_cap_kbps: Option<u32>,
+    active_display: Option<usize>,
+) -> Vec<u32> {
+    if streams.is_empty() {
+        return Vec::new();
+    }
+    let bases: Vec<u32> = streams
         .iter()
         .map(|ms| {
-            let base = video::bitrate_kbps(
+            video::bitrate_kbps_for_fps(
                 ms.source.start.width,
                 ms.source.start.height,
                 ratio,
                 &ms.source.start.codec,
                 ms.source.start.hardware,
-            );
-            ((base as f32 * scale).round() as u32).max(250)
+                fps,
+            )
         })
+        .collect();
+    let max_single = bases.iter().copied().max().unwrap_or(250);
+    // Bound aggregate multi-display target to at most 1.8× the largest single
+    // display target (and further within `budget_cap_kbps` when link-limited).
+    let raw_sum: u32 = bases.iter().copied().fold(0u32, u32::saturating_add);
+    let mut total_budget = if streams.len() >= 2 {
+        raw_sum.min(((max_single as f32) * 1.8).round() as u32)
+    } else {
+        raw_sum
+    };
+    if let Some(cap) = budget_cap_kbps {
+        total_budget = total_budget.min(cap);
+    }
+    let floor_total = (streams.len() as u32).saturating_mul(250);
+    total_budget = total_budget.max(floor_total);
+    let weights: Vec<f32> = streams
+        .iter()
+        .zip(bases.iter())
+        .map(|(ms, &b)| {
+            let boost = if active_display == Some(ms.index) {
+                1.5
+            } else {
+                1.0
+            };
+            (b.max(250) as f32) * boost
+        })
+        .collect();
+    let w_sum: f32 = weights.iter().sum::<f32>().max(1.0);
+    weights
+        .iter()
+        .map(|&w| ((total_budget as f32) * (w / w_sum)).round() as u32)
+        .map(|kbps| kbps.max(250))
         .collect()
 }
 
@@ -902,10 +970,31 @@ impl Drop for LockAfter {
     }
 }
 
-fn boosted(qos_fps: u32, cap: u32, input_at: Option<Instant>, delay_ms: u32) -> u32 {
+/// Effective target frame rate: follows `qos_fps` (clamped to `cap`), lifting
+/// toward `cap` during recent person input only when the path is uncongested
+/// (low total delay, low excess queue delay, QoS not in congestion, and writer
+/// queue uncongested).
+fn boosted(
+    qos_fps: u32,
+    cap: u32,
+    input_at: Option<Instant>,
+    delay_ms: u32,
+    queue_ms: u32,
+    qos_congested: bool,
+    writer_bytes: usize,
+) -> u32 {
+    let base = qos_fps.min(cap).max(1);
     match input_at {
-        Some(t) if t.elapsed() < INPUT_BOOST && delay_ms < BOOST_DELAY_MS => qos_fps.max(cap),
-        _ => qos_fps,
+        Some(t)
+            if t.elapsed() < INPUT_BOOST
+                && delay_ms < BOOST_DELAY_MS
+                && !qos_congested
+                && queue_ms < 35
+                && writer_bytes < (256 << 10) =>
+        {
+            base.max(cap)
+        }
+        _ => base,
     }
 }
 
@@ -957,8 +1046,6 @@ const RECOVERED: Duration = Duration::from_secs(10);
 /// How long a stream that stepped to the next codec runs without trouble
 /// before the first codec is tried again.
 const CODEC_BACK: Duration = Duration::from_secs(60);
-/// Delay probes (one a second) whose lowest sets the frame window.
-const RTTS: usize = 10;
 /// How often a session looks for silence.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
 /// How long a peer may be quiet before it is pinged.
@@ -2272,6 +2359,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             service: Some(service),
             ..
         }) => {
+            #[cfg(target_os = "macos")]
             let is_vnc = granted.contains(&Permission::UseVnc);
             ctx.sessions.update(id, |e| {
                 e.peer = peer;
@@ -2279,25 +2367,38 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 e.granted = granted;
             });
             let _awake = crate::power::keep_awake();
-            let udp_addrs = if is_vnc {
+            #[cfg(target_os = "macos")]
+            let (apple_rfb, udp_addrs) = if is_vnc {
                 let lo = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
                 let client_ip = service.local_addr().map(|a| a.ip()).unwrap_or(lo);
                 let server_ip = service.peer_addr().map(|a| a.ip()).unwrap_or(lo);
-                Some((client_ip, server_ip))
+                (
+                    Some(Arc::new(AtomicBool::new(false))),
+                    Some((client_ip, server_ip)),
+                )
             } else {
-                None
+                (None, None)
             };
-            let (from_service, to_service, reading) = crate::tunnel::bridge(service);
+            #[cfg(not(target_os = "macos"))]
+            let apple_rfb: Option<Arc<AtomicBool>> = None;
+            let (from_service, to_service, reading) =
+                crate::tunnel::bridge(service, apple_rfb.clone());
             let mut wire = crate::tunnel::Wire::new(from_service, to_service);
-            // Loopback UDP relay is strictly limited to `use-vnc` tunnels
-            // (Apple High Performance Screen Sharing SRTP/SRTCP media).
-            let udp_task = if let Some((client_ip, server_ip)) = udp_addrs {
-                let (udp_in, udp_out, task) = crate::tunnel::bridge_udp_for(client_ip, server_ip);
-                wire.attach_udp(udp_in, udp_out);
-                Some(task)
-            } else {
-                None
-            };
+            // Local UDP relay is strictly limited to macOS `use-vnc` tunnels
+            // after Apple Screen Sharing's `RFB 003.889` greeting and process
+            // ownership verification; non-macOS hosts never open UDP relays.
+            #[cfg(target_os = "macos")]
+            let udp_task =
+                if let (Some((client_ip, server_ip)), Some(rfb_flag)) = (udp_addrs, apple_rfb) {
+                    let (udp_in, udp_out, task) =
+                        crate::tunnel::bridge_vnc_udp_verified(client_ip, server_ip, rfb_flag);
+                    wire.attach_udp(udp_in, udp_out);
+                    Some(task)
+                } else {
+                    None
+                };
+            #[cfg(not(target_os = "macos"))]
+            let udp_task: Option<tokio::task::JoinHandle<()>> = None;
             // With `move` the tunnel outlives its connection: it waits for
             // the controller to resume it, the service connection open.
             let resumable = client.features.iter().any(|f| f == feature::MOVE);
@@ -2501,7 +2602,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         let _ = ch.send(&refuse(Refusal::Denied)).await;
         return Err(Failure::KeyChanged);
     }
-    if let Err(reason) = ctx.access.admit(from, pinned) {
+    if let Err(reason) = ctx.access.admit(from, &key_b64, pinned) {
         let _ = ch.send(&refuse(reason)).await;
         return Err(Failure::Refused(reason));
     }
@@ -2509,31 +2610,42 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         let _ = ch.send(&refuse(Refusal::Absent)).await;
         return Err(Failure::Refused(Refusal::Absent));
     }
-    // Resuming a dropped session: same key, same permissions, no new login.
-    // The session it resumes ends now if this host has not noticed the drop
-    // yet: it would hold its capture and the hardware encoder until its idle
-    // limit. A resume takes that session's place, so it is never busy. A
-    // session this host is closing is not resumed.
-    // A tunnel resumes into the session that carries it, which waits for
-    // the connection (`tunnel::hand_over`); its next token is that
+    // Resuming a dropped session: same key, PQ key, session kind/service and
+    // still-valid grant origin, no new login. The session it resumes ends now
+    // if this host has not noticed the drop yet: it would hold its capture and
+    // the hardware encoder until its idle limit. A resume takes that session's
+    // place, so it is never busy. A session this host is closing is not
+    // resumed. A tunnel resumes into the session that carries it, which waits
+    // for the connection (`tunnel::hand_over`); its next token is that
     // session's too.
+    let resume_kind = match kind {
+        Kind::Desktop => Some(crate::access::ResumeKind::Desktop),
+        Kind::Tunnel(s) => Some(crate::access::ResumeKind::Tunnel(s)),
+        Kind::Watch | Kind::Nanokvm => None,
+    };
     let tunnel = matches!(kind, Kind::Tunnel(_));
-    if let Some(token) = &client.resume
-        && (kind == Kind::Desktop || tunnel)
-        && let Some((granted, old)) = ctx.access.take_resume(token, &key_b64)
+    if let (Some(token), Some(rkind)) = (&client.resume, resume_kind)
+        && let Some((granted, old, origin)) =
+            ctx.access
+                .take_resume(token, &key_b64, client_pq_key, rkind)
         && !ctx.sessions.closing(old)
         // A tunnel resumes only into its session while that still waits.
         && (!tunnel || crate::tunnel::waiting(old))
     {
         ctx.sessions.supersede(old, client.moves);
-        let resume = ctx
-            .access
-            .issue_resume(&key_b64, &granted, if tunnel { old } else { id });
+        let resume = ctx.access.issue_resume(
+            &key_b64,
+            client_pq_key,
+            rkind,
+            &granted,
+            origin,
+            if tunnel { old } else { id },
+        );
         step(ch.send(&Verdict {
             accepted: true,
             granted: granted.clone(),
             reason: None,
-            resume: Some(resume),
+            resume,
             about: Some(ctx.about()),
             via: Some(Via::Resume),
             key: None,
@@ -2592,11 +2704,15 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         crate::keys::Verified::Key(k) => Some(k),
         crate::keys::Verified::None => None,
         crate::keys::Verified::Bad => {
-            ctx.access.failed(from);
+            ctx.access.failed(from, &key_b64);
             let _ = ch.send(&refuse(Refusal::Password)).await;
             return Err(Failure::Refused(Refusal::Password));
         }
     };
+    // Snapshot password generations before checking credentials so any
+    // concurrent rotation immediately invalidates issued resume tokens.
+    let temp_gen = ctx.access.temp_password_gen();
+    let perm_gen = ctx.access.perm_password_gen();
     // What the controller proved (None when it only asks), and its
     // description: with a key or without a password it came in the hello.
     let (proven, about) = match (by_key, &client.requests) {
@@ -2620,7 +2736,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             let login = match step(ch.recv::<Login>()).await {
                 Ok(login) => login,
                 Err(f) => {
-                    ctx.access.failed(from);
+                    ctx.access.failed(from, &key_b64);
                     return Err(f);
                 }
             };
@@ -2633,7 +2749,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             // A password of a kind the host does not accept counts as wrong.
             let opened = opened.filter(|s| ctx.access.password_mode().accepts(*s));
             let Some(slot) = opened else {
-                ctx.access.failed(from);
+                ctx.access.failed(from, &key_b64);
                 let _ = ch.send(&refuse(Refusal::Password)).await;
                 return Err(Failure::Refused(Refusal::Password));
             };
@@ -2682,8 +2798,20 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     // A correct password or key within what the host lets it grant.
     let by_proof = (proven.is_some() && ctx.access.admits_by_password(&key_b64, &device_id, &want))
         .then(|| want.clone());
-    let granted = match unattended.or(by_proof) {
-        Some(granted) => granted,
+    let (granted, origin) = match unattended.or(by_proof) {
+        Some(granted) => {
+            let origin = match &proven {
+                Some(Proven::Key(k)) => crate::access::GrantOrigin::AuthorizedKey(k.id.clone()),
+                Some(Proven::Password(Slot::Temporary)) => {
+                    crate::access::GrantOrigin::TempPassword(temp_gen)
+                }
+                Some(Proven::Password(Slot::Permanent)) => {
+                    crate::access::GrantOrigin::PermPassword(perm_gen)
+                }
+                None => crate::access::GrantOrigin::Confirmation,
+            };
+            (granted, origin)
+        }
         // A watcher never asks the host's user.
         None if kind == Kind::Watch => {
             let _ = ch.send(&refuse(Refusal::Denied)).await;
@@ -2716,13 +2844,13 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
                 Err(_) => Err(Refusal::Timeout),
             };
             match answer {
-                Ok(granted) => granted,
+                Ok(granted) => (granted, crate::access::GrantOrigin::Confirmation),
                 Err(reason) => {
                     ctx.access.withdraw(ask_id);
                     // Asking without a password counts like a failed login, so
                     // requests cannot be repeated without end.
                     if proven.is_none() {
-                        ctx.access.failed(from);
+                        ctx.access.failed(from, &key_b64);
                     }
                     let _ = ch.send(&refuse(reason)).await;
                     return Err(Failure::Refused(reason));
@@ -2786,7 +2914,14 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     // can carry it on (`move`).
     let resumable = kind == Kind::Desktop
         || (matches!(kind, Kind::Tunnel(_)) && client.features.iter().any(|f| f == feature::MOVE));
-    let resume = resumable.then(|| ctx.access.issue_resume(&key_b64, &granted, id));
+    let resume = resumable
+        .then(|| {
+            resume_kind.and_then(|rkind| {
+                ctx.access
+                    .issue_resume(&key_b64, client_pq_key, rkind, &granted, origin, id)
+            })
+        })
+        .flatten();
     step(ch.send(&Verdict {
         accepted: true,
         granted: granted.clone(),
@@ -3136,8 +3271,16 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
             .into(),
             // Its description goes with a key or without a password, as
-            // the host may admit or ask before any login.
-            about: (half.is_none() || !keys.is_empty()).then(|| ctx.about()),
+            // the host may admit or ask before any login. To an unpinned host,
+            // send only the friendly name (no hardware maker/model/OS) until
+            // the peer is authenticated and pinned.
+            about: (half.is_none() || !keys.is_empty()).then(|| {
+                if pinned {
+                    ctx.about()
+                } else {
+                    ctx.about().name_only()
+                }
+            }),
             requests,
             resume: resume.as_ref().map(|t| t.to_string()),
             features: our_features(),
@@ -3445,7 +3588,10 @@ pub fn begin(ctx: &Ctx, device_id: &str, remember: Remember) -> (u64, Arc<Notify
 /// interface sees it at once; a tunnel's gets its pipes.
 pub fn begin_as(ctx: &Ctx, device_id: &str, remember: Remember, kind: Kind) -> (u64, Arc<Notify>) {
     let (id, stop) = ctx.sessions.open(Role::Controller, device_id);
-    let pipes = matches!(kind, Kind::Tunnel(_)).then(crate::tunnel::pipe);
+    let pipes = match kind {
+        Kind::Tunnel(s) => Some(crate::tunnel::pipe_for(s == crate::tunnel::Service::Vnc)),
+        _ => None,
+    };
     ctx.sessions.update(id, |e| {
         e.remember = remember;
         e.kind = kind;
@@ -3819,12 +3965,17 @@ struct Out {
     /// URGENT_BYTES (their bytes and URGENT_ENTRY each).
     urgent_bytes: Arc<AtomicUsize>,
     video: mpsc::UnboundedSender<Vec<u8>>,
+    /// Queued video plaintext bytes waiting for the writer, used for backpressure
+    /// and bulk yielding.
+    video_bytes: Arc<AtomicUsize>,
     /// Low-priority bulk lane (file transfer chunks and large clipboard blobs),
     /// always drained strictly after `urgent` and `video`.
     bulk: mpsc::UnboundedSender<Vec<u8>>,
     /// The video and bulk plaintexts waiting for the writer, and word as
     /// they go (`bulk_room`).
     queued: Arc<AtomicUsize>,
+    /// Total encrypted wire bytes written since the last telemetry sample.
+    wire_bytes: Arc<AtomicU64>,
     room: Arc<Notify>,
     /// Whether a pong, or an echo of the host's delay probe, waits for the
     /// writer: the peer's pings and probes are answered once per write,
@@ -3841,6 +3992,9 @@ struct Out {
 /// How many video or file plaintexts may wait for the writer before a file
 /// copy waits for room: a copy never fills memory, nor holds up the video.
 const BULK_ROOM: usize = 8;
+/// Video bytes waiting in `Out` above which bulk transfers wait so file copies
+/// never bloat real-time video or audio latency.
+const BULK_VIDEO_BYTES: usize = 128 << 10;
 /// How much urgent data may wait for the writer: room for a few messages of
 /// MAX_MESSAGE in parts and far more input and sound than STEP_TIMEOUT
 /// brings (frame acknowledgements, the cursor, pongs and echoes take one
@@ -3864,8 +4018,12 @@ impl Out {
         let urgent_bytes = Arc::new(AtomicUsize::new(0));
         let waiting = urgent_bytes.clone();
         let (video, mut video_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let video_bytes = Arc::new(AtomicUsize::new(0));
+        let vbytes_r = video_bytes.clone();
         let (bulk, mut bulk_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let queued = Arc::new(AtomicUsize::new(0));
+        let wire_bytes = Arc::new(AtomicU64::new(0));
+        let wire_w = wire_bytes.clone();
         let room = Arc::new(Notify::new());
         let (left, freed) = (queued.clone(), room.clone());
         // The length's two bytes, then a whole sealed frame.
@@ -3881,13 +4039,14 @@ impl Out {
                         o
                     }
                     Some(v) = video_rx.recv() => {
+                        vbytes_r.fetch_sub(v.len(), Ordering::Relaxed);
                         left.fetch_sub(1, Ordering::Relaxed);
-                        freed.notify_one();
+                        freed.notify_waiters();
                         Outgoing::Plain(v)
                     }
                     Some(b) = bulk_rx.recv() => {
                         left.fetch_sub(1, Ordering::Relaxed);
-                        freed.notify_one();
+                        freed.notify_waiters();
                         Outgoing::Plain(b)
                     }
                     else => return,
@@ -3921,6 +4080,7 @@ impl Out {
                 if step(write_sealed(&mut w, &mut buf, n)).await.is_err() {
                     return;
                 }
+                wire_w.fetch_add((2 + n) as u64, Ordering::Relaxed);
             }
         });
         (
@@ -3928,8 +4088,10 @@ impl Out {
                 urgent,
                 urgent_bytes,
                 video,
+                video_bytes,
                 bulk,
                 queued,
+                wire_bytes,
                 room,
                 pong: Arc::default(),
                 echo: Arc::default(),
@@ -3938,6 +4100,16 @@ impl Out {
             },
             task,
         )
+    }
+
+    /// Video plaintext bytes currently queued waiting for the writer.
+    fn video_bytes(&self) -> usize {
+        self.video_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Reads and resets the count of encrypted wire bytes written so far.
+    fn take_wire_bytes(&self) -> u64 {
+        self.wire_bytes.swap(0, Ordering::Relaxed)
     }
 
     /// Queues an urgent plaintext.
@@ -3996,8 +4168,14 @@ impl Out {
 
     /// Queues one chunk of a video frame.
     fn chunk(&self, chunk: Vec<u8>) -> Result<(), Failure> {
+        let len = chunk.len();
+        self.video_bytes.fetch_add(len, Ordering::Relaxed);
         self.queued.fetch_add(1, Ordering::Relaxed);
-        self.video.send(chunk).map_err(|_| Failure::Broken)
+        self.video.send(chunk).map_err(|_| {
+            self.video_bytes.fetch_sub(len, Ordering::Relaxed);
+            self.queued.fetch_sub(1, Ordering::Relaxed);
+            Failure::Broken
+        })
     }
 
     /// Queues one bulk plaintext (file transfer piece or large clipboard blob)
@@ -4015,10 +4193,17 @@ impl Out {
         Ok(())
     }
 
-    /// Waits until few video or file plaintexts wait for the writer
-    /// (BULK_ROOM).
+    /// Waits until the writer drains another video or bulk chunk.
+    async fn wait_video_drain(&self) {
+        self.room.notified().await;
+    }
+
+    /// Waits until few video or file plaintexts and little video backlog wait
+    /// for the writer (BULK_ROOM / BULK_VIDEO_BYTES).
     async fn bulk_room(&self) {
-        while self.queued.load(Ordering::Relaxed) >= BULK_ROOM {
+        while self.queued.load(Ordering::Relaxed) >= BULK_ROOM
+            || self.video_bytes.load(Ordering::Relaxed) >= BULK_VIDEO_BYTES
+        {
             self.room.notified().await;
         }
     }
@@ -4483,12 +4668,13 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut probe_sent: Option<Instant> = None;
     let mut last_delay = 0u32;
     // The frames that may go ahead of the acknowledgements (`video::window`),
-    // from the lowest of the last RTTS delay probes.
+    // plus delivery-aware pacing/byte/age budgeting (`DeliveryControl`).
     let mut window = IN_FLIGHT;
-    let mut rtts: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+    let mut delivery = video::DeliveryControl::default();
     // The viewer's frame-rate cap, when a person's input last came, and the
     // bitrate last set (kbit/s), for the input boost.
     let mut fps_cap = rustdesk_qos::FPS;
+    let mut active_fps = rustdesk_qos::INIT_FPS;
     #[cfg_attr(
         not(any(windows, target_os = "macos", target_os = "linux")),
         allow(unused_mut)
@@ -4496,6 +4682,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut input_at: Option<Instant> = None;
     let mut last_kbps = 0u32;
     let mut sent_this_second = 0usize;
+    let mut sent_bytes_this_second = 0u64;
     // The microseconds this second's frames took from picture to frame.
     let mut took_this_second = 0u64;
     // When this controller last asked for a key frame after its queue left
@@ -4756,6 +4943,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             // The new stream starts with the window open: frames of the
             // old one still unacknowledged are not waited for.
             acked = frame_no;
+            delivery.clear_in_flight();
             s.set_room(window);
             // A host without screen capture (no capture code for this
             // system) never gets a picture by trying again.
@@ -4877,14 +5065,34 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             .collect(),
                     );
                 }
-                let bitrates = multi_stream_bitrates(&opened_list, qos.ratio());
-                let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                let active_disp = pointer_display;
+                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                let active_disp: Option<usize> = None;
+                let fps = boosted(
+                    qos.fps(),
+                    fps_cap,
+                    input_at,
+                    last_delay,
+                    delivery.queue_ms(),
+                    qos.user_in_congestion(QOS_VIEWER),
+                    out.video_bytes(),
+                );
+                active_fps = fps;
+                let bitrates = multi_stream_bitrates(
+                    &opened_list,
+                    qos.ratio(),
+                    fps,
+                    delivery.cap_kbps(),
+                    active_disp,
+                );
                 for (ms, kbps) in opened_list.iter().zip(bitrates.iter()) {
                     out.in_video(&Message::VideoStart(ms.source.start.clone()))?;
                     ms.source.set_room(window);
                     ms.source.set_targets(fps, kbps.saturating_mul(1000));
                 }
                 last_kbps = bitrates.iter().copied().sum();
+                delivery.clear_in_flight();
                 multi_streams = opened_list;
                 multi_cursor = 0;
                 pointer_sent = None;
@@ -5084,28 +5292,77 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Some(t) => qos.user_delay_response_elapsed(QOS_VIEWER, t.elapsed().as_millis()),
                 }
                 let display_count = multi_streams.len().max(1);
+                let now = Instant::now();
                 qos.update_display_data(QOS_DISPLAY, sent_this_second / display_count);
                 let encode_ms = (took_this_second / sent_this_second.max(1) as u64 / 1000) as u32;
                 let frames = sent_this_second as u32;
-                sent_this_second = 0;
-                took_this_second = 0;
-                let recent_at = input_at.or_else(|| recent_remote_input().then(Instant::now));
-                let fps = boosted(qos.fps(), fps_cap, recent_at, last_delay);
-                // RustDesk's base for the stream's size times the ratio, with
-                // its extra for hardware H.264 and HEVC.
+                let sent_bitrate = sent_bytes_this_second.saturating_mul(8).min(u64::from(u32::MAX)) as u32;
+                let wire_bitrate = out.take_wire_bytes().saturating_mul(8).min(u64::from(u32::MAX)) as u32;
+                let recent_at = input_at.or_else(|| recent_remote_input().then_some(now));
                 let ratio = qos.ratio();
+                let preview_fps = boosted(
+                    qos.fps(),
+                    fps_cap,
+                    recent_at,
+                    last_delay,
+                    delivery.queue_ms(),
+                    qos.user_in_congestion(QOS_VIEWER),
+                    out.video_bytes(),
+                );
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                let active_disp = pointer_display;
+                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                let active_disp: Option<usize> = None;
+                let desired_kbps = if !multi_streams.is_empty() {
+                    multi_stream_bitrates(&multi_streams, ratio, preview_fps, None, active_disp)
+                        .iter()
+                        .copied()
+                        .sum()
+                } else {
+                    source.as_ref().map_or(0, |s| {
+                        video::bitrate_kbps_for_fps(
+                            s.start.width,
+                            s.start.height,
+                            ratio,
+                            &s.start.codec,
+                            s.start.hardware,
+                            preview_fps,
+                        )
+                    })
+                };
+                delivery.on_tick(now, desired_kbps, sent_this_second, out.video_bytes());
+                sent_this_second = 0;
+                sent_bytes_this_second = 0;
+                took_this_second = 0;
+                let fps = boosted(
+                    qos.fps(),
+                    fps_cap,
+                    recent_at,
+                    last_delay,
+                    delivery.queue_ms(),
+                    qos.user_in_congestion(QOS_VIEWER),
+                    out.video_bytes(),
+                );
+                active_fps = fps;
+                window = video::window(active_fps, delivery.min_rtt_ms());
                 let kbps = if !multi_streams.is_empty() {
-                    let rates = multi_stream_bitrates(&multi_streams, ratio);
+                    let rates = multi_stream_bitrates(
+                        &multi_streams,
+                        ratio,
+                        fps,
+                        delivery.cap_kbps(),
+                        active_disp,
+                    );
                     for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
                         ms.source.set_targets(fps, rate.saturating_mul(1000));
+                        ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
                     }
                     rates.iter().copied().sum()
                 } else {
-                    let rate = source.as_ref().map_or(0, |s| {
-                        video::bitrate_kbps(s.start.width, s.start.height, ratio, &s.start.codec, s.start.hardware)
-                    });
+                    let rate = delivery.apply_cap(desired_kbps);
                     if let Some(s) = &source {
                         s.set_targets(fps, rate.saturating_mul(1000));
+                        s.set_room(delivery.room(active_fps, rate, out.video_bytes(), now));
                     }
                     rate
                 };
@@ -5161,7 +5418,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     _ if trouble > 0 => "recovering",
                     _ => "live",
                 };
-                let stats = Message::Stats { delay_ms: last_delay, fps, bitrate: kbps.saturating_mul(1000), encode_ms, frames, video: video.into() };
+                let stats = Message::Stats {
+                    delay_ms: last_delay,
+                    fps,
+                    bitrate: kbps.saturating_mul(1000),
+                    encode_ms,
+                    frames,
+                    video: video.into(),
+                    sent_bitrate,
+                    wire_bitrate,
+                    queue_ms: delivery.queue_ms(),
+                };
                 out.json(&stats)?;
             }
             () = async {
@@ -5177,7 +5444,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Some(s) => s.frames.recv().await,
                     None => std::future::pending().await,
                 }
-            }, if frame_no.wrapping_sub(acked) < window => {
+            }, if frame_no.wrapping_sub(acked) < window
+                && delivery.room(active_fps, last_kbps, out.video_bytes(), Instant::now()) > 0 => {
                 let Some(f) = f else {
                     // The capture ended by itself (its encoder failed twice,
                     // its thread could not follow the input desktop, the
@@ -5185,31 +5453,41 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     trouble!("the video ended".to_string());
                     continue;
                 };
+                let now = Instant::now();
                 if frame_no == acked {
-                    acked_at = Instant::now();
+                    acked_at = now;
                 }
                 frame_no = frame_no.wrapping_add(1);
-                if let Some(s) = &source {
-                    s.set_room(window.saturating_sub(frame_no.wrapping_sub(acked)));
-                }
+                delivery.on_send(frame_no, f.data.len(), now);
                 due_since = None;
                 if f.flags & media::KEY_FRAME != 0 {
-                    key_sent = Some((frame_no, Instant::now()));
+                    key_sent = Some((frame_no, now));
                 }
                 sent_this_second += 1;
+                sent_bytes_this_second = sent_bytes_this_second.saturating_add(f.data.len() as u64);
                 took_this_second += u64::from(f.took_us);
                 // If another session just injected remote input (cross-screen drag),
-                // lift this display stream to fps_cap right away.
+                // lift this display stream toward fps_cap when uncongested.
                 if last_kbps > 0
                     && input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST)
                     && recent_remote_input()
                     && let Some(s) = &source
                 {
-                    let now = Instant::now();
                     input_at = Some(now);
-                    s.set_targets(boosted(qos.fps(), fps_cap, Some(now), last_delay), last_kbps.saturating_mul(1000));
+                    let fps = boosted(
+                        qos.fps(),
+                        fps_cap,
+                        Some(now),
+                        last_delay,
+                        delivery.queue_ms(),
+                        qos.user_in_congestion(QOS_VIEWER),
+                        out.video_bytes(),
+                    );
+                    active_fps = fps;
+                    s.set_targets(fps, last_kbps.saturating_mul(1000));
                 }
-                for chunk in media::chunks(frame_no, f.flags, f.pts, &f.data, MAX_PLAINTEXT) {
+                let chunk_max = video::chunk_plaintext_size(last_kbps, MAX_PLAINTEXT);
+                media::for_each_chunk(frame_no, f.flags, f.pts, &f.data, chunk_max, |chunk| {
                     out.chunk(chunk)?;
                     // Sound that came meanwhile goes between the chunks: a
                     // large picture does not hold it up.
@@ -5220,9 +5498,36 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         };
                         out.plain(sound_packet(&p))?;
                     }
+                    Ok::<(), Failure>(())
+                })?;
+                if let Some(s) = &source {
+                    s.set_room(delivery.room(active_fps, last_kbps, out.video_bytes(), now));
                 }
             }
-            (idx, f) = recv_multi(&mut multi_streams, window, &mut multi_cursor), if !multi_streams.is_empty() => {
+            () = out.wait_video_drain(), if source.is_some()
+                && frame_no.wrapping_sub(acked) < window
+                && out.video_bytes() > 0
+                && delivery.room(active_fps, last_kbps, out.video_bytes(), Instant::now()) == 0 => {
+                if let Some(s) = &source {
+                    s.set_room(delivery.room(
+                        active_fps,
+                        last_kbps,
+                        out.video_bytes(),
+                        Instant::now(),
+                    ));
+                }
+            }
+            (idx, f) = recv_multi(
+                &mut multi_streams,
+                window,
+                &mut multi_cursor,
+                {
+                    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                    { pointer_display }
+                    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                    { None }
+                },
+            ), if !multi_streams.is_empty() => {
                 let Some(f) = f else {
                     log::info!("host session: a multi-display capture ended; reopening watched displays");
                     if watched.len() >= 2 {
@@ -5230,17 +5535,20 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     continue;
                 };
+                let now = Instant::now();
                 let ms = &mut multi_streams[idx];
                 ms.frame_no = ms.frame_no.wrapping_add(1);
                 let frame_n = ms.frame_no;
                 let stream_id = ms.index as u8;
                 ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
                 if f.flags & media::KEY_FRAME != 0 {
-                    ms.key_sent = Some((frame_n, Instant::now()));
+                    ms.key_sent = Some((frame_n, now));
                 }
                 sent_this_second += 1;
+                sent_bytes_this_second = sent_bytes_this_second.saturating_add(f.data.len() as u64);
                 took_this_second += u64::from(f.took_us);
-                for chunk in media::stream_chunks(stream_id, frame_n, f.flags, f.pts, &f.data, MAX_PLAINTEXT) {
+                let chunk_max = video::chunk_plaintext_size(last_kbps, MAX_PLAINTEXT);
+                media::for_each_stream_chunk(stream_id, frame_n, f.flags, f.pts, &f.data, chunk_max, |chunk| {
                     out.chunk(chunk)?;
                     for _ in 0..sound.as_ref().map_or(0, |s| s.packets.len()) {
                         let Some(p) = sound.as_mut().and_then(|s| s.packets.try_recv().ok()) else {
@@ -5248,7 +5556,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         };
                         out.plain(sound_packet(&p))?;
                     }
-                }
+                    Ok::<(), Failure>(())
+                })?;
             }
             Some(msg) = async {
                 match control.as_mut() {
@@ -5325,8 +5634,11 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                     }
                     // Only a host announcing `multi-display` understands `displays-watch`.
-                    if matches!(m, Message::DisplaysWatch { .. }) && !host_multi_display {
-                        continue;
+                    if let Message::DisplaysWatch { ref indices } = m {
+                        if !host_multi_display {
+                            continue;
+                        }
+                        stream_reassemblers.retain_streams(indices);
                     }
                     // Only a host that recovers its picture hears that the
                     // viewer shows none (a 0.4.0 host would not parse it).
@@ -5469,6 +5781,43 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         if (1..=video::MAX_FPS).contains(&fps) {
                             qos.user_custom_fps(QOS_VIEWER, fps);
                             fps_cap = fps;
+                            let now = Instant::now();
+                            let eff = boosted(
+                                qos.fps(),
+                                fps_cap,
+                                input_at,
+                                last_delay,
+                                delivery.queue_ms(),
+                                qos.user_in_congestion(QOS_VIEWER),
+                                out.video_bytes(),
+                            );
+                            active_fps = eff;
+                            window = video::window(active_fps, delivery.min_rtt_ms());
+                            if !multi_streams.is_empty() {
+                                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                                let active_disp = pointer_display;
+                                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                                let active_disp: Option<usize> = None;
+                                let rates = multi_stream_bitrates(
+                                    &multi_streams,
+                                    qos.ratio(),
+                                    eff,
+                                    delivery.cap_kbps(),
+                                    active_disp,
+                                );
+                                for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
+                                    ms.source.set_targets(eff, rate.saturating_mul(1000));
+                                    ms.source.set_room(
+                                        window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)),
+                                    );
+                                }
+                                last_kbps = rates.iter().copied().sum();
+                            } else if let Some(s) = &source {
+                                if last_kbps > 0 {
+                                    s.set_targets(eff, last_kbps.saturating_mul(1000));
+                                }
+                                s.set_room(delivery.room(active_fps, last_kbps, out.video_bytes(), now));
+                            }
                         }
                     }
                     // Only a frame sent and not yet acknowledged moves the mark.
@@ -5482,16 +5831,19 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     Message::Received { frame, stream: None } => {
                         if frame_no.wrapping_sub(frame) < frame_no.wrapping_sub(acked) {
+                            let now = Instant::now();
                             acked = frame;
-                            acked_at = Instant::now();
+                            acked_at = now;
                             slow_logged = false;
+                            delivery.on_ack(frame, now);
+                            window = video::window(active_fps, delivery.min_rtt_ms());
                             // A picture due counts from when there is room
                             // to send it.
                             if due_since.is_some() {
-                                due_since = Some(Instant::now());
+                                due_since = Some(now);
                             }
                             if let Some(s) = &source {
-                                s.set_room(window.saturating_sub(frame_no.wrapping_sub(acked)));
+                                s.set_room(delivery.room(active_fps, last_kbps, out.video_bytes(), now));
                             }
                         }
                     }
@@ -5529,21 +5881,30 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Message::TestDelay { reply: true } => {
                         if let Some(t) = probe_sent.take() {
                             last_delay = t.elapsed().as_millis() as u32;
-                            if rtts.len() == RTTS {
-                                rtts.pop_front();
-                            }
-                            rtts.push_back(last_delay);
-                            window = video::window(fps_cap, rtts.iter().copied().min().unwrap_or(0));
+                            delivery.on_probe(last_delay);
+                            window = video::window(active_fps, delivery.min_rtt_ms());
                             if let Some(m) = &meter {
                                 m.delay(last_delay);
                             }
                             qos.user_network_delay(QOS_VIEWER, last_delay);
                         }
                     }
-                    Message::Stats { delay_ms, fps, bitrate, encode_ms, frames, video } => {
+                    Message::Stats { delay_ms, fps, bitrate, encode_ms, frames, video, sent_bitrate, wire_bitrate, queue_ms } => {
                         host_sends_video = true;
                         if let Some(m) = &meter {
-                            m.bitrate(bitrate / 1000);
+                            // Only record route throughput when active traffic is
+                            // flowing and either rate is substantial or the path
+                            // showed queuing/congestion — never let a still screen
+                            // or low user-selected preset poison Auto routing.
+                            let delivered_kbps = if sent_bitrate > 0 {
+                                sent_bitrate / 1000
+                            } else {
+                                bitrate / 1000
+                            };
+                            let congested = queue_ms >= 45 || delay_ms >= 150;
+                            if frames >= 5 && (delivered_kbps >= 4_000 || congested) {
+                                m.bitrate(delivered_kbps);
+                            }
                             // The round trip the host's probes measured: the
                             // route's, for Auto and for a move to a better one.
                             if delay_ms > 0 {
@@ -5552,7 +5913,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                         if let Some(q) = &queue {
                             let mut packet = vec![media::packet::STATS];
-                            packet.extend(serde_json::to_vec(&json!({"delay_ms": delay_ms, "fps": fps, "bitrate": bitrate, "encode_ms": encode_ms, "frames": frames, "video": video})).map_err(|_| Failure::Broken)?);
+                            packet.extend(serde_json::to_vec(&json!({
+                                "delay_ms": delay_ms,
+                                "fps": fps,
+                                "bitrate": bitrate,
+                                "encode_ms": encode_ms,
+                                "frames": frames,
+                                "video": video,
+                                "sent_bitrate": sent_bitrate,
+                                "wire_bitrate": wire_bitrate,
+                                "queue_ms": queue_ms,
+                            })).map_err(|_| Failure::Broken)?);
                             q.push(packet);
                         }
                     }
@@ -5926,7 +6297,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             let quiet = input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST);
                             input_at = Some(Instant::now());
                             if quiet && last_kbps > 0 && let Some(s) = &source {
-                                s.set_targets(boosted(qos.fps(), fps_cap, input_at, last_delay), last_kbps.saturating_mul(1000));
+                                let fps = boosted(
+                                    qos.fps(),
+                                    fps_cap,
+                                    input_at,
+                                    last_delay,
+                                    delivery.queue_ms(),
+                                    qos.user_in_congestion(QOS_VIEWER),
+                                    out.video_bytes(),
+                                );
+                                active_fps = fps;
+                                s.set_targets(fps, last_kbps.saturating_mul(1000));
                             }
                         }
                     }
@@ -5968,12 +6349,28 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             let quiet = input_at.is_none_or(|t| t.elapsed() >= INPUT_BOOST);
                             input_at = Some(Instant::now());
                             if quiet && last_kbps > 0 {
-                                let fps = boosted(qos.fps(), fps_cap, input_at, last_delay);
+                                let fps = boosted(
+                                    qos.fps(),
+                                    fps_cap,
+                                    input_at,
+                                    last_delay,
+                                    delivery.queue_ms(),
+                                    qos.user_in_congestion(QOS_VIEWER),
+                                    out.video_bytes(),
+                                );
+                                active_fps = fps;
                                 if !multi_streams.is_empty() {
-                                    let rates = multi_stream_bitrates(&multi_streams, qos.ratio());
+                                    let rates = multi_stream_bitrates(
+                                        &multi_streams,
+                                        qos.ratio(),
+                                        fps,
+                                        delivery.cap_kbps(),
+                                        pointer_display,
+                                    );
                                     for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
                                         ms.source.set_targets(fps, rate.saturating_mul(1000));
                                     }
+                                    last_kbps = rates.iter().copied().sum();
                                 } else if let Some(s) = &source {
                                     s.set_targets(fps, last_kbps.saturating_mul(1000));
                                 }
@@ -6378,21 +6775,30 @@ mod tests {
         assert_eq!(w.0.len(), 100 * (2 + 5));
     }
 
-    /// A person's recent input lifts the frame rate to the viewer's cap
-    /// while the delay is low; otherwise the QoS decides.
+    /// A person's recent input lifts the frame rate to the viewer's cap only
+    /// while the path is uncongested (low delay, low queue, QoS not congested,
+    /// low writer backlog); lowering the cap always clamps the output.
     #[test]
     fn input_lifts_the_frame_rate() {
         let now = Some(Instant::now());
         let old = Instant::now().checked_sub(INPUT_BOOST + Duration::from_secs(1));
-        for (qos, cap, at, delay, want) in [
-            (15, 30, now, 20, 30),
-            (15, 60, now, 20, 60),
-            (15, 30, now, BOOST_DELAY_MS, 15),
-            (15, 30, old, 20, 15),
-            (15, 30, None, 20, 15),
-            (30, 10, now, 20, 30),
+        for (qos, cap, at, delay, queue, congested, backlog, want) in [
+            (15, 30, now, 20, 0, false, 0, 30),
+            (15, 60, now, 20, 0, false, 0, 60),
+            (15, 240, now, 20, 10, false, 0, 240),
+            (15, 30, now, BOOST_DELAY_MS, 0, false, 0, 15),
+            (15, 240, now, 40, 40, false, 0, 15), // excess queue suppresses boost
+            (15, 240, now, 40, 0, true, 0, 15),   // QoS congestion suppresses boost
+            (15, 240, now, 20, 0, false, 300 << 10, 15), // writer backlog suppresses boost
+            (15, 30, old, 20, 0, false, 0, 15),
+            (15, 30, None, 20, 0, false, 0, 15),
+            (30, 10, now, 20, 0, false, 0, 10), // lower cap clamps immediately
         ] {
-            assert_eq!(boosted(qos, cap, at, delay), want, "{qos} {cap} {delay}");
+            assert_eq!(
+                boosted(qos, cap, at, delay, queue, congested, backlog),
+                want,
+                "{qos} {cap} {delay} {queue} {congested} {backlog}"
+            );
         }
     }
 
@@ -8901,14 +9307,14 @@ mod login_tests {
     use super::tests::{attempt_with, device, session};
     use super::*;
 
-    /// Gives the controller an Ed25519 sign-in key from `seed` and lets it
+    /// Gives the controller an ML-DSA-65 sign-in key from `seed` and lets it
     /// connect to the host under `name`. Returns: the controller's key id.
     pub(super) fn pair(host: &Ctx, controller: &Ctx, seed: [u8; 32], name: &str) -> String {
         let kept = crate::keys::add_login(
             controller.access.secrets(),
             "",
             &STANDARD.encode(seed),
-            None,
+            Some(crate::keys::KeyType::MlDsa65),
         )
         .unwrap();
         let line = kept["public"].as_str().unwrap();
@@ -9136,13 +9542,19 @@ mod login_tests {
         serde_json::from_slice(&buf[..n]).unwrap()
     }
 
-    /// Keys go only to a host that announced `key-login`: a 0.4.0 host
-    /// gets the hello it knows.
+    /// Keys go only to a host that announced `key-login` (and `pq-identity`
+    /// for ML-DSA-65 keys): a 0.4.0 or classical-only host gets no ML-DSA-65
+    /// key proofs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn keys_go_only_to_hosts_that_take_them() {
         let old = hello_to(&[], true).await;
         assert!(old.get("keys").is_none(), "{old}");
-        let new = hello_to(&[feature::KEY_LOGIN], true).await;
+        let classical = hello_to(&[feature::KEY_LOGIN], true).await;
+        assert!(
+            classical.get("keys").is_none(),
+            "ML-DSA-65 keys require pq-identity: {classical}"
+        );
+        let new = hello_to(&[feature::KEY_LOGIN, feature::PQ_IDENTITY], true).await;
         assert_eq!(new["keys"].as_array().map(Vec::len), Some(1), "{new}");
         assert!(new["about"].is_object(), "a key may admit before any login");
     }
@@ -9153,7 +9565,7 @@ mod login_tests {
     /// host, so no key goes to it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn with_a_password_keys_go_only_to_a_pinned_host() {
-        let unpinned = hello_to(&[feature::KEY_LOGIN], false).await;
+        let unpinned = hello_to(&[feature::KEY_LOGIN, feature::PQ_IDENTITY], false).await;
         assert!(unpinned.get("keys").is_none(), "{unpinned}");
         assert!(unpinned["about"].is_null(), "{unpinned}");
     }
@@ -9746,7 +10158,7 @@ mod nanokvm_tests {
             controller.access.secrets(),
             "",
             &STANDARD.encode([7u8; 32]),
-            None,
+            Some(crate::keys::KeyType::MlDsa65),
         )
         .unwrap();
         crate::keys::add_authorized(
@@ -10583,7 +10995,7 @@ mod hardening_tests {
                 .unwrap();
         }
         assert_eq!(
-            host.access.admit(from, false),
+            host.access.admit(from, "", false),
             Err(Refusal::RateLimited),
             "every guess counted"
         );
@@ -10643,37 +11055,78 @@ mod hardening_tests {
                 .unwrap()
                 .unwrap();
         }
-        assert_eq!(host.access.admit(from, false), Ok(()), "nothing counted");
+        assert_eq!(
+            host.access.admit(from, "", false),
+            Ok(()),
+            "nothing counted"
+        );
     }
 
     /// Regression: the host's Disconnect left the controller's resume
     /// token valid, and a resume skips the password and every question.
     #[test]
     fn a_session_the_host_closed_cannot_be_resumed() {
+        use crate::access::{GrantOrigin, ResumeKind};
         let ctx = device("1.0.0");
         let (closed, _) = ctx.sessions.open(Role::Host, "100000002");
         let t = ctx
             .access
-            .issue_resume("key-A", &[Permission::ViewScreen], closed);
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                closed,
+            )
+            .unwrap();
         ctx.sessions.close(closed).unwrap();
         assert!(ctx.sessions.closing(closed), "refused before it has ended");
         // Even if the closing connection then breaks.
         end_host(&ctx, closed, Some(Failure::Broken));
-        assert_eq!(ctx.access.take_resume(&t, "key-A"), None);
+        assert_eq!(
+            ctx.access
+                .take_resume(&t, "key-A", None, ResumeKind::Desktop),
+            None
+        );
         // A connection that only dropped stays resumable.
         let (dropped, _) = ctx.sessions.open(Role::Host, "100000002");
         let t = ctx
             .access
-            .issue_resume("key-A", &[Permission::ViewScreen], dropped);
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                dropped,
+            )
+            .unwrap();
         end_host(&ctx, dropped, Some(Failure::Broken));
-        assert!(ctx.access.take_resume(&t, "key-A").is_some());
+        assert!(
+            ctx.access
+                .take_resume(&t, "key-A", None, ResumeKind::Desktop)
+                .is_some()
+        );
         // A goodbye leaves nothing to resume.
         let (bye, _) = ctx.sessions.open(Role::Host, "100000002");
         let t = ctx
             .access
-            .issue_resume("key-A", &[Permission::ViewScreen], bye);
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                bye,
+            )
+            .unwrap();
         end_host(&ctx, bye, None);
-        assert_eq!(ctx.access.take_resume(&t, "key-A"), None);
+        assert_eq!(
+            ctx.access
+                .take_resume(&t, "key-A", None, ResumeKind::Desktop),
+            None
+        );
     }
 
     /// Regression: each of a peer's pings was answered into a queue with no
@@ -11357,5 +11810,408 @@ mod hardening_tests {
 
         stop.notify_one();
         let _ = task.await;
+    }
+
+    #[test]
+    fn multi_display_budget_caps_aggregate_and_prioritizes_active_display() {
+        let mk = |index: usize| {
+            let mut s = video::Source::pattern("retrying", "test");
+            s.start.codec = "hevc".into();
+            s.start.width = 1920;
+            s.start.height = 1080;
+            s.start.hardware = true;
+            MultiStream {
+                index,
+                display: video::Display {
+                    x: (index as i32) * 1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    primary: index == 0,
+                },
+                source: s,
+                frame_no: 0,
+                acked: 0,
+                key_sent: None,
+            }
+        };
+        let streams: Vec<_> = (0..4).map(mk).collect();
+        let single = video::bitrate_kbps_for_fps(1920, 1080, 0.67, "hevc", true, 30);
+        let rates = multi_stream_bitrates(&streams, 0.67, 30, None, Some(2));
+        let sum: u32 = rates.iter().sum();
+        assert!(
+            sum <= ((single as f32) * 1.85).ceil() as u32,
+            "4 displays capped near 1.8x single: sum={sum} single={single}"
+        );
+        assert!(
+            rates[2] > rates[0] && rates[2] > rates[1] && rates[2] > rates[3],
+            "active display 2 gets priority share: {rates:?}"
+        );
+        // Congestion budget cap bounds total across all streams while keeping 250 kbps floor.
+        let capped = multi_stream_bitrates(&streams, 0.67, 30, Some(2_000), Some(1));
+        assert!(capped.iter().sum::<u32>() <= 2_050, "{capped:?}");
+        assert!(capped.iter().all(|&r| r >= 250));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unpinned_no_password_request_minimizes_pre_auth_device_info() {
+        let host = device("1.0.0");
+        let controller = device("1.0.1");
+        controller
+            .about
+            .lock()
+            .unwrap()
+            .set(Some("My Laptop"), None)
+            .unwrap();
+        let dialed = host.identity.device_id();
+        let from = Source {
+            network: 1,
+            ip: std::net::IpAddr::from([10, 0, 0, 2]),
+        };
+        let (a, b) = duplex(1 << 16);
+        let served = tokio::spawn(serve(host.clone(), b, from));
+        let (id, stop) = begin(&controller, &dialed, Remember::default());
+        let c = controller.clone();
+        let d = dialed.clone();
+        let stopper = stop.clone();
+        let dialed_task = tokio::spawn(async move {
+            connect(
+                c,
+                id,
+                stopper,
+                a,
+                d,
+                zeroize::Zeroizing::new(String::new()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        let req = loop {
+            let pending = host.access.pending();
+            if let Some(first) = pending.as_array().and_then(|arr| arr.first()).cloned() {
+                break first;
+            }
+            assert!(Instant::now() < until, "confirmation never arrived");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(req["about"]["name"], "My Laptop");
+        assert_eq!(req["about"]["maker"], "", "maker omitted before pinning");
+        assert_eq!(req["about"]["model"], "", "model omitted before pinning");
+        assert_eq!(req["about"]["os"], "", "os omitted before pinning");
+        host.access
+            .decide(req["id"].as_u64().unwrap(), None)
+            .unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), dialed_task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), served).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disabling_key_or_tightening_grants_revokes_auto_grant_resume() {
+        let host = device("1.0.0");
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen, Permission::Files])
+            .unwrap();
+        let controller = device("1.0.1");
+        let key_id = login_tests::pair(&host, &controller, [0x77u8; 32], "work-laptop");
+        let dialed = host.identity.device_id();
+
+        // First connection admitted automatically by ML-DSA-65 sign-in key.
+        let from = Source {
+            network: 1,
+            ip: std::net::IpAddr::from([10, 0, 0, 3]),
+        };
+        let (c_end, h_end) = duplex(1 << 16);
+        let (mut relay_c, host_side) = (c_end, h_end);
+        let served = tokio::spawn(serve(host.clone(), host_side, from));
+        let (id, stop) = begin(&controller, &dialed, Remember::default());
+        let c = controller.clone();
+        let d = dialed.clone();
+        let s = stop.clone();
+        // Run controller through a disconnectable proxy so we can force a drop and grab Outcome::Lost.
+        let (c_inner, mut proxy_c) = duplex(1 << 16);
+        let (cut_tx, mut cut_rx) = tokio::sync::oneshot::channel::<()>();
+        let bridge = tokio::spawn(async move {
+            tokio::select! {
+                _ = &mut cut_rx => {}
+                _ = tokio::io::copy_bidirectional(&mut proxy_c, &mut relay_c) => {}
+            }
+        });
+        let conn_task = tokio::spawn(async move {
+            connect(
+                c,
+                id,
+                s,
+                c_inner,
+                d,
+                zeroize::Zeroizing::new(String::new()),
+                vec![Permission::ViewScreen, Permission::Files],
+                None,
+            )
+            .await
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while session(&controller, id)["state"] != "connected" && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(session(&controller, id)["state"], "connected");
+
+        // Disable the authorized key on the host, then cut the link.
+        crate::keys::set_authorized(host.access.secrets(), &key_id, true).unwrap();
+        host.access.prune_invalid_resumes();
+        let _ = cut_tx.send(());
+        let _ = bridge.await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), served).await;
+        let Outcome::Lost { token, .. } = tokio::time::timeout(Duration::from_secs(5), conn_task)
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected Outcome::Lost with resume token");
+        };
+
+        // Resuming with the previously issued token MUST NOT auto-admit: it
+        // falls through to fresh login (where the disabled key is ignored and
+        // host asks for confirmation instead of silently resuming).
+        let (c2, h2) = duplex(1 << 16);
+        let served2 = tokio::spawn(serve(host.clone(), h2, from));
+        let (id2, stop2) = begin(&controller, &dialed, Remember::default());
+        let c = controller.clone();
+        let d = dialed.clone();
+        let s2 = stop2.clone();
+        let resume_task = tokio::spawn(async move {
+            connect(
+                c,
+                id2,
+                s2,
+                c2,
+                d,
+                zeroize::Zeroizing::new(String::new()),
+                vec![Permission::ViewScreen, Permission::Files],
+                Some(token),
+            )
+            .await
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        let ask_id = loop {
+            if let Some(first) = host
+                .access
+                .pending()
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|v| v["id"].as_u64())
+            {
+                break first;
+            }
+            assert!(
+                Instant::now() < until,
+                "revoked auto-grant token must not resume without confirmation"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        host.access.decide(ask_id, None).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), resume_task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), served2).await;
+    }
+
+    /// Reproducible end-to-end encrypted Kyokai session streaming benchmark
+    /// (`cargo test --release -p kyokai-core streambench -- --ignored --nocapture`).
+    /// Exercises real Noise transport, Out priority writer, adaptive chunking,
+    /// DeliveryControl byte/age pacing, VideoQoS, frame acks and concurrent
+    /// reverse input over rate-limited/delayed pipes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "streaming performance benchmark; run by hand in release"]
+    async fn streambench() {
+        async fn shaper(
+            mut src: tokio::io::ReadHalf<DuplexStream>,
+            mut dst: tokio::io::WriteHalf<DuplexStream>,
+            one_way: Duration,
+            rate_bps: u64,
+        ) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = vec![0u8; 16 * 1024];
+            let mut next_free = Instant::now();
+            let mut queue: std::collections::VecDeque<(Instant, Vec<u8>)> =
+                std::collections::VecDeque::new();
+            loop {
+                let next_due = queue
+                    .front()
+                    .map(|(t, _)| tokio::time::Instant::from_std(*t));
+                tokio::select! {
+                    biased;
+                    () = async {
+                        match next_due {
+                            Some(t) => tokio::time::sleep_until(t).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if let Some((_, chunk)) = queue.pop_front()
+                            && dst.write_all(&chunk).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                    res = src.read(&mut buf), if queue.len() < 256 => {
+                        match res {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                let now = Instant::now();
+                                let serial = if rate_bps > 0 {
+                                    Duration::from_secs_f64((n as f64 * 8.0) / rate_bps as f64)
+                                } else {
+                                    Duration::ZERO
+                                };
+                                let depart = next_free.max(now) + serial;
+                                next_free = depart;
+                                queue.push_back((depart + one_way, buf[..n].to_vec()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let scenarios: &[(&str, u64, u64, u32)] = &[
+            ("lan_2ms_unlim", 1, 0, 120),
+            ("limited_40ms_12m", 20, 12_000_000, 60),
+            ("narrow_40ms_4m", 20, 4_000_000, 60),
+            ("high_rtt_230ms_3m", 115, 3_000_000, 60),
+        ];
+        let run_secs = std::env::var("STREAMBENCH_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(8);
+
+        for &(name, one_way_ms, rate_bps, want_fps) in scenarios {
+            let (host_end, s_host) = duplex(1 << 18);
+            let (ctrl_end, s_ctrl) = duplex(1 << 18);
+            let (hr, hw) = tokio::io::split(s_host);
+            let (cr, cw) = tokio::io::split(s_ctrl);
+            let one_way = Duration::from_millis(one_way_ms);
+            let fwd = tokio::spawn(shaper(hr, cw, one_way, rate_bps));
+            let rev = tokio::spawn(shaper(cr, hw, one_way, rate_bps));
+
+            // Real Noise transport channels over the shaped link.
+            let (mut ni, _) = noise(true).unwrap();
+            let (mut nr, _) = noise(false).unwrap();
+            let (mut b1, mut b2) = (vec![0u8; MAX_FRAME], vec![0u8; MAX_FRAME]);
+            let n = ni.write_message(&[], &mut b1).unwrap();
+            nr.read_message(&b1[..n], &mut b2).unwrap();
+            let n = nr.write_message(&[], &mut b1).unwrap();
+            ni.read_message(&b1[..n], &mut b2).unwrap();
+            let n = ni.write_message(&[], &mut b1).unwrap();
+            nr.read_message(&b1[..n], &mut b2).unwrap();
+            let host_ch = Channel {
+                stream: host_end,
+                noise: Transport::Classical(nr.into_transport_mode().unwrap()),
+                buf: b2,
+            };
+            let ctrl_ch = Channel {
+                stream: ctrl_end,
+                noise: Transport::Classical(ni.into_transport_mode().unwrap()),
+                buf: b1,
+            };
+
+            let host = device("1.3.0");
+            let ctrl = device("1.3.0");
+            let host_stop = Arc::new(Notify::new());
+            let ctrl_stop = Arc::new(Notify::new());
+            let h_side = Side::Host {
+                video: true,
+                sound: false,
+                input: false,
+                access: host.access.clone(),
+                says_no_picture: true,
+                path: None,
+                kvm: None,
+            };
+            let (cid, _) = begin(&ctrl, &host.identity.device_id(), Remember::default());
+            let c_side = ctrl
+                .sessions
+                .side(cid, vec![Permission::ViewScreen])
+                .unwrap();
+            let (queue, ctrl_tx) = ctrl.sessions.media(cid).unwrap();
+
+            let hs = host_stop.clone();
+            let h_task = tokio::spawn(async move { run(host_ch, &hs, h_side, None).await });
+            let cs = ctrl_stop.clone();
+            let c_task = tokio::spawn(async move { run(ctrl_ch, &cs, c_side, None).await });
+
+            // Ask for the synthetic placeholder stream at want_fps.
+            let _ = ctrl_tx
+                .send(json!({"type": "codecs", "decode": ["none"], "i444": []}))
+                .await;
+            let _ = ctrl_tx
+                .send(json!({"type": "quality", "preset": "balanced", "fps": want_fps, "i444": false}))
+                .await;
+
+            let start = Instant::now();
+            let mut gaps_ms = Vec::<u64>::new();
+            let mut last_at: Option<Instant> = None;
+            let mut frames = 0u64;
+            let mut total_bytes = 0u64;
+            let mut last_stats: Option<Value> = None;
+            let mut queue_samples = Vec::<u64>::new();
+            while start.elapsed() < Duration::from_secs(run_secs) {
+                match queue.pop(Duration::from_millis(50)) {
+                    Ok(p) if p.first() == Some(&media::packet::FRAME) => {
+                        let now = Instant::now();
+                        frames += 1;
+                        total_bytes += p.len() as u64;
+                        if let Some(prev) = last_at {
+                            gaps_ms.push(now.duration_since(prev).as_millis() as u64);
+                        }
+                        last_at = Some(now);
+                    }
+                    Ok(p) if p.first() == Some(&media::packet::STATS) => {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&p[1..]) {
+                            if let Some(qms) = v["queue_ms"].as_u64() {
+                                queue_samples.push(qms);
+                            }
+                            last_stats = Some(v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ctrl_stop.notify_one();
+            host_stop.notify_one();
+            let _ = tokio::time::timeout(Duration::from_secs(2), c_task).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), h_task).await;
+            fwd.abort();
+            rev.abort();
+
+            gaps_ms.sort_unstable();
+            let pct = |xs: &[u64], p: usize| -> u64 {
+                if xs.is_empty() {
+                    0
+                } else {
+                    xs[(xs.len() * p / 100).min(xs.len() - 1)]
+                }
+            };
+            let stalls = gaps_ms.iter().filter(|&&g| g > 200).count();
+            let stats_str = last_stats
+                .map(|v| {
+                    format!(
+                        "delay={}ms queue={}ms fps={} sent={}kbps wire={}kbps",
+                        v["delay_ms"],
+                        v["queue_ms"],
+                        v["fps"],
+                        v["sent_bitrate"].as_u64().unwrap_or(0) / 1000,
+                        v["wire_bitrate"].as_u64().unwrap_or(0) / 1000,
+                    )
+                })
+                .unwrap_or_default();
+            println!(
+                "streambench {name:<18} | frames {frames:4} ({:.1} fps, {:.2} Mbit/s) | gap p50 {:3} p99 {:4} max {:4} ms stalls>200ms {stalls:2} | queue p95 {:3} ms | {stats_str}",
+                frames as f64 / run_secs as f64,
+                total_bytes as f64 * 8.0 / run_secs as f64 / 1_000_000.0,
+                pct(&gaps_ms, 50),
+                pct(&gaps_ms, 99),
+                gaps_ms.last().copied().unwrap_or(0),
+                pct(&queue_samples, 95),
+            );
+        }
     }
 }

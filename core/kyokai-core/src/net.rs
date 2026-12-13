@@ -175,11 +175,16 @@ fn network_number(id: &str) -> u64 {
     u64::from_str_radix(id, 16).unwrap_or(1).max(1)
 }
 
+/// Default value for `Stored::direct`: try direct connections on by default.
+fn default_direct() -> bool {
+    true
+}
+
 /// The networks as the store keeps them, and whether to try direct paths:
 /// one choice for every network, since it opens this computer to them.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Stored {
-    #[serde(default)]
+    #[serde(default = "default_direct")]
     direct: bool,
     /// Prefer the lowest-latency route over the fewest hops (EasyTier's
     /// `latency_first`), in every network; absent in older settings: off.
@@ -192,6 +197,17 @@ struct Stored {
     /// embedded node: Kyokai Network.
     #[serde(default)]
     easytier: Option<String>,
+}
+
+impl Default for Stored {
+    fn default() -> Self {
+        Stored {
+            direct: true,
+            latency_first: false,
+            profiles: Vec::new(),
+            easytier: None,
+        }
+    }
 }
 
 /// The one network 0.3.1 and earlier kept, as stored.
@@ -3210,6 +3226,17 @@ mod tests {
                 p.label
             );
         }
+    }
+
+    /// Direct connections default to on for new stores, while an explicit
+    /// saved `false` is preserved.
+    #[test]
+    fn direct_defaults_to_on_and_preserves_explicit_off() {
+        assert!(Stored::default().direct);
+        let omitted: Stored = serde_json::from_str(r#"{"profiles": []}"#).unwrap();
+        assert!(omitted.direct);
+        let off: Stored = serde_json::from_str(r#"{"direct": false, "profiles": []}"#).unwrap();
+        assert!(!off.direct);
     }
 
     /// An older version's one network becomes the first, joined, with its

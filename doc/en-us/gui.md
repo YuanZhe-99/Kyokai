@@ -217,7 +217,7 @@ when `SCREENSHOT_DIR` is set.
   every page scrolls; requests and connections still show as cards above the pane. Its layout and
   drawings follow EasyTier MyGo's tour, and its design draws on Arion's onboarding (ideas only).
 - The steps (`tourSteps`): **Welcome** (what Kyokai does); **Join a network** (Through the server
-  or Direct as a switch the illustration follows, direct off by default and why; the Network
+  or Direct as a switch the illustration follows, direct on by default and how to turn it off; the Network
   page's form to add one, or later); **Connect to a device** (Open as's five kinds, the pane in the
   illustration following); **Let others in** (this Device ID with Copy and the temporary password
   with Show, Copy and New password; with the right password or without one; the person here always
@@ -349,7 +349,7 @@ when `SCREENSHOT_DIR` is set.
   there is a server and a name) and Cancel; refused settings show the engine's reason. **Other
   ways in**: Accept connections by address, off by default, and while on the accepted ranges, one
   per line, with Save and Cancel; the row warns when it cannot listen. Last, **Advanced**: Try
-  direct connections (off by default; on and fixed in the helper modes; applied as it is switched,
+  direct connections (on by default; on and fixed in the helper modes; applied as it is switched,
   [networking.md](networking.md)), its ⓘ warning that it makes this device listen and easier to
   find, which a protocol choice does not; and Latency-first routing. Between the summary and the
   networks, **Runs on** (`engineSection`): Kyokai Network (built in), then the official EasyTier
@@ -377,8 +377,8 @@ when `SCREENSHOT_DIR` is set.
   "Not set." or, while it is on but unset, a warning — with Set… or Change… opening a form under
   it (write-only, Save, Remove, Cancel); and Keys, how many can connect, with Manage showing each
   under it — its name with its type and `SHA256:` fingerprint, Copy public key, Remove after a
-  confirmation and its own switch — then Add a key (an OpenSSH line or a `.pub` file, its comment
-  naming it) and Generate a pair (the public key may connect here, the private part shown once on
+  confirmation and its own switch — then Add a key (an ML-DSA-65 public key line `kyokai-mldsa65 …` or a `.pub` file, its comment
+  naming it; new `ssh-ed25519` keys are refused) and Generate a pair (ML-DSA-65; the public key may connect here, the private part shown once on
   this page and never stored). With none on, every connection asks, and with nobody at the
   computer no one gets in (a warning says so). **When the password is right**: Connect without
   asking, on by default, which admits a way that is on without asking — with nobody at the
@@ -403,10 +403,11 @@ when `SCREENSHOT_DIR` is set.
   **Require post-quantum encryption** switch ([identity-and-access.md](identity-and-access.md),
   "Post-quantum policy"), back up or restore with a passphrase through a file dialog, and reset
   after a warning; **Your keys**, Generate a key and Import a key beside the title (name, type and
-  `SHA256:` fingerprint, Copy public key, Remove after a confirmation; Generate — Ed25519, its
-  private part shown once in OpenSSH form with Copy and Save to a file…, encrypted with the
-  passphrase given, then kept by the engine; Import — pasted or from a file, OpenSSH or PEM, the
-  passphrase asked for an encrypted one; Ed25519, RSA of 2048 bits or more, ECDSA P-256 or P-384);
+  `SHA256:` fingerprint, Copy public key, Remove after a confirmation; Generate — ML-DSA-65, its
+  private part shown once in RFC 9881 PKCS#8 form with Copy and Save to a file…, encrypted with the
+  passphrase given, then kept by the engine; Import — pasted or from a file, ML-DSA-65, or OpenSSH/PEM
+  RSA of 2048 bits or more or ECDSA P-256 or P-384 for SSH, the passphrase asked for an encrypted one;
+  new Ed25519 keys are no longer generated or imported);
   **Saved passwords and keys** (each device with something kept: a chip per sign-in — the Kyokai
   password, the admitted key, each service's sign-in — with × to forget that one, and Forget all);
   **Privacy**: Hide Kyokai from screen capture — on by default, applied to the main window and

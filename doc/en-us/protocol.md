@@ -104,16 +104,21 @@ answer as long as for a confirmation.
 
 A dropped connection (not a `bye`) can be resumed for 60 seconds from that drop (a session that resumed and drops again has 60 seconds anew): the controller dials again
 at once, then every 3 seconds, and sends the token from the last verdict. A token is single-use, bound to the
-controller's device key, kept in the host's memory only and valid while its session lives and for
-60 seconds after the host saw it drop; a goodbye, the host's Disconnect, a revocation or a session
-replaced voids it, even while that session is still closing. A valid one
-answers frame 3 with an accepting verdict at once (same permissions, no password, no
-confirmation, a new token) and ends the session it resumes, which the host may not have noticed
-dropping (it would keep its capture and encoder until its idle limit); a resume is never refused as busy, since it takes that
-session's place. Anything else falls back to the login, which carries the controller's keys and the
-password it was given as its first attempt did: a host whose engine restarted (as when its helper is
-updated) knows no token, and the controller signs in again without anyone being asked, unless it got
-in by the host user's answer. Nothing that was in flight is sent again.
+controller's device key, post-quantum key, session kind/service (`ResumeKind`) and grant origin
+(`GrantOrigin`), kept in the host's memory only and valid while its session lives and for 60 seconds
+after the host saw it drop (if the OS random source fails, no token is issued). A goodbye, the host's
+Disconnect, removal of the trusted device or replacement of the session voids it, even while that
+session is still closing. In addition, rotating the temporary or permanent password, turning off or
+removing the admitting sign-in key, disabling Connect without asking, or narrowing password grants
+immediately invalidates affected automatic-grant tokens; manually confirmed sessions retain their
+grant unless the trusted device is removed or the host stops serving. A valid token answers frame 3
+with an accepting verdict at once (same permissions, no password, no confirmation, a new token) and
+ends the session it resumes, which the host may not have noticed dropping (it would keep its capture
+and encoder until its idle limit); a resume is never refused as busy, since it takes that session's
+place. Anything else falls back to the login, which carries the controller's keys and the password it
+was given as its first attempt did: a host whose engine restarted (as when its helper is updated)
+knows no token, and the controller signs in again without anyone being asked, unless it got in by the
+host user's answer. Desktop input in flight is never replayed.
 
 To a host that announced `move`, a resuming controller adds `move: true` to its `client_hello`:
 the session moves to this connection. The session is otherwise a resume like any other: its video starts again
@@ -130,22 +135,23 @@ until the other side, which ends its session on it, closes it, or 500 ms passed:
 the other side's next write would fail and it would take the connection for lost and resume it. A
 session with no frame for 15 seconds is closed. Video and input follow under Media.
 
-A running session hands its plaintexts to a writer of its own and never waits on the network. The
-writer sends what is urgent first — everything but the video's chunks and file contents — and the
-video's chunks in between; a stream's description (`video-start` and the displays message) keeps
-its place among the video's chunks, after the old stream's frames and before the new one's, and
-file contents wait while 8 or more video and file plaintexts are queued, so a copy neither fills
-memory nor holds up input. Messages may therefore arrive with urgent ones ahead of a frame's
-remaining chunks; a receiver takes other plaintexts between a frame's chunks, as it always took
-sound.
+A desktop session hands plaintexts to its own writer. At each message boundary the writer picks
+urgent messages first (including input, audio, acknowledgements and delay probes), then video,
+then file contents and clipboard images. A stream's description (`video-start` and the displays
+message) stays between the old and new frames in the video queue. File contents wait while 8 or
+more video and bulk plaintexts or 128 KiB of video chunks are queued. An urgent message can pass
+waiting chunks but has to wait for an ongoing write and bytes already in the ordered stream.
 
 ## Media
 
 A plaintext that starts with byte `0x01` is a media chunk, not JSON: the frame number (u32), the
 chunk index and count (u16 each), flags (bit 0: key frame) and the presentation time in
-microseconds (u64), all big-endian, then a part of the frame. A frame is split into as many chunks
-as it needs and put back together on the other side; a chunk of a newer frame drops an unfinished
-older one (latest frame wins), and frames over 64 MiB are dropped. As the session starts the
+microseconds (u64), all big-endian, then a part of the frame. A frame is split into chunks sized
+for the current bitrate (up to 65 503 bytes at high bitrates, 16 KiB at medium bitrates and 8 KiB
+below 4 Mbit/s so audio and input interleave with low head-of-line blocking) and put back together
+on the other side; a chunk of a newer frame drops an unfinished older one (latest frame wins),
+frames over `MAX_FRAME_BYTES` (32 MiB minus 64 bytes, aligned with `localapi.MaxPacket` while still
+fitting 4K raw RGBA) are dropped, and multi-stream reassembly shares a 48 MiB total ceiling. As the session starts the
 controller sends `{"type": "codecs", decode, i444}`: the codecs it decodes (`h264` and `hevc`
 through Media Foundation or VideoToolbox, `vp9` through Media Foundation, `vp9-sw`, `av1` and `vp8`
 in software, and `mjpeg`, a NanoKVM's own pictures) and those it decodes in
@@ -159,7 +165,13 @@ chunk, [remote-desktop.md](remote-desktop.md), "Sound") (`auto`, or a name of th
 name changes nothing), and a resumed controller sends its viewer's `quality`, `codec`, `audio` and
 `lock-after` again before its `codecs`. A controller whose viewer switches its hardware codec sends
 `codecs` again (the software codecs only while it is off); the host goes on in the best of them. Before its first frame the host
-sends `{"type": "video-start", codec, width, height, i444, encoder, hardware}` (`i444` and `hardware` only when true; `encoder`: `videotoolbox`, `media-foundation`, `libvpx` or `libaom`, as the encoder reports, left out for the test pattern; a `recovery` host adds `placeholder` to the test pattern's: `asleep`, `no-display`, `agent`, `no-encoder`, `retrying`, `no-codec`, `cannot-capture` or `nanokvm`; a host that announced `resolution` adds `size`, the resolution choice in force: `auto`, `native`, `2160`, `1440`, `1080` or `720`). As the last chunk of each frame arrives the controller sends `{"type": "received", frame}` (the frame's number); the host sends a new frame only while fewer are unacknowledged than its window allows (3 to 12, from the frame rate and the path's round trip, [remote-desktop.md](remote-desktop.md), "Video"), takes only an acknowledgement of a frame it sent and that was not acknowledged, and waits for acknowledgements however long they take: every controller (protocol 10) acknowledges every frame over an ordered, reliable stream, so a late one means a slow path, not a lost frame (a dead connection ends by the idle limit). The controller may send `{"type":
+sends `{"type": "video-start", codec, width, height, i444, encoder, hardware}` (`i444` and `hardware` only when true; `encoder`: `videotoolbox`, `media-foundation`, `libvpx` or `libaom`, as the encoder reports, left out for the test pattern; a `recovery` host adds `placeholder` to the test pattern's: `asleep`, `no-display`, `agent`, `no-encoder`, `retrying`, `no-codec`, `cannot-capture` or `nanokvm`; a host that announced `resolution` adds `size`, the resolution choice in force: `auto`, `native`, `2160`, `1440`, `1080` or `720`).
+At each last chunk the controller queues `{"type": "received", frame}`. This acknowledges arrival
+before decoding or display. Only the latest pending acknowledgement per stream is sent. It advances
+the host's cumulative count only within the range sent and still outstanding. A host waits when
+its window is full (3 to 48 frames per stream, [remote-desktop.md](remote-desktop.md), "Video").
+A late acknowledgement alone never triggers a resend. The idle limit ends a dead connection.
+The controller may send `{"type":
 "key-frame"}` (the host then describes the stream, its displays and the codec offer again and
 sends a key frame, unless the last key frame it sent is not acknowledged yet: that one is waited for, and the request neither forces another nor makes a picture due) — its GUI's requests (as it opens, after a frame it lost or failed to decode,
 each second until a key frame comes), and the controller's own while its queue leaves frames out
@@ -169,8 +181,8 @@ event may be `{"kind": "sync", held: {scans, keys, buttons}}`, the keys (by scan
 name) and buttons the controller holds after a stall or a resume, and the host lets go of
 whatever else that session holds (at most 64 entries, all of them known, or it is dropped). While it sends video the host sends `{"type":
 "test-delay"}` once a second, which the controller echoes with `reply: true`, and `{"type":
-"stats", delay_ms, fps, bitrate, encode_ms, frames}` (`encode_ms`: the last second's frames' average from
-picture to frame; `frames`: how many frames it sent that second, which 0.4.0 leaves out); a `recovery` host adds `video`: `live`, `dark`, `recovering` or `placeholder`) ([remote-desktop.md](remote-desktop.md)); the controller may set
+"stats", delay_ms, fps, bitrate, encode_ms, frames, sent_bitrate?, wire_bitrate?, queue_ms?}` (`encode_ms`: the last second's frames' average from
+picture to frame; `frames`: how many frames it sent that second, which 0.4.0 leaves out; optional `sent_bitrate` and `wire_bitrate` report actual encoded video and encrypted wire bit/s, and `queue_ms` reports excess delivery queuing delay, omitted when 0 for compatibility); a `recovery` host adds `video`: `live`, `dark`, `recovering` or `placeholder`) ([remote-desktop.md](remote-desktop.md)); the controller may set
 the quality with `{"type": "quality", preset, fps, i444, size, custom}`, where `preset` is `speed`,
 `balanced`, `best` or, to a host that announced `custom-quality`, `custom` with `custom` its
 percentage (10 to 2000, RustDesk's), `fps` is the viewer's cap or
@@ -203,7 +215,7 @@ controller may view the screen: its screen in the codec chosen from `codecs`, or
 ## Multiple displays in one view
 
 To a host that announced `multi-display`, a controller may send `{"type": "displays-watch",
-indices}` (the host's display indices, at most 16; an empty list goes back to one display): the
+indices}` (up to 6 host display indices, an empty list goes back to one display). The
 host then sends one stream per display, each with its own encoder, frame numbers, window and
 acknowledgements. Each stream is described by `video-start` with `stream` (its display index) and
 its frames travel as plaintexts that start with byte `0x06` followed by the stream (u8) and the
@@ -226,16 +238,17 @@ the service in `client_hello` (`tunnel`: `ssh`, `rdp` or `vnc`) and asks for its
 then connects to its service on its loopback (127.0.0.1, then ::1) and sends the accepting verdict
 only once that connection is open; when the service does not answer within 3 seconds it refuses
 with `service-down`. After the verdict the bytes travel as plaintexts that start with byte `0x05`,
-each followed by up to one frame's worth of the stream, in order, both ways, besides `ping`,
-`pong` and `bye`; there is no video, input or other message. A side whose service or client ends
+each followed by up to one frame's worth of the stream, in order, both ways. Besides `ping`,
+`pong` and `bye`, resumable tunnels use `got` and VNC can carry local UDP media (`0x07`,
+[remote-services.md](remote-services.md)). A side whose service or client ends
 sends `bye` after the bytes it read, and the other side ends too. A tunnel with no frame from its
 peer for 60 seconds is closed.
 
 A tunnel's verdict carries a resume token only to a controller that announced `move`; to any
 other the tunnel ends with its connection, as before. A resumable tunnel counts its bytes both
-ways. Each side keeps the bytes it sent that the other has not confirmed, up to 4 MiB, and stops
-reading its service (or the GUI) beyond that; it confirms what it received in all with
-`{"type": "got", n}` every 256 KiB or 250 ms, and at least once a second, so the peer always
+ways. Each side retains unconfirmed stream bytes and stops reading new pieces from its service
+or GUI once it holds 16 MiB. It confirms the total received with
+`{"type": "got", n}` every 512 KiB or 250 ms, and at least once a second, so the peer always
 hears it. On each connection both sides send `got` first, and the bytes the other missed go again
 before anything new; a part is kept before it is written, so one a failed write took goes again.
 The controller, having heard nothing for 3 seconds (time spent handing the host's bytes to a

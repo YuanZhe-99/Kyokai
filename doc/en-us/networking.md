@@ -15,8 +15,8 @@ EasyTier core instead ([Official EasyTier core](#official-easytier-core)).
 | Instance name | `kyokai-<network id>` |
 | TUN | none (`no_tun`); traffic uses EasyTier's in-process data plane (smoltcp) |
 | Address | IPv4 from the network's DHCP |
-| Listeners | none, or with direct paths TCP and UDP on every address at the first port of 47311–47320 free for both and not another of this engine's nodes' (none when all are taken, as by other engines on the computer) |
-| Direct paths | off by default: no UDP or symmetric hole punching, no STUN and no listener, so nothing waits for unsolicited packets and Windows Firewall does not ask (the NAT type then reads "unknown"); the node still dials a peer that listens (TCP first, an outgoing connection), and otherwise traffic goes through the server's relay. On with "Try direct connections" (`direct`, under Advanced on the Network page, for every network), and always in the helper (see below): UDP hole punching, the listeners and direct connections, preferring UDP (`default_protocol`). TCP hole punching and UPnP are not part of the build (EasyTier's `tcp-hole-punching` and `upnp` features are off), so their switches change nothing |
+| Listeners | with direct paths on (the default), TCP and UDP on every address at the first port of 47311–47320 free for both and not another of this engine's nodes' (none when direct paths are turned off or all ports are taken, as by other engines on the computer) |
+| Direct paths | on by default (`direct`, under Advanced on the Network page, for every network), and always on in the helper (see below): UDP hole punching, the listeners and direct connections, preferring UDP (`default_protocol`). Turned off: no UDP or symmetric hole punching, no STUN and no listener, so nothing waits for unsolicited packets and Windows Firewall does not ask (the NAT type then reads "unknown"); the node still dials a peer that listens (TCP first, an outgoing connection), and otherwise traffic goes through the server's relay. TCP hole punching and UPnP are not part of the build (EasyTier's `tcp-hole-punching` and `upnp` features are off), so their switches change nothing |
 | Data plane whitelists | TCP and UDP port 47310 only; everything else from the network is dropped |
 | Proxy input and foreign networks | every node refuses EasyTier's QUIC and KCP proxy input (`disable_quic_input`, `disable_kcp_input`: a network member could otherwise open a connection to this computer's loopback through them, guarded only by the whitelist) and peers of other networks at its listener (`private_mode`: a listening node relays no foreign network). Kyokai's sessions never use those proxies: the data plane always carries them over smoltcp |
 | Routing | the fewest hops, or with "Latency-first routing" (`latency_first`, under Advanced, for every network) the lowest delay |
@@ -81,28 +81,24 @@ joined then. A host serves sessions from every joined network.
 
 ## Direct paths
 
-Hole punching binds a UDP socket on every address (`0.0.0.0:port`) and waits
-for the other side's packets; Windows Firewall treats that as accepting inbound traffic and asks to
-allow the program, a prompt a standard user cannot approve (seen on the test VM; this machine had
-rules from earlier answers). STUN, which finds the NAT type for punching, does the same at
-start (two short-lived UDP sockets on every address, seen on this machine). So in No privileges
-the node starts with `disable_udp_hole_punching`, `disable_tcp_hole_punching`,
-`disable_sym_hole_punching`, `disable_upnp` and empty `stun_servers` and `stun_servers_v6`; it then
-holds only its TCP connection to the server and dials a peer that listens (TCP first,
-`default_protocol`; an outgoing connection no firewall asks about), and otherwise sessions use the
-server's relay. It does not set `disable_p2p`, which would also refuse a direct connection a
-listening peer offers: a device left off then kept a LAN peer that listens on the relay
-(2026-10-18). **Try direct connections** under Advanced on the Network page (`direct`, one choice for every
-network, applied at once) turns punching on and has every node listen, each on a port of its own,
-accepting that Windows may ask. EasyTier's direct
-connector reaches only peers that listen: it tries each of their interface addresses and their
-public address. Hole punching alone needs the shared router to send a device's packets back into
-its own network, which many do not, so two devices on one LAN went through the server's relay
-until they listened (seen 2026-10-18). One device with direct connections on is enough on one LAN:
-the other dials its listener. On macOS the first direct connection on the local
-network asks for Kyokai's Local Network permission (not in the helper, a root daemon). The
-helper always punches and listens: its installer adds an inbound allow rule (`Kyokai helper`)
-for its own `kyokai-svc.exe`, removed with it ([run-modes.md](run-modes.md)).
+**Try direct connections** under Advanced on the Network page (`direct`, one choice for every
+network, applied at once) is **on by default**: each node enables UDP hole punching, STUN and
+listens on a port of its own (47311–47320), preferring UDP (`default_protocol`). Hole punching binds
+a UDP socket on every address (`0.0.0.0:port`) and STUN opens two short-lived UDP sockets at start;
+Windows Firewall may therefore ask to allow the program (a prompt a standard user may need to
+approve or dismiss; turning Try direct connections off avoids the prompt), and on macOS the first
+direct connection on the local network asks for Kyokai's Local Network permission (not in the
+helper, a root daemon). EasyTier's direct connector reaches only peers that listen: it tries each of
+their interface addresses and their public address. Hole punching alone needs the shared router to
+send a device's packets back into its own network, which many do not, so two devices on one LAN went
+through the server's relay until they listened (seen 2026-10-18). One device with direct connections
+on is enough on one LAN: the other dials its listener. When turned off in No privileges, the node
+starts with `disable_udp_hole_punching`, `disable_tcp_hole_punching`, `disable_sym_hole_punching`,
+`disable_upnp` and empty `stun_servers` and `stun_servers_v6`; it then holds only its outbound TCP
+connection to the server and dials a peer that listens (TCP first), otherwise using the server's
+relay. It does not set `disable_p2p`, which would also refuse a direct connection a listening peer
+offers (2026-10-18). The helper always punches and listens: its installer adds an inbound allow rule
+(`Kyokai helper`) for its own `kyokai-svc.exe`, removed with it ([run-modes.md](run-modes.md)).
 
 ## Connections by address
 
@@ -151,8 +147,10 @@ part unchanged.
   session fails as `key-changed` only when no route reaches the pinned key).
 - **A route chosen by hand** (the network, or one address) is used alone, also on resume.
 - **Memory:** each route keeps when a session last connected over it, failed dials in a row, a
-  moving average of its round trip (the session's delay probes) and of the bitrate the host's
-  quality control settled on over it (`RouteMeter`), in the known host (`routes`, `network`,
+  moving average of its round trip (the session's delay probes) and of its delivered throughput
+  (`RouteMeter`, updated only while active video frames flow and either throughput is substantial or
+  queuing/congestion was observed, so still screens and low user-selected quality presets never mark
+  a fast route as slow), in the known host (`routes`, `network`,
   `prefer`). The latest looks at the addresses are kept in memory only; Home asks for them
   (`routes.probe`) every 60 seconds while it shows devices that have addresses.
 - **Moves:** when a session's connection drops or falls silent, the resume attempts rank again

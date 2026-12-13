@@ -78,6 +78,7 @@ type displayStream struct {
 	imgs      [3]*image.RGBA
 	nv12s     [3][]byte
 	nv12Sizes [3][2]int
+	slotNV12  [3]bool
 	nv12Mode  bool
 	shown     int
 	ready     int
@@ -763,7 +764,8 @@ func (ds *displayStream) present() bool {
 		return false
 	}
 	mounted := false
-	if ds.nv12Mode {
+	useNV12 := ds.slotNV12[ds.ready] || (ds.nv12Mode && ds.imgs[ds.ready] == nil)
+	if useNV12 {
 		buf := ds.nv12s[ds.ready]
 		sz := ds.nv12Sizes[ds.ready]
 		w, h := sz[0], sz[1]
@@ -807,12 +809,17 @@ func (ds *displayStream) setFit(v *viewer, f int) {
 	}
 }
 
-// beginStream prepares three RGBA frame buffers for ds when its VideoStart arrives.
+// begin resets per-display stream state when VideoStart arrives; slot buffers
+// (NV12 or RGBA) are allocated lazily on decode.
 func (ds *displayStream) begin(s videoStart) {
-	r := image.Rect(0, 0, s.Width, s.Height)
-	imgs := [3]*image.RGBA{image.NewRGBA(r), image.NewRGBA(r), image.NewRGBA(r)}
 	ds.mu.Lock()
-	ds.start, ds.imgs, ds.nv12Mode, ds.shown, ds.ready, ds.decoder = s, imgs, false, -1, -1, codecImpl{}
+	ds.start = s
+	ds.imgs = [3]*image.RGBA{}
+	if !codecOutputsYUV(s.Codec) || s.I444 {
+		ds.nv12s = [3][]byte{}
+	}
+	ds.slotNV12 = [3]bool{}
+	ds.nv12Mode, ds.shown, ds.ready, ds.decoder = false, -1, -1, codecImpl{}
 	ds.mu.Unlock()
 	ds.whole = nil
 }
@@ -880,8 +887,9 @@ func (v *viewer) decodeStream(lib *core.Lib, ds *displayStream, pool packetPool)
 	}
 }
 
-// showStream decodes one multiplexed frame into ds's free buffer slot and
-// schedules a main-thread present.
+// showStream decodes one multiplexed frame into ds's free buffer slot (using
+// NV12 when the stream outputs YUV at full even size) and schedules a
+// main-thread present.
 func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, behind bool) error {
 	f := max(int(ds.fit.Load()), 1)
 	ds.mu.Lock()
@@ -889,34 +897,62 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 	for free == ds.shown || free == ds.ready {
 		free++
 	}
-	pic := ds.imgs[free]
-	sw, sh := ds.start.Width, ds.start.Height
-	if pic != nil {
+	start := ds.start
+	sw, sh := start.Width, start.Height
+	useNV12 := wantsNV12(start, f, behind)
+	var nv12Buf []byte
+	var pic *image.RGBA
+	switch {
+	case behind:
+		// Skip conversion without allocating slot buffers.
+	case useNV12:
+		need := sw * sh * 3 / 2
+		if cap(ds.nv12s[free]) < need {
+			ds.nv12s[free] = make([]byte, need)
+		} else {
+			ds.nv12s[free] = ds.nv12s[free][:need]
+		}
+		ds.imgs[free] = nil
+		nv12Buf = ds.nv12s[free]
+	case sw > 0 && sh > 0:
 		dw, dh := shrunk(sw, f), shrunk(sh, f)
-		if pic.Rect.Dx() != dw || pic.Rect.Dy() != dh {
+		pic = ds.imgs[free]
+		if pic == nil || pic.Rect.Dx() != dw || pic.Rect.Dy() != dh {
 			pic = image.NewRGBA(image.Rect(0, 0, dw, dh))
 			ds.imgs[free] = pic
 		}
+		ds.nv12s[free] = nil
 	}
 	ds.mu.Unlock()
-	if pic == nil {
+	if !behind && !useNV12 && pic == nil {
 		return nil
 	}
-	into, want := pic, core.Full
+	var (
+		outBuf []byte
+		into   *image.RGBA
+		want   core.Want
+	)
 	switch {
 	case behind:
-		want = core.Skip
-	case f > 2:
-		hw, hh := shrunk(sw, 2), shrunk(sh, 2)
-		if ds.whole == nil || ds.whole.Rect.Dx() != hw || ds.whole.Rect.Dy() != hh {
-			ds.whole = image.NewRGBA(image.Rect(0, 0, hw, hh))
+		outBuf, want = skipScratch[:], core.Skip
+	case useNV12:
+		outBuf, want = nv12Buf, core.WantNV12
+	default:
+		into, want = pic, core.Full
+		switch {
+		case f > 2:
+			hw, hh := shrunk(sw, 2), shrunk(sh, 2)
+			if ds.whole == nil || ds.whole.Rect.Dx() != hw || ds.whole.Rect.Dy() != hh {
+				ds.whole = image.NewRGBA(image.Rect(0, 0, hw, hh))
+			}
+			into, want = ds.whole, core.Half
+		case f == 2:
+			want = core.Half
 		}
-		into, want = ds.whole, core.Half
-	case f == 2:
-		want = core.Half
+		outBuf = into.Pix
 	}
 	began := time.Now()
-	w, h, ok, err := dec.Decode(data, into.Pix, want)
+	w, h, ok, err := dec.Decode(data, outBuf, want)
 	switch {
 	case err != nil:
 		return err
@@ -925,12 +961,19 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 	case w != sw || h != sh:
 		return fmt.Errorf("a %d×%d picture in a %d×%d stream", w, h, sw, sh)
 	}
-	if want == core.Half && f > 2 {
+	if !behind && !useNV12 && want == core.Half && f > 2 {
 		ds.sums = shrinkInto(pic, into, f/2, ds.sums)
 	}
 	decoded := time.Now()
 	ds.mu.Lock()
 	if !behind {
+		ds.slotNV12[free] = useNV12
+		if useNV12 {
+			ds.nv12Mode = true
+			ds.nv12Sizes[free] = [2]int{w, h}
+		} else {
+			ds.nv12Mode = false
+		}
 		ds.ready, ds.readyAt = free, decoded
 	}
 	ds.mu.Unlock()
@@ -943,11 +986,14 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 	statsRolled := false
 	if el := decoded.Sub(v.counted); el >= time.Second {
 		v.fps = float64(v.frames) / el.Seconds()
+		v.presentedFPS = float64(v.drawn) / el.Seconds()
 		v.kbps = float64(v.bytes) * 8 / 1000 / el.Seconds()
 		v.decodeMS = v.decoding.Seconds() * 1000 / float64(max(v.frames, 1))
+		v.waitDrawMS = v.waitingDraw.Seconds() * 1000 / float64(max(v.drawn, 1))
+		v.commitMS = v.committing.Seconds() * 1000 / float64(max(v.drawn, 1))
 		v.drawMS = v.drawing.Seconds() * 1000 / float64(max(v.drawn, 1))
 		v.frames, v.drawn, v.bytes, v.counted = 0, 0, 0, decoded
-		v.decoding, v.drawing = 0, 0
+		v.decoding, v.waitingDraw, v.committing, v.drawing = 0, 0, 0, 0
 		statsRolled = true
 	}
 	v.mu.Unlock()

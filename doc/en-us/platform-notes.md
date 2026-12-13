@@ -98,6 +98,63 @@ Studio 2026 without its Clang component):
 | Transport on lossy paths (2026-12-09, released in 1.1.0) | Windows 11 ARM64, test `linkbench` in release: two embedded EasyTier nodes in one process joined through a UDP relay on this machine, a 10 Mbit/s stream of 60 frames a second with input every 10 ms for 15 s, then a bulk transfer; two runs before (smoltcp with only its 200 ms timeout floor, no forward error correction) and two after (selective-acknowledgement recovery with RFC 6675 duplicate counting, CUBIC byte counting and its random-loss test, forward error correction on). 10 ms round trip, 1 % loss: frames later than 200 ms 6.4 / 4.1 % → 0 %, frame p99 445 → 44 / 51 ms, input p99 196 / 191 → 31 / 10 ms, bulk 9.5 → 21.5 Mbit/s. 40 ms, 0.5 %: frames delivered (of 901) 403 / 402 → 844 / 879, late 62 / 59 % → 0.8 / 0 %, input p99 203 / 182 → 28 / 56 ms, bulk 4.6 / 3.8 → 15.1 / 15.6 Mbit/s; the smoltcp changes alone (no forward error correction) 785 / 678 frames, 6.9 / 7.7 Mbit/s, input p99 68 / 79 ms. 40 ms, 2 %: 162 / 192 → 621 / 569 frames, late 99 % → 17 / 20 %, bulk 1.8 / 1.7 → 7.4 / 5.4 Mbit/s. 40 ms, 0.5 % in bursts of four: 290 / 297 → 673 / 796 frames, late 66 / 65 % → 9.4 / 1.8 %, bulk 2.0 / 2.1 → 8.1 / 7.6 Mbit/s. LAN: every frame on time, bulk 309–402 → 391–432 Mbit/s. Full local gate (`deps check` all current, `gofmt`, `go vet`, `go test ./...`, `CGO_ENABLED=0 go test ./...`, `mygo vet`, `mygo i18n check` 1478 messages, `checkdocs`, `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace` [369 `kyokai-core`, 5 `smoltcp` over simulated links, 2 `rustdesk-dxgi`, 72 `rustdesk-qos`], the vendored smoltcp's own 683 tests, `cargo deny check`). Not yet run: a live session over a real lossy path, and forward error correction against an official EasyTier server |
 | Windows host WASAPI sound crackling fix (2026-12-10, 1.1.2) | Windows 11 ARM64: full local gate (`deps check` all 8 current, `gofmt`, `go vet ./...`, `go test ./...`, `CGO_ENABLED=0 go test ./...`, `go tool mygo vet .`, `go tool mygo i18n check` 1478 messages, `checkdocs`, `bun test` 18/18 on Pi 1.9.1, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` [374 `kyokai-core`, 5 `smoltcp`, 2 `rustdesk-dxgi`, 72 `rustdesk-qos`], `cargo deny check`). New regression tests in `audio::tests` pass: `idle_flush_never_injects_silence_during_active_playback` (5 ms polling over 10 ms and 20 ms WASAPI periods, Opus round-trip with 0 synthetic silence frames and exact 50/50 frames), `idle_flush_flushes_silence_gate_after_playback_stops`, `wasapi_format_parsing_and_decoding` (`F32`, `I16`, `I24`, `I32`, `WAVEFORMATEXTENSIBLE`, clamping/NaN sanitization), `resampler_resets_phase_and_sanitizes_samples`, and `wasapi_loopback_opens_default_output` (opened this machine's real default output: 192 kHz, 2 ch, `F32`, 10 ms period). Not yet run: live two-machine listening check from a macOS controller to a Windows host |
 | Controls in the top tab (2026-12-11, 1.1.3) | Windows 11 ARM64: full local gate (`deps check` (all 8 current), `gofmt`, `go vet ./...`, `go test -count=1 ./...`, `CGO_ENABLED=0 go test -count=1 ./...`, `mygo vet`, `mygo i18n check` (1478 messages), `checkdocs`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (374 `kyokai-core`, 5 `smoltcp`, 2 `rustdesk-dxgi`, 72 `rustdesk-qos`), `cargo deny`). Headless (`ui.Tester`, screenshots reviewed): a desktop's controls in its tab at 1600 points and in its header at 900, exactly two moves in a 900→1700→900 sweep in 8-point steps, two panes keep their headers, a maximized pane's controls with Restore and its own × in the group's tab, an AI session's Rename, Home alone (`TestTopTabControls*`, `TestTopTabSplitListCloses`). Native, the `scripts/build.sh windows/arm64` build on a fresh profile with the top tabs: Home alone and an AI session on this computer each one row with their controls in the tab, also at the window's minimum width; a split from the list gives both panes their headers; maximizing puts the pane's controls, Restore and × in the group's tab, and Restore brings the headers back; nothing moves while the picker or the split list is open. The native run found the split list left counted open (fixed, `TestTopTabSplitListCloses`) and Home alone never qualifying (fixed, `TestTopTabControlsHome`). Not run natively: a desktop, Remote Desktop or VNC toolbar in the tab (no remote device here; covered headless) |
+| Streaming controls and session checks (2026-12-12, 1.2.2, `5b7640c`) | Windows 11 ARM64. Go tests (default and `CGO_ENABLED=0`), Go and MyGo vet, formatting, MyGo i18n (1261 messages), documentation mirror, Clippy and Rust workspace tests passed (313 core, 5 smoltcp, 2 DXGI, 72 QoS, 12 ignored). Existing tests covered host key changes, hybrid policy, permission subsets, login limits, device removal, single-use tokens, discarded input on resume, file and clipboard grants, watches and local tunnel relay. `cargo deny` passed with warnings, including yanked `serde`, `serde_core` and `serde_derive` 1.0.229. No live peer security assessment. |
+| Frame rate and format checks (2026-12-12, 1.2.2) | Two temporary local diagnostics reproduced failures outside the regular suite. One viewer per `VideoQoS`, adaptive bitrate on, 12 one-second steps of `update_display_data` with the current fps, `store_bitrate(2083)` and `user_network_delay(1, 10)`. Requests of 30, 60, 90, 120, 144 and 240 fps finished at 30, 60, 90, 120, 30 and 30 respectively. Switching 60 to 240 at step 6 finished at 60. This measured QoS targets without the session's input boost. A Go test overlay passed a 320×180 `raw-rgba` frame and a 1920×1080 synthetic `mjpeg` frame through the actual debug DLL and `viewer.show` with no newer frame waiting. Direct `core.Full` decoding and `fit=2` worked for both. Both failed with `fit=1` requesting NV12. No physical NanoKVM or monitor timing was involved. |
+| Conversion costs (2026-12-12, 1.2.2) | Release build on Windows 11 ARM64. `conversion_speed_at_1080p` averaged 1.93 ms per 1080p BGRA → NV12 conversion and 6.48 ms with CPU scaling from 4K over 20 iterations. `timing_at_1080p` averaged 1.42 ms for full and 0.49 ms for half-size RGBA from NV12 over 50 iterations. These are CPU conversion costs only. A normal full-size NV12 upload skips RGBA conversion. |
+| Streaming, security, direct default & ML-DSA-65-only keys (2026-12-13, 1.3.0) | Windows 11 ARM64: full local gate passed (`deps check` all 6 current; `gofmt`; `go vet` for Windows, `GOOS=linux` and `GOOS=darwin`; `go test -count=1 ./...` against release `kyokai_core.dll` and `CGO_ENABLED=0 go test ./...`; `mygo vet`; `mygo i18n check -generated` 1261 messages; `checkdocs`; `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` [330 `kyokai-core`, 5 `smoltcp`, 2 `rustdesk-dxgi`, 75 `rustdesk-qos`, 0 failed]; `cargo deny check` with 0 yanked crates after bumping `serde` to 1.0.230). Release `conversion_speed_at_1080p` improved 1080p BGRA → NV12 from 1.93 to 1.13 ms (-41.5 %) and 4K → 1080p CPU BGRA → NV12 from 6.48 to 1.60 ms (-75.3 %, 4.05× faster; bit-exact NEON); `timing_at_1080p` stayed 1.42 ms full / 0.50 ms half. `TestRealLibrary` (ABI 11) and `TestViewerShowFullSizeRawAndMJPEG` (`raw-rgba` + `mjpeg`, fit 1/2/4, behind=true, single + multi-display) passed against release `kyokai_core.dll`. Live `kyokai-svc run --host user` smoke test confirmed `direct: true` on a fresh profile, `keys-generate` producing `ml-dsa-65`, `authorized-add` accepting `kyokai-mldsa65` and refusing `ssh-ed25519` (exit 4), and clean shutdown. Headless Tour, Network, Access and Security screenshots reviewed in English and Simplified Chinese. Not yet run locally: physical two-machine latency/SSIM/high-refresh tests, real macOS VNC `RFB 003.889` + `lsof` verification, and Linux/Android device checks. |
+
+### Streaming transport baseline (1.2.2)
+
+2026-12-12, Windows 11 ARM64, `5b7640c`. The release [linkbench](development.md) ran two embedded
+nodes in one process via a local UDP relay. One TCP connection carried equal-sized synthetic
+frames at a target of 60 fps for 12 seconds and 16-byte input messages in reverse every 10 ms.
+It timed each message from just before writing until fully read on the same clock. Slow writes
+reduce the number sent. This omits Kyokai session encryption, frame acknowledgements, capture,
+codecs and presentation. The relay drops at a bottleneck queue above 60 ms. Its loss probability
+is per event, which drops one packet or four in a row. The two directions use fixed seeds.
+
+Each row lists the results of individual runs in order. Use `LINKBENCH_SECONDS=12`, the path
+string as `LINKBENCH_PATHS`, the offered rate as `LINKBENCH_MBIT` and the FEC request as
+`LINKBENCH_FEC`. At 10 Mbit/s the first pair ran off then on, the second on then off, and the
+third on only. The 2 ms path ran the first pair only. Each latency column is in milliseconds.
+
+| Path | Mbit/s | FEC | Frames received | Frame p50 | Frame p99 | Input p99 | Longest frame gap |
+|---|---:|---:|---|---|---|---|---|
+| `local:2:0:1:0` | 10 | 0 | 721 | 1 | 2 | 1 | 31 |
+| `local:2:0:1:0` | 10 | 1 | 721 | 1 | 2 | 1 | 31 |
+| `wan:40:0.5:1:50` | 10 | 0 | 509, 658 | 83, 61 | 285, 184 | 87, 77 | 81, 78 |
+| `wan:40:0.5:1:50` | 10 | 1 | 721, 696, 645 | 24, 30, 24 | 87, 178, 216 | 20, 75, 75 | 78, 73, 74 |
+| `bursts:40:0.5:4:50` | 10 | 0 | 643, 708 | 46, 61 | 352, 345 | 108, 105 | 335, 291 |
+| `bursts:40:0.5:4:50` | 10 | 1 | 391, 571, 492 | 206, 105, 149 | 437, 435, 267 | 123, 91, 99 | 318, 355, 116 |
+| `bursts:40:0.5:4:50` | 8 | 0 | 604 | 60 | 395 | 108 | 295 |
+| `bursts:40:0.5:4:50` | 8 | 1 | 502 | 153 | 515 | 232 | 368 |
+| `bursts:40:0.5:4:50` | 6 | 1 | 721 | 22 | 264 | 107 | 316 |
+| `limited:40:0:1:12` | 10 | 0 | 721, 721 | 35, 35 | 108, 108 | 20, 20 | 44, 44 |
+| `limited:40:0:1:12` | 10 | 1 | 578, 579, 579 | 129, 129, 128 | 190, 194, 196 | 20, 20, 20 | 111, 119, 109 |
+| `limited:40:0:1:12` | 8 | 0 | 721 | 32 | 148 | 20 | 43 |
+| `limited:40:0:1:12` | 8 | 1 | 721 | 124 | 180 | 20 | 117 |
+| `limited:40:0:1:12` | 6 | 1 | 721 | 31 | 133 | 20 | 44 |
+
+### Session pacing and transport checks (1.3.0)
+
+2026-12-13, Windows 11 ARM64, release build. `streambench` (`STREAMBENCH_SECONDS=8`) runs the full
+Kyokai session loop (Noise encryption, priority writer, adaptive chunking, `DeliveryControl`,
+`VideoQoS` and frame acknowledgements) over rate-limited/delayed pipes carrying fixed 230 KiB
+`raw-rgba` placeholder frames (uncompressible stress load). Enforcing `DeliveryControl::room` at
+the session send boundary with `[64 KiB, 4 MiB]` BDP byte budgets eliminated multi-frame pipe
+buildup while keeping LAN throughput unchanged:
+
+| Scenario | Before send gate (probe delay / queue p95) | After send gate (probe delay / queue p95) | Frames (8 s) |
+|---|---|---|---|
+| `lan_2ms_unlim` | 20 ms / 14 ms | 30 ms / 14 ms | 112 (14.0 fps, 25.81 Mbit/s) |
+| `limited_40ms_12m` | 434 ms / 405 ms | 77 ms / 156 ms | 36 (4.5 fps, 8.29 Mbit/s) |
+| `narrow_40ms_4m` | 1371 ms / 1342 ms | 77 ms / 470 ms | 14 (1.8 fps, 3.23 Mbit/s) |
+| `high_rtt_230ms_3m` | 3338 ms / 4067 ms | 380 ms / 609 ms | 9 (1.1 fps, 2.07 Mbit/s) |
+
+Release `linkbench` (`LINKBENCH_SECONDS=12`, `LINKBENCH_FEC=1`, 10 Mbit/s) matched the 1.2.2
+baseline (`local`: 721 frames, p50 1 / p99 6 ms, input p99 4 ms, bulk 284.2 Mbit/s; `wan`: 648
+frames, p50 64 / p99 185 ms, late 0.6 %, input p99 76 ms, bulk 8.7 Mbit/s; `limited`: 577 frames,
+p50 130 / p99 199 ms, late 1.0 %, input p99 20 ms, bulk 8.1 Mbit/s).
 
 ## macOS
 

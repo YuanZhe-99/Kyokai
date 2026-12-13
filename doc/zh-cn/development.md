@@ -117,6 +117,12 @@ KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys
 cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench -- --ignored --nocapture
 ```
 
+核心的 `streambench` 测试通过 `testproxy` 模拟链路运行完整的 Kyokai 会话路径（后量子/Noise 加密成帧、自适应分片、`DeliveryControl`、`VideoQoS`、帧确认、反向输入探测与并发批量传输；`STREAMBENCH_SECONDS` 控制每场景秒数）：
+
+```bash
+cargo test --release --manifest-path core/Cargo.toml -p kyokai-core streambench -- --ignored --nocapture
+```
+
 ## 可行性验证
 
 `spikes/` 存放 Phase 0 的可行性验证程序，各自带有自己的 `go.mod` 或 Cargo 工作区，产品检查不会构建它们。结果写入

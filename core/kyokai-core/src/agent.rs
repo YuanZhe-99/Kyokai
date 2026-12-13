@@ -1530,7 +1530,7 @@ mod windows_impl {
     /// Starts an agent in `session` and attaches the link once both of its
     /// pipes are connected by that process.
     fn start(link: &Arc<Link>, exe: &Path, session: u32) -> Result<Child, String> {
-        let tag = random_tag();
+        let tag = random_tag()?;
         let down_name = format!(r"\\.\pipe\Kyokai.agent.{tag}.down");
         let up_name = format!(r"\\.\pipe\Kyokai.agent.{tag}.up");
         let down = pipe(&down_name, PIPE_ACCESS_OUTBOUND.0)?;
@@ -1581,10 +1581,10 @@ mod windows_impl {
     }
 
     /// Sixteen random bytes in hex, for the pipes' names.
-    fn random_tag() -> String {
+    fn random_tag() -> Result<String, String> {
         let mut b = [0u8; 16];
-        let _ = getrandom::fill(&mut b);
-        b.iter().map(|x| format!("{x:02x}")).collect()
+        getrandom::fill(&mut b).map_err(|e| format!("OS random source: {e}"))?;
+        Ok(b.iter().map(|x| format!("{x:02x}")).collect())
     }
 
     /// Creates one end of a SYSTEM-only pipe, refusing a name that exists.

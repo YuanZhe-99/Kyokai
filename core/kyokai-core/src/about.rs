@@ -34,6 +34,16 @@ pub struct About {
 }
 
 impl About {
+    /// Returns a minimized description carrying only the friendly name (no
+    /// hardware maker, model or operating system), for pre-auth hellos to an
+    /// unpinned peer.
+    pub fn name_only(&self) -> About {
+        About {
+            name: self.name.clone(),
+            ..About::default()
+        }
+    }
+
     /// Cleans a description a peer sent: control characters dropped,
     /// whitespace trimmed, each field cut to its length limit.
     pub fn clean(self) -> About {

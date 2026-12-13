@@ -58,7 +58,7 @@
 
 `watch` 用于测试画面流（每秒帧数、间隔、被控端的报告、注入的输入）；其余命令做的都是界面所做的事，每条一个请求。
 
-`access -require-pq true|false` 设置“强制使用后量子加密”（[identity-and-access.md](identity-and-access.md)，“后量子策略”）。`status` 打印后量子指纹以及是否强制，并把协商了后量子加密的会话标为 `pq`；使用 `--json` 时它们是 `pq_fingerprint`、`require_pq` 以及会话的 `pq` 与 `pq_identity`。
+`access -require-pq true|false` 设置“强制使用后量子加密”（[identity-and-access.md](identity-and-access.md)，“后量子策略”）。`keys-generate` 创建新的 ML-DSA-65 Kyokai 登录密钥并打印其公钥行（`authorized-add` 仅接受 `kyokai-mldsa65` 公钥行，拒绝新的 `ssh-ed25519` 密钥）。`status` 打印后量子指纹以及是否强制，并把协商了后量子加密的会话标为 `pq`；使用 `--json` 时它们是 `pq_fingerprint`、`require_pq` 以及会话的 `pq` 与 `pq_identity`。
 
 ## 截图
 

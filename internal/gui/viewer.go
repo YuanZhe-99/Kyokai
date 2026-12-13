@@ -67,6 +67,15 @@ type hostStats struct {
 	// is off), "recovering" (it opened the video again), "placeholder"
 	// (it tries the screen again meanwhile); empty from 0.5.2 and older.
 	Video string `json:"video"`
+	// SentBitrate is the actual encoded video bit/s sent in the last second
+	// (0 from 1.2.2 and older hosts).
+	SentBitrate int `json:"sent_bitrate,omitempty"`
+	// WireBitrate is the actual encrypted wire bit/s written in the last
+	// second across video, audio, control and bulk (0 from 1.2.2 and older).
+	WireBitrate int `json:"wire_bitrate,omitempty"`
+	// QueueMS is the host's measured delivery/writer queue delay in ms above
+	// baseline RTT (0 from 1.2.2 and older hosts).
+	QueueMS int `json:"queue_ms,omitempty"`
 }
 
 // hostPointer is where the host's pointer is (media CURSOR), as fractions
@@ -250,9 +259,11 @@ type viewer struct {
 	// The stream's pictures: the one the bitmap shows (-1: none of them,
 	// as a new stream starts), the newest decoded one waiting for the main
 	// thread (-1: none), and the third, which the next frame decodes into.
+	// Buffers are allocated lazily for the format actually decoded (NV12 or RGBA).
 	imgs      [3]*image.RGBA
 	nv12s     [3][]byte
 	nv12Sizes [3][2]int
+	slotNV12  [3]bool
 	nv12Mode  bool
 	shown     int
 	ready     int
@@ -261,13 +272,24 @@ type viewer struct {
 	streamBegan  time.Time
 	firstFrameMS int64
 	state        string // "", or why nothing shows (ended, unsupported)
-	// The last second's frame rate, bitrate, and decode and draw times;
+	// The last second's decoded/presented frame rates, bitrate, and stage
+	// timings (decode+convert, main-thread wait, bitmap commit, total draw);
 	// the counts and sums of the second going on.
-	fps, kbps, decodeMS, drawMS float64
-	frames, drawn, bytes        int
-	decoding, drawing           time.Duration
-	counted                     time.Time
-	host                        hostStats
+	fps, presentedFPS, kbps           float64
+	decodeMS, waitDrawMS, commitMS    float64
+	drawMS                            float64
+	frames, drawn, bytes              int
+	decoding, waitingDraw, committing time.Duration
+	drawing                           time.Duration
+	counted                           time.Time
+	lastPresentAt                     time.Time
+	maxGapMS                          int64
+	stalls200                         int
+	// hidden tracks whether a desktop tab has been off-screen long enough
+	// to throttle host encoding to backgroundFPS; restored immediately when seen.
+	hidden      bool
+	hiddenSince time.Time
+	host        hostStats
 	// The viewer's quality choice: preset index (speed, balanced, best),
 	// frame-rate cap and full colour (4:4:4).
 	preset int
@@ -1026,6 +1048,7 @@ func (v *viewer) pump() {
 	v.pictureAt, v.heardAt, v.screenAt, v.screenLost = time.Now(), time.Now(), time.Now(), false
 	// The decode rate is measured again for the new connection.
 	v.fpsLimit = 0
+	v.hidden, v.hiddenSince = false, time.Time{}
 	v.mu.Unlock()
 	v.gate.restart()
 	defer conn.Close()
@@ -1470,6 +1493,7 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 			v.noPictureLogged = why != "" && (v.noPictureLogged || logIt)
 			host := v.host
 			v.mu.Unlock()
+			v.syncHidden(now, keyRequest, multi, streams)
 			if multi {
 				for _, ds := range streams {
 					if ds.gate.again(false, now) {
@@ -1623,15 +1647,43 @@ func (v *viewer) playSound(lib *core.Lib, sound <-chan []byte, pool packetPool) 
 	}
 }
 
-// begin prepares the pictures for a new stream, at once on the video
-// goroutine, so the stream's first frame (its key frame) finds them; the
-// bitmap keeps the old picture until the first new one is shown.
+// skipScratch is passed to Decoder.Decode for Want::Skip frames so decoding
+// behind never allocates a picture buffer.
+var skipScratch [1]byte
+
+// codecOutputsYUV reports whether a decoder for codec produces planar/NV12 YUV
+// output that can satisfy core.WantNV12 directly. Raw RGBA placeholders and
+// NanoKVM raw MJPEG decode straight to RGBA and must never request NV12.
+func codecOutputsYUV(codec string) bool {
+	switch codec {
+	case "h264", "hevc", "vp9", "vp9-sw", "av1", "vp8":
+		return true
+	default:
+		return false
+	}
+}
+
+// wantsNV12 reports whether a frame of stream s shown at shrink factor fit
+// should decode straight into tightly packed NV12 for GPU Bitmap.UpdateYUV.
+func wantsNV12(s videoStart, fit int, behind bool) bool {
+	return !behind && fit == 1 && !s.I444 && codecOutputsYUV(s.Codec) &&
+		s.Width > 0 && s.Height > 0 && s.Width%2 == 0 && s.Height%2 == 0
+}
+
+// begin prepares the viewer state for a new stream, at once on the video
+// goroutine; RGBA or NV12 slot buffers are allocated lazily on first decode so
+// YUV streams never allocate unused full-size RGBA images.
 func (v *viewer) begin(s videoStart) {
-	r := image.Rect(0, 0, s.Width, s.Height)
-	imgs := [3]*image.RGBA{image.NewRGBA(r), image.NewRGBA(r), image.NewRGBA(r)}
 	v.mu.Lock()
-	v.start, v.imgs, v.nv12Mode, v.shown, v.ready, v.decoder = s, imgs, false, -1, -1, codecImpl{}
+	v.start = s
+	v.imgs = [3]*image.RGBA{}
+	if !codecOutputsYUV(s.Codec) || s.I444 {
+		v.nv12s = [3][]byte{}
+	}
+	v.slotNV12 = [3]bool{}
+	v.nv12Mode, v.shown, v.ready, v.decoder = false, -1, -1, codecImpl{}
 	v.streamBegan, v.firstFrameMS = time.Now(), 0
+	v.lastPresentAt = time.Time{}
 	v.mu.Unlock()
 	v.whole = nil
 	v.setState("")
@@ -1662,33 +1714,37 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	for free == v.shown || free == v.ready {
 		free++
 	}
-	sw, sh := v.start.Width, v.start.Height
-	useNV12 := !behind && f == 1 && !v.start.I444 && sw > 0 && sh > 0 && sw%2 == 0 && sh%2 == 0
+	start := v.start
+	sw, sh := start.Width, start.Height
+	useNV12 := wantsNV12(start, f, behind)
 	var nv12Buf []byte
 	var pic *image.RGBA
-	if useNV12 {
+	switch {
+	case behind:
+		// Skip conversion completely without touching slot buffers.
+	case useNV12:
 		need := sw * sh * 3 / 2
 		if cap(v.nv12s[free]) < need {
 			v.nv12s[free] = make([]byte, need)
 		} else {
 			v.nv12s[free] = v.nv12s[free][:need]
 		}
+		v.imgs[free] = nil
 		nv12Buf = v.nv12s[free]
-	} else {
+	case sw > 0 && sh > 0:
+		pw, ph := shrunk(sw, f), shrunk(sh, f)
 		pic = v.imgs[free]
-		if pic != nil {
-			// The waiting picture is the size it shows at; another size is
-			// made once, as the size changes.
-			if pw, ph := shrunk(sw, f), shrunk(sh, f); pic.Rect.Dx() != pw || pic.Rect.Dy() != ph {
-				pic = image.NewRGBA(image.Rect(0, 0, pw, ph))
-				v.imgs[free] = pic
-			}
+		if pic == nil || pic.Rect.Dx() != pw || pic.Rect.Dy() != ph {
+			pic = image.NewRGBA(image.Rect(0, 0, pw, ph))
+			v.imgs[free] = pic
 		}
+		v.nv12s[free] = nil
 	}
 	v.bytes += len(data)
 	fpsCap := v.fpsCap
+	hidden := v.hidden
 	v.mu.Unlock()
-	if !useNV12 && pic == nil {
+	if !behind && !useNV12 && pic == nil {
 		return nil
 	}
 	var (
@@ -1696,13 +1752,14 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 		into   *image.RGBA
 		want   core.Want
 	)
-	if useNV12 {
+	switch {
+	case behind:
+		outBuf, want = skipScratch[:], core.Skip
+	case useNV12:
 		outBuf, want = nv12Buf, core.WantNV12
-	} else {
+	default:
 		into, want = pic, core.Full
 		switch {
-		case behind:
-			want = core.Skip
 		case f > 2:
 			hw, hh := shrunk(sw, 2), shrunk(sh, 2)
 			if v.whole == nil || v.whole.Rect.Dx() != hw || v.whole.Rect.Dy() != hh {
@@ -1724,17 +1781,24 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	case w != sw || h != sh:
 		return fmt.Errorf("a %d×%d picture in a %d×%d stream", w, h, sw, sh)
 	}
-	if !useNV12 && want == core.Half && f > 2 {
+	if !behind && !useNV12 && want == core.Half && f > 2 {
 		v.sums = shrinkInto(pic, into, f/2, v.sums)
 	}
 	decoded := time.Now()
-	limit, changed := v.rate.add(decoded.Sub(began), decoded, capOf(fpsCap))
+	var (
+		limit   int
+		changed bool
+	)
+	if !hidden {
+		limit, changed = v.rate.add(decoded.Sub(began), decoded, capOf(fpsCap))
+	}
 	v.mu.Lock()
 	v.frames++
 	v.pictureAt = decoded
 	v.decodeFailed = false
 	v.decoding += decoded.Sub(began)
 	if !behind {
+		v.slotNV12[free] = useNV12
 		if useNV12 {
 			v.nv12Mode = true
 			v.nv12Sizes[free] = [2]int{w, h}
@@ -1746,11 +1810,14 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	statsRolled := false
 	if el := decoded.Sub(v.counted); el >= time.Second {
 		v.fps = float64(v.frames) / el.Seconds()
+		v.presentedFPS = float64(v.drawn) / el.Seconds()
 		v.kbps = float64(v.bytes) * 8 / 1000 / el.Seconds()
 		v.decodeMS = v.decoding.Seconds() * 1000 / float64(max(v.frames, 1))
+		v.waitDrawMS = v.waitingDraw.Seconds() * 1000 / float64(max(v.drawn, 1))
+		v.commitMS = v.committing.Seconds() * 1000 / float64(max(v.drawn, 1))
 		v.drawMS = v.drawing.Seconds() * 1000 / float64(max(v.drawn, 1))
 		v.frames, v.drawn, v.bytes, v.counted = 0, 0, 0, decoded
-		v.decoding, v.drawing = 0, 0
+		v.decoding, v.waitingDraw, v.committing, v.drawing = 0, 0, 0, 0
 		statsRolled = true
 	}
 	if changed {
@@ -1827,6 +1894,82 @@ func (r *decodeRate) add(took time.Duration, now time.Time, capFPS int) (int, bo
 // pictures (show).
 const builtLately = 250 * time.Millisecond
 
+// Background tab throttling: a desktop tab hidden for backgroundAfter drops
+// its requested frame rate to backgroundFPS to save host encoding and network
+// bandwidth, restoring its full cap and requesting a fresh key frame as soon
+// as it is shown again.
+const (
+	backgroundAfter = 2 * time.Second
+	backgroundFPS   = 2
+)
+
+// syncHidden throttles a desktop tab that has been off-screen for at least
+// backgroundAfter, and restores it as soon as it becomes visible again.
+func (v *viewer) syncHidden(now time.Time, keyRequest []byte, multi bool, streams []*displayStream) {
+	if runtime.GOOS == "android" || v.own || v.home.Load() == nil {
+		return
+	}
+	visible := v.seen(now)
+	var sendQual, askKey bool
+	v.mu.Lock()
+	if visible {
+		v.hiddenSince = time.Time{}
+		if v.hidden {
+			v.hidden = false
+			sendQual, askKey = true, true
+		}
+	} else {
+		if v.hiddenSince.IsZero() {
+			v.hiddenSince = now
+		} else if !v.hidden && now.Sub(v.hiddenSince) >= backgroundAfter {
+			v.hidden = true
+			sendQual = true
+		}
+	}
+	v.mu.Unlock()
+	if sendQual {
+		v.sendQuality()
+	}
+	if askKey {
+		if multi {
+			for _, ds := range streams {
+				v.askKeyStream(ds.index)
+			}
+		} else {
+			v.askKey(keyRequest)
+		}
+	}
+}
+
+// restoreIfHidden wakes a throttled background tab on its first visible build
+// so full frame rate and a fresh key frame resume without waiting for watchdog.
+func (v *viewer) restoreIfHidden() {
+	v.mu.Lock()
+	if !v.hidden {
+		v.hiddenSince = time.Time{}
+		v.mu.Unlock()
+		return
+	}
+	v.hidden = false
+	v.hiddenSince = time.Time{}
+	multi := len(v.watched) >= 2
+	var indices []int
+	if multi {
+		for _, ds := range v.streams {
+			indices = append(indices, ds.index)
+		}
+	}
+	v.mu.Unlock()
+	v.sendQuality()
+	if multi {
+		for _, idx := range indices {
+			v.askKeyStream(idx)
+		}
+	} else {
+		v.sendControl(map[string]any{"type": "key-frame"})
+	}
+}
+
 // seen reports whether the tab's window should redraw for a new picture:
 // its view was built within builtLately of now, or its pane is shown (a
 // still picture rebuilds nothing for a while).
@@ -1858,7 +2001,14 @@ func (v *viewer) present() bool {
 		multi = append(multi, ds)
 	}
 	if v.ready >= 0 {
-		if v.nv12Mode {
+		useNV12 := v.slotNV12[v.ready] || (v.nv12Mode && v.imgs[v.ready] == nil)
+		startPresent := time.Now()
+		waitDur := time.Duration(0)
+		if !v.readyAt.IsZero() {
+			waitDur = startPresent.Sub(v.readyAt)
+		}
+		updated := false
+		if useNV12 {
 			buf := v.nv12s[v.ready]
 			sz := v.nv12Sizes[v.ready]
 			w, h := sz[0], sz[1]
@@ -1875,9 +2025,7 @@ func (v *viewer) present() bool {
 					Strides: [3]int{w, w},
 					Matrix:  ui.BT601,
 				})
-				v.drawing += time.Since(v.readyAt)
-				v.drawn++
-				v.shown, v.ready = v.ready, -1
+				updated = true
 			}
 		} else if v.imgs[v.ready] != nil {
 			img := v.imgs[v.ready]
@@ -1887,8 +2035,31 @@ func (v *viewer) present() bool {
 			} else {
 				v.bm.Update(img)
 			}
-			v.drawing += time.Since(v.readyAt)
+			updated = true
+		}
+		if updated {
+			donePresent := time.Now()
+			commitDur := donePresent.Sub(startPresent)
+			v.waitingDraw += waitDur
+			v.committing += commitDur
+			v.drawing += waitDur + commitDur
 			v.drawn++
+			if v.firstFrameMS == 0 && !v.streamBegan.IsZero() {
+				v.firstFrameMS = donePresent.Sub(v.streamBegan).Milliseconds()
+			}
+			// Track inter-present gaps while the host is actively streaming
+			// (ignore still screens where host.Frames == 0).
+			if !v.lastPresentAt.IsZero() && v.host.Frames > 2 {
+				if gap := donePresent.Sub(v.lastPresentAt).Milliseconds(); gap > 0 {
+					if gap > v.maxGapMS {
+						v.maxGapMS = gap
+					}
+					if gap > 200 {
+						v.stalls200++
+					}
+				}
+			}
+			v.lastPresentAt = donePresent
 			v.shown, v.ready = v.ready, -1
 		}
 	}
@@ -1986,6 +2157,7 @@ func (v *viewer) setState(s string) {
 func (v *viewer) view() {
 	v.ensureSigs()
 	v.builtAt.Store(time.Now().UnixNano())
+	v.restoreIfHidden()
 	v.present() // a picture that came while the tab was not redrawn (show)
 
 	isPicturing := func() bool {

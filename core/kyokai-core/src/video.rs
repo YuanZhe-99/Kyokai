@@ -89,8 +89,9 @@ pub fn bgra_to_nv12(
 /// `uv` with U and V interleaved, each `*_stride` bytes per row, scaling
 /// with the nearest pixel; a 2×2 block's chroma is the average of its four
 /// pixels.
-/// Notes: an unscaled picture goes row by row without offsets; nothing
-/// allocates once the sizes settled.
+/// Notes: processes two output rows per pass so each source row is read once
+/// while hot in cache; uses a bit-exact NEON fast path on aarch64 for unscaled
+/// and exact 2× downscale (e.g. 4K → 1080p); nothing allocates once sizes settle.
 pub fn bgra_to_nv12_planes(
     src: Picture<'_>,
     out_w: usize,
@@ -101,10 +102,76 @@ pub fn bgra_to_nv12_planes(
     uv_stride: usize,
 ) {
     let same = src.width == out_w && src.height == out_h;
+    let half2x = src.width == out_w * 2 && src.height == out_h * 2;
     NEAREST.with_borrow_mut(|near| {
         let (cols, rows) = near.offsets(&src, out_w, out_h);
-        for (oy, &row) in rows.iter().enumerate() {
-            let from = &src.bgra[row..];
+        let pairs_h = out_h / 2;
+        for cy in 0..pairs_h {
+            let (a, b) = (&src.bgra[rows[2 * cy]..], &src.bgra[rows[2 * cy + 1]..]);
+            let (y_top, y_rest) = y[(2 * cy) * y_stride..].split_at_mut(y_stride);
+            let y0 = &mut y_top[..out_w];
+            let y1 = &mut y_rest[..out_w];
+            let uv_line = &mut uv[cy * uv_stride..][..out_w / 2 * 2];
+
+            #[cfg(target_arch = "aarch64")]
+            let mut x = if same {
+                neon_nv12_pair_1x(a, b, y0, y1, uv_line, out_w)
+            } else if half2x {
+                neon_nv12_pair_2x(a, b, y0, y1, uv_line, out_w)
+            } else {
+                0
+            };
+            #[cfg(not(target_arch = "aarch64"))]
+            let mut x = {
+                let _ = half2x;
+                0
+            };
+
+            if same {
+                while x + 2 <= out_w {
+                    let off = x * 4;
+                    let (a0, a1) = (&a[off..off + 4], &a[off + 4..off + 8]);
+                    let (b0, b1) = (&b[off..off + 4], &b[off + 4..off + 8]);
+                    y0[x] = luma(a0[2].into(), a0[1].into(), a0[0].into());
+                    y0[x + 1] = luma(a1[2].into(), a1[1].into(), a1[0].into());
+                    y1[x] = luma(b0[2].into(), b0[1].into(), b0[0].into());
+                    y1[x + 1] = luma(b1[2].into(), b1[1].into(), b1[0].into());
+                    let r = (a0[2] as i32 + a1[2] as i32 + b0[2] as i32 + b1[2] as i32) / 4;
+                    let g = (a0[1] as i32 + a1[1] as i32 + b0[1] as i32 + b1[1] as i32) / 4;
+                    let bl = (a0[0] as i32 + a1[0] as i32 + b0[0] as i32 + b1[0] as i32) / 4;
+                    (uv_line[x], uv_line[x + 1]) = chroma_of(r, g, bl);
+                    x += 2;
+                }
+                if x < out_w {
+                    let off = x * 4;
+                    y0[x] = luma(a[off + 2].into(), a[off + 1].into(), a[off].into());
+                    y1[x] = luma(b[off + 2].into(), b[off + 1].into(), b[off].into());
+                }
+            } else {
+                while x + 2 <= out_w {
+                    let (c0, c1) = (cols[x], cols[x + 1]);
+                    let (a0, a1) = (&a[c0..c0 + 4], &a[c1..c1 + 4]);
+                    let (b0, b1) = (&b[c0..c0 + 4], &b[c1..c1 + 4]);
+                    y0[x] = luma(a0[2].into(), a0[1].into(), a0[0].into());
+                    y0[x + 1] = luma(a1[2].into(), a1[1].into(), a1[0].into());
+                    y1[x] = luma(b0[2].into(), b0[1].into(), b0[0].into());
+                    y1[x + 1] = luma(b1[2].into(), b1[1].into(), b1[0].into());
+                    let r = (a0[2] as i32 + a1[2] as i32 + b0[2] as i32 + b1[2] as i32) / 4;
+                    let g = (a0[1] as i32 + a1[1] as i32 + b0[1] as i32 + b1[1] as i32) / 4;
+                    let bl = (a0[0] as i32 + a1[0] as i32 + b0[0] as i32 + b1[0] as i32) / 4;
+                    (uv_line[x], uv_line[x + 1]) = chroma_of(r, g, bl);
+                    x += 2;
+                }
+                if x < out_w {
+                    let c = cols[x];
+                    y0[x] = luma(a[c + 2].into(), a[c + 1].into(), a[c].into());
+                    y1[x] = luma(b[c + 2].into(), b[c + 1].into(), b[c].into());
+                }
+            }
+        }
+        if out_h % 2 == 1 {
+            let oy = out_h - 1;
+            let from = &src.bgra[rows[oy]..];
             let line = &mut y[oy * y_stride..][..out_w];
             if same {
                 for (px, out) in from[..out_w * 4].as_chunks::<4>().0.iter().zip(line) {
@@ -116,33 +183,151 @@ pub fn bgra_to_nv12_planes(
                 }
             }
         }
-        for cy in 0..out_h / 2 {
-            let (a, b) = (&src.bgra[rows[2 * cy]..], &src.bgra[rows[2 * cy + 1]..]);
-            let line = &mut uv[cy * uv_stride..][..out_w / 2 * 2];
-            if same {
-                let pairs = a[..out_w / 2 * 8]
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(b[..out_w / 2 * 8].as_chunks::<8>().0);
-                for ((pa, pb), out) in pairs.zip(line.as_chunks_mut::<2>().0) {
-                    let avg = |i: usize| {
-                        (pa[i] as i32 + pa[i + 4] as i32 + pb[i] as i32 + pb[i + 4] as i32) / 4
-                    };
-                    (out[0], out[1]) = chroma_of(avg(2), avg(1), avg(0));
-                }
-            } else {
-                for (cx, out) in line.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                    let (c0, c1) = (cols[2 * cx], cols[2 * cx + 1]);
-                    let avg = |i: usize| {
-                        (a[c0 + i] as i32 + a[c1 + i] as i32 + b[c0 + i] as i32 + b[c1 + i] as i32)
-                            / 4
-                    };
-                    (out[0], out[1]) = chroma_of(avg(2), avg(1), avg(0));
-                }
-            }
-        }
     });
+}
+
+/// Computes 16 BT.601 limited-range luma bytes from deinterleaved B, G, R lanes,
+/// bit-exact with scalar `luma`.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn neon_luma16(
+    b: std::arch::aarch64::uint8x16_t,
+    g: std::arch::aarch64::uint8x16_t,
+    r: std::arch::aarch64::uint8x16_t,
+) -> std::arch::aarch64::uint8x16_t {
+    use std::arch::aarch64::*;
+    // SAFETY: NEON is part of the aarch64 baseline; register-only intrinsics.
+    unsafe {
+        let c66 = vdup_n_u8(66);
+        let c129 = vdup_n_u8(129);
+        let c25 = vdup_n_u8(25);
+        let c128 = vdupq_n_u16(128);
+        let c16 = vdupq_n_u8(16);
+        let lo = vmlal_u8(
+            vmlal_u8(vmull_u8(vget_low_u8(r), c66), vget_low_u8(g), c129),
+            vget_low_u8(b),
+            c25,
+        );
+        let hi = vmlal_u8(
+            vmlal_u8(vmull_u8(vget_high_u8(r), c66), vget_high_u8(g), c129),
+            vget_high_u8(b),
+            c25,
+        );
+        let y = vcombine_u8(
+            vshrn_n_u16::<8>(vaddq_u16(lo, c128)),
+            vshrn_n_u16::<8>(vaddq_u16(hi, c128)),
+        );
+        vaddq_u8(y, c16)
+    }
+}
+
+/// Computes 8 interleaved BT.601 limited-range (U, V) chroma pairs from two rows
+/// of 16 deinterleaved B, G, R pixels, bit-exact with scalar `chroma_of`.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn neon_chroma8(
+    ba: std::arch::aarch64::uint8x16_t,
+    ga: std::arch::aarch64::uint8x16_t,
+    ra: std::arch::aarch64::uint8x16_t,
+    bb: std::arch::aarch64::uint8x16_t,
+    gb: std::arch::aarch64::uint8x16_t,
+    rb: std::arch::aarch64::uint8x16_t,
+) -> std::arch::aarch64::uint8x8x2_t {
+    use std::arch::aarch64::*;
+    // SAFETY: NEON is part of the aarch64 baseline; register-only intrinsics.
+    unsafe {
+        let avg =
+            |a, b| vreinterpretq_s16_u16(vshrq_n_u16::<2>(vaddq_u16(vpaddlq_u8(a), vpaddlq_u8(b))));
+        let r = avg(ra, rb);
+        let g = avg(ga, gb);
+        let b = avg(ba, bb);
+        let c128 = vdupq_n_s16(128);
+        let u = vmlaq_s16(
+            vmlaq_s16(vmlaq_s16(c128, b, vdupq_n_s16(112)), g, vdupq_n_s16(-74)),
+            r,
+            vdupq_n_s16(-38),
+        );
+        let v = vmlaq_s16(
+            vmlaq_s16(vmlaq_s16(c128, r, vdupq_n_s16(112)), g, vdupq_n_s16(-94)),
+            b,
+            vdupq_n_s16(-18),
+        );
+        let u8s = vmovn_u16(vreinterpretq_u16_s16(vaddq_s16(vshrq_n_s16::<8>(u), c128)));
+        let v8s = vmovn_u16(vreinterpretq_u16_s16(vaddq_s16(vshrq_n_s16::<8>(v), c128)));
+        uint8x8x2_t(u8s, v8s)
+    }
+}
+
+/// Processes 16-pixel blocks of an unscaled BGRA row pair into NV12 using NEON.
+/// Returns: number of output columns completed (a multiple of 16).
+#[cfg(target_arch = "aarch64")]
+fn neon_nv12_pair_1x(
+    a: &[u8],
+    b: &[u8],
+    y0: &mut [u8],
+    y1: &mut [u8],
+    uv: &mut [u8],
+    out_w: usize,
+) -> usize {
+    use std::arch::aarch64::*;
+    let chunks = out_w / 16;
+    let done = chunks * 16;
+    // SAFETY: NEON is baseline on aarch64; each iteration reads 64 bytes from
+    // `a` and `b` (up to `done * 4 <= out_w * 4`) and writes 16 bytes into
+    // `y0`, `y1` and `uv` (up to `done <= out_w` and `done <= uv.len()`).
+    unsafe {
+        for i in 0..chunks {
+            let x = i * 16;
+            let pa = vld4q_u8(a.as_ptr().add(x * 4));
+            let pb = vld4q_u8(b.as_ptr().add(x * 4));
+            vst1q_u8(y0.as_mut_ptr().add(x), neon_luma16(pa.0, pa.1, pa.2));
+            vst1q_u8(y1.as_mut_ptr().add(x), neon_luma16(pb.0, pb.1, pb.2));
+            let c = neon_chroma8(pa.0, pa.1, pa.2, pb.0, pb.1, pb.2);
+            vst2_u8(uv.as_mut_ptr().add(x), c);
+        }
+    }
+    done
+}
+
+/// Processes 16-pixel output blocks of an exact 2× horizontal downscale BGRA
+/// row pair (e.g. 4K → 1080p, sampling even source pixels `2*x`) into NV12
+/// using NEON. Returns: number of output columns completed (a multiple of 16).
+#[cfg(target_arch = "aarch64")]
+fn neon_nv12_pair_2x(
+    a: &[u8],
+    b: &[u8],
+    y0: &mut [u8],
+    y1: &mut [u8],
+    uv: &mut [u8],
+    out_w: usize,
+) -> usize {
+    use std::arch::aarch64::*;
+    let chunks = out_w / 16;
+    let done = chunks * 16;
+    // SAFETY: NEON is baseline on aarch64; each iteration reads 128 bytes
+    // (32 source BGRA pixels) from `a` and `b` (up to `done * 8 <= src.width * 4`)
+    // and writes 16 bytes into `y0`, `y1` and `uv`.
+    unsafe {
+        for i in 0..chunks {
+            let x = i * 16;
+            let s = x * 8;
+            let pa0 = vld4q_u8(a.as_ptr().add(s));
+            let pa1 = vld4q_u8(a.as_ptr().add(s + 64));
+            let ba = vuzp1q_u8(pa0.0, pa1.0);
+            let ga = vuzp1q_u8(pa0.1, pa1.1);
+            let ra = vuzp1q_u8(pa0.2, pa1.2);
+            let pb0 = vld4q_u8(b.as_ptr().add(s));
+            let pb1 = vld4q_u8(b.as_ptr().add(s + 64));
+            let bb = vuzp1q_u8(pb0.0, pb1.0);
+            let gb = vuzp1q_u8(pb0.1, pb1.1);
+            let rb = vuzp1q_u8(pb0.2, pb1.2);
+            vst1q_u8(y0.as_mut_ptr().add(x), neon_luma16(ba, ga, ra));
+            vst1q_u8(y1.as_mut_ptr().add(x), neon_luma16(bb, gb, rb));
+            let c = neon_chroma8(ba, ga, ra, bb, gb, rb);
+            vst2_u8(uv.as_mut_ptr().add(x), c);
+        }
+    }
+    done
 }
 
 /// BT.601 limited-range luma of an RGB pixel.
@@ -453,7 +638,7 @@ pub fn fit_short(width: u32, height: u32, short: u32) -> (u32, u32) {
 }
 
 /// Maximum target bitrate ceiling (150 Mbps) for 4K 120–240 Hz LAN game streaming.
-const MAX_BITRATE_KBPS: u32 = 150_000;
+pub const MAX_BITRATE_KBPS: u32 = 150_000;
 
 /// The bitrate a stream of `width`×`height` gets at QoS `ratio`, in kbit/s:
 /// RustDesk's base for the size times the ratio, and for hardware H.264 and
@@ -473,6 +658,325 @@ pub fn bitrate_kbps(width: u32, height: u32, ratio: f32, codec: &str, hardware: 
         1.0 + extra
     };
     ((base * factor) as u32).min(MAX_BITRATE_KBPS)
+}
+
+/// Extends `bitrate_kbps` with gentle sublinear scaling for high frame rates
+/// (`fps > 30`, up to ×2.0 at 240 fps) so high-refresh motion stays sharp on
+/// fast paths while congested links remain bounded by `DeliveryControl`.
+pub fn bitrate_kbps_for_fps(
+    width: u32,
+    height: u32,
+    ratio: f32,
+    codec: &str,
+    hardware: bool,
+    fps: u32,
+) -> u32 {
+    let base = bitrate_kbps(width, height, ratio, codec, hardware);
+    if fps <= FPS {
+        return base;
+    }
+    let scale = (fps as f32 / FPS as f32).powf(0.45).min(2.0);
+    ((base as f32 * scale).round() as u32).min(MAX_BITRATE_KBPS)
+}
+
+/// Chooses the media chunk plaintext ceiling from the current target bitrate
+/// (`kbps`) so narrow links do not incur 150+ ms head-of-line serialization
+/// blocking behind a single 64 KiB frame chunk while fast LAN links keep full
+/// `max_plaintext` efficiency.
+pub fn chunk_plaintext_size(kbps: u32, max_plaintext: usize) -> usize {
+    match kbps {
+        0 | 16_000.. => max_plaintext,
+        4_000..16_000 => 16_384.min(max_plaintext),
+        _ => 8_192.min(max_plaintext),
+    }
+}
+
+/// One encoded frame currently in flight toward the controller.
+struct InFlightFrame {
+    frame: u32,
+    bytes: usize,
+    sent_at: Instant,
+}
+
+/// Delivery-aware pacing and queue-delay controller paired with RustDesk's QoS
+/// on the host: tracks in-flight frames/bytes, delivered payload goodput
+/// (which already reflects EasyTier framing, encryption, retransmissions and
+/// UDP FEC without double-counting), and excess queuing delay above baseline
+/// RTT so constrained paths drain queues before 100+ ms latency builds up.
+#[derive(Default)]
+pub struct DeliveryControl {
+    in_flight: std::collections::VecDeque<InFlightFrame>,
+    in_flight_bytes: usize,
+    rtts: std::collections::VecDeque<u32>,
+    ack_window: std::collections::VecDeque<(Instant, usize)>,
+    goodput_kbps: Option<u32>,
+    last_frame_excess_ms: u32,
+    last_probe_excess_ms: u32,
+    queue_ms: u32,
+    cap_kbps: Option<u32>,
+    congested_ticks: u8,
+    clean_ticks: u8,
+}
+
+impl DeliveryControl {
+    /// Sliding RTT sample count used for baseline minimum RTT estimation.
+    const RTT_WINDOW: usize = 20;
+    /// Sliding duration over which acknowledged payload bytes estimate goodput.
+    const GOODPUT_WINDOW: Duration = Duration::from_secs(2);
+    /// Minimum active payload span and bytes required before learning goodput.
+    const MIN_GOODPUT_SPAN: Duration = Duration::from_millis(150);
+    const MIN_GOODPUT_BYTES: usize = 24 << 10;
+    /// Minimum bitrate floor for congestion capping (kbit/s).
+    const MIN_CAP_KBPS: u32 = 250;
+
+    /// Lowest RTT observed in the recent sliding window (0 if none yet).
+    pub fn min_rtt_ms(&self) -> u32 {
+        self.rtts.iter().copied().min().unwrap_or(0)
+    }
+
+    /// Current excess queuing delay above baseline RTT (milliseconds).
+    pub fn queue_ms(&self) -> u32 {
+        self.queue_ms
+    }
+
+    /// Current congestion bitrate cap in kbit/s, or None when uncongested.
+    pub fn cap_kbps(&self) -> Option<u32> {
+        self.cap_kbps
+    }
+
+    /// Smoothed acknowledged payload goodput in kbit/s, if measured.
+    #[cfg(test)]
+    pub fn goodput_kbps(&self) -> Option<u32> {
+        self.goodput_kbps
+    }
+
+    /// Resets per-stream in-flight frame state (e.g. when reopening capture on
+    /// a new stream or display) while retaining learned RTT baseline.
+    pub fn clear_in_flight(&mut self) {
+        self.in_flight.clear();
+        self.in_flight_bytes = 0;
+        self.last_frame_excess_ms = 0;
+    }
+
+    /// Records a delay-probe reply RTT sample.
+    pub fn on_probe(&mut self, rtt_ms: u32) {
+        let rtt = rtt_ms.max(1);
+        if self.rtts.len() == Self::RTT_WINDOW {
+            self.rtts.pop_front();
+        }
+        self.rtts.push_back(rtt);
+        let base = self.min_rtt_ms();
+        self.last_probe_excess_ms = rtt.saturating_sub(base);
+    }
+
+    /// Records one sent frame so its delivery time and bytes can be tracked.
+    pub fn on_send(&mut self, frame: u32, bytes: usize, now: Instant) {
+        self.in_flight.push_back(InFlightFrame {
+            frame,
+            bytes,
+            sent_at: now,
+        });
+        self.in_flight_bytes = self.in_flight_bytes.saturating_add(bytes);
+    }
+
+    /// Processes a cumulative acknowledgement through `acked_frame`, updating
+    /// frame delivery excess delay (against probe baseline RTT) and delivered
+    /// payload goodput.
+    /// Notes: never seeds baseline `rtts` from frame acknowledgements, because
+    /// a late acknowledgement after a stall reflects queuing/reader delay
+    /// rather than propagation RTT.
+    pub fn on_ack(&mut self, acked_frame: u32, now: Instant) {
+        let mut acked_bytes = 0usize;
+        let mut oldest_sent: Option<Instant> = None;
+        while let Some(front) = self.in_flight.front() {
+            if (acked_frame.wrapping_sub(front.frame) as i32) < 0 {
+                break;
+            }
+            let item = self.in_flight.pop_front().expect("checked");
+            self.in_flight_bytes = self.in_flight_bytes.saturating_sub(item.bytes);
+            acked_bytes = acked_bytes.saturating_add(item.bytes);
+            oldest_sent.get_or_insert(item.sent_at);
+        }
+        if let Some(sent_at) = oldest_sent
+            && let Some(base) = self.rtts.iter().copied().min()
+        {
+            let rtt = now.saturating_duration_since(sent_at).as_millis() as u32;
+            self.last_frame_excess_ms = rtt.saturating_sub(base);
+        }
+        if acked_bytes > 0 {
+            self.ack_window.push_back((now, acked_bytes));
+            while self
+                .ack_window
+                .front()
+                .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Self::GOODPUT_WINDOW)
+            {
+                self.ack_window.pop_front();
+            }
+            if let (Some(&(first_t, _)), Some(&(last_t, _))) =
+                (self.ack_window.front(), self.ack_window.back())
+            {
+                let span = last_t.saturating_duration_since(first_t);
+                let total: usize = self.ack_window.iter().map(|(_, b)| *b).sum();
+                if span >= Self::MIN_GOODPUT_SPAN && total >= Self::MIN_GOODPUT_BYTES {
+                    let sample_kbps = ((total as f64 * 8.0) / span.as_secs_f64() / 1000.0)
+                        .round()
+                        .clamp(Self::MIN_CAP_KBPS as f64, MAX_BITRATE_KBPS as f64)
+                        as u32;
+                    self.goodput_kbps = Some(match self.goodput_kbps {
+                        Some(prev) => ((u64::from(prev) * 3 + u64::from(sample_kbps)) / 4) as u32,
+                        None => sample_kbps,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Runs the 1-second delivery control step, adjusting `cap_kbps` when
+    /// queuing delay grows above baseline RTT and recovering smoothly once
+    /// clear. Never modifies estimates on still screens.
+    pub fn on_tick(
+        &mut self,
+        now: Instant,
+        desired_kbps: u32,
+        sent_frames: usize,
+        writer_bytes: usize,
+    ) {
+        let base = self.min_rtt_ms();
+        let oldest_excess = self
+            .in_flight
+            .front()
+            .map(|f| {
+                (now.saturating_duration_since(f.sent_at).as_millis() as u32).saturating_sub(base)
+            })
+            .unwrap_or(0);
+        let queue = self
+            .last_probe_excess_ms
+            .max(self.last_frame_excess_ms)
+            .max(oldest_excess);
+        self.queue_ms = queue;
+
+        // Still screen with an empty queue: hold state without learning a
+        // falsely low capacity or probing blindly.
+        if sent_frames < 3 && self.in_flight.is_empty() && writer_bytes == 0 {
+            return;
+        }
+
+        let budget = self.byte_budget(desired_kbps);
+        let writer_backed_up = writer_bytes > (budget / 2).max(64 << 10);
+        if queue >= 90 || writer_backed_up {
+            self.clean_ticks = 0;
+            self.congested_ticks = self.congested_ticks.saturating_add(1);
+            let reference = self
+                .goodput_kbps
+                .unwrap_or(desired_kbps)
+                .min(self.cap_kbps.unwrap_or(desired_kbps));
+            let next = ((reference as f32) * 0.78).round() as u32;
+            self.cap_kbps =
+                Some(next.clamp(Self::MIN_CAP_KBPS, desired_kbps.max(Self::MIN_CAP_KBPS)));
+        } else if queue >= 45 {
+            self.clean_ticks = 0;
+            self.congested_ticks = self.congested_ticks.saturating_add(1);
+            if self.congested_ticks >= 2 {
+                let reference = self
+                    .goodput_kbps
+                    .unwrap_or(desired_kbps)
+                    .min(self.cap_kbps.unwrap_or(desired_kbps));
+                let next = ((reference as f32) * 0.85).round() as u32;
+                self.cap_kbps =
+                    Some(next.clamp(Self::MIN_CAP_KBPS, desired_kbps.max(Self::MIN_CAP_KBPS)));
+            }
+        } else if queue < 25 && writer_bytes < (64 << 10) && sent_frames >= 3 {
+            self.congested_ticks = 0;
+            self.clean_ticks = self.clean_ticks.saturating_add(1);
+            if let Some(cap) = self.cap_kbps
+                && self.clean_ticks >= 2
+            {
+                let grown = ((cap as f32) * 1.08).round() as u32 + 100;
+                if grown >= desired_kbps {
+                    self.cap_kbps = None;
+                } else {
+                    self.cap_kbps = Some(grown);
+                }
+            }
+        } else {
+            self.congested_ticks = 0;
+            self.clean_ticks = 0;
+        }
+        // Decay transient frame excess once observed so a resolved spike does
+        // not linger across idle ticks.
+        self.last_frame_excess_ms /= 2;
+    }
+
+    /// Effective bitrate after applying any active congestion cap.
+    pub fn apply_cap(&self, desired_kbps: u32) -> u32 {
+        match self.cap_kbps {
+            Some(cap) => desired_kbps
+                .min(cap)
+                .max(Self::MIN_CAP_KBPS.min(desired_kbps)),
+            None => desired_kbps,
+        }
+    }
+
+    /// In-flight byte budget sized to ~2× BDP when uncongested (or 1× BDP while
+    /// draining congestion), bounded to `[64 KiB, 4 MiB]`.
+    fn byte_budget(&self, kbps: u32) -> usize {
+        let rate = self.apply_cap(kbps).max(Self::MIN_CAP_KBPS);
+        let rtt = self.min_rtt_ms().max(15);
+        let bdp = (u64::from(rate) * 1000 / 8) * u64::from(rtt) / 1000;
+        let mult = if self.congested_ticks > 0 || self.cap_kbps.is_some() {
+            1
+        } else {
+            2
+        };
+        (bdp.saturating_mul(mult) as usize).clamp(64 << 10, 4 << 20)
+    }
+
+    /// Computes how many frames the capture thread may produce right now,
+    /// combining the effective-FPS frame window with byte and queue-age limits.
+    /// Notes: always grants room when nothing is in flight or queued so a
+    /// single large key frame never deadlocks the stream.
+    pub fn room(
+        &self,
+        effective_fps: u32,
+        target_kbps: u32,
+        writer_bytes: usize,
+        now: Instant,
+    ) -> u32 {
+        let frame_win = window(effective_fps, self.min_rtt_ms());
+        if self.in_flight.is_empty() && writer_bytes == 0 {
+            return frame_win.max(1);
+        }
+        // Before the first delay probe returns, keep the initial IN_FLIGHT
+        // frame window bounded only by a writer backlog guard so an unmeasured
+        // link (or a peer that does not echo probes) is never prematurely
+        // choked below IN_FLIGHT.
+        if self.rtts.is_empty() {
+            if writer_bytes >= (512 << 10) {
+                return 0;
+            }
+            return frame_win.saturating_sub(self.in_flight.len() as u32);
+        }
+        let budget = self.byte_budget(if target_kbps == 0 {
+            BITRATE / 1000
+        } else {
+            target_kbps
+        });
+        let writer_cap = (budget / 2).max(64 << 10);
+        let oldest_age = self
+            .in_flight
+            .front()
+            .map(|f| now.saturating_duration_since(f.sent_at).as_millis() as u32)
+            .unwrap_or(0);
+        let max_age = self
+            .min_rtt_ms()
+            .saturating_mul(2)
+            .saturating_add(80)
+            .clamp(150, 600);
+        if self.in_flight_bytes >= budget || writer_bytes >= writer_cap || oldest_age >= max_age {
+            return 0;
+        }
+        frame_win.saturating_sub(self.in_flight.len() as u32)
+    }
 }
 
 /// What a stream opens with: the session's frame rate and QoS ratio, so
@@ -1104,9 +1608,10 @@ impl Source {
         self.targets
             .fps
             .store(fps.clamp(1, MAX_FPS), Ordering::Relaxed);
-        self.targets
-            .bitrate
-            .store(bitrate.clamp(100_000, 50_000_000), Ordering::Relaxed);
+        self.targets.bitrate.store(
+            bitrate.clamp(100_000, MAX_BITRATE_KBPS * 1000),
+            Ordering::Relaxed,
+        );
     }
 
     /// Sets how many frames the session may send now (`Targets::room`).
@@ -1229,6 +1734,12 @@ pub(crate) mod capture {
     /// How long a stream waits for a display it woke before it opens its
     /// encoder.
     const WAKE_WAIT: Duration = Duration::from_secs(2);
+    /// How long after motion stops before sending one non-key P-frame to
+    /// sharpen residual text/UI edges when the send queue has room.
+    const SETTLE_AFTER: Duration = Duration::from_millis(250);
+    /// Minimum recent motion frames required before a still-screen settle
+    /// refresh triggers (keeps quiet single-pixel blinks silent).
+    const SETTLE_MIN_MOTION: u32 = 3;
 
     /// Whether the display is on, after waking it and giving it WAKE_WAIT
     /// when the system reports it off.
@@ -1487,8 +1998,11 @@ pub(crate) mod capture {
                 for short in want.size.ceilings(viewer_hw) {
                     let (capturer, dw, dh) = G::open(display, short)?;
                     let (w, h) = fit_short(dw, dh, short);
-                    let kbps = bitrate_kbps(w, h, want.ratio, choice.codec, gpu_wanted);
-                    let bitrate = kbps.saturating_mul(1000).clamp(100_000, 50_000_000);
+                    let kbps =
+                        bitrate_kbps_for_fps(w, h, want.ratio, choice.codec, gpu_wanted, want.fps);
+                    let bitrate = kbps
+                        .saturating_mul(1000)
+                        .clamp(100_000, MAX_BITRATE_KBPS * 1000);
                     match Encoder::open(choice, w, h, gpu_wanted, want.fps, bitrate) {
                         Ok(e)
                             if want.size == Size::Auto && w.min(h) > SOFT_SHORT && !e.kind().1 =>
@@ -1538,6 +2052,11 @@ pub(crate) mod capture {
             // Times the last picture went in again to bring out the frames
             // a hardware encoder still held (DRAIN at most per still spell).
             let mut drained = 0u32;
+            // Motion frames since the last crispness settle refresh and when
+            // the last picture arrived (used to send one P-frame refinement
+            // once scrolling/dragging stops and the send queue has room).
+            let mut moved_since_settle = 0u32;
+            let mut last_picture_at: Option<Instant> = None;
             // A key frame was asked for and has not come out yet: the last
             // picture is encoded again on a still screen until it does, and
             // the encoder is asked again every KEY_FORCE_AGAIN (an
@@ -1699,15 +2218,30 @@ pub(crate) mod capture {
                 if drain {
                     drained += 1;
                 }
+                // After a burst of motion (scrolling/dragging) stops and the
+                // queue has room, re-encode the last picture once as a non-key
+                // P-frame to sharpen text edges, then stay silent while still.
+                let settle = matches!(got, Got::Nothing)
+                    && !drain
+                    && moved_since_settle >= SETTLE_MIN_MOTION
+                    && last_picture_at.is_some_and(|t| t.elapsed() >= SETTLE_AFTER)
+                    && targets.room.load(Ordering::Relaxed) >= IN_FLIGHT
+                    && encoder.has_picture();
+                if settle {
+                    moved_since_settle = 0;
+                }
                 match got {
                     // The encode time counts from the capture's own copy.
                     Got::Picture => {
                         taken = cap.taken().or(taken);
                         dark_since = None;
                         drained = 0;
+                        moved_since_settle = moved_since_settle.saturating_add(1);
+                        last_picture_at = Some(Instant::now());
                     }
-                    Got::Nothing if (key_pending || held > 0 || drain) && encoder.has_picture() => {
-                    }
+                    Got::Nothing
+                        if (key_pending || held > 0 || drain || settle)
+                            && encoder.has_picture() => {}
                     Got::Lost => {
                         capturer = None;
                         dark_since.get_or_insert_with(Instant::now);
@@ -2933,5 +3467,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn chunk_size_and_fps_bitrate_scale_cleanly() {
+        assert_eq!(chunk_plaintext_size(25_000, 65_503), 65_503);
+        assert_eq!(chunk_plaintext_size(8_000, 65_503), 16_384);
+        assert_eq!(chunk_plaintext_size(2_500, 65_503), 8_192);
+        let b30 = bitrate_kbps_for_fps(1920, 1080, 0.67, "hevc", true, 30);
+        let b120 = bitrate_kbps_for_fps(1920, 1080, 0.67, "hevc", true, 120);
+        let b240 = bitrate_kbps_for_fps(1920, 1080, 0.67, "hevc", true, 240);
+        assert_eq!(b30, bitrate_kbps(1920, 1080, 0.67, "hevc", true));
+        assert!(b120 > b30 && b240 >= b120 && b240 <= b30 * 2);
+    }
+
+    #[test]
+    fn delivery_control_caps_bitrate_on_queue_growth_and_recovers_cleanly() {
+        let mut dc = DeliveryControl::default();
+        let t0 = Instant::now();
+        // Establish 40 ms baseline RTT on a 10 Mbps stream.
+        dc.on_probe(40);
+        dc.on_tick(t0 + Duration::from_secs(1), 10_000, 30, 0);
+        assert_eq!(dc.cap_kbps(), None);
+        assert_eq!(dc.queue_ms(), 0);
+
+        // Simulate 6 Mbps actual delivered goodput while queue grows to +85 ms.
+        for i in 1..=10u32 {
+            let sent = t0 + Duration::from_secs(1) + Duration::from_millis(u64::from(i) * 30);
+            dc.on_send(i, 22_500, sent); // ~6 Mbps at 30ms spacing
+            dc.on_ack(i, sent + Duration::from_millis(125)); // 85 ms excess over 40 ms RTT
+        }
+        assert!(dc.goodput_kbps().is_some());
+        dc.on_probe(125); // +85 ms excess
+        dc.on_tick(t0 + Duration::from_secs(2), 10_000, 30, 0);
+        // Moderate excess requires 2 consecutive ticks so single jitter spikes do not cut.
+        assert_eq!(dc.cap_kbps(), None);
+        dc.on_probe(125);
+        dc.on_tick(t0 + Duration::from_secs(3), 10_000, 30, 0);
+        let capped = dc.cap_kbps().expect("sustained queue must cap bitrate");
+        assert!(
+            (250..10_000).contains(&capped),
+            "expected cap below 10_000, got {capped}"
+        );
+
+        // Still screen must NOT drop or raise cap_kbps.
+        dc.on_probe(40);
+        dc.on_tick(t0 + Duration::from_secs(4), 10_000, 0, 0);
+        assert_eq!(dc.cap_kbps(), Some(capped));
+
+        // Clean active streaming grows cap back smoothly and eventually uncaps.
+        for s in 5..30u64 {
+            dc.on_probe(42);
+            dc.on_tick(t0 + Duration::from_secs(s), 10_000, 30, 0);
+        }
+        assert_eq!(dc.cap_kbps(), None);
+    }
+
+    #[test]
+    fn delivery_control_room_enforces_byte_and_age_budgets_without_deadlocking() {
+        let mut dc = DeliveryControl::default();
+        let t0 = Instant::now();
+        dc.on_probe(40);
+        // Empty pipe always grants room even for a single large keyframe.
+        assert!(dc.room(60, 2_000, 0, t0) >= IN_FLIGHT);
+        // Push 100 KiB into flight on a 2 Mbps / 40 ms link (budget = 64 KiB):
+        // room drops to 0 before capture grabs another frame.
+        dc.on_send(1, 100 << 10, t0);
+        assert_eq!(dc.room(60, 2_000, 0, t0 + Duration::from_millis(10)), 0);
+        // Acknowledging frame 1 immediately restores room.
+        dc.on_ack(1, t0 + Duration::from_millis(45));
+        assert!(dc.room(60, 2_000, 0, t0 + Duration::from_millis(45)) >= IN_FLIGHT);
     }
 }

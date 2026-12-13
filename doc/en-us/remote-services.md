@@ -16,8 +16,9 @@ also offer the computer wired to it through a NanoKVM USB ([NanoKVM USB](#nanokv
 The host connects to 127.0.0.1, then ::1, on the service's port: the standard one, or the one
 its user set under Access, "Ports of this computer's services" (`access.settings`
 `{service_ports: {ssh?, rdp?, vnc?}}`, a port of 0 or left out is the standard one; the status
-answers the ports in effect as `service_ports`). A controller names only the service, so it reaches
-no other port of the host. Home's card offers the services that answer on those ports. Its user turns a service on
+answers the ports in effect as `service_ports`). The controller names only the service for the TCP
+connection. VNC's local UDP media has separate limits (below). Home's card offers the services
+that answer on those ports. Its user turns a service on
 (SSH in Windows' optional features or macOS's Remote Login, Remote Desktop, a VNC server or Screen
 Sharing); Kyokai never changes them.
 
@@ -45,11 +46,19 @@ the client reconnects.
 
 One session carries one tunnel ([protocol.md](protocol.md), "Tunnels"): the controller names the
 service in its hello, only to a host that announced `tunnel`, and the bytes then travel as
-plaintexts tagged `0x05`. Every buffer on the way is bounded — 16 pieces of up to 64 KiB each way
-between the service and the session, and between the session and the GUI — so a fast service
-waits for a slow reader instead of filling memory, and the two directions never wait on each
-other. A tunnel with no frame from its peer for 60 seconds ends. In the helper modes the helper
-relays the bytes and decodes nothing.
+plaintexts tagged `0x05`. The core's stream queues hold 32 pieces of up to 64 KiB in each direction
+between service and session and between session and GUI. A fast service waits for a slow reader.
+A tunnel with no frame from its peer for 60 seconds ends. In the helper modes the helper relays
+the bytes and decodes nothing.
+
+Only a macOS `use-vnc` tunnel carries local UDP for Apple High Performance Screen Sharing, and only
+after the host's TCP bridge observes Apple Screen Sharing's plaintext `RFB 003.889\n` greeting and
+verifies that an Apple media daemon (`avconferenced`, `ScreensharingAgent`, or `screensharingd`)
+owns the destination UDP socket (`tunnel::bridge_vnc_udp_verified`). Unverified endpoints fail
+closed and are dropped while normal RFB TCP screen updates continue; non-macOS hosts never open VNC
+UDP relays. The bridge also enforces channel count (at most two), port range (`>= 1024`) and
+datagram length. These datagrams travel inside the encrypted tunnel and use packet 18 on the local
+API. They have no byte acknowledgements or retransmission on resume.
 
 On the controller the GUI opens a tunnel with `tunnel.open` (`{device_id, address?, service}`)
 on the local API: the engine dials the host like a desktop session, with the saved password if
@@ -95,9 +104,9 @@ secret. Private keys never leave the engine: the SSH client signs through `keys.
 - Saved service passwords stay in the engine's store and reach the GUI's client only through
   `credentials.get`, at its sign-in, for the owner or the operator; never in the status or a log
   ([security.md](security.md)).
-- A NanoKVM USB gives whoever is admitted the wired computer's keyboard and mouse: whatever that
-  computer lets its own keyboard do (its sign-in screen, its firmware setup). Its permission is
-  therefore off by default and asks the host's user.
+- A NanoKVM USB gives whoever is admitted the wired computer's keyboard and mouse, even at sign-in
+  or in firmware setup. Sharing is off by default. Enabling the offer adds `use-nanokvm` to the
+  password grants. The host user can then turn that grant off separately to require confirmation.
 
 ## Clients
 

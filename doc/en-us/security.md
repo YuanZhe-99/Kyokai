@@ -95,7 +95,7 @@ one were broken.
 |---|---|---|
 | Sessions between Kyokai devices | Noise XX with X25519 | ML-KEM-1024, both layers sealing every plaintext ([protocol.md](protocol.md), "Post-quantum encryption") |
 | Device identity | Ed25519 | ML-DSA-65, pinned beside the device key ([identity-and-access.md](identity-and-access.md)) |
-| Sign-in keys | Ed25519 | ML-DSA-65 keys (`kyokai-mldsa65`) |
+| Sign-in keys | legacy stored Ed25519 (no new Ed25519 added) | ML-DSA-65 keys (`kyokai-mldsa65`, sole format for new Kyokai sign-in keys) |
 | Helper bundles | Ed25519 (`bundle.sig`) | ML-DSA-65 (`bundle.pqsig`), both required once the build embeds its release key ([run-modes.md](run-modes.md), "Updates") |
 | HTTPS from Go | X25519 | `X25519MLKEM768`, the default of Go 1.27 |
 | The built-in SSH client | curve25519 | `mlkem768x25519-sha256` where the server offers it |
@@ -199,10 +199,10 @@ reads only the app folder recorded at install, on a local disk, and only regular
 | A session with a host | a network member or relay impersonating a device, reading or changing traffic | Noise XX end to end over EasyTier, each static key signed by the device key; host keys pinned on first use; a changed key is refused |
 | The host's passwords | guessing them online or offline | OPAQUE (nothing to guess offline from the wire), rate limits per address with a global backoff that spares pinned keys, the host's confirmation for anything beyond the password grants |
 | Permissions | a controller doing more than it was granted | each request checked against the session's permissions on the host; no permission implies another; network membership grants none |
-| Old messages | replaying input, commands or logins | Noise nonces; resume tokens single-use, bound to the controller's key and valid 2 minutes; commands never re-sent after a reconnect |
-| A revoked device | coming back | revoking ends its live sessions and drops its resume tokens |
-| Services behind tunnels | a controller reaching a host's SSH, Remote Desktop or VNC, or a service trusting its loopback | each service its own permission, off by default and asking the host's user; tunnels only to the loopback port of the service named; a service that does not answer is refused by name; buffers bounded both ways; saved service passwords returned only to the owner or operator at a client's sign-in |
-| Sign-in keys | a proof replayed into another session, a key put to other uses, a private key leaking | a proof signs the handshake after frame 2 and both device keys; private keys never leave the core; the engine signs SSH only for an SSH user-auth request with that key, for the owner or operator only; removing a key that can connect keeps it out at once |
+| Old messages | replaying input, commands or logins | Noise nonces. A single-use resume token is bound to the controller's device key, post-quantum key, session kind/service and grant origin while the session lives and for 60 seconds after the host notices a drop (never issued if the OS random source fails). Desktop input is never replayed. Resumable tunnels retransmit unconfirmed stream bytes ([protocol.md](protocol.md)). |
+| A revoked device or credential | resuming a grant | Removing a trusted device ends its live host sessions and discards its resume tokens. Rotating a password, disabling/removing an authorized key, turning off Connect without asking, or tightening password grants invalidates affected automatic-grant resume tokens at once; manually confirmed sessions retain their grant unless the trusted device is removed. A new login follows the current sign-in rules. |
+| Services behind tunnels | a controller reaching a service that trusts local connections | Each service has a separate permission, off by default. The host sets the TCP port. VNC local UDP media runs only on macOS after observing Apple Screen Sharing's `RFB 003.889\n` greeting and verifying socket ownership by an Apple media daemon; non-macOS hosts never open UDP relays ([remote-services.md](remote-services.md)). Buffers are bounded in both directions. Only the owner or operator can fetch saved service passwords at sign-in. |
+| Sign-in keys | replay or misuse of a proof, disclosure of a private key | A proof signs the handshake after frame 2 and both device keys. Private keys stay in the core. Only the owner or operator can request an SSH user-auth signature with that key. New Kyokai sign-in keys are ML-DSA-65 only; disabling or removing a key prevents new logins and invalidates its automatic-grant resume tokens. |
 | The local API | another local user driving the engine | peer credentials, the engine's own user only |
 | The helper | a local user driving the SYSTEM service, or swapping what it runs | peer credentials, the operator and the `kyokai` group only; its files are administrator-owned copies; the state folder is SYSTEM and Administrators only |
 | Helper updates | a local user swapping the app's files to have SYSTEM run them | the release key's signature over every file's hash, read once and installed as verified; unsigned builds need an administrator prompt |
@@ -220,8 +220,9 @@ unlocked desktop.
   starts, removed once it answers (and at the next start after a crash): the one place a secret
   touches the disk unencrypted, decided on 2026-10-28. The core runs downloaded code, checked
   against the SHA-256 digest GitHub publishes for the release (no signature of EasyTier's), as root
-  or SYSTEM in the helper modes. Every session through it comes from loopback, so the login limits
-  count them together and one device in the network can slow logins for the others.
+  or SYSTEM in the helper modes. Every session through it comes from loopback, so unpinned devices
+  share one source counter; pinned devices whose own key has not tripped the per-key limit are
+  spared from another device's loopback failures while still strictly rate-limited on their own key.
 
 - On a machine without a working credential store (or with it locked) the identity is not
   persisted.

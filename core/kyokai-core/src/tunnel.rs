@@ -10,7 +10,7 @@ use crate::session::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -31,6 +31,7 @@ pub const MAX_UDP_PAYLOAD: usize = 2048;
 /// to absorb full 4K Retina IDR keyframe bursts without tail drops.
 const UDP_QUEUE: usize = 1024;
 /// Kernel receive buffer size for loopback VNC media UDP sockets (4 MiB).
+#[cfg(any(target_os = "macos", test))]
 const UDP_RECV_BUF: usize = 4 << 20;
 /// Pieces waiting each way between the service (or the GUI) and the
 /// session.
@@ -153,14 +154,17 @@ pub struct Wire {
     synced: bool,
 }
 
-/// A controller tunnel's two bounded pipes (TCP bytes and optional VNC UDP).
-pub fn pipe() -> (Ends, Wire) {
+/// A controller tunnel's two bounded pipes (TCP bytes, plus VNC loopback UDP
+/// channels only when `with_udp` is true, i.e., `Service::Vnc`).
+pub fn pipe_for(with_udp: bool) -> (Ends, Wire) {
     let (up_tx, up_rx) = mpsc::channel(PIECES);
     let (down_tx, down_rx) = mpsc::channel(PIECES);
     let (udp_up_tx, udp_up_rx) = mpsc::channel(UDP_QUEUE);
     let (udp_down_tx, udp_down_rx) = mpsc::channel(UDP_QUEUE);
     let mut wire = Wire::new(up_rx, down_tx);
-    wire.attach_udp(udp_up_rx, udp_down_tx);
+    if with_udp {
+        wire.attach_udp(udp_up_rx, udp_down_tx);
+    }
     (
         Ends {
             up: up_tx,
@@ -170,6 +174,12 @@ pub fn pipe() -> (Ends, Wire) {
         },
         wire,
     )
+}
+
+/// A controller tunnel's pipes with VNC UDP enabled (tests).
+#[cfg(test)]
+pub fn pipe() -> (Ends, Wire) {
+    pipe_for(true)
 }
 
 /// A connection a resumed tunnel carries on over.
@@ -243,13 +253,55 @@ pub async fn reach(port: u16) -> Option<tokio::net::TcpStream> {
         .flatten()
 }
 
+/// Apple Screen Sharing's plaintext RFB greeting (first 12 bytes sent by
+/// `screensharingd` before encryption begins).
+const APPLE_RFB_GREETING: &[u8; 12] = b"RFB 003.889\n";
+
+/// Watches the first 12 plaintext bytes sent by a local VNC service and sets
+/// `apple_rfb` to true only when they match Apple Screen Sharing's greeting.
+struct GreetingSniffer {
+    buf: [u8; 12],
+    seen: usize,
+    done: bool,
+    apple_rfb: Arc<AtomicBool>,
+}
+
+impl GreetingSniffer {
+    fn new(apple_rfb: Arc<AtomicBool>) -> Self {
+        GreetingSniffer {
+            buf: [0u8; 12],
+            seen: 0,
+            done: false,
+            apple_rfb,
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8]) {
+        if self.done {
+            return;
+        }
+        let take = (12 - self.seen).min(chunk.len());
+        self.buf[self.seen..self.seen + take].copy_from_slice(&chunk[..take]);
+        self.seen += take;
+        if self.seen == 12 {
+            self.done = true;
+            if &self.buf == APPLE_RFB_GREETING {
+                self.apple_rfb.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
 /// The host's side of a tunnel's service connection: its bytes in pieces,
 /// and pieces written to it, through bounded channels.
+/// Inputs: `apple_rfb`, when Some (a macOS `use-vnc` tunnel), is flipped to
+/// true only after the service greets with `"RFB 003.889\n"`.
 /// Returns: the pieces read, the sender of pieces to write, and the reading
 /// task, which the caller aborts when the tunnel ends (the writing task
 /// writes what was queued, then closes the service's side).
 pub fn bridge(
     stream: tokio::net::TcpStream,
+    apple_rfb: Option<Arc<AtomicBool>>,
 ) -> (
     mpsc::Receiver<Vec<u8>>,
     mpsc::Sender<Vec<u8>>,
@@ -260,7 +312,11 @@ pub fn bridge(
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(PIECES);
     let reading = tokio::spawn(async move {
         let mut buf = vec![0u8; PIECE];
+        let mut sniffer = apple_rfb.map(GreetingSniffer::new);
         while let Ok(n @ 1..) = rd.read(&mut buf).await {
+            if let Some(s) = sniffer.as_mut() {
+                s.feed(&buf[..n]);
+            }
             if in_tx.send(buf[..n].to_vec()).await.is_err() {
                 break;
             }
@@ -345,6 +401,7 @@ async fn reach_macos_vnc(port: u16) -> Option<tokio::net::TcpStream> {
 /// When `client_ip != server_ip`, binds `(client_ip, port)` with `SO_REUSEADDR`
 /// so Apple `ScreensharingAgent`'s connected `(server_ip, port) -> (client_ip, port)`
 /// socket matches cleanly; sets a 4 MiB receive buffer to absorb IDR bursts.
+#[cfg(any(target_os = "macos", test))]
 fn open_udp_leg(
     client_ip: std::net::IpAddr,
     server_ip: std::net::IpAddr,
@@ -370,34 +427,140 @@ fn open_udp_leg(
     tokio::net::UdpSocket::from_std(std_sock)
 }
 
-/// Bridges loopback UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`) for a
-/// host's `use-vnc` tunnel on `127.0.0.1`.
-#[cfg(test)]
-pub fn bridge_udp() -> (
-    mpsc::Receiver<UdpDatagram>,
-    mpsc::Sender<UdpDatagram>,
-    tokio::task::JoinHandle<()>,
-) {
-    let lo = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
-    bridge_udp_for(lo, lo)
+/// macOS process names authorized to own Apple High Performance Screen Sharing
+/// local UDP media sockets (`avconferenced`, `ScreensharingAgent`, `screensharingd`).
+#[cfg(any(target_os = "macos", test))]
+const APPLE_VNC_UDP_OWNERS: &[&str] = &["avconferenced", "ScreensharingAgent", "screensharingd"];
+
+/// Parses `lsof -n -P -a -i UDP:<port> -F cn` output and reports whether an
+/// Apple Screen Sharing media daemon owns a UDP socket bound to `(server_ip | *, port)`
+/// (and if connected, paired with `client_ip`).
+/// Notes: fails closed (false) on unexpected output or any other process.
+#[cfg(any(target_os = "macos", test))]
+fn parse_lsof_udp_owner(
+    output: &str,
+    server_ip: std::net::IpAddr,
+    client_ip: std::net::IpAddr,
+    port: u16,
+) -> bool {
+    let want_port = format!(":{port}");
+    let server_str = match server_ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    let client_str = match client_ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    let mut cmd_ok = false;
+    for line in output.lines() {
+        if let Some(cmd) = line.strip_prefix('c') {
+            cmd_ok = APPLE_VNC_UDP_OWNERS.contains(&cmd);
+        } else if cmd_ok && let Some(name) = line.strip_prefix('n') {
+            let (local, remote) = match name.split_once("->") {
+                Some((l, r)) => (l, Some(r)),
+                None => (name, None),
+            };
+            let local_matches = local.ends_with(&want_port) && {
+                let host = &local[..local.len() - want_port.len()];
+                host == "*" || host == server_str
+            };
+            let remote_matches = match remote {
+                None => true,
+                Some(r) => r.ends_with(&want_port) && r[..r.len() - want_port.len()] == client_str,
+            };
+            if local_matches && remote_matches {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-/// Bridges local UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`) for a
-/// host's `use-vnc` tunnel using the `(client_ip, server_ip)` pair established
-/// by `reach_service`.
-/// Returns: datagrams received from local services (`in_rx`), sender for
-/// datagrams from the controller (`out_tx`), and the manager task handle
-/// (aborting it closes every bound UDP socket).
-pub fn bridge_udp_for(
+/// Checks on macOS whether `port` belongs to an Apple Screen Sharing UDP media
+/// socket for `(server_ip, client_ip)`. Fails closed if `lsof` cannot confirm.
+#[cfg(target_os = "macos")]
+fn verify_macos_vnc_udp(
+    apple_rfb: &AtomicBool,
     client_ip: std::net::IpAddr,
     server_ip: std::net::IpAddr,
+    port: u16,
+) -> bool {
+    if !apple_rfb.load(Ordering::Acquire) {
+        return false;
+    }
+    let Ok(out) = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-n", "-P", "-a", "-i", &format!("UDP:{port}"), "-F", "cn"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_lsof_udp_owner(&text, server_ip, client_ip, port)
+}
+
+/// Bridges verified local UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`)
+/// for a macOS host's `use-vnc` tunnel after Apple Screen Sharing's greeting
+/// (`RFB 003.889\n`) and endpoint ownership check pass.
+#[cfg(target_os = "macos")]
+pub fn bridge_vnc_udp_verified(
+    client_ip: std::net::IpAddr,
+    server_ip: std::net::IpAddr,
+    apple_rfb: Arc<AtomicBool>,
 ) -> (
     mpsc::Receiver<UdpDatagram>,
     mpsc::Sender<UdpDatagram>,
     tokio::task::JoinHandle<()>,
 ) {
+    bridge_udp_with_gate(client_ip, server_ip, move |_leg, port| {
+        verify_macos_vnc_udp(&apple_rfb, client_ip, server_ip, port)
+    })
+}
+
+/// Bridges loopback UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`) for
+/// unit tests with a custom port verification predicate.
+#[cfg(test)]
+pub fn bridge_udp_verified<F>(
+    allow: F,
+) -> (
+    mpsc::Receiver<UdpDatagram>,
+    mpsc::Sender<UdpDatagram>,
+    tokio::task::JoinHandle<()>,
+)
+where
+    F: Fn(u8, u16) -> bool + Send + Sync + 'static,
+{
+    let lo = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+    bridge_udp_with_gate(lo, lo, allow)
+}
+
+/// Bridges local UDP legs (`0..MAX_UDP_LEGS`, ports `>= MIN_UDP_PORT`) for a
+/// host's `use-vnc` tunnel using `(client_ip, server_ip)`, opening a socket for
+/// `(leg, port)` only when `allow(leg, port)` confirms the endpoint belongs to
+/// the admitted VNC session. Unverified endpoints are dropped so plain VNC TCP
+/// continues unaffected.
+/// Returns: datagrams received from local services (`in_rx`), sender for
+/// datagrams from the controller (`out_tx`), and the manager task handle
+/// (aborting it closes every bound UDP socket).
+#[cfg(any(target_os = "macos", test))]
+fn bridge_udp_with_gate<F>(
+    client_ip: std::net::IpAddr,
+    server_ip: std::net::IpAddr,
+    allow: F,
+) -> (
+    mpsc::Receiver<UdpDatagram>,
+    mpsc::Sender<UdpDatagram>,
+    tokio::task::JoinHandle<()>,
+)
+where
+    F: Fn(u8, u16) -> bool + Send + Sync + 'static,
+{
     let (in_tx, in_rx) = mpsc::channel::<UdpDatagram>(UDP_QUEUE);
     let (out_tx, mut out_rx) = mpsc::channel::<UdpDatagram>(UDP_QUEUE);
+    let allow = Arc::new(allow);
     let task = tokio::spawn(async move {
         struct Leg {
             port: u16,
@@ -405,6 +568,7 @@ pub fn bridge_udp_for(
             reader: tokio::task::JoinHandle<()>,
         }
         let mut legs: [Option<Leg>; MAX_UDP_LEGS] = [None, None];
+        let mut refused_logged = false;
         while let Some(dgram) = out_rx.recv().await {
             let idx = usize::from(dgram.leg);
             if idx >= MAX_UDP_LEGS
@@ -415,17 +579,30 @@ pub fn bridge_udp_for(
             }
             let need_open = legs[idx].as_ref().is_none_or(|l| l.port != dgram.port);
             if need_open {
+                let leg_id = dgram.leg;
+                let port = dgram.port;
+                let check = allow.clone();
+                let permitted = tokio::task::spawn_blocking(move || check(leg_id, port))
+                    .await
+                    .unwrap_or(false);
+                if !permitted {
+                    if !refused_logged {
+                        refused_logged = true;
+                        log::info!(
+                            "tunnel: refused unverified VNC UDP media endpoint; plain VNC TCP continues"
+                        );
+                    }
+                    continue;
+                }
                 if let Some(old) = legs[idx].take() {
                     old.reader.abort();
                 }
-                let Ok(sock) = open_udp_leg(client_ip, server_ip, dgram.port) else {
+                let Ok(sock) = open_udp_leg(client_ip, server_ip, port) else {
                     continue;
                 };
                 let sock = Arc::new(sock);
                 let rsock = sock.clone();
                 let tx = in_tx.clone();
-                let leg = dgram.leg;
-                let port = dgram.port;
                 let reader = tokio::spawn(async move {
                     let mut buf = vec![0u8; MAX_UDP_PAYLOAD];
                     while let Ok(n) = rsock.recv(&mut buf).await {
@@ -433,17 +610,13 @@ pub fn bridge_udp_for(
                             continue;
                         }
                         let _ = tx.try_send(UdpDatagram {
-                            leg,
+                            leg: leg_id,
                             port,
                             payload: buf[..n].to_vec(),
                         });
                     }
                 });
-                legs[idx] = Some(Leg {
-                    port: dgram.port,
-                    sock,
-                    reader,
-                });
+                legs[idx] = Some(Leg { port, sock, reader });
             }
             if let Some(leg) = &legs[idx] {
                 let _ = leg.sock.send(&dgram.payload).await;
@@ -1158,7 +1331,7 @@ pub(crate) mod tests {
         let (h_up_tx, h_up_rx) = mpsc::channel(PIECES);
         let (h_down_tx, _h_down_rx) = mpsc::channel(PIECES);
         let mut host_wire = Wire::new(h_up_rx, h_down_tx);
-        let (udp_in, udp_out, udp_task) = bridge_udp();
+        let (udp_in, udp_out, udp_task) = bridge_udp_verified(move |leg, p| leg == 0 && p == port);
         host_wire.attach_udp(udp_in, udp_out);
 
         let stop_c = Arc::new(Notify::new());
@@ -1208,5 +1381,80 @@ pub(crate) mod tests {
         udp_task.abort();
         echo_task.abort();
         drop(h_up_tx);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vnc_udp_refuses_unverified_ports_while_keeping_tcp_alive() {
+        let decoy = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let decoy_port = decoy.local_addr().unwrap().port();
+        let apple_rfb = Arc::new(AtomicBool::new(false));
+        let flag = apple_rfb.clone();
+        let (_udp_in, udp_out, udp_task) = bridge_udp_verified(move |_leg, port| {
+            flag.load(Ordering::Acquire) && port != decoy_port
+        });
+
+        // Before Apple RFB 003.889 greeting (and for any unverified port), nothing reaches decoy.
+        udp_out
+            .send(UdpDatagram {
+                leg: 0,
+                port: decoy_port,
+                payload: b"probe".to_vec(),
+            })
+            .await
+            .unwrap();
+        apple_rfb.store(true, Ordering::Release);
+        udp_out
+            .send(UdpDatagram {
+                leg: 0,
+                port: decoy_port,
+                payload: b"probe-2".to_vec(),
+            })
+            .await
+            .unwrap();
+        let mut buf = [0u8; 64];
+        let got = tokio::time::timeout(Duration::from_millis(120), decoy.recv_from(&mut buf)).await;
+        assert!(
+            got.is_err(),
+            "unverified local UDP port must receive nothing"
+        );
+        udp_task.abort();
+    }
+
+    #[test]
+    fn apple_rfb_greeting_and_lsof_owner_checks_fail_closed() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut s = GreetingSniffer::new(flag.clone());
+        s.feed(b"RFB 003.");
+        assert!(!flag.load(Ordering::Acquire));
+        s.feed(b"008\nrest");
+        assert!(!flag.load(Ordering::Acquire), "standard VNC 3.8 stays off");
+
+        let flag2 = Arc::new(AtomicBool::new(false));
+        let mut s2 = GreetingSniffer::new(flag2.clone());
+        s2.feed(b"RFB 003");
+        s2.feed(b".889\nextra");
+        assert!(
+            flag2.load(Ordering::Acquire),
+            "Apple Screen Sharing detected"
+        );
+
+        let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let lan: std::net::IpAddr = "192.168.1.10".parse().unwrap();
+        let good = "p123\ncavconferenced\nf4\nn127.0.0.1:16402->192.168.1.10:16402\n";
+        assert!(parse_lsof_udp_owner(good, lo, lan, 16402));
+        assert!(!parse_lsof_udp_owner(good, lo, lan, 16403));
+        assert!(!parse_lsof_udp_owner(
+            good,
+            lo,
+            "192.168.1.99".parse().unwrap(),
+            16402
+        ));
+        let wildcard = "p124\ncScreensharingAgent\nf5\nn*:16404\n";
+        assert!(parse_lsof_udp_owner(wildcard, lo, lan, 16404));
+        let unrelated = "p555\ncdnsmasq\nf6\nn127.0.0.1:16402\n";
+        assert!(!parse_lsof_udp_owner(unrelated, lo, lan, 16402));
+        assert!(!parse_lsof_udp_owner("", lo, lan, 16402));
     }
 }

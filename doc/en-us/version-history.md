@@ -1,5 +1,52 @@
 # Version history
 
+## 1.3.0 (2026-12-13)
+
+- **High-FPS streaming & full-size `raw-rgba`/`mjpeg` decode fixes (`core/third_party/rustdesk-qos`, `kyokai-core`, `internal/gui`)**:
+  raised `VideoQoS` `MAX_FPS` from 120 to 240 with immediate cap clamping and congestion-aware input
+  boost (`user_in_congestion`), so all menu refresh tiers up to 240 fps converge cleanly and yield
+  under queuing/congestion; gated NV12 `Bitmap.UpdateYUV` on YUV-outputting codecs (`codecOutputsYUV`
+  / `wantsNV12`) so full-size `raw-rgba` placeholders and NanoKVM `mjpeg` frames always decode cleanly
+  to RGBA (`TestViewerShowFullSizeRawAndMJPEG`; [remote-desktop.md](remote-desktop.md)).
+- **Delivery pacing, adaptive chunking, NEON BGRA → NV12 & viewer resource optimizations (`kyokai-core`, `internal/gui`)**:
+  added `video::DeliveryControl` (BDP byte budget `[64 KiB, 4 MiB]` shrinking to 1× BDP under
+  congestion, writer backlog and oldest-in-flight age gates enforced at both capture and session send
+  boundaries, acknowledged payload goodput EWMA, smooth recovery, still-screen guard, probe-only
+  baseline RTT), bitrate-adaptive chunk sizes (`8 / 16 / ~64 KiB`), byte-aware `Out::bulk_room`,
+  optional `Message::Stats` telemetry (`sent_bitrate`, `wire_bitrate`, `queue_ms`), sublinear
+  high-FPS bitrate scaling, post-motion 250 ms settle P-frame refresh, multi-display 1.8× aggregate
+  budget with 1.5× active-display weight, active-load `RouteMeter` gating, paired-row + bit-exact
+  `aarch64` NEON `bgra_to_nv12_planes` (1080p `1.93 → 1.13 ms`, 4K → 1080p `6.48 → 1.60 ms`),
+  lazy per-slot viewer buffers, multi-display NV12 `UpdateYUV`, desktop stage timings, hidden-tab
+  2 fps throttling with instant restore + keyframe, and release `streambench`
+  ([platform-notes.md](platform-notes.md)).
+- **Application-layer security hardening on EasyTier networks (`kyokai-core`)**:
+  aligned `media::MAX_FRAME_BYTES` to `(32 << 20) - 64` with `localapi.MaxPacket` plus 48 MiB shared
+  reassembly and 64 MiB queue byte ceilings; bound resume tokens to controller device key, PQ key,
+  `ResumeKind` and `GrantOrigin` (refusing issuance on CSPRNG error) and immediately invalidated
+  affected automatic-grant resume tokens when passwords rotate, keys are disabled/removed, Connect
+  without asking is turned off, or password grants tighten (keeping manually confirmed resumes and
+  existing live sessions); added per-key rate limits and shared-loopback pinned-key fairness;
+  minimized pre-auth `client_hello` `about` to friendly name only (`About::name_only()`) toward
+  unpinned hosts; disabled VNC loopback UDP relay on non-macOS hosts and gated macOS VNC UDP on
+  Apple Screen Sharing's `RFB 003.889\n` greeting plus `/usr/sbin/lsof` ownership verification
+  (fail-closed while keeping RFB TCP alive) ([security.md](security.md),
+  [identity-and-access.md](identity-and-access.md), [remote-services.md](remote-services.md)).
+- **Try direct connections on by default (`kyokai-core`, `internal/gui`)**:
+  `direct` now defaults to `true` on new profiles and first-run tour while preserving explicit saved
+  `"direct": false` ([networking.md](networking.md)).
+- **ML-DSA-65 only for new Kyokai sign-in keys (`kyokai-core`, `internal/gui`, `internal/ctl`)**:
+  stopped supporting generating, importing or authorizing new Ed25519 keys (`kyokai keys-generate`
+  now creates ML-DSA-65; SSH still supports importing RSA 2048+ and ECDSA P-256/P-384), while
+  keeping pre-existing stored Ed25519 keys usable for Kyokai sign-in and SSH until removed
+  ([identity-and-access.md](identity-and-access.md)).
+- **Protocol & ABI**: unchanged (`PROTOCOL = 10`, `ABI_VERSION = 11`, `Local API = 2`), compatible
+  with `1.2.2`.
+- **Android**: `versionCode = 10300`.
+- **Upstreams & dependencies**: updated yanked `serde`, `serde_core` and `serde_derive`
+  `1.0.229 → 1.0.230`. Checked, unchanged: MyGo v1.0.0-beta.12, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-13).
+
 ## 1.2.2 (2026-12-12)
 
 - **Tabs' × back (`internal/gui`)**: 1.2.1 drew no × on a top tab with its name, the shown one's

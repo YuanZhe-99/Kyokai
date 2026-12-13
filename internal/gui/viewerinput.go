@@ -352,6 +352,9 @@ func (v *viewer) qualityPacket() []byte {
 	if v.fpsLimit > 0 {
 		fps = min(fps, v.fpsLimit)
 	}
+	if v.hidden {
+		fps = min(fps, backgroundFPS)
+	}
 	size := v.size
 	if size == "" {
 		size = "auto"

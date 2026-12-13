@@ -163,6 +163,7 @@ impl Core {
             .map_err(|_| "access state poisoned")?
             .set_temporary(password.reveal(), &self.ctx.identity.public_key())?;
         self.password = password;
+        self.ctx.access.note_temp_password_changed();
         Ok(())
     }
 }
@@ -1246,7 +1247,10 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 password.as_deref().map(String::as_str),
                 &key,
             )?;
-            Ok(json!({"permanent_password": slots.has_permanent()}))
+            let has_permanent = slots.has_permanent();
+            drop(slots);
+            ctx.access.note_perm_password_changed();
+            Ok(json!({"permanent_password": has_permanent}))
         }
         "identity.export" => {
             let passphrase: zeroize::Zeroizing<String> =
@@ -1710,11 +1714,21 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "authorized.set" => {
             let id = req.params["id"].as_str().ok_or("bad key")?.to_owned();
             let off = req.params["off"].as_bool().ok_or("bad switch")?;
-            try_core(|c| keys::set_authorized(c.ctx.access.secrets(), &id, off).map(|()| json!({})))
+            try_core(|c| {
+                keys::set_authorized(c.ctx.access.secrets(), &id, off)?;
+                if off {
+                    c.ctx.access.prune_invalid_resumes();
+                }
+                Ok(json!({}))
+            })
         }
         "authorized.remove" => {
             let id = req.params["id"].as_str().ok_or("bad key")?.to_owned();
-            try_core(|c| keys::remove_authorized(c.ctx.access.secrets(), &id).map(|()| json!({})))
+            try_core(|c| {
+                keys::remove_authorized(c.ctx.access.secrets(), &id)?;
+                c.ctx.access.prune_invalid_resumes();
+                Ok(json!({}))
+            })
         }
         "session.close" => {
             let id = req.params["id"].as_u64().ok_or("bad session id")?;

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
@@ -542,13 +543,39 @@ pub struct Credentials {
     pub host_key: String,
 }
 
-/// A resume token's grant: who may resume, with what, and the session it
-/// resumes (which the new connection replaces).
+/// The session kind a resume token belongs to: prevents a tunnel token from
+/// resuming a desktop session or crossing between different services.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeKind {
+    Desktop,
+    Tunnel(crate::tunnel::Service),
+}
+
+/// How a session's permissions were originally granted, used to re-verify
+/// whether an automatic credential grant is still valid when a session resumes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantOrigin {
+    /// Explicitly approved by the host user in a confirmation prompt.
+    Confirmation,
+    /// Admitted automatically with the temporary password at generation `u64`.
+    TempPassword(u64),
+    /// Admitted automatically with the permanent password at generation `u64`.
+    PermPassword(u64),
+    /// Admitted automatically with authorized sign-in key `id`.
+    AuthorizedKey(String),
+}
+
+/// A resume token's grant: who may resume, with what session kind, permissions,
+/// post-quantum identity and grant origin, and the session it resumes (which
+/// the new connection replaces).
 /// Notes: `until` is None while that session lives (a resume then
 /// supersedes it), and RESUME_WINDOW after the host saw it drop.
 struct Resume {
     key: String,
+    pq_key: Option<String>,
+    kind: ResumeKind,
     granted: Vec<Permission>,
+    origin: GrantOrigin,
     issued: Instant,
     until: Option<Instant>,
     session: u64,
@@ -595,6 +622,11 @@ pub struct Source {
 struct Limits {
     fails: HashMap<Source, VecDeque<Instant>>,
     blocked: HashMap<Source, Instant>,
+    /// Per authenticated device-key failures/blocks so a pinned controller
+    /// sharing a loopback/official-core source is still rate-limited on its
+    /// own guesses while spared from another device's loopback failures.
+    key_fails: HashMap<String, VecDeque<Instant>>,
+    key_blocked: HashMap<String, Instant>,
     global: VecDeque<Instant>,
     global_until: Option<Instant>,
 }
@@ -624,6 +656,24 @@ fn prune(l: &mut Limits, now: Instant) {
         };
         l.fails.remove(&stalest);
     }
+    l.key_fails.retain(|_, list| {
+        while list.front().is_some_and(|t| now - *t > FAIL_WINDOW) {
+            list.pop_front();
+        }
+        !list.is_empty()
+    });
+    l.key_blocked.retain(|_, until| *until > now);
+    while l.key_fails.len() >= MAX_SOURCES {
+        let Some(stalest) = l
+            .key_fails
+            .iter()
+            .min_by_key(|(_, list)| list.back().copied())
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        l.key_fails.remove(&stalest);
+    }
 }
 
 /// The host's access state, shared by the core and every session task.
@@ -634,6 +684,10 @@ pub struct Access {
     pending: Mutex<(u64, Vec<Pending>)>,
     /// Resume tokens issued to accepted controllers, in memory only.
     resumes: Mutex<HashMap<String, Resume>>,
+    /// Monotonic generations bumped whenever the temporary or permanent
+    /// password changes, invalidating credential-granted resume tokens.
+    temp_gen: AtomicU64,
+    perm_gen: AtomicU64,
     serve: Mutex<Serve>,
     /// The connection history while it is kept in memory only (No logs),
     /// by store name; None keeps it in the secrets store.
@@ -655,6 +709,8 @@ impl Access {
             limits: Mutex::default(),
             pending: Mutex::new((0, Vec::new())),
             resumes: Mutex::default(),
+            temp_gen: AtomicU64::new(0),
+            perm_gen: AtomicU64::new(0),
             serve: Mutex::default(),
             memory: Mutex::new(memory),
             editing: Mutex::default(),
@@ -783,6 +839,32 @@ impl Access {
         {
             p.1.clear(); // dropping the replies denies them
         }
+        self.prune_invalid_resumes();
+    }
+
+    /// Current generation of the temporary password.
+    pub fn temp_password_gen(&self) -> u64 {
+        self.temp_gen.load(Ordering::Acquire)
+    }
+
+    /// Current generation of the permanent password.
+    pub fn perm_password_gen(&self) -> u64 {
+        self.perm_gen.load(Ordering::Acquire)
+    }
+
+    /// Notes that the temporary password changed and invalidates any resume
+    /// tokens automatically granted under the previous temporary password.
+    pub fn note_temp_password_changed(&self) {
+        self.temp_gen.fetch_add(1, Ordering::AcqRel);
+        self.prune_invalid_resumes();
+    }
+
+    /// Notes that the permanent password changed or was removed and invalidates
+    /// any resume tokens automatically granted under the previous permanent
+    /// password.
+    pub fn note_perm_password_changed(&self) {
+        self.perm_gen.fetch_add(1, Ordering::AcqRel);
+        self.prune_invalid_resumes();
     }
 
     /// Which passwords open this host.
@@ -794,9 +876,12 @@ impl Access {
     }
 
     /// Sets which passwords open this host.
-    /// Side effects: rewrites the secrets store.
+    /// Side effects: rewrites the secrets store and drops resume tokens whose
+    /// automatic password grant is no longer accepted.
     pub fn set_password_mode(&self, mode: PasswordMode) -> Result<(), String> {
-        self.store(PASSWORD_MODE_NAME, &mode)
+        self.store(PASSWORD_MODE_NAME, &mode)?;
+        self.prune_invalid_resumes();
+        Ok(())
     }
 
     /// Whether an accepted password admits without the host user's
@@ -809,9 +894,14 @@ impl Access {
     }
 
     /// Sets whether an accepted password admits without confirmation.
-    /// Side effects: rewrites the secrets store.
+    /// Side effects: rewrites the secrets store and drops credential-granted
+    /// resume tokens when turning off Connect without asking.
     pub fn set_without_asking(&self, on: bool) -> Result<(), String> {
-        self.store(WITHOUT_ASKING_NAME, &on)
+        self.store(WITHOUT_ASKING_NAME, &on)?;
+        if !on {
+            self.prune_invalid_resumes();
+        }
+        Ok(())
     }
 
     /// Whether sessions must negotiate hybrid post-quantum key exchange
@@ -944,12 +1034,15 @@ impl Access {
     }
 
     /// Sets what a correct password grants without asking.
-    /// Side effects: rewrites the secrets store.
+    /// Side effects: rewrites the secrets store and drops credential-granted
+    /// resume tokens carrying permissions no longer granted.
     pub fn set_password_grants(&self, mut grants: Vec<Permission>) -> Result<(), String> {
         grants.sort();
         grants.dedup();
         self.store(PASSWORD_GRANTS_NAME, &grants)?;
-        self.store(PASSWORD_GRANTS_KNOWN_NAME, &ALL_PERMISSIONS)
+        self.store(PASSWORD_GRANTS_KNOWN_NAME, &ALL_PERMISSIONS)?;
+        self.prune_invalid_resumes();
+        Ok(())
     }
 
     /// Brings password grants an older version stored up to this one: a
@@ -1007,12 +1100,21 @@ impl Access {
         !trusted.contains_key(key) && trusted.values().any(|t| t.device_id == device_id)
     }
 
-    /// Refuses a source that is blocked, and unpinned controllers while the
-    /// global backoff runs.
-    pub fn admit(&self, from: Source, pinned: bool) -> Result<(), Refusal> {
+    /// Refuses a source or controller key that is blocked, and unpinned
+    /// controllers while the global backoff runs.
+    /// Notes: on a shared loopback source (an official EasyTier core where
+    /// every peer arrives from 127.0.0.1), a pinned device whose own key is
+    /// not blocked is spared from another device's loopback failures while
+    /// still strictly rate-limited on its own key.
+    pub fn admit(&self, from: Source, key: &str, pinned: bool) -> Result<(), Refusal> {
         let l = self.limits.lock().map_err(|_| Refusal::Busy)?;
         let now = Instant::now();
-        if l.blocked.get(&from).is_some_and(|until| *until > now) {
+        if !key.is_empty() && l.key_blocked.get(key).is_some_and(|until| *until > now) {
+            return Err(Refusal::RateLimited);
+        }
+        if l.blocked.get(&from).is_some_and(|until| *until > now)
+            && !(pinned && from.ip.is_loopback())
+        {
             return Err(Refusal::RateLimited);
         }
         if !pinned && l.global_until.is_some_and(|until| until > now) {
@@ -1021,12 +1123,13 @@ impl Access {
         Ok(())
     }
 
-    /// Counts one failed login from a source.
-    /// Side effects: may block the source or start the global backoff.
+    /// Counts one failed login from a source and optional controller key.
+    /// Side effects: may block the source, block the controller key, or start
+    /// the global backoff.
     /// Notes: with MAX_SOURCES blocks running, the source is not blocked
     /// (no block is evicted for it): it keeps its failures, to be blocked
     /// once a block runs out, and the global backoff starts.
-    pub fn failed(&self, from: Source) {
+    pub fn failed(&self, from: Source, key: &str) {
         let Ok(mut guard) = self.limits.lock() else {
             return;
         };
@@ -1047,6 +1150,24 @@ impl Access {
                     list.pop_front();
                 }
                 l.global_until = Some(now + GLOBAL_WAIT);
+            }
+        }
+        if !key.is_empty() {
+            let klist = l.key_fails.entry(key.to_owned()).or_default();
+            klist.push_back(now);
+            while klist.front().is_some_and(|t| now - *t > FAIL_WINDOW) {
+                klist.pop_front();
+            }
+            if klist.len() >= FAILS_PER_ADDRESS {
+                if l.key_blocked.len() < MAX_SOURCES {
+                    klist.clear();
+                    l.key_blocked.insert(key.to_owned(), now + ADDRESS_BLOCK);
+                } else {
+                    while klist.len() > FAILS_PER_ADDRESS {
+                        klist.pop_front();
+                    }
+                    l.global_until = Some(now + GLOBAL_WAIT);
+                }
             }
         }
         l.global.push_back(now);
@@ -1219,44 +1340,124 @@ impl Access {
         self.store_history(TRUSTED_NAME, &all)
     }
 
-    /// Issues a single-use token that lets this controller key resume a
-    /// dropped session with the same permissions (host side); `session` is
-    /// the session it was issued in.
-    pub fn issue_resume(&self, key: &str, granted: &[Permission], session: u64) -> String {
-        let mut bytes = [0u8; 32];
-        let _ = getrandom::fill(&mut bytes);
-        let token = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
-        if let Ok(mut r) = self.resumes.lock() {
-            let now = Instant::now();
-            r.retain(|_, v| v.valid(now));
-            if r.len() >= MAX_RESUMES
-                && let Some(oldest) = r
-                    .iter()
-                    .min_by_key(|(_, v)| v.issued)
-                    .map(|(k, _)| k.clone())
-            {
-                r.remove(&oldest);
-            }
-            r.insert(
-                token.clone(),
-                Resume {
-                    key: key.to_owned(),
-                    granted: granted.to_vec(),
-                    issued: now,
-                    until: None,
-                    session,
-                },
-            );
+    /// Reports whether `origin` and `granted` are still authorized under the
+    /// host's current access settings (used on resume redemption and when
+    /// settings or credentials change).
+    fn resume_origin_valid(&self, origin: &GrantOrigin, granted: &[Permission]) -> bool {
+        let serve = self.serve();
+        if serve == Serve::None {
+            return false;
         }
-        token
+        match origin {
+            GrantOrigin::Confirmation => serve == Serve::All,
+            GrantOrigin::TempPassword(generation) => {
+                serve == Serve::All
+                    && self.temp_password_gen() == *generation
+                    && self.password_mode().accepts(Slot::Temporary)
+                    && self.without_asking()
+                    && {
+                        let grants = self.password_grants();
+                        granted.iter().all(|p| grants.contains(p))
+                    }
+            }
+            GrantOrigin::PermPassword(generation) => {
+                self.perm_password_gen() == *generation
+                    && self.password_mode().accepts(Slot::Permanent)
+                    && self.without_asking()
+                    && {
+                        let grants = self.password_grants();
+                        granted.iter().all(|p| grants.contains(p))
+                    }
+            }
+            GrantOrigin::AuthorizedKey(id) => {
+                self.without_asking()
+                    && crate::keys::authorized(&self.secrets)
+                        .iter()
+                        .any(|k| !k.off && k.id == *id)
+                    && {
+                        let grants = self.password_grants();
+                        granted.iter().all(|p| grants.contains(p))
+                    }
+            }
+        }
     }
 
-    /// Redeems a resume token for the controller key that holds it.
-    /// Returns: the permissions to grant again and the session it resumes;
-    /// None for an unknown, used, expired or foreign token.
-    pub fn take_resume(&self, token: &str, key: &str) -> Option<(Vec<Permission>, u64)> {
+    /// Drops any stored resume tokens whose grant origin or permissions are no
+    /// longer valid under the current access settings or authorized keys.
+    pub fn prune_invalid_resumes(&self) {
+        let now = Instant::now();
+        if let Ok(mut r) = self.resumes.lock() {
+            r.retain(|_, v| v.valid(now) && self.resume_origin_valid(&v.origin, &v.granted));
+        }
+    }
+
+    /// Issues a single-use token that lets this controller key resume a
+    /// dropped session with the same kind, post-quantum key, permissions and
+    /// grant origin (host side); `session` is the session it was issued in.
+    /// Returns: None if the OS random source fails (never issues a weak token).
+    pub fn issue_resume(
+        &self,
+        key: &str,
+        pq_key: Option<&str>,
+        kind: ResumeKind,
+        granted: &[Permission],
+        origin: GrantOrigin,
+        session: u64,
+    ) -> Option<String> {
+        let mut bytes = [0u8; 32];
+        if let Err(e) = getrandom::fill(&mut bytes) {
+            log::error!("access: OS random source failed; refusing to issue resume token: {e}");
+            return None;
+        }
+        let token = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+        let Ok(mut r) = self.resumes.lock() else {
+            return None;
+        };
+        let now = Instant::now();
+        r.retain(|_, v| v.valid(now));
+        if r.len() >= MAX_RESUMES
+            && let Some(oldest) = r
+                .iter()
+                .min_by_key(|(_, v)| v.issued)
+                .map(|(k, _)| k.clone())
+        {
+            r.remove(&oldest);
+        }
+        r.insert(
+            token.clone(),
+            Resume {
+                key: key.to_owned(),
+                pq_key: pq_key.map(str::to_owned),
+                kind,
+                granted: granted.to_vec(),
+                origin,
+                issued: now,
+                until: None,
+                session,
+            },
+        );
+        Some(token)
+    }
+
+    /// Redeems a resume token for the controller key, post-quantum key and
+    /// session kind that hold it, re-checking that its grant origin and
+    /// permissions are still authorized.
+    /// Returns: `(granted, session, origin)`, or None for an unknown, used,
+    /// expired, mismatched or revoked token.
+    pub fn take_resume(
+        &self,
+        token: &str,
+        key: &str,
+        pq_key: Option<&str>,
+        kind: ResumeKind,
+    ) -> Option<(Vec<Permission>, u64, GrantOrigin)> {
         let r = self.resumes.lock().ok()?.remove(token)?;
-        (r.key == key && r.valid(Instant::now())).then_some((r.granted, r.session))
+        let ok = r.key == key
+            && r.pq_key.as_deref() == pq_key
+            && r.kind == kind
+            && r.valid(Instant::now())
+            && self.resume_origin_valid(&r.origin, &r.granted);
+        ok.then_some((r.granted, r.session, r.origin))
     }
 
     /// Starts the resume window of a host session whose connection dropped:
@@ -1673,32 +1874,63 @@ mod tests {
         };
         let ip = at(7, "10.126.126.9");
         for _ in 0..FAILS_PER_ADDRESS - 1 {
-            a.failed(ip);
+            a.failed(ip, "key-attacker");
         }
-        assert!(a.admit(ip, false).is_ok());
-        a.failed(ip);
-        assert_eq!(a.admit(ip, false), Err(Refusal::RateLimited));
+        assert!(a.admit(ip, "key-attacker", false).is_ok());
+        a.failed(ip, "key-attacker");
         assert_eq!(
-            a.admit(ip, true),
+            a.admit(ip, "key-attacker", false),
+            Err(Refusal::RateLimited)
+        );
+        assert_eq!(
+            a.admit(ip, "key-other", true),
             Err(Refusal::RateLimited),
-            "the address block holds for everyone"
+            "the address block holds for everyone on a distinct address"
         );
         // The same address in another network, or by address, is another
         // device: its guesses are its own.
-        assert!(a.admit(at(8, "10.126.126.9"), false).is_ok());
-        assert!(a.admit(at(0, "10.126.126.9"), false).is_ok());
+        assert!(a.admit(at(8, "10.126.126.9"), "key-new", false).is_ok());
+        assert!(a.admit(at(0, "10.126.126.9"), "key-new", false).is_ok());
         for i in 0..=GLOBAL_FAILS {
-            a.failed(Source {
-                network: 7,
-                ip: IpAddr::from([10, 0, 1, (i % 250) as u8]),
-            });
+            a.failed(
+                Source {
+                    network: 7,
+                    ip: IpAddr::from([10, 0, 1, (i % 250) as u8]),
+                },
+                "",
+            );
         }
         let other = at(7, "10.126.126.77");
-        assert_eq!(a.admit(other, false), Err(Refusal::RateLimited));
+        assert_eq!(a.admit(other, "key-new", false), Err(Refusal::RateLimited));
         assert!(
-            a.admit(other, true).is_ok(),
+            a.admit(other, "key-trusted", true).is_ok(),
             "pinned keys are exempt from the global backoff"
         );
+    }
+
+    #[test]
+    fn shared_loopback_blocks_unpinned_peers_while_sparing_unrelated_pinned_keys() {
+        let a = access();
+        let lo = Source {
+            network: u64::MAX,
+            ip: IpAddr::from([127, 0, 0, 1]),
+        };
+        for _ in 0..FAILS_PER_ADDRESS {
+            a.failed(lo, "key-attacker");
+        }
+        // Unpinned peers arriving via official-core loopback are blocked.
+        assert_eq!(
+            a.admit(lo, "key-attacker", false),
+            Err(Refusal::RateLimited)
+        );
+        assert_eq!(a.admit(lo, "key-rotated", false), Err(Refusal::RateLimited));
+        // An unrelated pinned device sharing loopback is still admitted.
+        assert!(a.admit(lo, "key-pinned", true).is_ok());
+        // If that pinned device itself fails five times, its own key is blocked.
+        for _ in 0..FAILS_PER_ADDRESS {
+            a.failed(lo, "key-pinned");
+        }
+        assert_eq!(a.admit(lo, "key-pinned", true), Err(Refusal::RateLimited));
     }
 
     #[test]
@@ -1820,17 +2052,178 @@ mod tests {
     }
 
     #[test]
-    fn resume_tokens_are_single_use_and_bound_to_their_key() {
+    fn resume_tokens_are_single_use_and_bound_to_their_key_kind_and_pq() {
         let a = access();
-        let t = a.issue_resume("key-A", &[Permission::ViewScreen], 7);
-        assert_eq!(a.take_resume(&t, "key-B"), None, "another key");
-        let t = a.issue_resume("key-A", &[Permission::ViewScreen], 7);
+        let t = a
+            .issue_resume(
+                "key-A",
+                Some("pq-A"),
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
+        assert_eq!(
+            a.take_resume(&t, "key-B", Some("pq-A"), ResumeKind::Desktop),
+            None,
+            "another key"
+        );
+        // Cross-kind and PQ-downgrade attempts are refused (and consume the token).
+        let t_kind = a
+            .issue_resume(
+                "key-A",
+                Some("pq-A"),
+                ResumeKind::Tunnel(crate::tunnel::Service::Ssh),
+                &[Permission::UseSsh],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
+        assert_eq!(
+            a.take_resume(&t_kind, "key-A", Some("pq-A"), ResumeKind::Desktop),
+            None,
+            "tunnel token cannot resume desktop"
+        );
+        let t_svc = a
+            .issue_resume(
+                "key-A",
+                Some("pq-A"),
+                ResumeKind::Tunnel(crate::tunnel::Service::Ssh),
+                &[Permission::UseSsh],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
+        assert_eq!(
+            a.take_resume(
+                &t_svc,
+                "key-A",
+                Some("pq-A"),
+                ResumeKind::Tunnel(crate::tunnel::Service::Vnc)
+            ),
+            None,
+            "ssh tunnel token cannot resume vnc tunnel"
+        );
+        let t_pq = a
+            .issue_resume(
+                "key-A",
+                Some("pq-A"),
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
+        assert_eq!(
+            a.take_resume(&t_pq, "key-A", None, ResumeKind::Desktop),
+            None,
+            "PQ-authenticated token cannot downgrade to classical on resume"
+        );
+
+        let t = a
+            .issue_resume(
+                "key-A",
+                Some("pq-A"),
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
         // The token names the session it resumes, which the new one ends.
         assert_eq!(
-            a.take_resume(&t, "key-A"),
-            Some((vec![Permission::ViewScreen], 7))
+            a.take_resume(&t, "key-A", Some("pq-A"), ResumeKind::Desktop),
+            Some((vec![Permission::ViewScreen], 7, GrantOrigin::Confirmation))
         );
-        assert_eq!(a.take_resume(&t, "key-A"), None, "used once");
+        assert_eq!(
+            a.take_resume(&t, "key-A", Some("pq-A"), ResumeKind::Desktop),
+            None,
+            "used once"
+        );
+    }
+
+    #[test]
+    fn revoking_credentials_or_tightening_grants_invalidates_auto_grant_resumes() {
+        let a = access();
+        let temp_g = a.temp_password_gen();
+        let perm_g = a.perm_password_gen();
+        let t_temp = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen, Permission::Files],
+                GrantOrigin::TempPassword(temp_g),
+                1,
+            )
+            .unwrap();
+        let t_perm = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen, Permission::Files],
+                GrantOrigin::PermPassword(perm_g),
+                2,
+            )
+            .unwrap();
+        let t_conf = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen, Permission::Files],
+                GrantOrigin::Confirmation,
+                3,
+            )
+            .unwrap();
+        // Regenerating temporary password invalidates temporary-password resume,
+        // leaving permanent-password and manually-confirmed resumes intact.
+        a.note_temp_password_changed();
+        assert!(
+            a.take_resume(&t_temp, "key-A", None, ResumeKind::Desktop)
+                .is_none()
+        );
+
+        // Removing `files` from password_grants invalidates the permanent-password
+        // resume that carried `files`, while keeping manually confirmed sessions.
+        a.set_password_grants(vec![Permission::ViewScreen]).unwrap();
+        assert!(
+            a.take_resume(&t_perm, "key-A", None, ResumeKind::Desktop)
+                .is_none()
+        );
+        assert!(
+            a.take_resume(&t_conf, "key-A", None, ResumeKind::Desktop)
+                .is_some()
+        );
+
+        // Turning off Connect without asking invalidates authorized-key resume.
+        let added = crate::keys::add_login(
+            a.secrets(),
+            "k",
+            &base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0x22u8; 32]),
+            Some(crate::keys::KeyType::MlDsa65),
+        )
+        .unwrap();
+        let auth = crate::keys::add_authorized(a.secrets(), "k", added["public"].as_str().unwrap())
+            .unwrap();
+        let t_key = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::AuthorizedKey(auth.id.clone()),
+                4,
+            )
+            .unwrap();
+        crate::keys::set_authorized(a.secrets(), &auth.id, true).unwrap();
+        a.prune_invalid_resumes();
+        assert!(
+            a.take_resume(&t_key, "key-A", None, ResumeKind::Desktop)
+                .is_none()
+        );
     }
 
     /// Regression: a token expired two minutes after it was issued, so a
@@ -1839,29 +2232,68 @@ mod tests {
     #[test]
     fn resume_tokens_count_from_the_drop_and_die_with_a_host_side_end() {
         let a = access();
-        let t = a.issue_resume("key-A", &[Permission::ViewScreen], 7);
+        let t = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
         // However long connected: no expiry while the session lives.
         assert_eq!(a.resumes.lock().unwrap()[&t].until, None);
         a.resume_dropped(7);
         let until = a.resumes.lock().unwrap()[&t].until.unwrap();
         assert!(until > Instant::now() + RESUME_WINDOW - Duration::from_secs(5));
         assert_eq!(
-            a.take_resume(&t, "key-A"),
-            Some((vec![Permission::ViewScreen], 7))
+            a.take_resume(&t, "key-A", None, ResumeKind::Desktop),
+            Some((vec![Permission::ViewScreen], 7, GrantOrigin::Confirmation))
         );
         // Ended by the host: its tokens go, others stay.
-        let t7 = a.issue_resume("key-A", &[Permission::ViewScreen], 7);
-        let t8 = a.issue_resume("key-A", &[Permission::ViewScreen], 8);
+        let t7 = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                7,
+            )
+            .unwrap();
+        let t8 = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                8,
+            )
+            .unwrap();
         a.drop_resumes(7);
-        assert_eq!(a.take_resume(&t7, "key-A"), None);
-        assert!(a.take_resume(&t8, "key-A").is_some());
+        assert_eq!(a.take_resume(&t7, "key-A", None, ResumeKind::Desktop), None);
+        assert!(
+            a.take_resume(&t8, "key-A", None, ResumeKind::Desktop)
+                .is_some()
+        );
         // Dropped, and the window passed.
-        let t9 = a.issue_resume("key-A", &[Permission::ViewScreen], 9);
+        let t9 = a
+            .issue_resume(
+                "key-A",
+                None,
+                ResumeKind::Desktop,
+                &[Permission::ViewScreen],
+                GrantOrigin::Confirmation,
+                9,
+            )
+            .unwrap();
         a.resume_dropped(9);
         if let Ok(mut r) = a.resumes.lock() {
             r.get_mut(&t9).unwrap().until = Some(Instant::now());
         }
-        assert_eq!(a.take_resume(&t9, "key-A"), None);
+        assert_eq!(a.take_resume(&t9, "key-A", None, ResumeKind::Desktop), None);
     }
 
     /// Regression: with the block table full, the block that ran out
@@ -1876,16 +2308,16 @@ mod tests {
         };
         for i in 0..=MAX_SOURCES as u64 {
             for _ in 0..FAILS_PER_ADDRESS {
-                a.failed(source(i));
+                a.failed(source(i), "");
             }
         }
         assert_eq!(a.limits.lock().unwrap().blocked.len(), MAX_SOURCES);
-        assert_eq!(a.admit(source(0), true), Err(Refusal::RateLimited));
+        assert_eq!(a.admit(source(0), "", true), Err(Refusal::RateLimited));
         // The source past the table is not blocked of its own, but its
         // failures stay and unpinned controllers wait.
         let last = source(MAX_SOURCES as u64);
         assert!(!a.limits.lock().unwrap().blocked.contains_key(&last));
-        assert_eq!(a.admit(last, false), Err(Refusal::RateLimited));
+        assert_eq!(a.admit(last, "", false), Err(Refusal::RateLimited));
     }
 
     /// Regression: the per-address tables kept every source that ever
@@ -1894,15 +2326,20 @@ mod tests {
     fn the_login_limits_stay_bounded() {
         let a = access();
         for i in 0..(MAX_SOURCES * 2) as u64 {
-            a.failed(Source {
-                network: i,
-                ip: IpAddr::from([10, 0, 0, 1]),
-            });
+            a.failed(
+                Source {
+                    network: i,
+                    ip: IpAddr::from([10, 0, 0, 1]),
+                },
+                &format!("key-{i}"),
+            );
         }
         {
             let l = a.limits.lock().unwrap();
             assert!(l.fails.len() <= MAX_SOURCES, "{}", l.fails.len());
             assert!(l.blocked.len() <= MAX_SOURCES);
+            assert!(l.key_fails.len() <= MAX_SOURCES);
+            assert!(l.key_blocked.len() <= MAX_SOURCES);
         }
         // Expired entries go at the next failure.
         let old = Source {
@@ -1920,10 +2357,13 @@ mod tests {
             l.fails.insert(old, VecDeque::from([long_ago]));
             l.blocked.insert(old, long_ago);
         }
-        a.failed(Source {
-            network: 2,
-            ip: IpAddr::from([10, 0, 0, 3]),
-        });
+        a.failed(
+            Source {
+                network: 2,
+                ip: IpAddr::from([10, 0, 0, 3]),
+            },
+            "",
+        );
         let l = a.limits.lock().unwrap();
         assert!(!l.fails.contains_key(&old) && !l.blocked.contains_key(&old));
     }

@@ -1,5 +1,16 @@
 # 版本历史
 
+## 1.3.0（2026-12-13）
+
+- **高刷串流与原尺寸 `raw-rgba`/`mjpeg` 解码修复（`core/third_party/rustdesk-qos`、`kyokai-core`、`internal/gui`）**：将 `VideoQoS` `MAX_FPS` 由 120 提升至 240，下调帧率上限立即生效并引入拥塞感知输入提帧（`user_in_congestion`），使最高 240 fps 的各档位稳定收敛并在排队/拥塞时及时退让；将 NV12 `Bitmap.UpdateYUV` 限定为仅对输出 YUV 的编解码器启用（`codecOutputsYUV` / `wantsNV12`），修复原尺寸 `raw-rgba` 占位画面与 NanoKVM `mjpeg` 解码失败（`TestViewerShowFullSizeRawAndMJPEG`；[remote-desktop.md](remote-desktop.md)）。
+- **交付限速、自适应分片、NEON BGRA → NV12 与查看端资源优化（`kyokai-core`、`internal/gui`）**：新增 `video::DeliveryControl`（`[64 KiB, 4 MiB]` BDP 字节预算，拥塞排空收紧至 1× BDP；在采集与会话发送两端同步执行写入积压与最老在途帧时长门控；已确认载荷有效吞吐 EWMA、平滑恢复、静屏保护与仅探测学习基线 RTT）、按码率动态分片（`8 / 16 / ~64 KiB`）、字节感知的 `Out::bulk_room`、可选 `Message::Stats` 遥测（`sent_bitrate`、`wire_bitrate`、`queue_ms`）、高帧率次线性码率缩放、运动停止 250 ms 单帧 P 帧锐化刷新、多屏 1.8× 总预算与活动屏 1.5× 加权、活动负载 `RouteMeter` 门控、成对行 + 按位精确 `aarch64` NEON `bgra_to_nv12_planes`（1080p `1.93 → 1.13 ms`，4K → 1080p `6.48 → 1.60 ms`）、查看端按需槽位分配、多屏 NV12 `UpdateYUV`、桌面分段计时、隐藏标签页 2 fps 节流与即时恢复关键帧，以及发布构建 `streambench`（[platform-notes.md](platform-notes.md)）。
+- **EasyTier 网内应用层安全加固（`kyokai-core`）**：将 `media::MAX_FRAME_BYTES` 对齐至 `(32 << 20) - 64`（匹配 `localapi.MaxPacket`）并新增 48 MiB 共享重组与 64 MiB 队列字节上限；恢复令牌绑定控制端设备密钥、后量子密钥、`ResumeKind` 与 `GrantOrigin`（系统随机源失败拒绝签发），更换密码、关闭/移除密钥、关闭“无需确认即可连接”或收紧密码授权时立即作废受影响的自动授权恢复令牌（保留手动确认恢复与已在线会话）；新增按设备密钥限流及官方核心共用回环下已固定设备的公平放行；向未固定被控端发送的 `client_hello` 仅附别名（`About::name_only()`）；非 macOS 主机禁用 VNC 回环 UDP 中继，macOS 仅在观测到 Apple 屏幕共享明文 `RFB 003.889\n` 问候并经 `/usr/sbin/lsof` 核实套接字进程归属后放行，否则 fail-closed 且保持普通 RFB TCP 可用（[security.md](security.md)、[identity-and-access.md](identity-and-access.md)、[remote-services.md](remote-services.md)）。
+- **默认开启“尝试直接连接”（`kyokai-core`、`internal/gui`）**：新配置与首次运行引导的 `direct` 默认设为 `true`，同时保留已显式保存的 `"direct": false`（[networking.md](networking.md)）。
+- **新增 Kyokai 登录密钥仅支持 ML-DSA-65（`kyokai-core`、`internal/gui`、`internal/ctl`）**：停止支持生成、导入或授权新的 Ed25519 密钥（`kyokai keys-generate` 改为生成 ML-DSA-65；SSH 仍支持导入 2048 位以上 RSA 与 ECDSA P-256/P-384），机密存储中既有旧 Ed25519 密钥在移除前仍可继续用于 Kyokai 登录与 SSH（[identity-and-access.md](identity-and-access.md)）。
+- **协议与 ABI**：保持不变（`PROTOCOL = 10`、`ABI_VERSION = 11`、`本地 API = 2`），与 `1.2.2` 双向兼容。
+- **Android**：`versionCode = 10300`。
+- **上游与依赖**：将已撤回的 `serde`、`serde_core`、`serde_derive` 由 `1.0.229` 升至 `1.0.230`。已检查、未变：MyGo v1.0.0-beta.12、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-13 检查）。
+
 ## 1.2.2（2026-12-12）
 
 - **选项卡的 × 恢复（`internal/gui`）**：1.2.1 中带名称的顶栏选项卡（包括显示中的那个）不画 ×；现在每个小窗的选项卡在带名称或只剩图标与 × 时都重新有 ×，与它的标题栏一样（`topTabPill`；`TestTopTabsFit` 在窗口变窄与重新变宽时清点它们）。

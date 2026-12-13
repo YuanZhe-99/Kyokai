@@ -328,4 +328,60 @@ mod tests {
             assert_eq!(info(id), None);
         }
     }
+
+    #[test]
+    fn rgba_decoders_support_full_half_skip_and_refuse_nv12() {
+        let id = open(br#"{"codec":"raw-rgba","width":4,"height":2}"#).unwrap();
+        let raw = vec![0x80u8; 4 * 2 * 4];
+        let mut full = vec![0u8; 4 * 2 * 4];
+        assert_eq!(
+            decode(id, &raw, &mut Sink::new(Want::Full, &mut full)).unwrap(),
+            Some((4, 2))
+        );
+        let mut half = vec![0u8; 2 * 4];
+        assert_eq!(
+            decode(id, &raw, &mut Sink::new(Want::Half, &mut half)).unwrap(),
+            Some((4, 2))
+        );
+        let mut dummy = [0u8; 1];
+        assert_eq!(
+            decode(id, &raw, &mut Sink::new(Want::Skip, &mut dummy)).unwrap(),
+            Some((4, 2))
+        );
+        let mut nv12 = vec![0u8; 4 * 2 * 3 / 2];
+        assert!(decode(id, &raw, &mut Sink::new(Want::Nv12, &mut nv12)).is_err());
+        close(id);
+    }
+
+    #[test]
+    fn yuv_decoder_supports_nv12_full_half_and_skip() {
+        let mut enc =
+            crate::soft::Encoder::new(crate::soft::Codec::Vp9, 64, 36, 30, 500_000, false).unwrap();
+        let bgra = vec![0x60u8; 64 * 36 * 4];
+        enc.picture(&bgra, 64, 36, 64 * 4);
+        let units = enc.encode(true, std::time::Duration::ZERO).unwrap();
+        let frame = &units[0].0;
+        let id = open(br#"{"codec":"vp9-sw","width":64,"height":36}"#).unwrap();
+        let mut nv12 = vec![0u8; 64 * 36 * 3 / 2];
+        assert_eq!(
+            decode(id, frame, &mut Sink::new(Want::Nv12, &mut nv12)).unwrap(),
+            Some((64, 36))
+        );
+        let mut full = vec![0u8; 64 * 36 * 4];
+        assert_eq!(
+            decode(id, frame, &mut Sink::new(Want::Full, &mut full)).unwrap(),
+            Some((64, 36))
+        );
+        let mut half = vec![0u8; 32 * 18 * 4];
+        assert_eq!(
+            decode(id, frame, &mut Sink::new(Want::Half, &mut half)).unwrap(),
+            Some((64, 36))
+        );
+        let mut dummy = [0u8; 1];
+        assert_eq!(
+            decode(id, frame, &mut Sink::new(Want::Skip, &mut dummy)).unwrap(),
+            Some((64, 36))
+        );
+        close(id);
+    }
 }

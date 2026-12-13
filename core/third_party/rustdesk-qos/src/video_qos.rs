@@ -1,7 +1,9 @@
 // Vendored from RustDesk (https://github.com/rustdesk/rustdesk), src/server/video_qos.rs,
 // commit 23e5bb471a040d62f0a6ad52591fb30784265b73. License: AGPL-3.0 (RustDesk).
 // Modified by Kyokai: RustDesk's server module, scrap's codec items, hbb_common's get_time and
-// its config come from crate::shim; nothing else changed.
+// its config come from crate::shim; MAX_FPS raised to 240 to match Kyokai's high-refresh tiers;
+// user_custom_fps and user_auto_adjust_fps clamp active targets and refresh stream FPS at once;
+// user_in_congestion exposes confirmed congestion state for Kyokai's input-boost guard.
 
 use crate::shim::*;
 use crate::shim::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
@@ -55,7 +57,7 @@ delay:
 // Constants
 pub const FPS: u32 = 30;
 pub const MIN_FPS: u32 = 1;
-pub const MAX_FPS: u32 = 120;
+pub const MAX_FPS: u32 = 240;
 pub const INIT_FPS: u32 = 15;
 const MIN_AUTO_FPS: u32 = 5;
 
@@ -425,6 +427,14 @@ impl VideoQoS {
         }
         if let Some(user) = self.users.get_mut(&id) {
             user.custom_fps = Some(fps);
+            let cap = user.fps_cap();
+            if let Some(cur) = user.delay.fps.as_mut() {
+                *cur = (*cur).min(cap);
+            }
+            if let Some(prev) = user.delay.fps_before_congestion.as_mut() {
+                *prev = (*prev).min(cap);
+            }
+            self.adjust_fps();
         }
     }
 
@@ -434,7 +444,23 @@ impl VideoQoS {
         }
         if let Some(user) = self.users.get_mut(&id) {
             user.auto_adjust_fps = Some(fps);
+            let cap = user.fps_cap();
+            if let Some(cur) = user.delay.fps.as_mut() {
+                *cur = (*cur).min(cap);
+            }
+            if let Some(prev) = user.delay.fps_before_congestion.as_mut() {
+                *prev = (*prev).min(cap);
+            }
+            self.adjust_fps();
         }
+    }
+
+    /// Reports whether viewer `id` currently shows confirmed congestion
+    /// (two consecutive bad delay replies or an outstanding probe past 2 s).
+    pub fn user_in_congestion(&self, id: i32) -> bool {
+        self.users
+            .get(&id)
+            .is_some_and(|u| u.delay.consecutive_bad_samples >= 2 || u.delay.stall_ticks > 0)
     }
 
     pub fn user_image_quality(&mut self, id: i32, image_quality: i32) {
@@ -1014,6 +1040,96 @@ mod tests {
         qos.user_custom_fps(1, 12);
         qos.user_network_delay(1, 800);
         assert_eq!(qos.fps(), 12);
+    }
+
+    #[test]
+    fn all_menu_fps_caps_including_144_and_240_converge_under_low_delay() {
+        for cap in [5, 10, 15, 20, 24, 30, 45, 60, 90, 120, 144, 240] {
+            let mut qos = VideoQoS::default();
+            qos.advance_ms(2000);
+            qos.on_connection_open(1);
+            qos.new_display("screen".into());
+            qos.set_support_changing_quality("screen", true);
+            qos.user_custom_fps(1, cap);
+            qos.advance_ms(1100);
+            for _ in 0..16 {
+                qos.user_network_delay(1, 10);
+                qos.store_bitrate(2083);
+                qos.update_display_data("screen", qos.fps() as usize);
+                qos.advance_ms(1000);
+            }
+            assert_eq!(qos.fps(), cap, "cap {cap} did not converge");
+        }
+    }
+
+    #[test]
+    fn switching_high_fps_caps_up_and_down_updates_targets() {
+        let mut qos = VideoQoS::default();
+        qos.advance_ms(2000);
+        qos.on_connection_open(1);
+        qos.new_display("screen".into());
+        qos.set_support_changing_quality("screen", true);
+        qos.user_custom_fps(1, 60);
+        qos.advance_ms(1100);
+        for _ in 0..8 {
+            qos.user_network_delay(1, 10);
+            qos.update_display_data("screen", qos.fps() as usize);
+            qos.advance_ms(1000);
+        }
+        assert_eq!(qos.fps(), 60);
+
+        // Switching 60 -> 240 must climb smoothly to 240 rather than ignoring 240.
+        qos.user_custom_fps(1, 240);
+        for _ in 0..16 {
+            qos.user_network_delay(1, 10);
+            qos.update_display_data("screen", qos.fps() as usize);
+            qos.advance_ms(1000);
+        }
+        assert_eq!(qos.fps(), 240);
+
+        // Lowering the cap (e.g. decode-rate throttle or user menu) takes effect at once.
+        qos.user_custom_fps(1, 30);
+        assert_eq!(qos.fps(), 30);
+        assert_eq!(qos.users[&1].delay.fps, Some(30));
+
+        // Out-of-range values are ignored without losing the current cap.
+        qos.user_custom_fps(1, 0);
+        qos.user_custom_fps(1, 241);
+        assert_eq!(qos.fps(), 30);
+    }
+
+    #[test]
+    fn high_fps_responds_to_congestion_and_recovers() {
+        let mut qos = VideoQoS::default();
+        qos.advance_ms(2000);
+        qos.on_connection_open(1);
+        qos.new_display("screen".into());
+        qos.set_support_changing_quality("screen", true);
+        qos.user_custom_fps(1, 240);
+        qos.advance_ms(1100);
+        for _ in 0..12 {
+            qos.user_network_delay(1, 10);
+            qos.update_display_data("screen", qos.fps() as usize);
+            qos.advance_ms(1000);
+        }
+        assert_eq!(qos.fps(), 240);
+        assert!(!qos.user_in_congestion(1));
+
+        for _ in 0..3 {
+            qos.user_network_delay(1, 1200);
+            qos.update_display_data("screen", qos.fps() as usize);
+            qos.advance_ms(1000);
+        }
+        assert!(qos.user_in_congestion(1));
+        assert!(qos.fps() < 240);
+
+        for _ in 0..4 {
+            qos.user_network_delay(1, 10);
+            qos.update_display_data("screen", qos.fps() as usize);
+            qos.advance_ms(1000);
+        }
+        assert!(!qos.user_in_congestion(1));
+        assert_eq!(qos.fps(), 240);
     }
 
     mod adaptation;

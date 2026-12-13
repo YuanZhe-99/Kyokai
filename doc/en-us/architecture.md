@@ -64,7 +64,7 @@ integers and pointers only:
 | `kyokai_media_read(session, buf, cap, timeout_ms) -> i64` | Waits for a controller session's next media packet (this and `kyokai_media_write` find the session without the core's lock, so no call delays video, input or a tunnel) (a tunnel's session: its bytes, packet 14) and copies it into the caller's buffer; -1 timeout, -2 ended, -3 too large |
 | `kyokai_media_write(session, ptr, len) -> i32` | Passes a control packet from the GUI (input, key-frame request) to the session: 0, -1 malformed, -2 ended, -3 refused as behind; input never waits — moves, presses, clicks and text are refused while the session cannot take input, releases never are (`session::InputGate`) — and other messages wait 200 ms at most; a tunnel's bytes (packet 14) always wait for room |
 | `kyokai_decoder_open(json, len) -> u64` | Opens a viewer decoder for a stream (`{codec, width, height}`); 0 when the codec is not available. Needs no started core |
-| `kyokai_decoder_decode(id, frame, len, want, out, cap, *w, *h) -> i32` | Decodes one frame; a finished picture is converted straight into the caller's buffer (borrowed, written from its start) as `want` asks: 0 RGBA at its size, 1 RGBA at half its size (each side rounded up), 2 not at all (a newer frame waits; nothing written). 1 picture, with its full size in `*w`, `*h`; 0 needs more input; -1 error or an unknown `want`; -3 the picture as wanted does not fit `cap` |
+| `kyokai_decoder_decode(id, frame, len, want, out, cap, *w, *h) -> i32` | Decodes into the caller's borrowed buffer, starting at byte zero. `want` selects 0 full RGBA, 1 half RGBA (round each side up), 2 decode only, 3 packed NV12 (Y then interleaved UV, for YUV sources), or 4 full BGRA. Returns 1 for a picture with its full size in `*w`, `*h`, 0 for more input, -1 for an error or unsupported conversion, -3 for insufficient `cap`. |
 | `kyokai_decoder_info(id, out, cap) -> i32` | Writes `{decoder, hardware}` JSON into the caller's buffer: which decoder it is (`videotoolbox`, `media-foundation`, `libvpx`, `libaom`) and whether it decodes in hardware, as it reports; the length, -1 unknown handle, -3 too large |
 | `kyokai_decoder_close(id)` | Releases a decoder |
 | `kyokai_audio_open() -> u64` | Opens a decoder of the host's sound (Opus); 0 when it cannot. Needs no started core |
@@ -161,9 +161,14 @@ runtime statically, so nothing is resolved through the search path.
   paused (packet 15, `{paused}`) from the engine, and from 0.8.4 the frames of a multi-display
   view (packet 17, `[17, stream, flags, time u64, data]`, [protocol.md](protocol.md), "Multiple
   displays in one view"), and control messages from the GUI, among them `clipboard-use`, which the engine keeps for the session
-  and never forwards; the GUI asks for a key frame first. `tunnel.open` (`{tunnel: {device_id,
+  and never forwards. The GUI asks for a key frame first. The engine passes packets of up to
+  32 MiB including the local header to the GUI (`localapi.MaxPacket`), matching the wire
+  reassembly ceiling (`media::MAX_FRAME_BYTES`, 32 MiB minus 64 bytes, which still fits a 4K
+  raw RGBA picture) so every accepted frame is deliverable; the core also caps total in-progress
+  multi-stream reassembly (`48 MiB`) and queued controller packets (`64 MiB`).
+  `tunnel.open` (`{tunnel: {device_id,
   address?, route?, service}}`) answers once the host admitted the tunnel (after up to 90 seconds) or names
-  why not, then carries the tunnel's bytes as packets 14 both ways
+  why not, then carries the tunnel's bytes as packets 14 and VNC media datagrams as packets 18 both ways
   ([remote-services.md](remote-services.md)). These additions change no request's
   meaning, so the local API stays at version 2: an older engine ignores `clipboard-use` and an
   older GUI ignores packets 13 and 15. The status includes the open host

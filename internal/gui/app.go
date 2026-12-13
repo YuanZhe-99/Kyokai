@@ -216,7 +216,7 @@ func New(profile, stateDir, socket string) *App {
 		_ = savePrefs(stateDir, a.prefs)
 	}
 	if a.prefs.Tour == tourPending {
-		a.tour, a.permissionsAsked = &tour{}, true
+		a.tour, a.permissionsAsked = &tour{direct: true}, true
 	}
 	a.link = newServiceLink(a)
 	a.home = &homeTab{app: a}

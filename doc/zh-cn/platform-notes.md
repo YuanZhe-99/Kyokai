@@ -98,6 +98,52 @@ Studio 2026）：
 | 有丢包路径上的传输（2026-12-09，随 1.1.0 发布） | Windows 11 ARM64，release 模式的 `linkbench` 测试：同一进程中的两个内嵌 EasyTier 节点经本机上的 UDP 中转相连，先发送 15 秒每秒 60 帧、10 Mbit/s 的流并每 10 毫秒附带一次输入，再批量传输；修改前（smoltcp 只有 200 毫秒的超时下限，不启用前向纠错）与修改后（选择性确认恢复加 RFC 6675 的重复确认计数、CUBIC 按字节增长及其随机丢包判断、启用前向纠错）各运行两次。10 毫秒往返、1 % 丢包：晚于 200 毫秒的帧 6.4 / 4.1 % → 0 %，帧 p99 445 → 44 / 51 毫秒，输入 p99 196 / 191 → 31 / 10 毫秒，批量 9.5 → 21.5 Mbit/s。40 毫秒、0.5 %：送达的帧（共 901）403 / 402 → 844 / 879，晚到 62 / 59 % → 0.8 / 0 %，输入 p99 203 / 182 → 28 / 56 毫秒，批量 4.6 / 3.8 → 15.1 / 15.6 Mbit/s；仅 smoltcp 的修改（不启用前向纠错）785 / 678 帧，6.9 / 7.7 Mbit/s，输入 p99 68 / 79 毫秒。40 毫秒、2 %：162 / 192 → 621 / 569 帧，晚到 99 % → 17 / 20 %，批量 1.8 / 1.7 → 7.4 / 5.4 Mbit/s。40 毫秒、0.5 % 且四个一串：290 / 297 → 673 / 796 帧，晚到 66 / 65 % → 9.4 / 1.8 %，批量 2.0 / 2.1 → 8.1 / 7.6 Mbit/s。局域网：每帧都准时，批量 309–402 → 391–432 Mbit/s。完整的本地检查（`deps check` 全部为最新、`gofmt`、`go vet`、`go test ./...`、`CGO_ENABLED=0 go test ./...`、`mygo vet`、`mygo i18n check` 1478 条消息、`checkdocs`、`cargo fmt`、`cargo clippy --all-targets -- -D warnings`、`cargo test --workspace`［369 个 `kyokai-core`、5 个基于模拟链路的 `smoltcp`、2 个 `rustdesk-dxgi`、72 个 `rustdesk-qos`］、内置 smoltcp 自己的 683 个测试、`cargo deny check`）。尚未运行：经真实有丢包路径的实际会话，以及与官方 EasyTier 服务器之间的前向纠错 |
 | Windows 被控端 WASAPI 破音修复（2026-12-10，1.1.2） | Windows 11 ARM64：完整本地门禁（`deps check` 全部 8 项为最新、`gofmt`、`go vet ./...`、`go test ./...`、`CGO_ENABLED=0 go test ./...`、`go tool mygo vet .`、`go tool mygo i18n check` 1478 条消息、`checkdocs`、Pi 1.9.1 下 `bun test` 18/18、`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`［374 个 `kyokai-core`、5 个 `smoltcp`、2 个 `rustdesk-dxgi`、72 个 `rustdesk-qos`］、`cargo deny check`）。`audio::tests` 中新增回归测试均通过：`idle_flush_never_injects_silence_during_active_playback`（10 毫秒与 20 毫秒 WASAPI 周期下每 5 毫秒轮询，Opus 往返无合成静音插入、精确 50/50 帧）、`idle_flush_flushes_silence_gate_after_playback_stops`、`wasapi_format_parsing_and_decoding`（`F32`、`I16`、`I24`、`I32`、`WAVEFORMATEXTENSIBLE`、限幅/NaN 清洗）、`resampler_resets_phase_and_sanitizes_samples` 以及 `wasapi_loopback_opens_default_output`（打开本机真实默认输出设备：192 kHz、2 声道、`F32`、10 毫秒周期）。尚未运行：macOS 控制端连接 Windows 被控端的双机实听验证 |
 | 顶栏选项卡中的控件（2026-12-11，1.1.3） | Windows 11 ARM64：完整本地门禁（`deps check`（8 项均为最新）、`gofmt`、`go vet ./...`、`go test -count=1 ./...`、`CGO_ENABLED=0 go test -count=1 ./...`、`mygo vet`、`mygo i18n check`（1478 条消息）、`checkdocs`、`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（374 `kyokai-core`、5 `smoltcp`、2 `rustdesk-dxgi`、72 `rustdesk-qos`）、`cargo deny`）。无界面（`ui.Tester`，已查看截图）：桌面的控件在 1600 点时位于选项卡中、900 点时位于标题栏中，以 8 点为一步在 900→1700→900 之间拉动恰好移动两次，两个小窗保留标题栏，最大化的小窗的控件连同“还原”与它自己的 × 位于分组的选项卡中，AI 会话的“重命名”，单独的主页（`TestTopTabControls*`、`TestTopTabSplitListCloses`）。原生：`scripts/build.sh windows/arm64` 的构建，全新配置，顶栏选项卡：单独的主页与本机的 AI 会话各只有一行，控件位于选项卡中，在窗口最小宽度时也是如此；从列表分屏后两个小窗都有标题栏；最大化后小窗的控件、“还原”与 × 位于分组的选项卡中，“还原”使标题栏回来；选择器或分屏列表打开期间什么都不移动。原生运行发现分屏列表一直被当作打开（已修复，`TestTopTabSplitListCloses`）以及单独的主页从不符合条件（已修复，`TestTopTabControlsHome`）。未在原生中运行：选项卡中的桌面、远程桌面或 VNC 控制栏（此处没有被控设备；无界面测试已覆盖） |
+| 串流控制和会话检查（2026-12-12，1.2.2，`5b7640c`） | Windows 11 ARM64。Go 测试（默认及 `CGO_ENABLED=0`）、Go 和 MyGo vet、格式检查、MyGo i18n（1261 条消息）、文档镜像、Clippy 和 Rust 工作区测试通过（核心 313 项、smoltcp 5 项、DXGI 2 项、QoS 72 项，忽略 12 项）。既有测试覆盖被控端密钥变更、混合加密策略、权限子集、登录限流、移除设备、一次性令牌、恢复时丢弃输入、文件和剪贴板权限、状态查看及本地隧道转发。`cargo deny` 通过并报告警告，包括 `serde`、`serde_core` 和 `serde_derive` 的 1.0.229 版本已撤回。未对在线设备做安全测试。 |
+| 帧率与输出格式检查（2026-12-12，1.2.2） | 常规测试以外的两项临时本机诊断复现问题。每个 `VideoQoS` 一个查看者，开启自适应码率，每秒用当前帧率调用 `update_display_data`，再调用 `store_bitrate(2083)` 和 `user_network_delay(1, 10)`，共 12 轮。请求 30、60、90、120、144、240 fps 时，最终目标依次为 30、60、90、120、30、30。第 6 轮从 60 改为 240 后最终仍为 60。此处只测 QoS 目标，未叠加会话的输入提帧。另用 Go 测试覆盖文件把一帧 320×180 `raw-rgba` 和一帧合成的 1920×1080 `mjpeg` 交给实际的调试版 DLL 与 `viewer.show`，后面没有更新的帧等待。两者直接用 `core.Full` 解码和 `fit=2` 均成功，`fit=1` 请求 NV12 时均失败。未用实体 NanoKVM，未测显示器实际呈现时间。 |
+| 转换耗时（2026-12-12，1.2.2） | Windows 11 ARM64 发布构建。`conversion_speed_at_1080p` 测得 20 次 1080p BGRA → NV12 转换平均每帧 1.93 毫秒，含 CPU 从 4K 缩小时为 6.48 毫秒。`timing_at_1080p` 测得 50 次 NV12 转原尺寸和半尺寸 RGBA 平均每帧分别为 1.42 和 0.49 毫秒。这里只计 CPU 转换时间。正常原尺寸 NV12 上传跳过 RGBA 转换。 |
+| 串流、安全加固、默认直连与仅 ML-DSA-65 新增密钥（2026-12-13，1.3.0） | Windows 11 ARM64：完整本地门禁通过（`deps check` 全部 6 项为最新；`gofmt`；Windows、`GOOS=linux` 与 `GOOS=darwin` 下的 `go vet`；针对发布版 `kyokai_core.dll` 的 `go test -count=1 ./...` 与 `CGO_ENABLED=0 go test ./...`；`mygo vet`；`mygo i18n check -generated` 1261 条消息；`checkdocs`；`cargo fmt --check`；`cargo clippy --workspace --all-targets -- -D warnings`；`cargo test --workspace`［330 项 `kyokai-core`、5 项 `smoltcp`、2 项 `rustdesk-dxgi`、75 项 `rustdesk-qos`，0 失败］；将 `serde` 升至 1.0.230 后 `cargo deny check` 无撤回包告警）。发布构建 `conversion_speed_at_1080p` 中 1080p BGRA → NV12 由 1.93 降至 1.13 毫秒（-41.5 %），4K → 1080p CPU BGRA → NV12 由 6.48 降至 1.60 毫秒（-75.3 %，提速 4.05 倍，按位精确 NEON）；`timing_at_1080p` 保持原尺寸 1.42 毫秒 / 半尺寸 0.50 毫秒。针对发布版 `kyokai_core.dll` 的 `TestRealLibrary`（ABI 11）与 `TestViewerShowFullSizeRawAndMJPEG`（`raw-rgba` + `mjpeg`，fit 1/2/4、`behind=true`、单屏与多屏）全部通过。真实 `kyokai-svc run --host user` 冒烟实测确认新配置默认 `direct: true`、`keys-generate` 生成 `ml-dsa-65`、`authorized-add` 接受 `kyokai-mldsa65` 且拒绝 `ssh-ed25519`（退出码 4）并干净退出。已目检英文与简体中文的无界面引导、网络、访问与安全截图。尚未在本机运行：双机物理延迟/SSIM/高刷实测、真实 macOS VNC `RFB 003.889` + `lsof` 校验，以及 Linux/Android 真机验证。 |
+
+### 串流传输基线（1.2.2）
+
+2026-12-12，Windows 11 ARM64，`5b7640c`。发布构建的 [linkbench](development.md) 让同一进程内的两个内嵌节点经本机 UDP 中转。
+一条 TCP 连接按 60 fps 的目标发送 12 秒等长模拟帧，同时每 10 毫秒反向发送一条 16 字节的模拟输入。
+使用同一时钟，从每条消息开始写入前计到读取完整消息。写入受阻会减少发送数量。测量未包含 Kyokai 会话加密、
+帧确认、采集、编解码和显示。中转端在瓶颈排队超过 60 毫秒时丢包。丢包概率按事件计算，每次事件丢一个包或连续四个包。
+两个方向分别使用固定种子。
+
+每行按顺序列出各轮结果。设置 `LINKBENCH_SECONDS=12`，将路径字符串填入 `LINKBENCH_PATHS`，
+目标负载填入 `LINKBENCH_MBIT`，纠错请求填入 `LINKBENCH_FEC`。10 Mbit/s 的第一组先关后开，第二组先开后关，
+第三组只开启。2 毫秒路径仅运行第一组。延迟和间隔的单位均为毫秒。
+
+| 路径 | Mbit/s | FEC | 收到的帧数 | 帧 p50 | 帧 p99 | 输入 p99 | 最长帧间隔 |
+|---|---:|---:|---|---|---|---|---|
+| `local:2:0:1:0` | 10 | 0 | 721 | 1 | 2 | 1 | 31 |
+| `local:2:0:1:0` | 10 | 1 | 721 | 1 | 2 | 1 | 31 |
+| `wan:40:0.5:1:50` | 10 | 0 | 509, 658 | 83, 61 | 285, 184 | 87, 77 | 81, 78 |
+| `wan:40:0.5:1:50` | 10 | 1 | 721, 696, 645 | 24, 30, 24 | 87, 178, 216 | 20, 75, 75 | 78, 73, 74 |
+| `bursts:40:0.5:4:50` | 10 | 0 | 643, 708 | 46, 61 | 352, 345 | 108, 105 | 335, 291 |
+| `bursts:40:0.5:4:50` | 10 | 1 | 391, 571, 492 | 206, 105, 149 | 437, 435, 267 | 123, 91, 99 | 318, 355, 116 |
+| `bursts:40:0.5:4:50` | 8 | 0 | 604 | 60 | 395 | 108 | 295 |
+| `bursts:40:0.5:4:50` | 8 | 1 | 502 | 153 | 515 | 232 | 368 |
+| `bursts:40:0.5:4:50` | 6 | 1 | 721 | 22 | 264 | 107 | 316 |
+| `limited:40:0:1:12` | 10 | 0 | 721, 721 | 35, 35 | 108, 108 | 20, 20 | 44, 44 |
+| `limited:40:0:1:12` | 10 | 1 | 578, 579, 579 | 129, 129, 128 | 190, 194, 196 | 20, 20, 20 | 111, 119, 109 |
+| `limited:40:0:1:12` | 8 | 0 | 721 | 32 | 148 | 20 | 43 |
+| `limited:40:0:1:12` | 8 | 1 | 721 | 124 | 180 | 20 | 117 |
+| `limited:40:0:1:12` | 6 | 1 | 721 | 31 | 133 | 20 | 44 |
+
+### 会话限速与传输检查（1.3.0）
+
+2026-12-13，Windows 11 ARM64，发布构建。`streambench`（`STREAMBENCH_SECONDS=8`）在限宽与加延迟管道上运行完整的 Kyokai 会话循环（Noise 加密、优先级写入器、自适应分片、`DeliveryControl`、`VideoQoS` 与帧确认），负载为固定 230 KiB 的 `raw-rgba` 占位帧（不可压缩高压场景）。在会话发送边界同步执行 `DeliveryControl::room` 与 `[64 KiB, 4 MiB]` BDP 字节预算后，消除了多帧管道积压且局域网吞吐未退化：
+
+| 场景 | 接入发送门控前（探测延迟 / 队列 p95） | 接入发送门控后（探测延迟 / 队列 p95） | 帧数（8 秒） |
+|---|---|---|---|
+| `lan_2ms_unlim` | 20 ms / 14 ms | 30 ms / 14 ms | 112（14.0 fps，25.81 Mbit/s） |
+| `limited_40ms_12m` | 434 ms / 405 ms | 77 ms / 156 ms | 36（4.5 fps，8.29 Mbit/s） |
+| `narrow_40ms_4m` | 1371 ms / 1342 ms | 77 ms / 470 ms | 14（1.8 fps，3.23 Mbit/s） |
+| `high_rtt_230ms_3m` | 3338 ms / 4067 ms | 380 ms / 609 ms | 9（1.1 fps，2.07 Mbit/s） |
+
+发布构建 `linkbench`（`LINKBENCH_SECONDS=12`、`LINKBENCH_FEC=1`、10 Mbit/s）与 1.2.2 基线一致（`local`：721 帧，p50 1 / p99 6 ms，输入 p99 4 ms，批量 284.2 Mbit/s；`wan`：648 帧，p50 64 / p99 185 ms，晚到 0.6 %，输入 p99 76 ms，批量 8.7 Mbit/s；`limited`：577 帧，p50 130 / p99 199 ms，晚到 1.0 %，输入 p99 20 ms，批量 8.1 Mbit/s）。
 
 ## macOS
 

@@ -119,7 +119,7 @@ func (a *App) openTour() {
 	cur := a.currentMode()
 	a.mu.Lock()
 	a.settingsOpen, a.settingsFocus = false, settingsFocus{}
-	a.tour = &tour{replay: true, mode: cur}
+	a.tour = &tour{replay: true, mode: cur, direct: true}
 	a.mu.Unlock()
 	a.bumpUI()
 }
