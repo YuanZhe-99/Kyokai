@@ -40,7 +40,7 @@ pub(crate) fn lan_ip() -> IpAddr {
 }
 
 /// Free_port is a TCP port free on `ip` just now.
-fn free_port(ip: IpAddr) -> u16 {
+pub(crate) fn free_port(ip: IpAddr) -> u16 {
     std::net::TcpListener::bind((ip, 0))
         .unwrap()
         .local_addr()
@@ -63,6 +63,29 @@ pub(crate) async fn node(
     disable_p2p: bool,
     flags: &str,
 ) -> Arc<NativeCoreInstance> {
+    let node = configured(
+        network,
+        n,
+        listen,
+        peers,
+        disable_p2p,
+        flags,
+        &format!("threenode-{n}"),
+    );
+    node.start().await.expect("node starts");
+    node
+}
+
+/// Prepares a test node that `serve_node` can start under a Kyokai hostname.
+pub(crate) fn configured(
+    network: &str,
+    n: u8,
+    listen: Option<String>,
+    peers: &[String],
+    disable_p2p: bool,
+    flags: &str,
+    hostname: &str,
+) -> Arc<NativeCoreInstance> {
     let q = |v: &str| serde_json::to_string(v).unwrap();
     let listeners = listen.as_deref().map(q).unwrap_or_default();
     let peers: String = peers
@@ -73,7 +96,7 @@ pub(crate) async fn node(
         r#"
 instance_name = "threenode-{n}"
 instance_id = "{id}"
-hostname = "threenode-{n}"
+hostname = {hostname}
 ipv4 = "10.126.0.{n}"
 dhcp = false
 listeners = [{listeners}]
@@ -97,12 +120,11 @@ disable_upnp = true
 "#,
         id = uuid::Uuid::new_v4(),
         name = q(network),
+        hostname = q(hostname),
     );
-    let node = TomlConfig::new_from_str(&toml)
+    TomlConfig::new_from_str(&toml)
         .and_then(create_native_instance)
-        .expect("node config");
-    node.start().await.expect("node starts");
-    node
+        .expect("node config")
 }
 
 /// Direct says whether `from` has a direct link to the node `to`.

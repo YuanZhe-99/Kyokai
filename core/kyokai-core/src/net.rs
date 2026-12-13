@@ -528,12 +528,13 @@ impl Core {
     }
 
     /// Opens a session link to `ip` using `mode` (`auto` tries QUIC BBR over
-    /// EasyTier's UDP data plane with fast 350 ms Happy-Eyeballs TCP fallback;
+    /// EasyTier's UDP data plane with TCP alongside it on resume, 350 ms later on first dial;
     /// `quic` / `kcp` try UDP first with 1 s TCP fallback; `tcp` dials TCP).
     async fn connect_link(
         &self,
         ip: Ipv4Addr,
         mode: crate::transport::TransportMode,
+        resuming: bool,
     ) -> Option<crate::transport::SessionLink> {
         use crate::transport::{SessionLink, TransportMode, UdpHub};
         match self {
@@ -544,6 +545,7 @@ impl Core {
                 }
                 let addr = SocketAddr::new(ip.into(), KYOKAI_PORT);
                 let stagger = match mode {
+                    TransportMode::Auto if resuming => Duration::ZERO,
                     TransportMode::Auto => Duration::from_millis(350),
                     TransportMode::Quic | TransportMode::Kcp => Duration::from_millis(1000),
                     TransportMode::Tcp => Duration::ZERO,
@@ -561,7 +563,9 @@ impl Core {
                 };
                 let tcp_node = n.clone();
                 let tcp_fut = async move {
-                    tokio::time::sleep(stagger).await;
+                    if !stagger.is_zero() {
+                        tokio::time::sleep(stagger).await;
+                    }
                     let s = tcp_node
                         .data_plane_tcp_connect(addr, DIAL_TIMEOUT)
                         .await
@@ -1752,9 +1756,11 @@ fn drop_links(node: Arc<NativeCoreInstance>, ip: Ipv4Addr) {
     }
     tokio::spawn(async move {
         if close_direct(&node, ip).await > 0 {
-            log::info!(
-                "network: a session to {ip} fell silent: its direct link was dropped for the relay"
-            );
+            log::info!("network: no control round trip, dropped the direct link for the relay");
+        } else if let Ok(mut d) = DROPPED.lock() {
+            // No direct link existed. Do not use up the cooldown on a relay
+            // and leave a new direct link unprotected for 30 seconds.
+            d.retain(|(n, a, _)| *n != key || *a != ip);
         }
     });
 }
@@ -2451,29 +2457,49 @@ async fn open_link(
     target: Target,
     nodes: Vec<Core>,
     mode: crate::transport::TransportMode,
+    resuming: bool,
 ) -> Option<crate::transport::SessionLink> {
     match target {
-        Target::Net(c) => nodes.get(c.node)?.connect_link(c.ip, mode).await,
+        Target::Net(c) => nodes.get(c.node)?.connect_link(c.ip, mode, resuming).await,
         Target::Addr(a) => connect_address_link(&a, mode, DIAL_TIMEOUT).await.ok(),
     }
 }
 
-/// Opens the first session link that answers among `targets`, the next one
-/// starting STAGGER after the one before it unless that answered first.
+/// On resume, independent EasyTier networks can repair the connection in
+/// parallel. Duplicate announcements on one node retain their stagger, as
+/// do higher-ranked addresses. A first dial always follows the full ranking.
+fn start_delay(targets: &[Target], i: usize, resuming: bool) -> Duration {
+    let before = &targets[..i];
+    let slots = match &targets[i] {
+        Target::Net(c) if resuming => before
+            .iter()
+            .filter(|other| !matches!(other, Target::Net(p) if p.node != c.node))
+            .count(),
+        _ => i,
+    };
+    STAGGER * slots as u32
+}
+
+/// Opens the first session link that answers among `targets`. Only that
+/// link will carry authentication or a single-use resume token.
 /// Returns: the index of the target that won, and its link; the targets whose
 /// connection failed before it are `failed`.
 async fn race_links(
     targets: &[Target],
     nodes: &[Core],
     mode: crate::transport::TransportMode,
+    resuming: bool,
     failed: &mut Vec<usize>,
 ) -> Option<(usize, crate::transport::SessionLink)> {
     let mut set = tokio::task::JoinSet::new();
     for (i, t) in targets.iter().enumerate() {
+        let delay = start_delay(targets, i, resuming);
         let (t, nodes) = (t.clone(), nodes.to_vec());
         set.spawn(async move {
-            tokio::time::sleep(STAGGER * i as u32).await;
-            (i, open_link(t, nodes, mode).await)
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            (i, open_link(t, nodes, mode, resuming).await)
         });
     }
     while let Some(done) = set.join_next().await {
@@ -3028,7 +3054,7 @@ impl Dialer {
                 // the routes (the dial itself proves the device), and new
                 // looks are taken beside it.
                 let kept = self.probes.of(device_id);
-                let (probes, cands) = if again && !kept.is_empty() {
+                let (probes, cands) = if again {
                     let (me, id) = (self.clone(), device_id.to_owned());
                     tokio::spawn(async move {
                         me.probe(&id).await;
@@ -3106,8 +3132,8 @@ enum Dialed {
 }
 
 /// Runs the session on the first target that answers (`race`) and proves to
-/// be the device; another device answering moves on to the targets after
-/// it. Notes how each address and the route that carried the session went
+/// be the device. Another device answering leaves all untried targets
+/// eligible. Notes how each address and the route that carried the session went
 /// (`Access::note_route`), and the network each connection ran over
 /// (`session::dials`).
 /// Inputs: `nodes`, the running nodes and their networks' ids.
@@ -3125,12 +3151,12 @@ async fn dial(
     want: &[Permission],
     resume: Option<zeroize::Zeroizing<String>>,
 ) -> (Dialed, bool) {
-    let mut rest = targets;
+    let mut rest = targets.to_vec();
     let mut failure = session::Failure::Unreachable;
     let mut over_network = false;
     while !rest.is_empty() {
         let mut failed = Vec::new();
-        let won = race_links(rest, nodes, mode, &mut failed).await;
+        let won = race_links(&rest, nodes, mode, resume.is_some(), &mut failed).await;
         for &i in &failed {
             if let Target::Addr(a) = &rest[i] {
                 let _ = ctx.access.note_route(device_id, a, None);
@@ -3173,7 +3199,13 @@ async fn dial(
             if let Target::Addr(a) = &target {
                 let _ = ctx.access.note_route(device_id, a, None);
             }
-            rest = &rest[i + 1..];
+            // The winner may have overtaken an earlier, valid network.
+            // Retry cancelled attempts, skipping only completed failures.
+            failed.push(i);
+            failed.sort_unstable();
+            for index in failed.into_iter().rev() {
+                rest.remove(index);
+            }
             continue;
         }
         // What the session saw of its route, for the next ranking.
@@ -3424,6 +3456,201 @@ fn nat_name(n: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercises the real dialer, authenticated session and viewer queue
+    /// across a silent cut. Only timings and codec details leave the test.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "live embedded nodes on the LAN address and a view-only desktop session"]
+    async fn desktop_recovery_after_direct_cut() {
+        use crate::media::packet;
+        use crate::threenode::{configured, direct, free_port, lan_ip, node, until};
+        let ip = lan_ip();
+        let tcp = |port| format!("tcp://{}", SocketAddr::new(ip, port));
+        let joined = |id: &str, n| Node {
+            id: id.to_owned(),
+            node: Some(Core::Native(n)),
+            serving: None,
+            failed: Arc::default(),
+            listen: None,
+            seen: Arc::default(),
+            lan: Arc::default(),
+            restarted: None,
+        };
+        for backup in [false, true] {
+            let host = session::tests::device("1.3.3");
+            let controller = session::tests::device("1.3.3");
+            let device_id = host.identity.device_id();
+            let name = format!("Kyokai-{device_id}");
+            let password = zeroize::Zeroizing::new(Uuid::new_v4().simple().to_string());
+            host.access
+                .set_password_grants(vec![Permission::ViewScreen])
+                .unwrap();
+            host.access
+                .slots
+                .lock()
+                .unwrap()
+                .set_temporary(&password, &host.identity.public_key())
+                .unwrap();
+            let network = Uuid::new_v4().simple().to_string();
+            let relay_uri = tcp(free_port(ip));
+            let relay = node(&network, 1, Some(relay_uri.clone()), &[], false, "").await;
+            let port = free_port(ip);
+            let a = configured(
+                &network,
+                2,
+                Some(tcp(port)),
+                std::slice::from_ref(&relay_uri),
+                false,
+                "",
+                &name,
+            );
+            let mut servers = vec![tokio::spawn(serve_node(
+                a.clone(),
+                host.clone(),
+                1,
+                Arc::default(),
+            ))];
+            let proxy = crate::testproxy::Proxy::start(SocketAddr::new(ip, port)).await;
+            let b = node(
+                &network,
+                3,
+                None,
+                &[relay_uri, tcp(proxy.addr().port())],
+                true,
+                "",
+            )
+            .await;
+            until("primary direct link and relay", || async {
+                direct(&b, &a).await && direct(&b, &relay).await && direct(&a, &relay).await
+            })
+            .await;
+            let dialer = Dialer {
+                nodes: Arc::new(Mutex::new(vec![joined("1", b.clone())])),
+                ctx: controller.clone(),
+                probes: Arc::default(),
+                stale: Arc::default(),
+                transport: Arc::default(),
+            };
+            until("primary announcement", || async {
+                !candidates(&running(&dialer.nodes).1, &device_id)
+                    .await
+                    .is_empty()
+            })
+            .await;
+            let (id, work) = dialer
+                .start(Ask {
+                    device_id: device_id.clone(),
+                    route: Choice::Network,
+                    password,
+                    want: vec![Permission::ViewScreen],
+                    remember: session::Remember::default(),
+                    kind: session::Kind::Desktop,
+                })
+                .unwrap();
+            let (queue, tx) = controller.sessions.media(id).unwrap();
+            let task = tokio::spawn(work);
+            let mut nodes = vec![a.clone(), b.clone(), relay];
+            let next = |tag, wait| {
+                let start = Instant::now();
+                loop {
+                    if let Ok(p) = queue.pop(Duration::from_millis(30))
+                        && p.first() == Some(&tag)
+                    {
+                        return p;
+                    }
+                    assert!(
+                        start.elapsed() < wait,
+                        "missing packet {tag} (backup={backup})"
+                    );
+                }
+            };
+            let wait = Duration::from_secs(12);
+            let first = next(packet::VIDEO_START, wait);
+            let initial: crate::media::VideoStart = serde_json::from_slice(&first[1..]).unwrap();
+            next(packet::FRAME, wait);
+            if initial.placeholder.is_none() {
+                tx.send(json!({"type":"quality", "preset":"best", "fps":30, "i444":false, "size":"auto"})).await.unwrap();
+                if initial.codec != "av1" {
+                    let changed = next(packet::VIDEO_START, wait);
+                    let sharp: crate::media::VideoStart =
+                        serde_json::from_slice(&changed[1..]).unwrap();
+                    assert_eq!((sharp.width, sharp.height), (initial.width, initial.height));
+                    assert!(matches!(sharp.codec.as_str(), "av1" | "vp9-sw") && !sharp.hardware);
+                    next(packet::FRAME, wait);
+                }
+            }
+            if backup {
+                let second = Uuid::new_v4().simple().to_string();
+                let uri = tcp(free_port(ip));
+                let peer = configured(&second, 2, Some(uri.clone()), &[], false, "", &name);
+                servers.push(tokio::spawn(serve_node(
+                    peer.clone(),
+                    host.clone(),
+                    2,
+                    Arc::default(),
+                )));
+                let local = node(&second, 3, None, &[uri], true, "").await;
+                dialer
+                    .nodes
+                    .lock()
+                    .unwrap()
+                    .push(joined("2", local.clone()));
+                until("second network announcement", || async {
+                    candidates(&running(&dialer.nodes).1, &device_id)
+                        .await
+                        .iter()
+                        .any(|c| c.node == 1)
+                })
+                .await;
+                nodes.extend([peer, local]);
+            }
+            let stats = next(packet::STATS, wait);
+            let stats: Value = serde_json::from_slice(&stats[1..]).unwrap();
+            assert_eq!(stats["transport"], "quic");
+            assert!(direct(&b, &a).await);
+            let cut = Instant::now();
+            proxy.cut();
+            let resumed = next(packet::VIDEO_START, wait);
+            let stream: crate::media::VideoStart = serde_json::from_slice(&resumed[1..]).unwrap();
+            next(packet::FRAME, wait);
+            let first_frame = cut.elapsed();
+            let current = if session::network_busy(&controller, 0, 2) {
+                "backup"
+            } else {
+                "relay"
+            };
+            println!(
+                "desktop recovery: {current} after {first_frame:?}, {}x{} {}",
+                stream.width, stream.height, stream.codec
+            );
+            assert_eq!(current == "backup", backup);
+            assert!(!direct(&b, &a).await);
+            assert!(first_frame < Duration::from_secs(8));
+            if !backup {
+                let healed = Instant::now();
+                proxy.heal();
+                until("direct path returns", || direct(&b, &a)).await;
+                tx.send(json!({"type":"key-frame"})).await.unwrap();
+                next(packet::VIDEO_START, wait);
+                next(packet::FRAME, wait);
+                println!(
+                    "desktop recovery: direct again and a frame after {:?}",
+                    healed.elapsed()
+                );
+            }
+            controller.sessions.close(id).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), task)
+                .await
+                .unwrap()
+                .unwrap();
+            for server in servers {
+                server.abort();
+            }
+            for n in nodes {
+                n.stop().await;
+            }
+        }
+    }
 
     /// Regression: tokio installed its SIGCHLD handler without SA_ONSTACK
     /// with the first child anyone started (EasyTier's `networksetup` on
@@ -3971,6 +4198,29 @@ mod tests {
                 "{now} {now_direct} {other} {other_direct}"
             );
         }
+    }
+
+    /// A stalled preferred network or a duplicate announcement must not
+    /// delay recovery on another joined network. Address preference survives.
+    #[test]
+    fn resume_races_networks_without_racing_duplicate_announcements() {
+        let net = |node, last| {
+            Target::Net(Candidate {
+                node,
+                ip: Ipv4Addr::new(10, 1, 0, last),
+                direct: true,
+                latency: 20,
+            })
+        };
+        let targets = [net(0, 1), net(0, 2), net(1, 1), net(2, 1), net(1, 2)];
+        for (i, slots) in [0, 1, 0, 0, 1].into_iter().enumerate() {
+            assert_eq!(start_delay(&targets, i, false), STAGGER * i as u32);
+            assert_eq!(start_delay(&targets, i, true), STAGGER * slots);
+        }
+        let preferred = [Target::Addr("localhost".into()), net(0, 1), net(1, 1)];
+        assert_eq!(start_delay(&preferred, 0, true), Duration::ZERO);
+        assert_eq!(start_delay(&preferred, 1, true), STAGGER);
+        assert_eq!(start_delay(&preferred, 2, true), STAGGER);
     }
 
     #[test]

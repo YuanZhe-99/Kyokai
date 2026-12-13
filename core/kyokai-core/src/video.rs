@@ -701,6 +701,8 @@ struct InFlightFrame {
     frame: u32,
     bytes: usize,
     sent_at: Instant,
+    /// Old-route frames still occupy the window but cannot train the new path.
+    previous_path: bool,
 }
 
 /// Delivery-aware pacing and queue-delay controller paired with RustDesk's QoS
@@ -717,13 +719,13 @@ pub struct DeliveryControl {
     ack_window: std::collections::VecDeque<(Instant, usize)>,
     goodput_kbps: Option<u32>,
     last_frame_excess_ms: u32,
-    last_probe_excess_ms: u32,
+    last_probe_excess_ms: Option<u32>,
     queue_ms: u32,
     cap_kbps: Option<u32>,
     congested_ticks: u8,
     fast_congested_ticks: u8,
     clean_ticks: u8,
-    last_fast_cut: Option<Instant>,
+    last_cut: Option<Instant>,
 }
 
 impl DeliveryControl {
@@ -736,10 +738,8 @@ impl DeliveryControl {
     const MIN_GOODPUT_BYTES: usize = 16 << 10;
     /// Minimum bitrate floor for congestion capping (kbit/s).
     const MIN_CAP_KBPS: u32 = 250;
-    /// Minimum interval between sub-second fast congestion cuts.
-    const FAST_CUT_COOLDOWN: Duration = Duration::from_millis(300);
-    /// Bitrate above which chunk pacing is bypassed for full LAN throughput.
-    const PACING_BYPASS_KBPS: u32 = 50_000;
+    /// Give the encoder time to apply a change before cutting another flight.
+    const CUT_COOLDOWN: Duration = Duration::from_millis(600);
 
     /// Lowest RTT observed in the recent sliding window (0 if none yet).
     pub fn min_rtt_ms(&self) -> u32 {
@@ -788,17 +788,20 @@ impl DeliveryControl {
     /// Clears learned RTT baseline and capacity after a route or transport change
     /// so stale measurements from the previous path never hold back the new one.
     pub fn on_path_change(&mut self) {
+        for frame in &mut self.in_flight {
+            frame.previous_path = true;
+        }
         self.rtts.clear();
         self.ack_window.clear();
         self.goodput_kbps = None;
         self.last_frame_excess_ms = 0;
-        self.last_probe_excess_ms = 0;
+        self.last_probe_excess_ms = None;
         self.queue_ms = 0;
         self.cap_kbps = None;
         self.congested_ticks = 0;
         self.fast_congested_ticks = 0;
         self.clean_ticks = 0;
-        self.last_fast_cut = None;
+        self.last_cut = None;
     }
 
     /// Records a stream delay-probe reply RTT sample.
@@ -809,7 +812,7 @@ impl DeliveryControl {
         }
         self.rtts.push_back(rtt);
         let base = self.min_rtt_ms();
-        self.last_probe_excess_ms = rtt.saturating_sub(base);
+        self.last_probe_excess_ms = Some(rtt.saturating_sub(base));
     }
 
     /// Records an unbiased transport/datagram RTT sample (e.g. QUIC/KCP datagram
@@ -835,6 +838,7 @@ impl DeliveryControl {
             frame,
             bytes,
             sent_at: now,
+            previous_path: false,
         });
         self.in_flight_bytes = self.in_flight_bytes.saturating_add(bytes);
     }
@@ -859,13 +863,16 @@ impl DeliveryControl {
             if item.stream == stream && (acked_frame.wrapping_sub(item.frame) as i32) >= 0 {
                 let removed = self.in_flight.remove(idx).expect("checked");
                 self.in_flight_bytes = self.in_flight_bytes.saturating_sub(removed.bytes);
-                acked_bytes = acked_bytes.saturating_add(removed.bytes);
-                oldest_sent.get_or_insert(removed.sent_at);
+                if !removed.previous_path {
+                    acked_bytes = acked_bytes.saturating_add(removed.bytes);
+                    oldest_sent.get_or_insert(removed.sent_at);
+                }
             } else {
                 idx += 1;
             }
         }
         if let Some(sent_at) = oldest_sent
+            && self.last_cut.is_none_or(|cut| sent_at > cut)
             && let Some(base) = self.rtts.iter().copied().min()
         {
             let rtt = now.saturating_duration_since(sent_at).as_millis() as u32;
@@ -880,11 +887,12 @@ impl DeliveryControl {
             {
                 self.ack_window.pop_front();
             }
-            if let (Some(&(first_t, _)), Some(&(last_t, _))) =
+            if let (Some(&(first_t, first_bytes)), Some(&(last_t, _))) =
                 (self.ack_window.front(), self.ack_window.back())
             {
                 let span = last_t.saturating_duration_since(first_t);
-                let total: usize = self.ack_window.iter().map(|(_, b)| *b).sum();
+                // The first ACK starts the clock. Its bytes arrived before it.
+                let total = self.ack_window.iter().map(|(_, b)| *b).sum::<usize>() - first_bytes;
                 if span >= Self::MIN_GOODPUT_SPAN && total >= Self::MIN_GOODPUT_BYTES {
                     let sample_kbps = ((total as f64 * 8.0) / span.as_secs_f64() / 1000.0)
                         .round()
@@ -899,10 +907,45 @@ impl DeliveryControl {
         }
     }
 
-    /// Sub-second fast congestion check (invoked every ~80 ms while streaming)
-    /// that clamps `cap_kbps` within ~160 ms when backlog or frame age surges,
-    /// without waiting for the 1-second QoS tick. Returns `true` if `cap_kbps`
-    /// tightened and targets should be pushed to the encoder immediately.
+    /// Excess age of the oldest frame measured on the current path. Without
+    /// a baseline even a normal long round trip would look like congestion.
+    fn flight_delay(&self, now: Instant) -> u32 {
+        let base = self.min_rtt_ms();
+        if base == 0 || self.in_flight.front().is_none_or(|f| f.previous_path) {
+            return 0;
+        }
+        self.oldest_inflight_ms(now).saturating_sub(base)
+    }
+
+    /// Applies at most one reduction per batch of outstanding frames, shared
+    /// by the fast and slow checks. Sparse desktop updates measure the offered
+    /// load, so even a very low goodput sample can only trim one step.
+    fn cut(&mut self, now: Instant, desired_kbps: u32) -> bool {
+        self.clean_ticks = 0;
+        if self.last_cut.is_some_and(|cut| {
+            now.saturating_duration_since(cut) < Self::CUT_COOLDOWN
+                || self.in_flight.front().is_some_and(|f| f.sent_at <= cut)
+        }) {
+            return false;
+        }
+        let current = self.apply_cap(desired_kbps);
+        let target = self.goodput_kbps.unwrap_or(current).saturating_mul(9) / 10;
+        let next = target
+            .clamp(current * 3 / 4, current * 9 / 10)
+            .max(Self::MIN_CAP_KBPS);
+        if next >= current {
+            return false;
+        }
+        self.last_cut = Some(now);
+        self.last_frame_excess_ms = 0;
+        self.last_probe_excess_ms = None;
+        self.cap_kbps = Some(next);
+        true
+    }
+
+    /// Checks live queue growth every 80 ms. One large picture already stops
+    /// capture through `room`. Only a backlog of distinct frames warrants a
+    /// fast cut. Completed probe and frame samples belong to the slow tick.
     pub fn on_fast_tick(
         &mut self,
         now: Instant,
@@ -910,51 +953,23 @@ impl DeliveryControl {
         writer_bytes: usize,
         writer_inflight_bytes: usize,
     ) -> bool {
-        if self.in_flight.is_empty() && writer_bytes == 0 && writer_inflight_bytes == 0 {
+        let age = self.flight_delay(now);
+        self.queue_ms = age
+            .max(self.last_probe_excess_ms.unwrap_or(0))
+            .max(self.last_frame_excess_ms);
+        if self.in_flight.len() < 2 || age < 45 {
             self.fast_congested_ticks = 0;
             return false;
         }
-        let base = self.min_rtt_ms();
-        let oldest_excess = self.oldest_inflight_ms(now).saturating_sub(base);
-        let queue = self
-            .last_probe_excess_ms
-            .max(self.last_frame_excess_ms)
-            .max(oldest_excess);
-        self.queue_ms = queue;
-
-        let budget = self.byte_budget(desired_kbps);
-        let pending_writer = writer_bytes.saturating_add(writer_inflight_bytes);
-        let severe = queue >= 85 || pending_writer > (budget * 3 / 4).max(32 << 10);
-        let moderate = queue >= 45 || pending_writer > (budget / 2).max(24 << 10);
-        if severe || moderate {
-            self.fast_congested_ticks = self.fast_congested_ticks.saturating_add(1);
-            let due = self
-                .last_fast_cut
-                .is_none_or(|t| now.saturating_duration_since(t) >= Self::FAST_CUT_COOLDOWN);
-            if due && (severe || self.fast_congested_ticks >= 2) {
-                self.last_fast_cut = Some(now);
-                self.clean_ticks = 0;
-                let reference = self
-                    .goodput_kbps
-                    .unwrap_or(desired_kbps)
-                    .min(self.cap_kbps.unwrap_or(desired_kbps));
-                let factor = if severe { 0.78 } else { 0.86 };
-                let next = ((reference as f32) * factor).round() as u32;
-                let clamped = next.clamp(Self::MIN_CAP_KBPS, desired_kbps.max(Self::MIN_CAP_KBPS));
-                if self.cap_kbps != Some(clamped) {
-                    self.cap_kbps = Some(clamped);
-                    return true;
-                }
-            }
-        } else {
-            self.fast_congested_ticks = 0;
-        }
-        false
+        self.fast_congested_ticks = self.fast_congested_ticks.saturating_add(1);
+        let backed_up = writer_bytes.saturating_add(writer_inflight_bytes)
+            > (self.byte_budget(desired_kbps) / 2).max(24 << 10);
+        (age >= 85 || backed_up || self.fast_congested_ticks >= 2) && self.cut(now, desired_kbps)
     }
 
-    /// Runs the 1-second delivery control step, adjusting `cap_kbps` when
-    /// queuing delay grows above baseline RTT and recovering smoothly once
-    /// clear. Never modifies estimates on still screens.
+    /// Consumes each probe and frame delay once. Two busy seconds with late
+    /// delivery confirm congestion, and clean round trips release the cap
+    /// even when the desktop has come to rest.
     pub fn on_tick(
         &mut self,
         now: Instant,
@@ -962,65 +977,35 @@ impl DeliveryControl {
         sent_frames: usize,
         writer_bytes: usize,
     ) {
-        let base = self.min_rtt_ms();
-        let oldest_excess = self.oldest_inflight_ms(now).saturating_sub(base);
-        let queue = self
-            .last_probe_excess_ms
-            .max(self.last_frame_excess_ms)
-            .max(oldest_excess);
-        self.queue_ms = queue;
-
-        // Still screen with an empty queue: hold state without learning a
-        // falsely low capacity or probing blindly.
-        if sent_frames < 3 && self.in_flight.is_empty() && writer_bytes == 0 {
-            return;
-        }
-
-        let budget = self.byte_budget(desired_kbps);
-        let writer_backed_up = writer_bytes > (budget / 2).max(24 << 10);
-        if queue >= 90 || writer_backed_up {
-            self.clean_ticks = 0;
-            self.congested_ticks = self.congested_ticks.saturating_add(1);
-            let reference = self
-                .goodput_kbps
-                .unwrap_or(desired_kbps)
-                .min(self.cap_kbps.unwrap_or(desired_kbps));
-            let next = ((reference as f32) * 0.78).round() as u32;
-            self.cap_kbps =
-                Some(next.clamp(Self::MIN_CAP_KBPS, desired_kbps.max(Self::MIN_CAP_KBPS)));
-        } else if queue >= 45 {
+        let probe = self.last_probe_excess_ms.take();
+        let frame = std::mem::take(&mut self.last_frame_excess_ms);
+        self.queue_ms = self.flight_delay(now).max(frame).max(probe.unwrap_or(0));
+        // A path delivering fewer than three pictures a second may be
+        // saturated by one large frame at a time. Count a fresh, severely
+        // delayed ACK even there. A pending frame alone is not a new sample.
+        if self.queue_ms >= 45 && (sent_frames >= 3 || frame >= 250) {
             self.clean_ticks = 0;
             self.congested_ticks = self.congested_ticks.saturating_add(1);
             if self.congested_ticks >= 2 {
-                let reference = self
-                    .goodput_kbps
-                    .unwrap_or(desired_kbps)
-                    .min(self.cap_kbps.unwrap_or(desired_kbps));
-                let next = ((reference as f32) * 0.85).round() as u32;
-                self.cap_kbps =
-                    Some(next.clamp(Self::MIN_CAP_KBPS, desired_kbps.max(Self::MIN_CAP_KBPS)));
+                self.cut(now, desired_kbps);
             }
-        } else if queue < 25 && writer_bytes < (32 << 10) && sent_frames >= 3 {
+        } else if self.queue_ms < 35
+            && writer_bytes < (32 << 10)
+            && (sent_frames >= 3 || (probe.is_some() && self.in_flight.is_empty()))
+        {
             self.congested_ticks = 0;
             self.fast_congested_ticks = 0;
             self.clean_ticks = self.clean_ticks.saturating_add(1);
             if let Some(cap) = self.cap_kbps
                 && self.clean_ticks >= 2
             {
-                let grown = ((cap as f32) * 1.08).round() as u32 + 100;
-                if grown >= desired_kbps {
-                    self.cap_kbps = None;
-                } else {
-                    self.cap_kbps = Some(grown);
-                }
+                let grown = cap + (cap / 4).max(200);
+                self.cap_kbps = (grown < desired_kbps).then_some(grown);
             }
         } else {
             self.congested_ticks = 0;
             self.clean_ticks = 0;
         }
-        // Decay transient frame excess once observed so a resolved spike does
-        // not linger across idle ticks.
-        self.last_frame_excess_ms /= 2;
     }
 
     /// Effective bitrate after applying any active congestion cap.
@@ -1033,22 +1018,37 @@ impl DeliveryControl {
         }
     }
 
-    /// Target video chunk pacing rate in kbit/s for `Out`'s token-bucket pacer
-    /// (`0` bypasses pacing on high-speed LAN links >= 50 Mbit/s).
+    /// Protects bits per picture at the selected resolution. Faster favours
+    /// motion and Custom keeps the viewer's own rate/quality combination.
+    pub fn fps_cap(&self, requested: u32, stream: Option<&VideoStart>, preset: Preset) -> u32 {
+        let (Some(cap), Some(start)) = (self.cap_kbps, stream) else {
+            return requested;
+        };
+        let ratio = match preset {
+            Preset::Faster | Preset::Custom => return requested,
+            Preset::Balanced => BALANCED,
+            Preset::Sharper => 1.5,
+        };
+        let normal = bitrate_kbps(
+            start.width,
+            start.height,
+            ratio,
+            &start.codec,
+            start.hardware,
+        );
+        if cap >= normal || normal == 0 {
+            return requested;
+        }
+        requested.min((cap * FPS / normal).max(5))
+    }
+
+    /// TCP writer pacing during congestion. Encoder output is application
+    /// limited on still screens and must never throttle the next large update.
     pub fn pacing_kbps(&self, target_kbps: u32) -> u32 {
-        let eff = self.apply_cap(target_kbps);
-        if eff == 0 || (eff >= Self::PACING_BYPASS_KBPS && !self.is_congested()) {
+        if self.cap_kbps.is_none() || self.min_rtt_ms() == 0 {
             return 0;
         }
-        let paced = (u64::from(eff) * 5 / 4) as u32; // 1.25x headroom for keyframes
-        if self.is_congested()
-            && let Some(gp) = self.goodput_kbps
-        {
-            return paced
-                .min((u64::from(gp) * 115 / 100) as u32)
-                .max(Self::MIN_CAP_KBPS);
-        }
-        paced.max(Self::MIN_CAP_KBPS)
+        self.apply_cap(target_kbps) * 5 / 4
     }
 
     /// In-flight byte budget sized to ~2× BDP when uncongested (or 1× BDP while
@@ -1113,14 +1113,25 @@ impl DeliveryControl {
     }
 }
 
-/// Hysteresis controller for automatic resolution step-down / recovery when the
-/// viewer left Resolution on `Auto` and sustained congestion keeps effective
-/// bitrate below the crispness floor for the current height. Never overrides
-/// an explicit user choice (`Native`, `2160`, `1440`, `1080`, `720`).
+/// The viewer's quality policy, independent of the adaptive bitrate ratio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    Faster,
+    #[default]
+    Balanced,
+    Sharper,
+    Custom,
+}
+
+/// Resolves Auto for the selected preset and tracks Faster's temporary
+/// resolution ceiling. Explicit sizes always take precedence.
 #[derive(Default)]
 pub struct AutoResolution {
-    /// Currently enforced short-side ceiling (`None` = default `Size::Auto`).
+    pub preset: Preset,
     cap_short: Option<u32>,
+    /// Actual size before the first reduction. The desktop can be smaller
+    /// than the largest tier, or capped by the software encoder.
+    original_short: u32,
     low_secs: u8,
     high_secs: u8,
 }
@@ -1133,24 +1144,25 @@ impl AutoResolution {
     /// Consecutive clean uncongested seconds before stepping back up.
     const UP_SECS: u8 = 20;
 
-    /// Returns the effective [`Size`] to open the encoder with (`requested` is
-    /// returned unchanged unless it is `Size::Auto` and a step-down is active).
+    /// Resolves the size to open, including full-size software encoding for
+    /// Balanced and Sharper. The wire still reports the viewer's choice.
     pub fn effective(&self, requested: Size) -> Size {
         if requested != Size::Auto {
             return requested;
         }
-        match self.cap_short {
-            Some(short) => Size::Max(short),
-            None => Size::Auto,
+        match self.preset {
+            Preset::Balanced | Preset::Sharper => Size::Native,
+            Preset::Custom => Size::Auto,
+            Preset::Faster => self.cap_short.map_or(Size::Auto, Size::Max),
         }
     }
 
-    /// Resets any active automatic step-down (e.g. when the viewer manually
-    /// changes Resolution or dynamic display mode activates).
-    pub fn reset(&mut self) {
-        self.cap_short = None;
-        self.low_secs = 0;
-        self.high_secs = 0;
+    /// Discards the previous tier when changing preset or display settings.
+    pub fn reset(&mut self, preset: Preset) {
+        *self = Self {
+            preset,
+            ..Self::default()
+        };
     }
 
     /// Evaluates one active streaming second and returns `true` when the
@@ -1163,7 +1175,11 @@ impl AutoResolution {
         congested: bool,
         sent_frames: usize,
     ) -> bool {
-        if requested != Size::Auto || sent_frames < 3 || current_short == 0 {
+        if self.preset != Preset::Faster
+            || requested != Size::Auto
+            || sent_frames == 0
+            || current_short == 0
+        {
             self.low_secs = 0;
             self.high_secs = 0;
             return false;
@@ -1180,6 +1196,9 @@ impl AutoResolution {
             if self.low_secs >= Self::DOWN_SECS {
                 self.low_secs = 0;
                 if let Some(&next) = Self::TIERS.iter().find(|&&t| t < current_short) {
+                    if self.cap_short.is_none() {
+                        self.original_short = current_short;
+                    }
                     self.cap_short = Some(next);
                     return true;
                 }
@@ -1189,18 +1208,14 @@ impl AutoResolution {
         self.low_secs = 0;
 
         if let Some(capped) = self.cap_short {
-            let up_kbps = match capped {
-                ..=720 => 1_100,
-                721..=1080 => 2_200,
-                1081..=1440 => 4_000,
-                _ => u32::MAX,
-            };
-            if !congested && effective_kbps >= up_kbps {
+            // The smaller picture's own target may never reach the bitrate
+            // of the larger tier, even on a perfectly clear path.
+            if !congested {
                 self.high_secs = self.high_secs.saturating_add(1);
                 if self.high_secs >= Self::UP_SECS {
                     self.high_secs = 0;
                     let higher = Self::TIERS.iter().rev().find(|&&t| t > capped).copied();
-                    self.cap_short = higher.filter(|&h| h < 2160);
+                    self.cap_short = higher.filter(|&h| h < self.original_short);
                     return true;
                 }
             } else {
@@ -3764,7 +3779,7 @@ mod tests {
             "expected cap below 10_000, got {capped}"
         );
 
-        // Still screen must NOT drop or raise cap_kbps.
+        // A single clean probe on a still screen cannot change the cap.
         dc.on_probe(40);
         dc.on_tick(t0 + Duration::from_secs(4), 10_000, 0, 0);
         assert_eq!(dc.cap_kbps(), Some(capped));
@@ -3784,7 +3799,7 @@ mod tests {
         dc.on_probe(40);
         // Empty pipe always grants room even for a single large keyframe.
         assert!(dc.room(60, 2_000, 0, t0) >= IN_FLIGHT);
-        // Push 100 KiB into flight on a 2 Mbps / 40 ms link (budget = 64 KiB):
+        // Push 100 KiB into flight on a 2 Mbps / 40 ms link (budget = 32 KiB):
         // room drops to 0 before capture grabs another frame.
         dc.on_send(1, 100 << 10, t0);
         assert_eq!(dc.room(60, 2_000, 0, t0 + Duration::from_millis(10)), 0);
@@ -3799,9 +3814,9 @@ mod tests {
         let t0 = Instant::now();
         dc.on_unbiased_rtt(20);
         assert_eq!(dc.min_rtt_ms(), 20);
-        // High-speed LAN bypasses pacer; narrow link enables paced rate.
+        // No writer pacing until the link shows congestion.
         assert_eq!(dc.pacing_kbps(80_000), 0);
-        assert_eq!(dc.pacing_kbps(4_000), 5_000);
+        assert_eq!(dc.pacing_kbps(4_000), 0);
 
         // Two multi-display streams share aggregate byte/age tracking cleanly.
         dc.on_send_stream(0, 1, 20 << 10, t0);
@@ -3813,6 +3828,7 @@ mod tests {
         assert!(dc.on_fast_tick(t0 + Duration::from_millis(130), 4_000, 32 << 10, 8 << 10));
         assert!(dc.cap_kbps().is_some_and(|c| c < 4_000));
         assert!(dc.is_congested());
+        assert_eq!(dc.pacing_kbps(4_000), dc.apply_cap(4_000) * 5 / 4);
 
         // Independent per-stream acks drain each stream without dropping the other.
         dc.on_ack_stream(1, 1, t0 + Duration::from_millis(135));
@@ -3826,9 +3842,166 @@ mod tests {
         assert_eq!(dc.min_rtt_ms(), 0);
     }
 
+    /// One large update on a mostly still 1080p desktop must not set the
+    /// bandwidth estimate for the rest of the session.
+    #[test]
+    fn desktop_burst_does_not_ratchet_down_the_encoder() {
+        let mut dc = DeliveryControl::default();
+        let start = Instant::now();
+        let desired = bitrate_kbps(1920, 1080, BALANCED, "av1", false);
+        dc.on_probe(32);
+        for i in 0..8 {
+            let sent = start + Duration::from_millis(200 * i);
+            dc.on_send(i as u32, 2_400, sent);
+            dc.on_ack(i as u32, sent + Duration::from_millis(32));
+        }
+        // A screen change after those small updates. The same frame is still
+        // waiting at the 80 ms checks and at the one-second check.
+        let sent = start + Duration::from_secs(2);
+        dc.on_send(8, 86 << 10, sent);
+        for tick in 1..=20 {
+            let at = sent + Duration::from_millis(tick * 80);
+            dc.on_fast_tick(at, desired, 86 << 10, 0);
+            if tick == 13 {
+                dc.on_probe(32);
+                dc.on_tick(at, desired, 1, 86 << 10);
+            }
+        }
+        dc.on_ack(8, sent + Duration::from_millis(1650));
+        dc.on_tick(sent + Duration::from_secs(2), desired, 0, 0);
+        let target = dc.apply_cap(desired);
+        assert_eq!(
+            target, desired,
+            "one delayed picture cannot set a new bitrate"
+        );
+        assert!(dc.room(30, target, 0, sent + Duration::from_secs(2)) > 0);
+    }
+
+    /// A saturated path may complete just one picture per second. Repeated
+    /// late pictures must lower the load, then fresh clean probes release it.
+    #[test]
+    fn desktop_slow_individual_frames_reduce_load_and_recover() {
+        let mut dc = DeliveryControl::default();
+        let start = Instant::now();
+        dc.on_probe(32);
+        for i in 0..3 {
+            let sent = start + Duration::from_secs(i);
+            dc.on_send(i as u32, 86 << 10, sent);
+            dc.on_ack(i as u32, sent + Duration::from_millis(750));
+            dc.on_probe(32);
+            dc.on_tick(sent + Duration::from_secs(1), 2_000, 1, 0);
+            assert_eq!(dc.cap_kbps().is_some(), i > 0);
+        }
+        for second in 4..=10 {
+            dc.on_probe(32);
+            dc.on_tick(start + Duration::from_secs(second), 2_000, 0, 0);
+        }
+        assert_eq!(dc.apply_cap(2_000), 2_000);
+        assert!(!dc.is_congested());
+    }
+
+    /// Multiple checks of one stalled batch can only make one cut. A fresh
+    /// batch can reduce the rate again if the link is still overloaded.
+    #[test]
+    fn desktop_congestion_requires_new_feedback_for_each_cut() {
+        let mut dc = DeliveryControl::default();
+        let start = Instant::now();
+        dc.on_probe(32);
+        for batch in 0..2u32 {
+            let sent = start + Duration::from_secs(2 * u64::from(batch));
+            dc.on_send(2 * batch, 12_000, sent);
+            dc.on_send(2 * batch + 1, 12_000, sent + Duration::from_millis(16));
+            let before = dc.apply_cap(4_000);
+            dc.on_fast_tick(sent + Duration::from_millis(160), 4_000, 0, 0);
+            let cut = dc.apply_cap(4_000);
+            assert!(cut < before && cut >= before * 3 / 4);
+            for tick in 3..=20 {
+                let at = sent + Duration::from_millis(tick * 80);
+                dc.on_fast_tick(at, 4_000, 0, 0);
+                if tick == 13 {
+                    dc.on_tick(at, 4_000, 2, 0);
+                }
+            }
+            dc.on_ack(2 * batch + 1, sent + Duration::from_millis(1700));
+            assert_eq!(dc.apply_cap(4_000), cut, "one delayed batch");
+        }
+    }
+
+    /// Leaving Faster must restore native pixels immediately. Repeated slow
+    /// seconds must not downscale the other presets or a fixed size.
+    #[test]
+    fn desktop_resolution_keeps_1080p_and_honours_explicit_720p() {
+        let mut ar = AutoResolution::default();
+        for preset in [Preset::Balanced, Preset::Sharper, Preset::Custom] {
+            ar.reset(Preset::Faster);
+            for _ in 0..8 {
+                ar.on_second(Size::Auto, 1080, 370, true, 15);
+            }
+            assert_eq!(ar.effective(Size::Auto), Size::Max(720));
+            ar.reset(preset);
+            for short in [1080, 1440, 2160] {
+                for _ in 0..30 {
+                    assert!(!ar.on_second(Size::Auto, short, 370, true, 15));
+                }
+            }
+            let expected = if preset == Preset::Custom {
+                Size::Auto
+            } else {
+                Size::Native
+            };
+            assert_eq!(ar.effective(Size::Auto), expected);
+            assert_eq!(ar.effective(Size::Max(720)), Size::Max(720));
+        }
+    }
+
+    /// Frame budgets favour detail under pressure, but never raise a viewer
+    /// cap or apply a congestion limit to a clean desktop.
+    #[test]
+    fn desktop_detail_trades_frame_rate_before_pixels() {
+        let start = VideoStart {
+            width: 1920,
+            height: 1080,
+            codec: "av1".into(),
+            ..Default::default()
+        };
+        let mut dc = DeliveryControl::default();
+        let cap = |dc: &DeliveryControl, fps, preset| dc.fps_cap(fps, Some(&start), preset);
+        assert_eq!(cap(&dc, 60, Preset::Sharper), 60);
+        let now = Instant::now();
+        dc.on_probe(32);
+        dc.on_send(1, 3000, now);
+        dc.on_send(2, 3000, now);
+        assert!(dc.on_fast_tick(now + Duration::from_millis(140), 1200, 0, 0));
+        assert_eq!(cap(&dc, 60, Preset::Faster), 60);
+        let balanced = cap(&dc, 60, Preset::Balanced);
+        assert!((5..30).contains(&balanced));
+        assert!(cap(&dc, 60, Preset::Sharper) < balanced);
+        assert_eq!(cap(&dc, 2, Preset::Sharper), 2);
+    }
+
+    /// Delayed replies from an old route release room without training the
+    /// new link or providing spurious feedback to the rate controller.
+    #[test]
+    fn desktop_old_path_frames_still_need_acks() {
+        let now = Instant::now();
+        let mut dc = DeliveryControl::default();
+        dc.on_probe(32);
+        dc.on_send(1, 96 << 10, now);
+        dc.on_path_change();
+        dc.on_probe(40);
+        let late = now + Duration::from_secs(8);
+        assert_eq!(dc.room(30, 2_000, 0, late), 0);
+        dc.on_ack(1, late);
+        dc.on_tick(late, 2_000, 10, 0);
+        assert!(dc.room(30, 2_000, 0, late) > 0);
+        assert_eq!(dc.queue_ms(), 0);
+        assert_eq!(dc.cap_kbps(), None);
+    }
+
     #[test]
     fn auto_resolution_steps_down_and_recovers_with_hysteresis() {
         let mut ar = AutoResolution::default();
+        ar.reset(Preset::Faster);
         assert_eq!(ar.effective(Size::Auto), Size::Auto);
         assert_eq!(ar.effective(Size::Max(1080)), Size::Max(1080));
 
@@ -3837,20 +4010,24 @@ mod tests {
             assert!(!ar.on_second(Size::Max(1080), 1080, 400, true, 15));
         }
 
-        // 8 consecutive congested seconds below 650 kbps at 1080p step down to 720p.
+        // Only Faster may trade a 1080p picture for frame rate.
         let mut changed = false;
         for _ in 0..8 {
-            changed = ar.on_second(Size::Auto, 1080, 500, true, 15);
+            changed = ar.on_second(Size::Auto, 1080, 500, true, 1);
         }
         assert!(changed);
         assert_eq!(ar.effective(Size::Auto), Size::Max(720));
 
-        // 20 consecutive clean seconds with ample headroom restore back to 1080p.
+        // The smaller picture can only ask for Faster's 720p target.
         let mut restored = false;
         for _ in 0..20 {
-            restored = ar.on_second(Size::Auto, 720, 1_500, false, 30);
+            restored = ar.on_second(Size::Auto, 720, 500, false, 30);
         }
         assert!(restored);
-        assert_eq!(ar.effective(Size::Auto), Size::Max(1080));
+        assert_eq!(ar.effective(Size::Auto), Size::Auto);
+        // There is no 1440p or 2160p image to recover on this display.
+        for _ in 0..60 {
+            assert!(!ar.on_second(Size::Auto, 1080, 1_036, false, 30));
+        }
     }
 }

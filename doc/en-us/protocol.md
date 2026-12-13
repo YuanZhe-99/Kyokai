@@ -128,8 +128,9 @@ differently (see Tunnels).
 ## Session messages
 
 After an accepted verdict both sides exchange `{"type": …}` documents: `ping` / `pong` every
-5 seconds, and also as soon as the peer has been quiet for a second (so a silent path shows within
-about 3 seconds, [networking.md](networking.md), "Switching paths"), and `bye`. A side that ends the session (closed, or its engine stopping: the engine ends
+5 seconds, and also after 500 ms without a confirmed control round trip on multi-stream
+connections or one second without any message on a single stream ([networking.md](networking.md),
+"Switching paths"), and `bye`. A side that ends the session (closed, or its engine stopping: the engine ends
 every session before it stops, waiting up to a second) sends `bye` and keeps the connection open
 until the other side, which ends its session on it, closes it, or 500 ms passed: closed first,
 the other side's next write would fail and it would take the connection for lost and resume it. A

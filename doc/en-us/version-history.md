@@ -1,5 +1,23 @@
 # Version history
 
+## 1.3.4 (2026-12-13)
+
+- **Desktop quality.** Balanced and Sharper keep the desktop at native size with Resolution set
+  to Auto. When bandwidth is tight, they reduce frame rate to preserve detail. Sharper with
+  Codec set to Auto prefers software AV1, then software VP9. A manual codec or size takes
+  precedence. Only Faster can lower Auto resolution during sustained congestion, and it returns
+  to the original size when the path clears.
+- **Smoother video.** QUIC and KCP now pace their own packets. A delayed picture no longer
+  triggers repeated bitrate cuts. The helper keeps the negotiated bitrate from its first update
+  and defers the optional refresh after motion while the queue drains.
+- **EasyTier recovery.** One-way traffic no longer hides a stalled control path. On resume,
+  joined networks can answer in parallel and Auto tries QUIC and TCP together. Only the winning
+  connection starts session authentication. The UDP listener can accept another connection while
+  a previous QUIC handshake waits for its control stream. See [local measurements](platform-notes.md).
+- **Android** uses `versionCode = 10304`.
+- **Upstreams** checked, unchanged on 2026-12-13. MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0.
+
 ## 1.3.3 (2026-12-13)
 
 - **Fix EasyTier direct-listener port collision (`kyokai-core`)**: removed the conflicting

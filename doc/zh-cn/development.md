@@ -107,6 +107,12 @@ KYOKAI_PROFILE=ctl KYOKAI_PASSWORD=… kyokai-svc ctl connect --device 482916735
 KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys-every 300ms
 ```
 
+`desktop_recovery_after_direct_cut` 在局域网地址上启动隔离的 EasyTier 节点，运行已认证的只读桌面会话。测试切断直连，测量从断线到恢复后收到首帧的时间，先测仅有中继，再测另有一张已加入网络可用的情况。
+
+```bash
+cargo test --manifest-path core/Cargo.toml -p kyokai-core desktop_recovery_after_direct_cut -- --ignored --nocapture
+```
+
 核心的 `linkbench` 测试测量会话在同一进程中两个 EasyTier 节点之间的传输：控制端只能经由本机上的一个 UDP 中转到达被控端，
 该中转对数据报施加延迟、丢弃（随机或成串）并按瓶颈速率排队。它先在一个连接上发送每秒 60 帧的流并同时附带输入（与会话的发送方式
 相同），再在另一个连接上批量传输；每条路径分别在启用与不启用前向纠错时测量（[networking.md](networking.md)）。请以 release

@@ -393,11 +393,26 @@ impl Link {
                 return Err(e);
             }
         };
+        // The helper has not seen the stream dimensions until now. Mirror
+        // the opened encoder's target before forwarding room updates, so
+        // the first one cannot replace the negotiated rate with 4 Mbit/s.
+        let start = &opened.start;
+        let kbps = crate::video::bitrate_kbps_for_fps(
+            start.width,
+            start.height,
+            want.ratio,
+            &start.codec,
+            start.hardware,
+            want.fps,
+        );
+        targets
+            .bitrate
+            .store(kbps.saturating_mul(1000), Ordering::Relaxed);
         // Follows the session's requests on the stream's behalf, waking
         // immediately via `Targets::wake` instead of sleeping 20 ms per poll.
         let link = self.clone();
         std::thread::spawn(move || {
-            let mut sent = (0, 0, 0);
+            let mut sent = (0, 0, 0, false);
             while !stop.load(Ordering::Relaxed) {
                 if key.swap(false, Ordering::Relaxed) {
                     let _ = link.send("video.key", json!({"stream": stream}));
@@ -406,12 +421,13 @@ impl Link {
                     targets.fps.load(Ordering::Relaxed),
                     targets.bitrate.load(Ordering::Relaxed),
                     targets.room.load(Ordering::Relaxed),
+                    targets.congested.load(Ordering::Relaxed),
                 );
                 if now != sent {
                     sent = now;
                     let _ = link.send(
                         "video.targets",
-                        json!({"stream": stream, "fps": now.0, "bitrate": now.1, "room": now.2}),
+                        json!({"stream": stream, "fps": now.0, "bitrate": now.1, "room": now.2, "congested": now.3}),
                     );
                 }
                 targets.nap(Duration::from_millis(50));
@@ -890,6 +906,7 @@ impl Agent {
             }
             "video.targets" => {
                 if let Some(s) = self.sources.get(&stream) {
+                    s.set_congested(req["congested"].as_bool().unwrap_or(false));
                     s.set_targets(
                         req["fps"].as_u64().unwrap_or(30) as u32,
                         req["bitrate"].as_u64().unwrap_or(4_000_000) as u32,
@@ -2316,6 +2333,56 @@ mod tests {
             let bad = len.to_le_bytes();
             assert!(read_message(&mut &bad[..]).is_err(), "length {len}");
         }
+    }
+
+    /// An agent opening a 1080p software stream receives the preset's
+    /// bitrate on the first room update, plus the current congestion signal.
+    #[test]
+    fn desktop_agent_keeps_the_negotiated_rate() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let link = Arc::new(Link::new());
+        *link.out.lock().unwrap() = Some(BufWriter::new(Box::new(writer)));
+        let agent = link.clone();
+        let (seen, result) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let (_, body) = read_message(&mut reader).unwrap();
+            let open: Value = serde_json::from_slice(&body).unwrap();
+            let start = VideoStart {
+                codec: "av1".into(),
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            };
+            let reply = json!({"id": open["id"], "ok": {"start": start}});
+            agent.received(JSON, serde_json::to_vec(&reply).unwrap());
+            let (_, body) = read_message(&mut reader).unwrap();
+            seen.send(serde_json::from_slice::<Value>(&body).unwrap())
+                .unwrap();
+        });
+        let targets = Arc::new(Targets::default());
+        targets.congested.store(true, Ordering::Relaxed);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, _rx) = mpsc::channel(1);
+        let _opened = link
+            .open_video(
+                None,
+                &[Choice {
+                    codec: "av1",
+                    i444: false,
+                }],
+                crate::video::Want::default(),
+                tx,
+                Arc::default(),
+                targets,
+                stop.clone(),
+            )
+            .unwrap();
+        let first = result.recv_timeout(Duration::from_secs(2));
+        stop.store(true, Ordering::Relaxed);
+        let first = first.unwrap();
+        assert_eq!(first["op"], "video.targets");
+        assert_eq!(first["bitrate"], 1_388_000);
+        assert_eq!(first["congested"], true);
     }
 
     #[test]

@@ -150,9 +150,10 @@ screen's details). A thread that cannot move to the input desktop (Windows refus
 `SetThreadDesktop` to one that owns a window or a hook) logs it once per desktop; a capture thread
 that cannot then ends, the agent tells the helper (`{"ended": stream}`), the session's frames end
 and it opens the video again on a fresh thread ([remote-desktop.md](remote-desktop.md), "Video"). The
-helper passes the session's room for frames to the agent with the frame rate and bitrate
-(`video.targets`), so the agent captures only what the session can send; its channel from the agent
-holds as many frames as the host keeps ahead. The agent writes its log — the core's lines and
+helper passes the session's room for frames, frame rate, bitrate and congestion state to the
+agent (`video.targets`). The first update uses the negotiated picture size, codec and quality.
+The agent defers the optional refresh after motion while the queue drains. The channel from the
+agent holds four frames. The agent writes its log — the core's lines and
 any crash trace — to `logs\agent.log` in the helper's state folder unless No logs is on
 ([security.md](security.md), "Logging"); changing No logs restarts the agent, which follows the
 choice (a GUI that attaches sends its choice again, which changes nothing and restarts nothing).

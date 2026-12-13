@@ -190,6 +190,30 @@ PQ QUIC & KCP sessions on a single UDP hub, `6` `smoltcp` including `tail_loss_p
 settings screenshots in English and Simplified Chinese. Not yet run: physical two-machine WAN QUIC/KCP
 sessions over a live public relay and macOS/Linux/Android native hardware runs.
 
+### Desktop quality and EasyTier recovery (2026-12-13)
+
+On Windows 11 ARM64, `desktop_burst_does_not_ratchet_down_the_encoder` replayed small updates
+at 32 ms RTT followed by one delayed 86 KiB picture. Before the fix, 1080p Balanced fell from
+1,388 to 250 kbit/s. The corrected controller keeps the original target for this isolated update.
+`desktop_one_way_traffic_cannot_mask_a_failed_control_path` reproduced a stalled control return
+path with cursor datagrams and pings still arriving over QUIC. Previously the controller stayed
+connected through the 5-second test deadline. It now requests a redial.
+
+`desktop_recovery_after_direct_cut` ran a real view-only session on isolated embedded EasyTier
+nodes in one process, starting on QUIC and switching to Sharper at 1920×1080 with software AV1.
+Two debug runs measured the time to the controller's frame queue, including recovery of the
+authenticated session after a cut. They did not measure rendering on a Mac or a public relay.
+
+| Path change | First run | Second run |
+|---|---|---|
+| Direct cut, first resumed frame through the relay | 2.61 s | 2.30 s |
+| Direct path restored, requested frame received | 211 ms | 196 ms |
+| Direct cut, first resumed frame on a second joined network | 2.05 s | 2.08 s |
+
+`desktop_slow_individual_frames_reduce_load_and_recover` checked repeated late frames at one
+frame per second and recovery after clear probes. `desktop_agent_keeps_the_negotiated_rate`
+checked the first helper update for a Balanced 1080p AV1 stream at 1,388 kbit/s.
+
 ## macOS
 
 | Check | Result |

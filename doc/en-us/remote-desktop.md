@@ -11,7 +11,7 @@ How a controller sees and operates a host over Kyokai's encrypted session transp
 | Encode | host engine | H.264 through Media Foundation: the GPU's encoder (an asynchronous transform, fed system-memory NV12 when it asks for input) if it produces output within its first 30 black frames — one per process, shut down when its stream ends; other streams use the software encoder, and a stream that replaces another (a display, codec or full-colour change, a resumed session) waits up to a second for the old one to let go of it — else Microsoft's synchronous software encoder; low latency (set before the media types; the first output follows the first frame), High profile for H.264, CBR at the session's frame rate and bitrate from the first frame (see Quality and bandwidth), the quantizer capped at 38 as on VA-API (a key frame goes over the bitrate for a moment rather than turning to noise), no B-frames, the display-remoting scenario (`CODECAPI_AVScenarioInfo`), and no periodic key frames (a group of pictures of 65 535 frames, as good as unlimited): key frames come when the viewer asks for one, as RustDesk's do, since a key frame every 4 seconds re-coded the whole screen on one frame's bits, a blur and a hitch. Frames go in with their frame numbers as times, by which the transform's outputs are matched to its inputs. As VideoToolbox takes pictures from its pool, the picture is converted straight into one of at most 4 input samples, each used again once the frame it carried came out (its output's time says which; a picture repeated while it is still inside the transform goes in a copy), and a transform that wants its output sample given gets the same one each time, its attributes cleared: nothing is allocated or copied per frame beyond the conversion |
 | Encode (macOS) | host engine | H.264 and HEVC through VideoToolbox (`core/kyokai-core/src/vt.rs`): the hardware encoder required, with low-latency rate control where it takes it (its low-latency encoder, `rtvc`, runs on the hardware though VideoToolbox's encoder list calls it software: 1080p takes 8 ms a frame on an M1 either way, 2 ms of it CPU for our own conversion, 2026-10-18), then without, then any encoder where there is no hardware; real time, no frame reordering, the average bitrate with at most one and a half times that in any second (a picture after a still screen stays small), no maximum key-frame interval (key frames only on request), the capture's own timestamps; NV12 from the session's pixel buffer pool in, Annex B out with the parameter sets before each key frame, as Media Foundation's encoders give it (`annexb.rs`) |
 | Encode (software) | host engine | VP9 (`vp9-sw`) and VP8 through libvpx, AV1 through libaom — RustDesk's wrappers (`core/third_party/rustdesk-codec`) and settings: real-time, CBR at the session's bitrate, automatic key frames off (key frames only on request), the capture's own timestamps; VP9 profile 1 and AV1 profile 1 carry 4:4:4 |
-| Carry | session | The host sends encrypted chunks sized to ~8 ms of wire serialization time (`chunk_plaintext_size`: 2 KiB below 2 Mbit/s, 4 KiB up to 4 Mbit/s, 8 KiB up to 8 Mbit/s, 16 KiB up to 16 Mbit/s, 32 KiB up to 32 Mbit/s, ~64 KiB above) with token-bucket video pacing (1.25× target bitrate, bypassed above 50 Mbit/s LAN), and gives capture room through `DeliveryControl` as `received` (or compact `0x0A` ACKs) advance. Over QUIC (`quic-v1`) or KCP-Turbo (`kcp-v1`), Control, Video and Bulk travel on independent encrypted streams while audio (`0x04`), cursor (`0x09`) and unbiased RTT probes (`0x08`) use zero-HOL unreliable datagrams. The direct capture channel holds one frame; the helper's agent channel holds 4 frames and wakes immediately via `Targets::wake` instead of polling every 20 ms. A fast 80 ms `DeliveryControl` tick combines with the 1-second QoS tick across single and multi-display streams, enforcing a BDP byte budget (`[20 KiB, 4 MiB]` when draining congestion, `[32 KiB, 4 MiB]` uncongested), writer queued + in-flight backlog cap, and oldest-in-flight age limit. `SessionDiag` keeps an 8-second 100 ms ring buffer to capture and classify active `>= 200 ms` spikes without logging user content or identifiers, and `AutoResolution` steps down `Size::Auto` with 8 s / 20 s hysteresis under sustained severe congestion. |
+| Carry | session | The host sends encrypted chunks of 2–64 KiB (`chunk_plaintext_size`). QUIC and KCP pace their own packets. During congestion on TCP the writer paces video at 1.25× the encoder target, with priority for control messages. `DeliveryControl` grants capture room as `received` or compact `0x0A` acknowledgements advance. It bounds the frames, bytes and age in flight across displays. Direct capture holds one frame and the helper channel holds four. `SessionDiag` samples every 100 ms into an 8-second ring and classifies spikes of at least 200 ms without recording user content or identifiers. A pending acknowledgement alone cannot establish local writer backlog. |
 | Forward | controller engine | The last chunk triggers a cumulative acknowledgement before the GUI reads `session.media`. Wire reassembly enforces `MAX_FRAME_BYTES` (32 MiB minus 64 bytes, aligned with `localapi.MaxPacket`) and a 48 MiB shared ceiling across multiplexed streams. The engine queue holds up to 48 frames per stream (`media::PROD_KEEP_FRAMES`, 3 in default unit tests) within a 64 MiB total byte budget (`MAX_QUEUE_BYTES`). On overflow it keeps the latest available key frame and skips dependent frames until a new key frame. While a reader is active it retries the request once a second, even on a still screen. |
 | Decode | GUI | The GUI loads the core's `kyokai_decoder_*` functions. Windows uses low-latency Media Foundation with Direct3D 11 for HEVC and supported H.264 hardware, and software for its VP9 decoder. macOS uses VideoToolbox and Linux uses system FFmpeg for H.264 and HEVC. libvpx and libaom handle `vp9-sw`, `vp8` and `av1`. zune-jpeg decodes NanoKVM `mjpeg` to RGBA. Each decoder has its own lock and reports its implementation and hardware use. `convert.rs` writes to the GUI buffer, using vectorized conversion for RGBA and folding in half-size scaling when requested. A frame with newer frames waiting is decoded only (`core.Skip`, zero buffer allocation). For latest full-size, even-dimension streams without 4:4:4 whose codec outputs YUV (`codecOutputsYUV` / `wantsNV12`), both single-display and multi-display desktop viewers decode straight to packed NV12 for `Bitmap.UpdateYUV`; `raw-rgba` and `mjpeg` always decode directly to RGBA. Slot buffers are allocated lazily for the active format so YUV streams never allocate unused full-size RGBA images. |
 | Show | GUI | the viewer window's bitmap from three lazily-allocated slots: the one shown, the newest decoded one waiting for the main thread, and the one the next frame is decoded into (each slot records its own NV12 vs RGBA format); decoding never waits for drawing, a picture not drawn yet gives way to a newer one; a picture fitted at half its pixel size or less is converted at half size by the core, and at a quarter or less box-filtered further by a power of two on the decoding goroutine (never on the main thread, where MyGo would do it for every frame), a larger size again (Original size included) asking the host for a key frame; a desktop tab hidden for 2 seconds throttles its requested frame rate to 2 fps without mutating the user's cap and immediately restores full frame rate plus a key frame when shown again |
@@ -112,7 +112,7 @@ starts; the host waits up to a second for that before it starts the video, once:
 opening of the video (a recovery step, another display) keeps the controller's codecs (up to 0.6.2
 the elapsed wait ran again whenever a recovery step closed the video, which then opened on the
 primary display as for a controller that names no codecs — on a Mac host the "no codec"
-placeholder, for good). It tries, in order,
+placeholder, for good). Except for Sharper's software preference below, it tries, in order,
 H.264, HEVC and VP9 through Media Foundation (Windows hosts), H.264 and HEVC through
 VideoToolbox (macOS hosts) or H.264 and HEVC through VA-API where the GPU's driver has them (Linux hosts),
 then VP9, AV1 and VP8 in software, and sends in the first one the
@@ -155,7 +155,7 @@ first in full colour (I444: chroma at every pixel, so one-pixel coloured text an
 and restarts the video; switching it off goes back to the normal order. Full colour costs more
 bandwidth and encoder time than 4:2:0, and the stream description says when it is on (the toolbar's
 path tooltip shows "4:4:4"). libaom on Windows ARM64 is built without its SIMD code (vcpkg's port), so AV1
-is slow there; VP9 comes first.
+is slow there. VP9 comes first outside Sharper.
 
 The viewer asks for a key frame when it opens; the host then describes the stream, its displays
 and the codec offer again and starts a new group of pictures.
@@ -197,9 +197,14 @@ been outstanding; the controller echoes it. Replies, outstanding time and sent f
 adaptive frame rate and bitrate (`set_support_changing_quality`), while `DeliveryControl` tracks
 in-flight frames/bytes, acknowledged payload goodput (automatically reflecting EasyTier framing,
 encryption, retransmissions and UDP FEC without double-counting) and excess queuing delay above the
-probe baseline RTT. When sustained queuing delay reaches 45 ms (or 90 ms / writer backlog), it caps
-the bitrate below measured goodput to drain the queue and recovers smoothly once clear, holding its
-estimates steady on still screens. The encoder's target starts with RustDesk's base bitrate for the
+probe baseline RTT. The 80 ms and 1 s checks share one cut per flight. A single large picture
+uses the byte budget until acknowledged. New delayed frames or repeated slow probes under load
+can reduce the target by up to a quarter per step. If only one or two pictures fit in a second,
+repeated fresh acknowledgements at least 250 ms late still count. A mostly still desktop's low traffic cannot
+set the pacing rate. Clean replies let the target recover. When bandwidth is scarce the host
+reduces frame rate to leave more bits per picture. On a path change it discards timing samples
+from the old route while still waiting for outstanding frame acknowledgements.
+The encoder's target starts with RustDesk's base bitrate for the
 stream's size times the current quality ratio (Balanced uses 0.67, about 1.4 Mbit/s at 1080p),
 scaled sublinearly for `fps > 30` (`video::bitrate_kbps_for_fps`, up to ×2 at 240 fps) and adjusted
 for hardware H.264/HEVC (×2 / ×1.35 below 2 Mbit/s, tapering toward ×1 above), with Media Foundation
@@ -222,6 +227,13 @@ custom quality kept for a host that does not take it opens as Balanced), a frame
 `{"type": "quality", preset, fps, i444, size, custom}` and set that viewer's image quality and custom frame
 rate in the QoS, whether it gets full colour (above) and the resolution (below).
 
+With **Faster** the host favours frame rate and can reduce an automatic resolution. **Balanced**
+and **Sharper** keep the requested size, trading frames for more bits per picture when the path
+is constrained. **Sharper** with automatic codec tries software AV1 first and software VP9 second
+among the codecs the viewer decodes, respecting Full colour. Other mutual codecs remain fallbacks.
+A manual codec choice takes precedence. The Hardware codec switch controls which codecs the viewer
+offers. Switching presets preserves that preference and clears any previous automatic downscale.
+
 The viewer also asks for less than its cap when this computer cannot decode that many frames, as
 RustDesk's client does: once a second, with enough frames to say anything, it compares the rate it
 decodes (with the conversion) with the cap, asks the host through `quality`'s `fps` for about
@@ -231,10 +243,13 @@ changes wait, so that the host is not asked every second. A new connection measu
 **Resolution.** The controller chooses how large a picture it wants (`quality`'s `size`): `auto`,
 `native` (the display as it is), or `2160`, `1440`, `1080` or `720`, each a ceiling on the
 picture's shorter side, the longer side at most 32/9 of it (room for ultrawide displays), the
-shape kept and the picture never scaled up (`video::fit_short`). Auto goes up to 2160 when the
-codec is one the viewer decodes through its system (`h264`, `hevc`, and `vp9` through Media
-Foundation) and the host's encoder turns out to run in hardware; otherwise it is 1080, as every
-stream was before the choice existed. An encoder that refuses a size takes the next ceiling down
+shape kept and the picture never scaled up (`video::fit_short`). Balanced and Sharper open Auto
+at native size, including software encoding. Faster and Custom start Auto at up to 2160 with a
+hardware encoder and system decoder, otherwise up to 1080. Only Faster on a single desktop with
+Auto can step down through 2160, 1440, 1080 and 720 after 8 active seconds of congestion, then
+try a higher tier after 20 clear active seconds. Recovery stops at the original size, avoiding
+extra capture restarts. A fixed size or dynamic display keeps its choice.
+An encoder that refuses a size takes the next ceiling down
 (2160, then 1440, then 1080). A NanoKVM's stream keeps 1920×1080. A host that takes the choice
 announces `resolution` and says in `video-start` which choice is in force (`size`); the viewer's
 Resolution menu shows only for such hosts.

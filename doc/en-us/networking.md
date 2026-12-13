@@ -150,6 +150,14 @@ part unchanged.
   unless that one answered; the first connection that answers runs the session, and another
   device answering moves on to the rest, as does a key other than the one pinned for the host (the
   session fails as `key-changed` only when no route reaches the pinned key).
+- **EasyTier failover.** On resume the first candidate in each joined network starts at the
+  same time when the network route comes up in the order. Additional candidates in each
+  network keep the 300 ms stagger. Auto transport starts QUIC and TCP together on the embedded
+  data plane for this recovery. Only the winning link begins session authentication. A wrong
+  device or changed key leaves the other candidates eligible, including slower ones that
+  started earlier. Each node still chooses its own direct or relay next hop. Two transports
+  on one network can share that hop. Video and input use one authenticated session at a time.
+  The UDP listener accepts new handshakes while earlier connections wait for a control stream.
 - **A route chosen by hand** (the network, or one address) is used alone, also on resume.
 - **Memory:** each route keeps when a session last connected over it, failed dials in a row, a
   moving average of its round trip (the session's delay probes) and of its delivered throughput
@@ -172,14 +180,18 @@ longer forgets the addresses.
 A path can die without a word: a Wi-Fi network left, a cable pulled, a NAT mapping gone. Neither
 EasyTier nor TCP notices quickly, so a session watches for silence itself.
 
-- **Silence.** A session pings a peer it has not heard from for a second ([protocol.md](protocol.md),
-  "Session messages"). A controller whose ping then stays unanswered for 2 seconds, nothing else
-  heard and nothing waiting to be read (about 3 seconds in all; 6 to a host that did not announce
-  `move`, for which a resume restarts more and which opens its video inside its session loop)
-  lets the connection go and redials at once: the first redial after a drop does not wait the
-  3 seconds the later ones do, and under Auto it ranks the routes by the last looks at the
-  addresses and takes new looks beside it ([Routes](#routes)). A host whose ping stays unanswered
-  for 2 seconds the same way drops its direct link to the controller, once per silent spell, so the
+- **Silence.** A session checks for a return path ([protocol.md](protocol.md),
+  "Session messages"). On QUIC and KCP, a reliable pong, probe reply or advancing frame
+  acknowledgement confirms a round trip. One-way audio, video, cursor and input traffic can
+  continue during a fault. On a single stream any incoming message still counts.
+  A multi-stream desktop pings after 500 ms without a round trip. If all traffic stops it
+  allows ten measured round trips for a response, bounded to 1–2 seconds. With one-way traffic
+  or no RTT estimate it allows 2 seconds. A single stream pings after a second and allows 2
+  seconds for a reply, or 6 for an older host without `move`. With no control message waiting
+  when this expires, the controller redials at once. The first redial after a drop skips the
+  3-second wait between later attempts. Auto ranks routes using the last address probes and
+  runs new probes in parallel ([Routes](#routes)). At the same timeout a host
+  drops its direct link to the controller, once per silent spell, so the
   resume finds the relay already in place.
 - **Dropping a direct link.** On Kyokai Network, dropping means closing this node's direct
   EasyTier connections to that peer (`net::drop_direct`, `close_direct`), at most once in

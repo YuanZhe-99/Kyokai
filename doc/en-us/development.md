@@ -151,6 +151,14 @@ KYOKAI_PROFILE=ctl KYOKAI_PASSWORD=… kyokai-svc ctl connect --device 482916735
 KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys-every 300ms
 ```
 
+`desktop_recovery_after_direct_cut` starts isolated EasyTier nodes on the LAN address and runs
+an authenticated view-only desktop session. It cuts the direct path and measures time to the first
+frame after resuming, first with a relay and then with a second joined network available.
+
+```bash
+cargo test --manifest-path core/Cargo.toml -p kyokai-core desktop_recovery_after_direct_cut -- --ignored --nocapture
+```
+
 The core's `linkbench` test measures a session's transport between two EasyTier nodes in one
 process, the controller reaching the host only through a UDP relay on this computer that delays,
 drops (at random or in bursts) and queues datagrams at a bottleneck rate: a stream of 60 frames a

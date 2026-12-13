@@ -423,12 +423,12 @@ impl SessionDiag {
         let cause =
             if s.peak_encode_ms >= 100 && s.peak_queue_ms < 50 && s.peak_writer_bytes < 32_768 {
                 SpikeCause::EncoderOrCaptureLag
-            } else if s.peak_writer_bytes >= 32_768
-                || (s.peak_queue_ms >= 80 && s.peak_inflight_ms >= 120)
-            {
-                SpikeCause::LocalBacklog
             } else if switched || underlay_jumped || s.underlay_loss_pct >= 1.0 || fec_delta > 0 {
                 SpikeCause::UnderlayLossOrSwitch
+            } else if s.peak_writer_bytes >= 32_768
+                || (s.peak_writer_bytes > 0 && s.peak_queue_ms >= 80 && s.peak_inflight_ms >= 120)
+            {
+                SpikeCause::LocalBacklog
             } else {
                 SpikeCause::Unknown
             };
@@ -613,6 +613,27 @@ mod tests {
             .expect("unknown spike finalized");
         assert_eq!(r.cause, SpikeCause::Unknown);
         assert_eq!(d.spike_counts(), (1, 1, 1));
+    }
+
+    /// A path switch with a stalled acknowledgement and an empty writer
+    /// cannot be attributed to the local writer.
+    #[test]
+    fn desktop_route_switch_with_empty_writer() {
+        let t = Instant::now();
+        let mut d = SessionDiag::new("quic", t);
+        d.set_underlay(UnderlaySample {
+            direct: true,
+            ..Default::default()
+        });
+        d.on_tick(t, true, 500, 530, 440, 0, 0, 0);
+        d.set_underlay(UnderlaySample {
+            path_switches: 1,
+            ..Default::default()
+        });
+        let report = d
+            .on_tick(t + Duration::from_secs(3), true, 8391, 8429, 7202, 0, 0, 0)
+            .unwrap();
+        assert_eq!(report.cause, SpikeCause::UnderlayLossOrSwitch);
     }
 
     #[test]

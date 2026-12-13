@@ -937,24 +937,31 @@ const INPUT_BOOST: Duration = Duration::from_secs(2);
 /// Above this delay the network cannot carry more frames: the QoS decides.
 const BOOST_DELAY_MS: u32 = 100;
 
-/// The frame rate to send: the QoS's, or the viewer's cap while a person's
-/// input came within INPUT_BOOST and the delay is low.
-/// The ways a host tries to send, best first (`video::choose`), the
-/// viewer's codec first (`video::prefer`); a NanoKVM host that can send its
-/// card's own pictures (`raw`) puts Raw first when the viewer chose it and
-/// decodes it, and never otherwise.
+/// Orders mutually supported codecs for the preset. The viewer's explicit
+/// choice wins, including Raw on a NanoKVM that can send it.
 fn pick(
     decodes: &(Vec<String>, Vec<String>),
+    preset: video::Preset,
     full_colour: bool,
     hevc_first: bool,
     preferred: Option<&str>,
     raw: bool,
 ) -> Vec<video::Choice> {
-    #[cfg_attr(
-        not(any(windows, target_os = "macos", target_os = "linux")),
-        allow(unused_mut)
-    )]
     let mut c = video::choose(&decodes.0, &decodes.1, full_colour, hevc_first);
+    if preset == video::Preset::Sharper {
+        // Keep full colour first where requested. The two software encoders
+        // preserve fine text, with system codecs available as fallbacks.
+        c.sort_by_key(|choice| {
+            (
+                !choice.i444,
+                match choice.codec {
+                    "av1" => 0,
+                    "vp9-sw" => 1,
+                    _ => 2,
+                },
+            )
+        });
+    }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if raw
         && preferred == Some(crate::kvm::RAW)
@@ -971,18 +978,18 @@ fn pick(
 /// The custom quality's range, in RustDesk's percent: its slider's.
 pub const CUSTOM_RANGE: std::ops::RangeInclusive<u32> = 10..=2000;
 
-/// The value RustDesk's QoS takes for a viewer's quality preset (`custom`
-/// with its percentage, kept in CUSTOM_RANGE), None for a name this build
-/// does not know.
-fn image_quality(preset: &str, custom: u32) -> Option<i32> {
+/// Resolves the viewer's quality policy and RustDesk QoS value together.
+/// Unknown presets leave both choices intact.
+fn image_quality(preset: &str, custom: u32) -> Option<(video::Preset, i32)> {
     use rustdesk_qos::ImageQuality;
+    use video::Preset;
     match preset {
-        "best" => Some(ImageQuality::Best.value()),
-        "balanced" => Some(ImageQuality::Balanced.value()),
-        "speed" => Some(ImageQuality::Low.value()),
+        "best" => Some((Preset::Sharper, ImageQuality::Best.value())),
+        "balanced" => Some((Preset::Balanced, ImageQuality::Balanced.value())),
+        "speed" => Some((Preset::Faster, ImageQuality::Low.value())),
         "custom" => {
             let pct = custom.clamp(*CUSTOM_RANGE.start(), *CUSTOM_RANGE.end());
-            Some((pct as i32) << 8)
+            Some((Preset::Custom, (pct as i32) << 8))
         }
         _ => None,
     }
@@ -1083,16 +1090,24 @@ const RECOVERED: Duration = Duration::from_secs(10);
 const CODEC_BACK: Duration = Duration::from_secs(60);
 /// How often a session looks for silence.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
-/// How long a peer may be quiet before it is pinged.
+/// How long a single stream may be quiet before it is pinged. A dedicated
+/// control stream can be probed sooner without queuing behind video.
 const QUIET: Duration = Duration::from_secs(1);
-/// How long a ping sent after QUIET may go unanswered, nothing heard, before
-/// the path counts as silent (about 3 seconds in all): the controller lets
-/// the connection go and redials, the host drops its direct link
-/// (doc/en-us/networking.md, "Switching paths"). A host without `move`
-/// gets SILENT_OLD: a resume restarts its session, and it opens its video
-/// inside its session loop, for seconds at times.
+/// Upper bound for a control ping to return. A host without `move` gets
+/// SILENT_OLD as it can open its video synchronously for several seconds.
 const SILENT: Duration = Duration::from_secs(2);
 const SILENT_OLD: Duration = Duration::from_secs(6);
+
+/// A complete blackout on a measured multi-stream link gets ten round trips
+/// (1–2 seconds) for retransmission. Keep the longer grace period when any
+/// traffic arrived since the ping or the transport has no RTT sample.
+fn ping_timeout(grace: Duration, rtt_ms: u32, still_receiving: bool) -> Duration {
+    if grace == SILENT && rtt_ms > 0 && !still_receiving {
+        Duration::from_millis(u64::from(rtt_ms) * 10).clamp(Duration::from_secs(1), SILENT)
+    } else {
+        grace
+    }
+}
 /// The pause before the second reopening, and how often the screen is tried
 /// again while the placeholder shows: sooner at first, then every
 /// PROBE_MAX.
@@ -4144,15 +4159,14 @@ struct ActiveMedia {
     keys: crate::transport::ChannelKeys,
 }
 
-/// Token-bucket chunk pacer used by `Out` to spread large keyframes and bursts
-/// smoothly over milliseconds instead of dumping 150 KiB in 0.1 ms into a
-/// narrow link's 128 KiB buffer. Bypassed when `kbps == 0` (high-speed LAN).
+/// Token bucket for a congested TCP writer. QUIC and KCP pace their own packets.
 struct VideoPacer {
     tokens: f64,
     last: Instant,
 }
 
 impl VideoPacer {
+    /// Starts with credit for a short burst.
     fn new() -> Self {
         Self {
             tokens: 16_384.0,
@@ -4165,6 +4179,7 @@ impl VideoPacer {
     fn wait_for(&mut self, kbps: u32) -> Duration {
         if kbps == 0 {
             self.last = Instant::now();
+            self.tokens = 16_384.0;
             return Duration::ZERO;
         }
         let now = Instant::now();
@@ -4207,7 +4222,7 @@ struct Out {
     video_bytes: Arc<AtomicUsize>,
     /// Video plaintext bytes currently inside an in-progress `write_all` call.
     inflight_bytes: Arc<AtomicUsize>,
-    /// Target video pacing rate in kbit/s (`0` bypasses pacing on fast LAN).
+    /// TCP video pacing rate in kbit/s. Zero bypasses the writer's pacer.
     pacing_kbps: Arc<AtomicU32>,
     /// Low-priority bulk lane (file transfer chunks and large clipboard blobs),
     /// always drained strictly after `urgent` and `video`.
@@ -4307,7 +4322,8 @@ impl Out {
 
         let (dgram, aux_tasks, hub, task) = if let Some(aux) = aux {
             let mut aux_tasks = Vec::new();
-            // Dedicated Video stream writer with smooth token-bucket pacing.
+            // QUIC and KCP pace their own packets. Pacing a second time at
+            // the encoder's average rate turns keyframes into local stalls.
             let mut vtx = aux.video_tx;
             let vcipher = aux.video_cipher;
             let wire_v = wire_bytes.clone();
@@ -4315,13 +4331,8 @@ impl Out {
             let freed_v = room.clone();
             aux_tasks.push(AbortOnDrop(tokio::spawn(async move {
                 let mut scratch = Vec::with_capacity(MAX_FRAME);
-                let mut pacer = VideoPacer::new();
+                let mut frame = Vec::with_capacity(2 + MAX_FRAME);
                 while let Some(v) = video_rx.recv().await {
-                    let rate = pacing_r.load(Ordering::Relaxed);
-                    let wait = pacer.wait_for(rate);
-                    if !wait.is_zero() {
-                        tokio::time::sleep(wait).await;
-                    }
                     let len = v.len();
                     vbytes_r.fetch_sub(len, Ordering::Relaxed);
                     left_v.fetch_sub(1, Ordering::Relaxed);
@@ -4336,7 +4347,7 @@ impl Out {
                         inflight_w.store(0, Ordering::Relaxed);
                         return;
                     };
-                    let mut frame = Vec::with_capacity(2 + scratch.len());
+                    frame.clear();
                     frame.extend_from_slice(&n.to_be_bytes());
                     frame.extend_from_slice(&scratch);
                     let res =
@@ -4345,9 +4356,7 @@ impl Out {
                     if res.is_err() {
                         return;
                     }
-                    let written = frame.len();
-                    pacer.consume(written, rate);
-                    wire_v.fetch_add(written as u64, Ordering::Relaxed);
+                    wire_v.fetch_add(frame.len() as u64, Ordering::Relaxed);
                 }
             })));
 
@@ -4539,9 +4548,15 @@ impl Out {
         self.inflight_bytes.load(Ordering::Relaxed)
     }
 
-    /// Updates the smooth video chunk pacing ceiling in kbit/s (`0` = bypass).
-    fn set_pacing_kbps(&self, kbps: u32) {
-        self.pacing_kbps.store(kbps, Ordering::Relaxed);
+    /// Sets the TCP writer's ceiling and reports the rate actually applied.
+    fn pace_video(&self, delivery: &video::DeliveryControl, kbps: u32, raw: bool) -> u32 {
+        let rate = if self.has_dgram() || raw {
+            0
+        } else {
+            delivery.pacing_kbps(kbps)
+        };
+        self.pacing_kbps.store(rate, Ordering::Relaxed);
+        rate
     }
 
     /// Sends an unreliable zero-HOL encrypted datagram if QUIC/KCP datagrams are
@@ -5122,11 +5137,12 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         matches!(&side, Side::Controller { host, .. } if host.has(feature::RECOVERY));
     let host_multi_display =
         matches!(&side, Side::Controller { host, .. } if host.has(feature::MULTI_DISPLAY));
-    // How long a controller waits on a silent path before it lets it go.
+    // How long this side waits on a silent path before moving to the relay.
     let silent_after = match &side {
-        Side::Controller { host, .. } if host.has(feature::MOVE) => SILENT,
-        _ => SILENT_OLD,
+        Side::Controller { host, .. } if !host.has(feature::MOVE) => SILENT_OLD,
+        _ => SILENT,
     };
+    let ping_after = if has_aux { QUIET / 2 } else { QUIET };
     // Where a host's controller comes from (`net::drop_direct`).
     let path = match &side {
         Side::Host { path, .. } => *path,
@@ -5287,6 +5303,9 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut fast_tick = tokio::time::interval(Duration::from_millis(80));
     fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut probe_sent: Option<Instant> = None;
+    // TestDelay has no sequence number. Drain an outstanding old-path echo
+    // before issuing the next probe so its elapsed time cannot train the new path.
+    let mut stale_probe = false;
     let mut dgram_probe_seq: u32 = 0;
     let mut dgram_probe_sent: Option<(u32, Instant)> = None;
     let mut last_delay = 0u32;
@@ -5298,6 +5317,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut window = IN_FLIGHT;
     let mut delivery = video::DeliveryControl::default();
     let mut auto_res = video::AutoResolution::default();
+    let mut applied_quality = None;
     let mut diag = crate::diag::SessionDiag::new(transport_kind.as_str(), Instant::now());
     let mut last_path_switches = 0u32;
     // The viewer's frame-rate cap, when a person's input last came, and the
@@ -5342,9 +5362,9 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut multi_cursor: usize = 0;
     let mut heard = Instant::now();
     let mut plain = vec![0u8; MAX_FRAME];
-    // A ping sent because the peer had been quiet for QUIET, unanswered
-    // since; and whether the host dropped its direct link for this
-    // silent spell already.
+    // Auxiliary media or one-way input can still arrive while control
+    // replies are stuck. Watch the return path separately from idle expiry.
+    let mut last_return = heard;
     let mut ping_out: Option<Instant> = None;
     let mut dropped_link = false;
     let mut watch = tokio::time::interval(WATCH_EVERY);
@@ -5509,7 +5529,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let want = video::Want {
                     fps: qos.fps(),
                     ratio: qos.ratio(),
-                    size,
+                    size: auto_res.effective(size),
                 };
                 multi_opens += 1;
                 multi_opening = Some(multi_opens);
@@ -5529,7 +5549,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             };
                             let mut s = video::Source::open(Some(disp), &wanted, want);
                             s.start.stream = Some(idx);
-                            s.start.size = Some(want.size.name());
+                            s.start.size = Some(size.name());
                             out.push(MultiStream {
                                 index: idx,
                                 display: disp,
@@ -5855,34 +5875,24 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 return Err(Failure::Broken);
             }
             _ = watch.tick() => {
-                let quiet = heard.elapsed();
-                if quiet >= QUIET && ping_out.is_none() {
+                let quiet = last_return.elapsed();
+                if quiet >= ping_after && ping_out.is_none() {
                     out.json(&Message::Ping)?;
                     ping_out = Some(Instant::now());
                 }
-                match &meter {
-                    // A controller lets a silent connection go: the dialer
-                    // drops its direct link and redials at once.
-                    Some(m) => {
-                        // The ping has had silent_after to come back, and no
-                        // frame already waits to be read.
-                        if ping_out.is_some_and(|t| t.elapsed() >= silent_after) && frames.is_empty() {
-                            m.silent.store(true, Ordering::Relaxed);
-                            log::info!("session: nothing heard for {} ms: the connection is let go", quiet.as_millis());
-                            return Err(Failure::Broken);
-                        }
+                if let Some(sent) = ping_out && frames.is_empty()
+                    && sent.elapsed() >= ping_timeout(silent_after, out.transport_rtt_ms(), heard > sent)
+                {
+                    if let Some(m) = &meter {
+                        // The controller's dialer drops the link and redials.
+                        m.silent.store(true, Ordering::Relaxed);
+                        log::info!("session: no control round trip for {} ms, reconnecting", quiet.as_millis());
+                        return Err(Failure::Broken);
                     }
-                    // A host drops its direct link to the controller once
-                    // per silent spell, and waits for it to come back.
-                    None => {
-                        if !dropped_link
-                            && ping_out.is_some_and(|t| t.elapsed() >= SILENT)
-                            && frames.is_empty()
-                            && let Some(p) = path
-                        {
-                            dropped_link = true;
-                            crate::net::drop_direct(p.network, p.ip);
-                        }
+                    // The host drops a direct link once per silent spell.
+                    if !dropped_link && let Some(p) = path {
+                        dropped_link = true;
+                        crate::net::drop_direct(p.network, p.ip);
                     }
                 }
             }
@@ -5931,9 +5941,13 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
             _ = fast_tick.tick(), if source.is_some() || !multi_streams.is_empty() => {
                 let now = Instant::now();
-                let trtt = out.transport_rtt_ms();
-                if trtt > 0 {
-                    delivery.on_unbiased_rtt(trtt);
+                // Seed the first flight only. Re-inserting a smoothed RTT
+                // every 80 ms would evict all actual probe samples in 1.6 s.
+                if delivery.min_rtt_ms() == 0 && last_path_switches == 0 {
+                    let trtt = out.transport_rtt_ms();
+                    if trtt > 0 {
+                        delivery.on_unbiased_rtt(trtt);
+                    }
                 }
                 let writer_q = out.video_bytes();
                 let writer_in = out.inflight_bytes();
@@ -5943,7 +5957,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     let congested = delivery.is_congested();
                     let eff = boosted(
                         qos.fps(),
-                        fps_cap,
+                        delivery.fps_cap(fps_cap, source.as_ref().map(|s| &s.start), auto_res.preset),
                         input_at,
                         last_delay,
                         delivery.queue_ms(),
@@ -5983,11 +5997,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     let is_raw_placeholder =
                         source.as_ref().is_some_and(|s| s.start.codec == "raw-rgba");
-                    out.set_pacing_kbps(if is_raw_placeholder || delivery.min_rtt_ms() == 0 {
-                        0
-                    } else {
-                        delivery.pacing_kbps(last_kbps)
-                    });
+                    out.pace_video(&delivery, last_kbps, is_raw_placeholder);
                 }
                 let probe_pending_ms = probe_sent
                     .map(|t| now.saturating_duration_since(t).as_millis() as u32)
@@ -6003,11 +6013,20 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     probe_pending_ms,
                     writer_q,
                     writer_in,
-                    delivery.pacing_kbps(last_kbps),
+                    out.pacing_kbps.load(Ordering::Relaxed),
                 );
             }
             _ = probe.tick(), if source.is_some() || !multi_streams.is_empty() => {
                 let now = Instant::now();
+                let underlay = crate::net::underlay_sample(path);
+                if underlay.path_switches > last_path_switches {
+                    last_path_switches = underlay.path_switches;
+                    delivery.on_path_change();
+                    stale_probe = probe_sent.is_some();
+                    dgram_probe_sent = None;
+                    last_delay = 0;
+                }
+                diag.set_underlay(underlay.clone());
                 if out.has_dgram() {
                     dgram_probe_seq = dgram_probe_seq.wrapping_add(1);
                     if out.dgram(&media::encode_probe(false, dgram_probe_seq)) {
@@ -6019,14 +6038,9 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         probe_sent = Some(now);
                         out.json(&Message::TestDelay { reply: false })?;
                     }
+                    Some(_) if stale_probe => {}
                     Some(t) => qos.user_delay_response_elapsed(QOS_VIEWER, t.elapsed().as_millis()),
                 }
-                let underlay = crate::net::underlay_sample(path);
-                if underlay.path_switches > last_path_switches {
-                    last_path_switches = underlay.path_switches;
-                    delivery.on_path_change();
-                }
-                diag.set_underlay(underlay.clone());
                 let display_count = multi_streams.len().max(1);
                 qos.update_display_data(QOS_DISPLAY, sent_this_second / display_count);
                 let encode_ms = (took_this_second / sent_this_second.max(1) as u64 / 1000) as u32;
@@ -6078,7 +6092,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let congested = delivery.is_congested();
                 let fps = boosted(
                     qos.fps(),
-                    fps_cap,
+                    delivery.fps_cap(fps_cap, source.as_ref().map(|s| &s.start), auto_res.preset),
                     recent_at,
                     last_delay,
                     delivery.queue_ms(),
@@ -6129,12 +6143,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 // the first RTT baseline is observed.
                 let is_raw_placeholder =
                     source.as_ref().is_some_and(|s| s.start.codec == "raw-rgba");
-                let pacing_kbps = if is_raw_placeholder || delivery.min_rtt_ms() == 0 {
-                    0
-                } else {
-                    delivery.pacing_kbps(kbps)
-                };
-                out.set_pacing_kbps(pacing_kbps);
+                let pacing_kbps = out.pace_video(&delivery, kbps, is_raw_placeholder);
                 qos.store_bitrate(kbps);
                 // Automatic resolution step-down / recovery when the viewer
                 // left Resolution on Auto (never overrides explicit choices or
@@ -6151,7 +6160,11 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     && opening.is_none()
                 {
                     let cur_short = s.start.width.min(s.start.height);
-                    if auto_res.on_second(size, cur_short, kbps, congested, frames as usize) {
+                    // The viewer requests 2 fps for a hidden tab. Exclude it
+                    // from both downscale and recovery, but count a foreground
+                    // stream that can only deliver one or two large frames.
+                    let active_frames = if fps_cap <= 2 { 0 } else { frames as usize };
+                    if auto_res.on_second(size, cur_short, kbps, congested, active_frames) {
                         log::info!(
                             "host session: auto resolution adjusted to {} at {} kbit/s",
                             auto_res.effective(size).name(),
@@ -6282,7 +6295,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     input_at = Some(now);
                     let fps = boosted(
                         qos.fps(),
-                        fps_cap,
+                        delivery.fps_cap(fps_cap, Some(&s.start), auto_res.preset),
                         Some(now),
                         last_delay,
                         delivery.queue_ms(),
@@ -6521,7 +6534,15 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             } => {
                 let (is_cipher, raw_in) = inbound.ok_or(Failure::Broken)?;
                 heard = Instant::now();
-                (ping_out, dropped_link) = (None, false);
+                let mut returned = || {
+                    if is_cipher {
+                        last_return = heard;
+                        (ping_out, dropped_link) = (None, false);
+                    }
+                };
+                if !has_aux {
+                    returned();
+                }
                 // The gate refuses input once a host that sends video falls
                 // silent (InputGate::takes).
                 if host_sends_video && let Some((g, _)) = &gate {
@@ -6648,6 +6669,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     && ms.frame_no.wrapping_sub(frame) < ms.frame_no.wrapping_sub(ms.acked)
                                 {
                                     let delta = frame.wrapping_sub(ms.acked);
+                                    returned();
                                     ms.acked = frame;
                                     delivery.on_ack_stream(s_idx as u8, frame, now);
                                     diag.note_ack(now, delta, delivery.goodput_kbps());
@@ -6666,6 +6688,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             None => {
                                 if frame_no.wrapping_sub(frame) < frame_no.wrapping_sub(acked) {
                                     let delta = frame.wrapping_sub(acked);
+                                    returned();
                                     acked = frame;
                                     acked_at = now;
                                     slow_logged = false;
@@ -6708,49 +6731,53 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Message::Ping => out.once(&out.pong, &Message::Pong)?,
                     // A newer peer's message: ignored, never the end of the session.
                     Message::Unknown => {}
-                    Message::Pong => {}
+                    Message::Pong => returned(),
                     Message::Quality { preset, fps, i444, size: wanted_size, custom } => {
-                        // A size the viewer chose: the video opens again at it.
-                        if let Some(next) = wanted_size.as_deref().and_then(video::Size::parse)
-                            && next != size
-                        {
-                            size = next;
-                            auto_res.reset();
-                            if wants_video && (!watched.is_empty() && (!multi_streams.is_empty() || multi_opening.is_some())) {
-                                reopen_multi!();
-                            } else if wants_video && (source.is_some() || opening.is_some()) {
-                                reopen!(want_display);
+                        // Resolve all changes before opening a stream. An FPS-only
+                        // update must not reset the adaptive ratio or restart capture.
+                        let old_size = auto_res.effective(size);
+                        let old_preset = auto_res.preset;
+                        let requested = wanted_size.as_deref().and_then(video::Size::parse).unwrap_or(size);
+                        let mut next = old_preset;
+                        if let Some((policy, q)) = image_quality(&preset, custom) {
+                            next = policy;
+                            if applied_quality != Some(q) {
+                                qos.user_image_quality(QOS_VIEWER, q);
+                                applied_quality = Some(q);
                             }
                         }
-                        // Full colour switched: the video restarts when that
-                        // changes the codec or its chroma.
-                        if i444 != full_colour {
+                        let size_changed = requested != size;
+                        if size_changed || next != old_preset {
+                            size = requested;
+                            auto_res.reset(next);
+                        }
+                        let mut reopen = size_changed || auto_res.effective(size) != old_size;
+                        if i444 != full_colour || next != old_preset {
                             full_colour = i444;
-                            let c = pick(&decodes, full_colour, hevc_first, preferred.as_deref(), raw);
-                            let first_changed = c.first() != chosen.first();
+                            let c = pick(&decodes, next, full_colour, hevc_first, preferred.as_deref(), raw);
+                            reopen |= c.first() != chosen.first();
                             chosen = c;
-                            if wants_video && first_changed {
-                                if !watched.is_empty() && (!multi_streams.is_empty() || multi_opening.is_some()) {
-                                    reopen_multi!();
-                                } else if source.is_some() || opening.is_some() {
-                                    reopen!(want_display);
-                                }
-                            }
-                        }
-                        if let Some(q) = image_quality(&preset, custom) {
-                            qos.user_image_quality(QOS_VIEWER, q);
                         }
                         if (1..=video::MAX_FPS).contains(&fps) {
                             qos.user_custom_fps(QOS_VIEWER, fps);
                             fps_cap = fps;
+                        }
+                        if wants_video && reopen {
+                            if !watched.is_empty() && (!multi_streams.is_empty() || multi_opening.is_some()) {
+                                reopen_multi!();
+                            } else if source.is_some() || opening.is_some() {
+                                reopen!(want_display);
+                            }
+                        }
+                        if (1..=video::MAX_FPS).contains(&fps) {
                             let now = Instant::now();
                             let eff = boosted(
                                 qos.fps(),
-                                fps_cap,
+                                delivery.fps_cap(fps_cap, source.as_ref().map(|s| &s.start), next),
                                 input_at,
                                 last_delay,
                                 delivery.queue_ms(),
-                                qos.user_in_congestion(QOS_VIEWER),
+                                qos.user_in_congestion(QOS_VIEWER) || delivery.is_congested(),
                                 out.video_bytes(),
                             );
                             active_fps = eff;
@@ -6789,6 +6816,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         {
                             let now = Instant::now();
                             let delta = frame.wrapping_sub(ms.acked);
+                            returned();
                             ms.acked = frame;
                             delivery.on_ack_stream(s_idx as u8, frame, now);
                             diag.note_ack(now, delta, delivery.goodput_kbps());
@@ -6808,6 +6836,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         if frame_no.wrapping_sub(frame) < frame_no.wrapping_sub(acked) {
                             let now = Instant::now();
                             let delta = frame.wrapping_sub(acked);
+                            returned();
                             acked = frame;
                             acked_at = now;
                             slow_logged = false;
@@ -6862,6 +6891,10 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     Message::TestDelay { reply: true } => {
                         if let Some(t) = probe_sent.take() {
+                            returned();
+                            if std::mem::take(&mut stale_probe) {
+                                continue;
+                            }
                             let now = Instant::now();
                             last_delay = t.elapsed().as_millis() as u32;
                             delivery.on_probe(last_delay);
@@ -7029,6 +7062,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         if let Some(&d) = displays.get(index)
                             && (was_multi || source.as_ref().is_some_and(|s| s.display != Some(d)))
                         {
+                            auto_res.reset(auto_res.preset);
                             reopen!(Some(d));
                         }
                     }
@@ -7056,11 +7090,13 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             multi_opening = None;
                             let target = uniq.first().and_then(|&i| displays.get(i).copied());
                             if !chosen.is_empty() && (was_multi || source.as_ref().is_some_and(|s| s.display != target)) {
+                                auto_res.reset(auto_res.preset);
                                 reopen!(target);
                             } else {
                                 want_display = target;
                             }
                         } else if watched != uniq || (multi_streams.is_empty() && multi_opening.is_none()) {
+                            auto_res.reset(auto_res.preset);
                             watched = uniq;
                             if !chosen.is_empty() {
                                 reopen_multi!();
@@ -7098,6 +7134,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             .ok()
                             .flatten();
                             if let Some(applied) = applied {
+                                auto_res.reset(auto_res.preset);
                                 dynamic_size_active = true;
                                 if applied.changed
                                     && wants_video
@@ -7118,7 +7155,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         // Listing the encoders asks the system: off the
                         // network's threads.
                         hevc_first = tokio::task::spawn_blocking(video::hevc_hardware).await.unwrap_or(false);
-                        let c = pick(&decodes, full_colour, hevc_first, preferred.as_deref(), raw);
+                        let c = pick(&decodes, auto_res.preset, full_colour, hevc_first, preferred.as_deref(), raw);
                         if wants_video {
                             offer = video::offer(&decodes.0, &video::encodable()).iter().map(|c| c.to_string()).collect();
                             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -7149,7 +7186,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     Message::Codec { codec } => {
                         preferred = (codec != "auto").then_some(codec).or_else(|| auto.clone());
                         if wants_video && !decodes.0.is_empty() {
-                            let c = pick(&decodes, full_colour, hevc_first, preferred.as_deref(), raw);
+                            let c = pick(&decodes, auto_res.preset, full_colour, hevc_first, preferred.as_deref(), raw);
                             let first_changed = c.first() != chosen.first();
                             chosen = c;
                             if first_changed {
@@ -7308,11 +7345,11 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             if quiet && last_kbps > 0 && let Some(s) = &source {
                                 let fps = boosted(
                                     qos.fps(),
-                                    fps_cap,
+                                    delivery.fps_cap(fps_cap, Some(&s.start), auto_res.preset),
                                     input_at,
                                     last_delay,
                                     delivery.queue_ms(),
-                                    qos.user_in_congestion(QOS_VIEWER),
+                                    qos.user_in_congestion(QOS_VIEWER) || delivery.is_congested(),
                                     out.video_bytes(),
                                 );
                                 active_fps = fps;
@@ -7360,11 +7397,11 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             if quiet && last_kbps > 0 {
                                 let fps = boosted(
                                     qos.fps(),
-                                    fps_cap,
+                                    delivery.fps_cap(fps_cap, source.as_ref().map(|s| &s.start), auto_res.preset),
                                     input_at,
                                     last_delay,
                                     delivery.queue_ms(),
-                                    qos.user_in_congestion(QOS_VIEWER),
+                                    qos.user_in_congestion(QOS_VIEWER) || delivery.is_congested(),
                                     out.video_bytes(),
                                 );
                                 active_fps = fps;
@@ -7684,7 +7721,7 @@ mod compat_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A writer like EasyTier's TCP stream, whose flush waits until the
@@ -7785,6 +7822,25 @@ mod tests {
         assert_eq!(w.0.len(), 100 * (2 + 5));
     }
 
+    /// A short RTT only accelerates recovery after a complete blackout on
+    /// a modern transport, never a slow relay or a legacy host.
+    #[test]
+    fn desktop_control_ping_grace_tracks_the_path() {
+        for (grace, rtt, receiving, ms) in [
+            (SILENT, 32, false, 1000),
+            (SILENT, 150, false, 1500),
+            (SILENT, 270, false, 2000),
+            (SILENT, 0, false, 2000),
+            (SILENT, 32, true, 2000),
+            (SILENT_OLD, 32, false, 6000),
+        ] {
+            assert_eq!(
+                ping_timeout(grace, rtt, receiving),
+                Duration::from_millis(ms)
+            );
+        }
+    }
+
     /// A person's recent input lifts the frame rate to the viewer's cap only
     /// while the path is uncongested (low delay, low queue, QoS not congested,
     /// low writer backlog); lowering the cap always clamps the output.
@@ -7841,7 +7897,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     /// A test device with an empty clipboard.
-    pub(super) fn device(version: &str) -> Arc<Ctx> {
+    pub(crate) fn device(version: &str) -> Arc<Ctx> {
         device_full(Arc::default(), version)
     }
 
@@ -9528,7 +9584,7 @@ mod tests {
     }
 
     /// Two ends of an established channel in memory, without a login.
-    fn raw_channels() -> (
+    pub(super) fn raw_channels() -> (
         Channel<tokio::io::DuplexStream>,
         Channel<tokio::io::DuplexStream>,
     ) {
@@ -11231,8 +11287,49 @@ mod nanokvm_tests {
             ("custom", 9999, Some(2000 << 8)),
             ("sharper", 0, None),
         ] {
-            assert_eq!(image_quality(preset, custom), want, "{preset} {custom}");
+            assert_eq!(
+                image_quality(preset, custom).map(|(_, q)| q),
+                want,
+                "{preset} {custom}"
+            );
         }
+    }
+
+    /// Sharper favours software while video remains decodable with a
+    /// restricted codec offer. Manual codec and full colour keep precedence.
+    #[test]
+    fn desktop_presets_respect_codec_and_colour_choices() {
+        let mut codecs = (
+            vec!["hevc".into(), "h264".into(), "vp9-sw".into(), "av1".into()],
+            vec!["vp9-sw".into()],
+        );
+        for (name, first) in [
+            ("best", "av1"),
+            ("balanced", "hevc"),
+            ("speed", "hevc"),
+            ("custom", "hevc"),
+        ] {
+            let (preset, _) = image_quality(name, 50).unwrap();
+            let choices = pick(&codecs, preset, false, true, None, false);
+            assert_eq!(choices[0].codec, first);
+            assert_eq!(
+                pick(&codecs, preset, false, true, Some("h264"), false)[0].codec,
+                "h264"
+            );
+            let colour = pick(&codecs, preset, true, true, None, false)[0];
+            assert_eq!((colour.codec, colour.i444), ("vp9-sw", true));
+        }
+        let sharper = video::Preset::Sharper;
+        codecs.0.pop();
+        assert_eq!(
+            pick(&codecs, sharper, false, true, None, false)[0].codec,
+            "vp9-sw"
+        );
+        codecs.0.pop();
+        assert_eq!(
+            pick(&codecs, sharper, false, true, None, false)[0].codec,
+            "hevc"
+        );
     }
 
     /// Raw goes first only on a NanoKVM host that can send it, when the
@@ -11242,15 +11339,33 @@ mod nanokvm_tests {
         let raw = crate::kvm::RAW;
         let decodes = (vec!["vp8".to_string(), raw.to_string()], Vec::new());
         let first = |preferred: Option<&str>, here: bool| {
-            pick(&decodes, false, false, preferred, here)
-                .first()
-                .map(|c| c.codec)
+            pick(
+                &decodes,
+                video::Preset::Balanced,
+                false,
+                false,
+                preferred,
+                here,
+            )
+            .first()
+            .map(|c| c.codec)
         };
         assert_eq!(first(Some(raw), true), Some(raw));
         assert_eq!(first(None, true), Some("vp8"));
         assert_eq!(first(Some(raw), false), Some("vp8"));
         let no_raw = (vec!["vp8".to_string()], Vec::new());
-        assert_eq!(pick(&no_raw, false, false, Some(raw), true)[0].codec, "vp8");
+        assert_eq!(
+            pick(
+                &no_raw,
+                video::Preset::Balanced,
+                false,
+                false,
+                Some(raw),
+                true
+            )[0]
+            .codec,
+            "vp8"
+        );
     }
 }
 
@@ -13238,6 +13353,87 @@ mod hardening_tests {
                 gaps_ms.last().copied().unwrap_or(0),
             );
         }
+    }
+
+    /// A one-way failure can leave cursor datagrams and peer pings coming
+    /// while none of our control pings gets an answer. The dialer must be
+    /// told to move on before EasyTier's own peer timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_one_way_traffic_cannot_mask_a_failed_control_path() {
+        use crate::transport::{ChannelKeys, TransportKind, UdpHub};
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let server = UdpHub::from_os(sock, true).unwrap();
+        let client = UdpHub::from_os(
+            tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            false,
+        )
+        .unwrap();
+        let (link, peer) = tokio::join!(
+            async {
+                let mut link = client
+                    .connect_quic(addr, Duration::from_secs(3))
+                    .await
+                    .unwrap();
+                link.control.write_all(b"open").await.unwrap();
+                link
+            },
+            tokio::time::timeout(Duration::from_secs(5), server.accept())
+        );
+        let (mut peer, _) = peer.unwrap().unwrap();
+        peer.control.read_exact(&mut [0; 4]).await.unwrap();
+        let (opened, other) = tokio::join!(
+            link.media.unwrap().activate(false),
+            peer.media.unwrap().activate(true)
+        );
+        let aux = ActiveMedia {
+            opened: opened.unwrap(),
+            keys: ChannelKeys::derive(false, &[7; 32], b"control", None),
+        };
+        let other = other.unwrap();
+        let mut keys = ChannelKeys::derive(true, &[7; 32], b"control", None);
+        let (controller, host) = super::tests::raw_channels();
+        let ch = Channel {
+            stream: link.control,
+            noise: controller.noise,
+            buf: controller.buf,
+        };
+        let mut host = Channel {
+            stream: peer.control,
+            noise: host.noise,
+            buf: host.buf,
+        };
+        let (_tx, rx) = mpsc::channel(4);
+        let meter = Arc::new(RouteMeter::default());
+        let side = Side::controller(
+            Arc::default(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            Arc::default(),
+            Arc::default(),
+            Peer {
+                features: vec![feature::MOVE.into()],
+            },
+            meter.clone(),
+        );
+        let stop = Notify::new();
+        let session = run_with_media(ch, &stop, side, None, TransportKind::Quic, Some(aux));
+        let inbound = async {
+            loop {
+                let cursor = media::encode_cursor(0.4, 0.3, true, None);
+                let _ = other.dgram_tx.send(keys.dgram.seal(&cursor).unwrap());
+                host.send(&Message::Ping).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            result = session => assert!(matches!(result, Err(Failure::Broken))),
+            () = inbound => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("one-way traffic hid the failed return path"),
+        }
+        assert!(
+            meter.silent.load(Ordering::Relaxed),
+            "dialer must drop the failed link"
+        );
     }
 
     /// Full end-to-end authenticated PQ Kyokai sessions running over both QUIC

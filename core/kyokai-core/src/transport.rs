@@ -916,11 +916,18 @@ impl AsyncUdpSocket for HubQuicSocket {
     }
 }
 
+/// An accepted link and its peer address on the underlying socket.
+type IncomingLink = (SessionLink, SocketAddr);
+
 /// Shared UDP multiplexer running both QUIC (BBR) and KCP-Turbo over one UDP
 /// socket (EasyTier `DataPlaneUdpSocket` or OS `tokio::net::UdpSocket`).
 pub struct UdpHub {
     quic: quinn::Endpoint,
     kcp: Arc<KcpEndpoint>,
+    /// A transport race can leave a QUIC handshake without a control stream.
+    /// Keep bounded pending attempts across cancellation of `accept` by TCP
+    /// accepts and address checks. Dropping the hub aborts all of them.
+    pending: tokio::sync::Mutex<tokio::task::JoinSet<Option<IncomingLink>>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1092,40 +1099,41 @@ impl UdpHub {
         Ok(Arc::new(Self {
             quic,
             kcp,
+            pending: Default::default(),
             tasks: Mutex::new(tasks),
         }))
     }
 
     /// Accepts the next inbound QUIC or KCP [`SessionLink`] together with the
     /// remote peer socket address.
-    pub async fn accept(&self) -> Option<(SessionLink, SocketAddr)> {
+    pub async fn accept(&self) -> Option<IncomingLink> {
+        const MAX_HANDSHAKES: usize = 16;
+        let mut pending = self.pending.lock().await;
         loop {
             tokio::select! {
-                incoming = self.quic.accept() => {
+                done = pending.join_next(), if !pending.is_empty() => {
+                    if let Some(Ok(Some(link))) = done {
+                        return Some(link);
+                    }
+                }
+                incoming = self.quic.accept(), if pending.len() < MAX_HANDSHAKES => {
                     let incoming = incoming?;
-                    let from = incoming.remote_address();
-                    let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(5), incoming).await else {
-                        continue;
-                    };
-                    let Ok(Ok((send, recv))) = tokio::time::timeout(Duration::from_secs(5), conn.accept_bi()).await else {
-                        conn.close(0u32.into(), b"no control");
-                        continue;
-                    };
-                    let _ = send.set_priority(10);
-                    let control = QuicBiStream {
-                        recv,
-                        send,
-                        _conn: conn.clone(),
-                        _hub: None,
-                    };
-                    return Some((
-                        SessionLink {
+                    pending.spawn(async move {
+                        let from = incoming.remote_address();
+                        let conn = tokio::time::timeout(Duration::from_secs(5), incoming).await.ok()?.ok()?;
+                        let Ok(Ok((send, recv))) = tokio::time::timeout(Duration::from_secs(5), conn.accept_bi()).await else {
+                            conn.close(0u32.into(), b"no control");
+                            return None;
+                        };
+                        let _ = send.set_priority(10);
+                        let control = QuicBiStream { recv, send, _conn: conn.clone(), _hub: None };
+                        let link = SessionLink {
                             kind: TransportKind::Quic,
                             control: Box::new(control),
                             media: Some(MediaHandle::Quic { conn, _hub: None }),
-                        },
-                        from,
-                    ));
+                        };
+                        Some((link, from))
+                    });
                 }
                 kcp_conn = self.kcp.accept() => {
                     let mut conn = kcp_conn?;
@@ -1254,6 +1262,39 @@ mod tests {
         assert!(ctrl.dgram.open(&bad).is_err());
         let p3 = host.dgram.seal(b"audio-3").unwrap();
         assert_eq!(ctrl.dgram.open(&p3).unwrap(), b"audio-3");
+    }
+
+    /// A losing transport attempt that never opens Control must not make
+    /// the next reconnect wait for its five-second timeout.
+    #[tokio::test]
+    async fn udp_hub_accepts_reconnect_while_another_control_stream_is_pending() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let server = UdpHub::from_os(socket, true).unwrap();
+        let client = UdpHub::from_os(
+            tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            false,
+        )
+        .unwrap();
+        let wait = Duration::from_secs(3);
+        let test = async {
+            let listener = async {
+                let (mut link, _) = server.accept().await.unwrap();
+                let mut got = [0; 4];
+                link.control.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"live");
+            };
+            let connect = async {
+                let idle = client.connect_quic(addr, wait).await.unwrap();
+                let mut live = client.connect_quic(addr, wait).await.unwrap();
+                live.control.write_all(b"live").await.unwrap();
+                (idle, live)
+            };
+            tokio::join!(listener, connect);
+        };
+        tokio::time::timeout(wait, test)
+            .await
+            .expect("second QUIC connection was blocked");
     }
 
     #[tokio::test]

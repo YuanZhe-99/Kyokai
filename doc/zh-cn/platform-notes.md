@@ -167,6 +167,20 @@ Studio 2026）：
 
 同日在 Windows 11 ARM64 上完成验证：完整 Rust 工作区测试（339 项 `kyokai-core` 含单 UDP 端口端到端后量子 QUIC/KCP 会话测试、6 项 `smoltcp` 含 `tail_loss_probe_recovers_before_rto`、2 项 `rustdesk-dxgi`、75 项 `rustdesk-qos`）、内置 smoltcp 的 683 项单元测试、`cargo clippy -- -D warnings`、`cargo deny check`、Go 完整检查（`gofmt`、Windows/Linux/macOS `go vet`、`mygo vet`、`mygo i18n check -generated` 共 1272 条、`go test ./...` 与 `CGO_ENABLED=0 go test ./...`）、`checkdocs`，以及中英文网络设置页渲染截图核对。尚未运行：经公网中继的真实双机广域网 QUIC/KCP 会话，以及 macOS/Linux/Android 真机验证。
 
+### 桌面画质与 EasyTier 恢复（2026-12-13）
+
+在 Windows 11 ARM64 上，`desktop_burst_does_not_ratchet_down_the_encoder` 模拟往返 32 毫秒时的多次小更新，随后延迟确认一张 86 KiB 的画面。修复前，1080p 均衡模式的目标码率从 1,388 降到了 250 kbit/s，修复后单次更新保持原有目标。`desktop_one_way_traffic_cannot_mask_a_failed_control_path` 复现了 QUIC 光标数据报与 ping 持续到达而控制回程阻塞的情况。此前控制端在 5 秒测试时限内一直保持连接，现在会请求重拨。
+
+`desktop_recovery_after_direct_cut` 在同一进程内使用隔离的内嵌 EasyTier 节点运行真实只读会话，初始使用 QUIC 并切换到更清晰，软件 AV1 输出 1920×1080。调试构建实测两次，计时到控制端帧队列收到画面为止，包含断线后恢复已认证会话的时间。未测 Mac 上的渲染或公网中继。
+
+| 路径变化 | 第一次 | 第二次 |
+|---|---|---|
+| 切断直连，经中继收到恢复后的首帧 | 2.61 秒 | 2.30 秒 |
+| 恢复直连，收到请求的画面 | 211 毫秒 | 196 毫秒 |
+| 切断直连，经第二张已加入的网络收到恢复后的首帧 | 2.05 秒 | 2.08 秒 |
+
+`desktop_slow_individual_frames_reduce_load_and_recover` 验证了每秒一帧且连续迟到时降载、探测恢复正常后解除限制。`desktop_agent_keeps_the_negotiated_rate` 验证了助手首次同步时均衡模式 1080p AV1 目标为 1,388 kbit/s。
+
 ## macOS
 
 | 检查 | 结果 |
