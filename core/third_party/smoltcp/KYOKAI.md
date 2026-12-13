@@ -41,6 +41,15 @@ in-process TCP/IP stack is the only user. Every changed place in
    Reno's pace (α = 1). A retransmission timeout still counts as congestion,
    as does every loss before a round trip is measured. Test
    `random_loss_cuts_less`.
+6. Tail Loss Probe (RFC 8985): when data is in flight on an established socket
+   with a measured SRTT and no active loss recovery, a probe timer fires at
+   `max(2 × srtt, 25 ms)` (plus 10 ms delayed-ACK margin for a single segment)
+   when that is shorter than RTO, retransmitting the highest unacknowledged
+   segment once without collapsing `cwnd` or backing off `rto`. A lost tail
+   segment (end of a video frame or isolated input event with no following
+   segments to trigger duplicate ACKs) then recovers in ~2–3 RTTs instead of
+   waiting out the 200 ms+ retransmission timeout. Test
+   `tail_loss_probe_recovers_before_rto`.
 
 On a smoltcp update, unpack the new release's `.crate` here, make the same
 changes, and run `cargo test --manifest-path core/Cargo.toml --workspace`

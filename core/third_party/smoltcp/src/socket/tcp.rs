@@ -657,6 +657,10 @@ pub struct Socket<'a> {
     pending_fast_retransmit: bool,
     /// Kyokai: selective-acknowledgement loss recovery.
     recovery: Recovery,
+    /// Kyokai: tail-loss probe (RFC 8985) deadline, pending flag, and per-flight guard.
+    tlp_at: Option<Instant>,
+    pending_tlp: bool,
+    tlp_sent: bool,
 
     /// Duration for Delayed ACK. If None no ACKs will be delayed.
     ack_delay: Option<Duration>,
@@ -749,6 +753,9 @@ impl<'a> Socket<'a> {
             local_rx_dup_acks: 0,
             pending_fast_retransmit: false,
             recovery: Recovery::default(),
+            tlp_at: None,
+            pending_tlp: false,
+            tlp_sent: false,
             ack_delay: Some(ACK_DELAY_DEFAULT),
             ack_delay_timer: AckDelayTimer::Idle,
             challenge_ack_timer: Instant::from_secs(0),
@@ -1060,6 +1067,9 @@ impl<'a> Socket<'a> {
         self.remote_mss = DEFAULT_MSS;
         self.remote_last_ts = None;
         self.recovery = Recovery::default();
+        self.tlp_at = None;
+        self.pending_tlp = false;
+        self.tlp_sent = false;
         self.ack_delay_timer = AckDelayTimer::Idle;
         self.challenge_ack_timer = Instant::from_secs(0);
 
@@ -1527,6 +1537,36 @@ impl<'a> Socket<'a> {
     /// Note that the Berkeley sockets interface does not have an equivalent of this API.
     pub fn send_queue(&self) -> usize {
         self.tx_buffer.len()
+    }
+
+    /// Kyokai: computes the tail-loss probe (RFC 8985) deadline when data is in
+    /// flight on an established connection with a measured RTT and no active
+    /// loss recovery. Returns None if TLP would not fire meaningfully before RTO.
+    fn arm_tlp(&mut self, now: Instant) {
+        if self.state != State::Established
+            || !self.remote_has_sack
+            || !self.rtte.have_measurement
+            || self.rtte.srtt == 0
+            || self.rtte.rto_count > 0
+            || self.recovery.point.is_some()
+            || self.tlp_sent
+            || self.remote_win_len == 0
+        {
+            self.tlp_at = None;
+            return;
+        }
+        let flight = self.flight_size();
+        if flight == 0 || self.tx_buffer.len() < flight {
+            self.tlp_at = None;
+            return;
+        }
+        let single_seg = flight <= self.remote_mss;
+        let pto_ms = (self.rtte.srtt.saturating_mul(2)).max(25) + if single_seg { 10 } else { 0 };
+        if pto_ms + 10 >= self.rtte.rto {
+            self.tlp_at = None;
+            return;
+        }
+        self.tlp_at = Some(now + Duration::from_millis(pto_ms as _));
     }
 
     /// Number of octets transmitted but not yet ACKed.
@@ -2347,6 +2387,8 @@ impl<'a> Socket<'a> {
                     self.timer.set_for_fast_retransmit();
                     self.recovery.point = Some(self.remote_last_seq);
                     self.recovery.next = self.local_seq_no;
+                    self.tlp_at = None;
+                    self.pending_tlp = false;
                     net_debug!("started fast retransmit on selective acknowledgements");
                 }
                 None => {}
@@ -2364,15 +2406,26 @@ impl<'a> Socket<'a> {
                 if ack_all {
                     // RFC 6298: (5.2) ACK of all outstanding data turn off the retransmit timer.
                     self.timer.set_for_idle(cx.now(), self.keep_alive);
+                    self.tlp_at = None;
+                    self.pending_tlp = false;
+                    self.tlp_sent = false;
                 } else if ack_len > 0 {
                     // (5.3) ACK of new data in ESTABLISHED state restart the retransmit timer.
                     let rto = self.rtte.retransmission_timeout();
                     self.timer.set_for_retransmit(cx.now(), rto);
+                    self.tlp_sent = false;
+                    self.pending_tlp = false;
+                    self.arm_tlp(cx.now());
                 }
             }
             Timer::Idle { .. } => {
                 // any packet on idle refresh the keepalive timer.
                 self.timer.set_for_idle(cx.now(), self.keep_alive);
+                if ack_all {
+                    self.tlp_at = None;
+                    self.pending_tlp = false;
+                    self.tlp_sent = false;
+                }
             }
             _ => {}
         }
@@ -2485,8 +2538,10 @@ impl<'a> Socket<'a> {
     }
 
     fn seq_to_transmit(&self, cx: &mut Context) -> bool {
-        // Fast retransmits should always send, even if later congestion checks would disallow
-        if (self.pending_fast_retransmit || self.recovery.pending.is_some())
+        // Fast retransmits and tail-loss probes should always send, even if later congestion checks would disallow
+        if (self.pending_fast_retransmit
+            || self.recovery.pending.is_some()
+            || (self.pending_tlp && self.flight_size() > 0))
             && !self.tx_buffer.is_empty()
         {
             return true;
@@ -2678,6 +2733,9 @@ impl<'a> Socket<'a> {
                 self.remote_last_seq = self.local_seq_no;
                 // Kyokai: everything goes again, so recovery starts over.
                 self.recovery = Recovery::default();
+                self.tlp_at = None;
+                self.pending_tlp = false;
+                self.tlp_sent = false;
 
                 // Inform RTTE, so that it can can handle RTO backoff
                 self.rtte.on_rto();
@@ -2692,6 +2750,8 @@ impl<'a> Socket<'a> {
                     .on_loss(cx.now(), in_flight);
 
                 self.pending_fast_retransmit = true;
+                self.tlp_at = None;
+                self.pending_tlp = false;
             }
 
             // Clear the `should_retransmit` state. If we can't retransmit right
@@ -2702,6 +2762,19 @@ impl<'a> Socket<'a> {
 
             // Inform RTTE, so that it can avoid bogus measurements.
             self.rtte.on_retransmit();
+        } else if self.tlp_at.is_some_and(|at| cx.now() >= at) {
+            // Kyokai: Tail Loss Probe (RFC 8985) fires before RTO to recover
+            // lost tail segments in ~2*SRTT without collapsing cwnd or backing
+            // off the RTO timer.
+            self.tlp_at = None;
+            if self.state == State::Established
+                && self.recovery.point.is_none()
+                && self.flight_size() > 0
+                && !self.tx_buffer.is_empty()
+            {
+                self.tlp_sent = true;
+                self.pending_tlp = true;
+            }
         }
 
         #[cfg(feature = "socket-tcp-pause-synack")]
@@ -2846,6 +2919,18 @@ impl<'a> Socket<'a> {
                     repr.seq_number = start;
                     repr.payload = self.tx_buffer.get_allocated(offset, size);
                     self.recovery.next = self.recovery.next.max(start + size);
+                    self.rtte.on_retransmit();
+
+                    offset
+                } else if self.pending_tlp {
+                    // Kyokai: Tail Loss Probe (RFC 8985) retransmits the highest
+                    // unacknowledged segment without rewinding `remote_last_seq`.
+                    self.pending_tlp = false;
+                    let flight = self.flight_size().min(self.tx_buffer.len());
+                    let size = effective_mss.min(flight);
+                    let offset = flight.saturating_sub(size);
+                    repr.seq_number = self.local_seq_no + offset;
+                    repr.payload = self.tx_buffer.get_allocated(offset, size);
                     self.rtte.on_retransmit();
 
                     offset
@@ -3052,6 +3137,9 @@ impl<'a> Socket<'a> {
             let rto = self.rtte.retransmission_timeout();
             self.timer.set_for_retransmit(cx.now(), rto);
         }
+        if repr.segment_len() > 0 && !self.tlp_sent {
+            self.arm_tlp(cx.now());
+        }
 
         if self.state == State::Closed {
             // When aborting a connection, forget about it after sending a single RST packet.
@@ -3102,11 +3190,18 @@ impl<'a> Socket<'a> {
                 (_, _) => PollAt::Ingress,
             };
 
+            let tlp_poll_at = self.tlp_at.map(PollAt::Time).unwrap_or(PollAt::Ingress);
+
             // We wait for the earliest of our timers to fire.
-            *[self.timer.poll_at(), timeout_poll_at, delayed_ack_poll_at]
-                .iter()
-                .min()
-                .unwrap_or(&PollAt::Ingress)
+            *[
+                self.timer.poll_at(),
+                timeout_poll_at,
+                delayed_ack_poll_at,
+                tlp_poll_at,
+            ]
+            .iter()
+            .min()
+            .unwrap_or(&PollAt::Ingress)
         }
     }
 }

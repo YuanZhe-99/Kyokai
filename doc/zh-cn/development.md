@@ -117,6 +117,12 @@ KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys
 cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench -- --ignored --nocapture
 ```
 
+核心的 `transportbench` 测试在两个真实内嵌 EasyTier 节点与同一受限中继上横向对比 `tcp`（含 CUBIC 与 TLP 的内置 smoltcp）、`quic`（BBR、多流与 RFC 9221 数据报）和 `kcp`（纯 Rust KCP-Turbo ARQ、多流与数据报）：
+
+```bash
+cargo test --release --manifest-path core/Cargo.toml -p kyokai-core transportbench -- --ignored --nocapture
+```
+
 核心的 `streambench` 测试通过 `testproxy` 模拟链路运行完整的 Kyokai 会话路径（后量子/Noise 加密成帧、自适应分片、`DeliveryControl`、`VideoQoS`、帧确认、反向输入探测与并发批量传输；`STREAMBENCH_SECONDS` 控制每场景秒数）：
 
 ```bash

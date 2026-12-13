@@ -146,6 +146,27 @@ Studio 2026）：
 
 发布构建 `linkbench`（`LINKBENCH_SECONDS=12`、`LINKBENCH_FEC=1`、10 Mbit/s）与 1.2.2 基线一致（`local`：721 帧，p50 1 / p99 6 ms，输入 p99 4 ms，批量 284.2 Mbit/s；`wan`：648 帧，p50 64 / p99 185 ms，晚到 0.6 %，输入 p99 76 ms，批量 8.7 Mbit/s；`limited`：577 帧，p50 130 / p99 199 ms，晚到 1.0 %，输入 p99 20 ms，批量 8.1 Mbit/s）。
 
+### 多传输协议 EasyTier 实测（QUIC-BBR、KCP-Turbo、TCP+TLP）
+
+2026-12-13，Windows 11 ARM64，发布构建。`transportbench`（`LINKBENCH_SECONDS=8`、`LINKBENCH_MBIT=4`，在两个真实内嵌 EasyTier v2.7.1 节点与同一受限 UDP 中继上运行 60 fps 合成视频流 + 100 Hz 反向输入）横向对比了 `tcp`（内置 smoltcp + CUBIC + RFC 8985 尾包丢失探测，开启 EasyTier UDP FEC）、`quic`（`quinn` BBR + 独立控制/视频/批量流 + RFC 9221 不可靠数据报，关闭 FEC）与 `kcp`（纯 Rust KCP-Turbo ARQ + 独立多流 + 数据报，关闭 FEC）。QUIC-BBR 与 KCP-Turbo 在全部四组路径上均达到 0.0 % 迟到帧（`> 200 ms`），同时省去 20 % 链路 FEC 冗余流量：
+
+| 路径 | 传输 | FEC | 收到帧数 | 帧耗时 p50 / p99 / max（ms） | 晚到（>200 ms） | 最长间隔（ms） | 输入 p50 / p99 / max（ms） |
+|---|---|---|---:|---|---:|---:|---|
+| `lan:2:0:1:0` | `tcp` | 1 | 481 | 1 / 2 / 5 | 0.0 % | 31 | — |
+| `lan:2:0:1:0` | `quic` | 0 | 481 | 1 / 1 / 2 | 0.0 % | 30 | 1 / 1 / 2 |
+| `lan:2:0:1:0` | `kcp` | 0 | 480 | 1 / 1 / 2 | 0.0 % | 32 | 1 / 1 / 2 |
+| `near:20:0:1:5` | `tcp` | 1 | 376 | 324 / 668 / 761 | 94.7 % | 239 | — |
+| `near:20:0:1:5` | `quic` | 0 | 481 | 25 / 34 / 36 | 0.0 % | 32 | 10 / 10 / 11 |
+| `near:20:0:1:5` | `kcp` | 0 | 481 | 27 / 48 / 54 | 0.0 % | 35 | 10 / 10 / 20 |
+| `loss:20:1:1:12` | `tcp` | 1 | 481 | 17 / 51 / 68 | 0.0 % | 61 | — |
+| `loss:20:1:1:12` | `quic` | 0 | 481 | 16 / 48 / 70 | 0.0 % | 67 | 10 / 46 / 47 |
+| `loss:20:1:1:12` | `kcp` | 0 | 481 | 16 / 41 / 58 | 0.0 % | 56 | 10 / 40 / 46 |
+| `bursty:40:0.5:4:50` | `tcp` | 1 | 481 | 21 / 102 / 137 | 0.0 % | 81 | — |
+| `bursty:40:0.5:4:50` | `quic` | 0 | 481 | 21 / 77 / 79 | 0.0 % | 76 | 20 / 76 / 91 |
+| `bursty:40:0.5:4:50` | `kcp` | 0 | 481 | 61 / 141 / 182 | 0.0 % | 82 | 20 / 72 / 83 |
+
+同日在 Windows 11 ARM64 上完成验证：完整 Rust 工作区测试（339 项 `kyokai-core` 含单 UDP 端口端到端后量子 QUIC/KCP 会话测试、6 项 `smoltcp` 含 `tail_loss_probe_recovers_before_rto`、2 项 `rustdesk-dxgi`、75 项 `rustdesk-qos`）、内置 smoltcp 的 683 项单元测试、`cargo clippy -- -D warnings`、`cargo deny check`、Go 完整检查（`gofmt`、Windows/Linux/macOS `go vet`、`mygo vet`、`mygo i18n check -generated` 共 1272 条、`go test ./...` 与 `CGO_ENABLED=0 go test ./...`）、`checkdocs`，以及中英文网络设置页渲染截图核对。尚未运行：经公网中继的真实双机广域网 QUIC/KCP 会话，以及 macOS/Linux/Android 真机验证。
+
 ## macOS
 
 | 检查 | 结果 |

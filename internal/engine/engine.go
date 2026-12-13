@@ -375,6 +375,16 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 			return localapi.Fail(localapi.CodeInvalid, "latency choice missing")
 		}
 		return h.networks("network.latency_first", map[string]bool{"latency_first": *req.LatencyFirst})
+	case localapi.RequestNetworkTransport:
+		if req.Transport == nil {
+			return localapi.Fail(localapi.CodeInvalid, "transport choice missing")
+		}
+		return h.networks("network.transport", map[string]string{"transport": *req.Transport})
+	case localapi.RequestNetworkUDPFEC:
+		if req.UDPFEC == nil {
+			return localapi.Fail(localapi.CodeInvalid, "udp_fec choice missing")
+		}
+		return h.networks("network.udp_fec", map[string]string{"udp_fec": *req.UDPFEC})
 	case localapi.RequestNetworkBackend:
 		if req.EasyTier == nil {
 			return localapi.Fail(localapi.CodeInvalid, "backend missing")

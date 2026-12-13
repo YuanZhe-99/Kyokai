@@ -1,5 +1,15 @@
 # 版本历史
 
+## 1.3.2（2026-12-13）
+
+- **多传输协议会话栈——QUIC-BBR、纯 Rust KCP-Turbo ARQ 与零队头阻塞数据报（`kyokai-core`、`internal/*`）**：新增 `transport.rs`（`UdpHub`、`quinn` QUIC + BBR 拥塞控制 + 1200 B 固定 MTU + RFC 9221 不可靠数据报）与 `kcp.rs`（纯 Rust KCP-Turbo ARQ：10 ms 滴答、30 ms 最小 RTO、1.5× 退避、2 次快重传、32 位 SACK、按通道背压与突发匀流），在不开启 EasyTier 不安全回环代理（保持 `disable_quic_input = true`、`disable_kcp_input = true`）的前提下，在 EasyTier 数据面与按地址直连的同一 UDP 端口（`47310`）上自动复用。会话将控制、视频与批量数据拆分为独立多流，并将探测、光标与帧确认迁移至不可靠数据报，各通道采用绑定 Noise + ML-KEM-1024 握手的独立 HKDF-SHA256 ChaCha20-Poly1305 密钥加密（数据报附带 64 包抗重放滑窗）。本地 API、CLI（`kyokai network-transport`、`kyokai network-fec`）与“设置 › 网络 › 高级”新增 `network.transport`（默认 `auto` = QUIC 优先 + 350 ms Happy-Eyeballs 回退 TCP；可选 `quic`/`kcp`/`tcp`）与 `network.udp_fec`（默认 `auto` = 仅 TCP 会话开启 EasyTier UDP FEC；可选 `on`/`off`）；EasyTier 直连监听同时加入 `quic://`。在真实双内嵌 EasyTier 节点发布构建 `transportbench` 中，`near:20:0:1:5` 帧耗时 p99 由 TCP+FEC 的 `668 ms`（`94.7 %` 迟到）降至 QUIC-BBR 的 `34 ms`（`0.0 %` 迟到，输入 p99 `10 ms`）与 KCP-Turbo 的 `48 ms`（`0.0 %` 迟到），同时省去 20 % 链路 FEC 冗余流量（[networking.md](networking.md)、[protocol.md](protocol.md)、[platform-notes.md](platform-notes.md)）。
+- **内置 smoltcp RFC 8985 尾包丢失探测（`core/third_party/smoltcp`）**：在 TCP 回退路径新增 TLP（`remote_has_sack`、`rto_count == 0`），丢尾包时约 2 个 RTT 即可恢复，无需等待 200 ms 以上 RTO 或折半拥塞窗口（`tail_loss_probe_recovers_before_rto`；`core/third_party/smoltcp/KYOKAI.md`）。
+- **亚秒级防跳变匀流、编码器突发上限、助手即时唤醒与自动分辨率（`kyokai-core`）**：新增 80 ms 快速 `DeliveryControl` 滴答、路径切换自动重置基线（`on_path_change`）、更紧的窄带在途字节下限（20 / 32 KiB）、约 8 ms 自适应分片（2–64 KiB）、`Out` 写入器令牌桶视频匀流（1.25× 码率，局域网直通）、紧凑二进制热路径控制帧（`0x08`/`0x09`/`0x0A`，`compact-ctrl`）、拥塞期关键帧 500 ms 防风暴冷却、多屏聚合字节与帧龄预算、`agent.rs` 条件变量即时唤醒（`Targets::wake`）与 4 帧助手队列、Media Foundation 1.5× 峰值 / 0.5 s VBV 突发上限（`mf.rs`）、VideoToolbox 4 Mbit/s 以下 0.5 s 窗口（`vt.rs`）、硬件 HEVC 1.35× 码率系数、拥塞感知静止后锐化刷新，以及 `AutoResolution`（分辨率为自动时持续拥塞 8 s 降档、干净 20 s 恢复）（[remote-desktop.md](remote-desktop.md)）。
+- **尖峰诊断与底层隧道遥测（`kyokai-core`、`internal/gui`）**：新增 `diag.rs`（零分配 8 s × 100 ms 环形缓冲，捕获并归类 `≥ 200 ms` 活动延迟尖峰且不记录任何密钥或敏感信息），暴露 EasyTier 底层隧道类型、丢包率与 FEC 修复统计，并在查看器路径胶囊提示中显示当前会话传输协议（[gui.md](gui.md)）。
+- **协议与 ABI**：保持不变（`PROTOCOL = 10`、`ABI_VERSION = 11`、`本地 API = 2`），通过自动 TCP 回退与能力协商兼容 `<= 1.3.1` 旧版对端。
+- **Android**：`versionCode = 10302`。
+- **上游**：MyGo `v1.0.0-beta.12` → `v1.0.0-beta.13`（已通过 `go vet`、`mygo vet` 与 `internal/gui` 测试；继续保留未采纳 `migrate-ui` 对 `mobile_shell.go`/`mobile_theme.go` 的 `ui.Current()` 改写，因绑定函数在帧外执行会触发 panic）。已检查、未变：EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-13 检查）。
+
 ## 1.3.1（2026-12-13）
 
 - **修复分屏小窗交换位置失效与闪烁（`internal/gui`）**：不再在 `panesView` 外层容器 `area.OnDragOver(false)` 中清除 `dragged`——此前指针从容器移入子放置区时 MyGo 会先同步触发 `area.OnDragOver(false)`（原生拖放放下前也会先清理悬停），导致“交换位置”放置区在每次移动时反复卸载与重新挂载、提示持续闪烁且松手无法交换。现在拖动期间放置区保持稳定挂载，放下即可正常交换位置（`TestPaneSwapAcrossAreaDoesNotFlicker`；[gui.md](gui.md)，“分组”）。

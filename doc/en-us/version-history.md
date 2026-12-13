@@ -1,5 +1,53 @@
 # Version history
 
+## 1.3.2 (2026-12-13)
+
+- **Multi-transport session stack — QUIC-BBR, pure-Rust KCP-Turbo ARQ & zero-HOL datagrams (`kyokai-core`, `internal/*`)**:
+  added `transport.rs` (`UdpHub`, `quinn` QUIC with BBR congestion control, 1200 B fixed MTU and
+  RFC 9221 unreliable datagrams) and `kcp.rs` (pure-Rust KCP-Turbo ARQ: 10 ms tick, 30 ms min RTO,
+  1.5× backoff, `FAST_RESEND = 2`, 32-bit SACK, per-channel backpressure and burst pacing) sharing
+  one UDP port (`47310`) over EasyTier's data plane and by-address UDP without enabling EasyTier's
+  insecure loopback proxy options (`disable_quic_input = true`, `disable_kcp_input = true`).
+  Sessions separate Control, Video and Bulk onto independent streams plus unreliable datagrams for
+  probes, cursor updates and frame acknowledgements, each encrypted with independent
+  HKDF-SHA256-derived ChaCha20-Poly1305 keys bound to the Noise+ML-KEM-1024 handshake (with a
+  64-packet anti-replay window on datagrams). `network.transport` (`auto` default = QUIC with
+  350 ms Happy-Eyeballs TCP fallback, `quic`, `kcp`, `tcp`) and `network.udp_fec` (`auto` default =
+  EasyTier UDP FEC on TCP sessions only, `on`, `off`) are configurable via the local API, CLI
+  (`kyokai network-transport`, `kyokai network-fec`) and Settings › Network › Advanced; EasyTier
+  direct listeners now include `quic://` alongside `tcp://` and `udp://`. On release
+  `transportbench` over live embedded EasyTier nodes, QUIC-BBR cut `near:20:0:1:5` frame p99 from
+  `668 ms` (`94.7 %` late on TCP+FEC) to `34 ms` (`0.0 %` late, `10 ms` input p99) and KCP-Turbo
+  reached `48 ms` (`0.0 %` late) while saving 20 % link FEC overhead ([networking.md](networking.md),
+  [protocol.md](protocol.md), [platform-notes.md](platform-notes.md)).
+- **Vendored smoltcp RFC 8985 Tail Loss Probe (`core/third_party/smoltcp`)**:
+  added TLP on TCP fallback connections (`remote_has_sack`, `rto_count == 0`) so lost tail segments
+  recover in ~2 RTTs without waiting for a 200 ms+ RTO or halving `cwnd`
+  (`tail_loss_probe_recovers_before_rto`; `core/third_party/smoltcp/KYOKAI.md`).
+- **Sub-second anti-spike pacing, encoder burst caps, helper wakeup & auto resolution (`kyokai-core`)**:
+  added 80 ms fast `DeliveryControl` ticks, path-change baseline reset (`on_path_change`), tighter
+  narrow-link byte floors (20 / 32 KiB), ~8 ms adaptive chunking (2–64 KiB), token-bucket video
+  pacing in `Out` (1.25× bitrate, bypassed at LAN rates), compact binary control frames
+  (`0x08`/`0x09`/`0x0A`, `compact-ctrl`), keyframe storm 500 ms cooldown under congestion,
+  aggregate multi-display byte/age budgeting, instant condvar wakeup (`Targets::wake`) with a
+  4-frame helper video queue in `agent.rs`, Media Foundation 1.5× peak / 0.5 s VBV caps (`mf.rs`),
+  VideoToolbox 0.5 s burst cap below 4 Mbit/s (`vt.rs`), hardware HEVC 1.35× efficiency tuning,
+  congestion-aware post-motion settle refresh, and `AutoResolution` (8 s congested step-down / 20 s
+  clean recovery while Resolution is Auto) ([remote-desktop.md](remote-desktop.md)).
+- **Spike diagnostics & underlay telemetry (`kyokai-core`, `internal/gui`)**:
+  added `diag.rs` (zero-allocation 8 s × 100 ms ring buffer capturing and classifying `≥ 200 ms`
+  active latency spikes without logging secrets or PII), surfaced EasyTier underlay tunnel type,
+  loss rate and FEC recovery stats, and showed the active session transport in the viewer path
+  tooltip ([gui.md](gui.md)).
+- **Protocol & ABI**: unchanged (`PROTOCOL = 10`, `ABI_VERSION = 11`, `Local API = 2`), compatible
+  with `<= 1.3.1` peers via automatic TCP fallback and capability negotiation.
+- **Android**: `versionCode = 10302`.
+- **Upstreams**: MyGo `v1.0.0-beta.12` → `v1.0.0-beta.13` (checked with `go vet`, `mygo vet`, and
+  `internal/gui` tests; `migrate-ui` suggestions for `mobile_shell.go`/`mobile_theme.go` kept as-is
+  because `ui.Current()` panics when bindings run outside a frame). Checked, unchanged: EasyTier
+  v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0
+  (checked 2026-12-13).
+
 ## 1.3.1 (2026-12-13)
 
 - **Split-pane Swap drop fix (`internal/gui`)**: stopped clearing `dragged` in `panesView`'s outer

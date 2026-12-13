@@ -147,7 +147,7 @@ var requests = map[string]localapi.RequestType{
 	"status": localapi.RequestStatus, "password": localapi.RequestPasswordReveal,
 	"regenerate": localapi.RequestPasswordRegenerate, "shutdown": localapi.RequestShutdown,
 	"network": localapi.RequestNetworkGet, "network-set": localapi.RequestNetworkSet,
-	"networks": localapi.RequestNetworkProfiles, "network-profile": localapi.RequestNetworkProfileSet, "network-remove": localapi.RequestNetworkProfileRemove, "network-direct": localapi.RequestNetworkDirect, "network-restart": localapi.RequestNetworkRestart, "name-set": localapi.RequestNameSet, "access": localapi.RequestAccessSettings, "password-grants": localapi.RequestPasswordGrants, "background": localapi.RequestBackground, "capture-show": localapi.RequestCaptureShow, "no-logs": localapi.RequestLogs, "protect": localapi.RequestProtect, "helper-update": localapi.RequestHelperUpdate, "clipboard-mine": localapi.RequestClipboardMine, "network-backend": localapi.RequestNetworkBackend, "cores": localapi.RequestCores, "core-install": localapi.RequestCoreInstall,
+	"networks": localapi.RequestNetworkProfiles, "network-profile": localapi.RequestNetworkProfileSet, "network-remove": localapi.RequestNetworkProfileRemove, "network-direct": localapi.RequestNetworkDirect, "network-transport": localapi.RequestNetworkTransport, "network-fec": localapi.RequestNetworkUDPFEC, "network-restart": localapi.RequestNetworkRestart, "name-set": localapi.RequestNameSet, "access": localapi.RequestAccessSettings, "password-grants": localapi.RequestPasswordGrants, "background": localapi.RequestBackground, "capture-show": localapi.RequestCaptureShow, "no-logs": localapi.RequestLogs, "protect": localapi.RequestProtect, "helper-update": localapi.RequestHelperUpdate, "clipboard-mine": localapi.RequestClipboardMine, "network-backend": localapi.RequestNetworkBackend, "cores": localapi.RequestCores, "core-install": localapi.RequestCoreInstall,
 	"permanent": localapi.RequestPermanentSet, "connect": localapi.RequestConnect,
 	"close": localapi.RequestClose, "allow": localapi.RequestDecide, "deny": localapi.RequestDecide,
 	"trusted": localapi.RequestTrustedList, "untrust": localapi.RequestTrustedRemove,
@@ -208,7 +208,7 @@ func run(args []string) error {
 	from := fs.String("from", "", "helper-update: the app folder holding the signed bundle (must be the one the helper was installed from)")
 	digest := fs.String("digest", "", "clipboard-mine: the SHA-256 of the clipboard's content, lowercase hex")
 	to := fs.String("to", "", "move: the socket of the engine that takes over this device's store")
-	mode := fs.String("mode", "", "access: which passwords open this host (temporary, permanent, both)")
+	mode := fs.String("mode", "", "access: which passwords open this host (temporary, permanent, both); network-transport: session transport (auto, quic, kcp, tcp); network-fec: UDP FEC policy (auto, on, off)")
 	withoutAsking := fs.String("without-asking", "", "access: whether an accepted password admits without asking (true, false)")
 	requirePQ := fs.String("require-pq", "", "access: require hybrid post-quantum encryption for sessions (true, false)")
 	publish := fs.String("publish", "", "name-set: show the friendly name in the networks before any login (true, false)")
@@ -288,6 +288,10 @@ func run(args []string) error {
 		req.Show = on
 	case "network-direct":
 		req.Direct = on
+	case "network-transport":
+		req.Transport = mode
+	case "network-fec":
+		req.UDPFEC = mode
 	case "network-remove", "network-restart":
 		req.Profile = &localapi.NetworkChange{ID: *network}
 	case "network-profile":
@@ -717,9 +721,10 @@ func watch(socket string, id uint64, d time.Duration, snapshot, quality string, 
 	// host says it sent frames ("still" when it sent none: a still screen).
 	var pace struct {
 		sync.Mutex
-		frames, hostFrames, delay int
-		last                      time.Time
-		gap, worst                time.Duration
+		frames, hostFrames, delay, queue int
+		transport                        string
+		last                             time.Time
+		gap, worst                       time.Duration
 	}
 	pace.last = start
 	go func() {
@@ -732,7 +737,7 @@ func watch(socket string, id uint64, d time.Duration, snapshot, quality string, 
 			case now := <-t.C:
 				pace.Lock()
 				gap := max(pace.gap, now.Sub(pace.last))
-				n, host, delay := pace.frames, pace.hostFrames, pace.delay
+				n, host, delay, qms, tr := pace.frames, pace.hostFrames, pace.delay, pace.queue, pace.transport
 				pace.frames, pace.gap, pace.worst = 0, 0, max(pace.worst, gap)
 				pace.Unlock()
 				note := ""
@@ -742,7 +747,14 @@ func watch(socket string, id uint64, d time.Duration, snapshot, quality string, 
 				case n == 0 && host == 0:
 					note = " still"
 				}
-				fmt.Printf("%s %d frames, longest gap %d ms, delay %d ms%s\n", now.Format("15:04:05"), n, gap.Milliseconds(), delay, note)
+				extra := ""
+				if qms > 0 {
+					extra += fmt.Sprintf(", queue %d ms", qms)
+				}
+				if tr != "" {
+					extra += " [" + tr + "]"
+				}
+				fmt.Printf("%s %d frames, longest gap %d ms, delay %d ms%s%s\n", now.Format("15:04:05"), n, gap.Milliseconds(), delay, extra, note)
 			}
 		}
 	}()
@@ -762,12 +774,14 @@ func watch(socket string, id uint64, d time.Duration, snapshot, quality string, 
 			pace.Unlock()
 		case len(p) > 0 && p[0] == 4:
 			var s struct {
-				Frames int `json:"frames"`
-				Delay  int `json:"delay_ms"`
+				Frames    int    `json:"frames"`
+				Delay     int    `json:"delay_ms"`
+				Queue     int    `json:"queue_ms"`
+				Transport string `json:"transport"`
 			}
 			if json.Unmarshal(p[1:], &s) == nil {
 				pace.Lock()
-				pace.hostFrames, pace.delay = s.Frames, s.Delay
+				pace.hostFrames, pace.delay, pace.queue, pace.transport = s.Frames, s.Delay, s.Queue, s.Transport
 				pace.Unlock()
 			}
 		}

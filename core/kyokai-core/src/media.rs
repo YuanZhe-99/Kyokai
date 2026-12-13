@@ -19,6 +19,77 @@ pub const STREAM_CHUNK_TAG: u8 = 0x06;
 /// A plaintext that starts with this byte is one Opus packet of the
 /// host's sound (the rest of it).
 pub const AUDIO_TAG: u8 = 0x04;
+/// Compact binary RTT probe/echo (`[0x08, reply: u8, id: u32 BE]`, 6 bytes).
+pub const PROBE_TAG: u8 = 0x08;
+/// Compact binary cursor position (`[0x09, flags: u8, display: u8, x: f32 BE, y: f32 BE]`, 11 bytes).
+pub const CURSOR_TAG: u8 = 0x09;
+/// Compact binary frame acknowledgement (`[0x0A, has_stream: u8, stream: u8, frame: u32 BE]`, 7 bytes).
+pub const ACK_TAG: u8 = 0x0A;
+
+/// Encodes a compact 6-byte binary RTT probe (`reply = false`) or echo (`reply = true`).
+pub fn encode_probe(reply: bool, id: u32) -> [u8; 6] {
+    let mut b = [0u8; 6];
+    b[0] = PROBE_TAG;
+    b[1] = u8::from(reply);
+    b[2..6].copy_from_slice(&id.to_be_bytes());
+    b
+}
+
+/// Decodes a compact 6-byte binary RTT probe/echo, returning `(reply, id)`.
+pub fn decode_probe(pkt: &[u8]) -> Option<(bool, u32)> {
+    if pkt.len() != 6 || pkt[0] != PROBE_TAG {
+        return None;
+    }
+    let reply = pkt[1] != 0;
+    let id = u32::from_be_bytes([pkt[2], pkt[3], pkt[4], pkt[5]]);
+    Some((reply, id))
+}
+
+/// Encodes a compact 11-byte binary cursor update.
+pub fn encode_cursor(x: f32, y: f32, visible: bool, display: Option<usize>) -> [u8; 11] {
+    let mut b = [0u8; 11];
+    b[0] = CURSOR_TAG;
+    b[1] = u8::from(visible) | (u8::from(display.is_some()) << 1);
+    b[2] = display.unwrap_or(0).min(u8::MAX as usize) as u8;
+    b[3..7].copy_from_slice(&x.to_be_bytes());
+    b[7..11].copy_from_slice(&y.to_be_bytes());
+    b
+}
+
+/// Decodes a compact 11-byte binary cursor update into `(x, y, visible, display)`.
+pub fn decode_cursor(pkt: &[u8]) -> Option<(f32, f32, bool, Option<usize>)> {
+    if pkt.len() != 11 || pkt[0] != CURSOR_TAG {
+        return None;
+    }
+    let visible = pkt[1] & 1 != 0;
+    let display = (pkt[1] & 2 != 0).then_some(pkt[2] as usize);
+    let x = f32::from_be_bytes([pkt[3], pkt[4], pkt[5], pkt[6]]);
+    let y = f32::from_be_bytes([pkt[7], pkt[8], pkt[9], pkt[10]]);
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    Some((x, y, visible, display))
+}
+
+/// Encodes a compact 7-byte binary frame acknowledgement.
+pub fn encode_ack(frame: u32, stream: Option<usize>) -> [u8; 7] {
+    let mut b = [0u8; 7];
+    b[0] = ACK_TAG;
+    b[1] = u8::from(stream.is_some());
+    b[2] = stream.unwrap_or(0).min(u8::MAX as usize) as u8;
+    b[3..7].copy_from_slice(&frame.to_be_bytes());
+    b
+}
+
+/// Decodes a compact 7-byte binary frame acknowledgement into `(frame, stream)`.
+pub fn decode_ack(pkt: &[u8]) -> Option<(u32, Option<usize>)> {
+    if pkt.len() != 7 || pkt[0] != ACK_TAG {
+        return None;
+    }
+    let stream = (pkt[1] != 0).then_some(pkt[2] as usize);
+    let frame = u32::from_be_bytes([pkt[3], pkt[4], pkt[5], pkt[6]]);
+    Some((frame, stream))
+}
 /// Chunk header: tag, frame number (u32), chunk index and count (u16 each),
 /// flags (u8), presentation time in microseconds (u64).
 const HEADER: usize = 1 + 4 + 2 + 2 + 1 + 8;

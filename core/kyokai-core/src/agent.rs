@@ -393,7 +393,8 @@ impl Link {
                 return Err(e);
             }
         };
-        // Follows the session's requests on the stream's behalf.
+        // Follows the session's requests on the stream's behalf, waking
+        // immediately via `Targets::wake` instead of sleeping 20 ms per poll.
         let link = self.clone();
         std::thread::spawn(move || {
             let mut sent = (0, 0, 0);
@@ -413,7 +414,7 @@ impl Link {
                         json!({"stream": stream, "fps": now.0, "bitrate": now.1, "room": now.2}),
                     );
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                targets.nap(Duration::from_millis(50));
             }
         });
         let video = AgentVideo {

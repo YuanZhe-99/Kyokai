@@ -461,14 +461,19 @@ impl Encoder {
         Ok(std::mem::take(&mut *units))
     }
 
-    /// Sets the target bitrate in bit/s: the average, and at most one and a
-    /// half times that in any second, so that a picture after a still screen
-    /// stays small enough to arrive quickly.
+    /// Sets the target bitrate in bit/s: the average, plus a tight peak rate
+    /// limit (1.35× over 0.5 s below 4 Mbit/s, 1.5× over 1.0 s above) so a
+    /// picture after a still screen or scroll burst stays bounded on narrow links.
     pub fn set_bitrate(&self, bitrate: u32) {
         let average = CFNumber::new_i32(bitrate.min(i32::MAX as u32) as i32);
-        let bytes = CFNumber::new_i64(bitrate as i64 / 8 * 3 / 2);
-        let second = CFNumber::new_f64(1.0);
-        let limits = CFArray::from_objects(&[&*bytes, &*second]);
+        let (window_s, bytes_limit) = if bitrate < 4_000_000 {
+            (0.5_f64, ((bitrate as i64 / 8) * 135 / 200).max(16_384))
+        } else {
+            (1.0_f64, (bitrate as i64 / 8) * 3 / 2)
+        };
+        let bytes = CFNumber::new_i64(bytes_limit);
+        let window = CFNumber::new_f64(window_s);
+        let limits = CFArray::from_objects(&[&*bytes, &*window]);
         // SAFETY: immutable constants of the framework.
         unsafe {
             set(

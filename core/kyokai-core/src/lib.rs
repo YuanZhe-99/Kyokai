@@ -23,6 +23,7 @@ mod backup;
 mod clipboard;
 mod convert;
 mod decode;
+mod diag;
 #[cfg(any(windows, target_os = "macos"))]
 mod display_mode;
 mod external;
@@ -31,6 +32,7 @@ mod ff;
 mod files;
 mod identity;
 mod input;
+mod kcp;
 mod keyboard;
 mod keys;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -62,6 +64,7 @@ mod system;
 mod testproxy;
 #[cfg(test)]
 mod threenode;
+mod transport;
 mod tunnel;
 #[cfg(target_os = "linux")]
 mod va;
@@ -1378,6 +1381,26 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .ok_or("bad latency choice")?;
             try_core(|c| {
                 c.network.set_latency_first(c.ctx.access.secrets(), on)?;
+                Ok(c.network.profiles())
+            })
+        }
+        "network.transport" => {
+            let mode = req.params["transport"]
+                .as_str()
+                .ok_or("bad transport choice")?
+                .to_owned();
+            try_core(|c| {
+                c.network.set_transport(c.ctx.access.secrets(), &mode)?;
+                Ok(c.network.profiles())
+            })
+        }
+        "network.udp_fec" => {
+            let mode = req.params["udp_fec"]
+                .as_str()
+                .ok_or("bad udp_fec choice")?
+                .to_owned();
+            try_core(|c| {
+                c.network.set_udp_fec(c.ctx.access.secrets(), &mode)?;
                 Ok(c.network.profiles())
             })
         }

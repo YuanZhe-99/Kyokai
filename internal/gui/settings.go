@@ -607,6 +607,8 @@ func settingsHits() []settingsHit {
 		{pageNetwork, L.ByAddressTitle(), L.ByAddressAbout()},
 		{pageNetwork, L.NetworkDirect(), L.NetworkDirectAbout()},
 		{pageNetwork, L.NetworkLatencyFirst(), L.NetworkLatencyFirstHint()},
+		{pageNetwork, L.NetworkTransport(), L.NetworkTransportHint()},
+		{pageNetwork, L.NetworkFEC(), L.NetworkFECHint()},
 		{pageSecurity, L.HomeDeviceID(), L.IdentityIDAbout()},
 		{pageSecurity, L.SettingsName(), L.SettingsNameAbout()},
 		{pageSecurity, L.SettingsNamePublish(), L.SettingsNamePublishAbout()},

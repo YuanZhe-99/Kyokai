@@ -7273,6 +7273,138 @@ func (msgs Messages) NetworkLatencyFirstHint() string {
 	return Catalog.Format(msgs.locale, "NetworkLatencyFirstHint", nil)
 }
 
+// NetworkTransport says "Session transport"
+// in the language the app shows.
+func NetworkTransport() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkTransport() })
+}
+
+// NetworkTransport says "Session transport"
+// in the language of msgs.
+func (msgs Messages) NetworkTransport() string {
+	return Catalog.Format(msgs.locale, "NetworkTransport", nil)
+}
+
+// NetworkTransportHint says "Auto uses QUIC with independent media channels and falls back to TCP. KCP uses aggressive UDP recovery on lossy paths."
+// in the language the app shows.
+func NetworkTransportHint() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkTransportHint() })
+}
+
+// NetworkTransportHint says "Auto uses QUIC with independent media channels and falls back to TCP. KCP uses aggressive UDP recovery on lossy paths."
+// in the language of msgs.
+func (msgs Messages) NetworkTransportHint() string {
+	return Catalog.Format(msgs.locale, "NetworkTransportHint", nil)
+}
+
+// NetworkTransportAuto says "Auto"
+// in the language the app shows.
+func NetworkTransportAuto() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkTransportAuto() })
+}
+
+// NetworkTransportAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) NetworkTransportAuto() string {
+	return Catalog.Format(msgs.locale, "NetworkTransportAuto", nil)
+}
+
+// NetworkTransportQUIC says "QUIC"
+// in the language the app shows.
+func NetworkTransportQUIC() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkTransportQUIC() })
+}
+
+// NetworkTransportQUIC says "QUIC"
+// in the language of msgs.
+func (msgs Messages) NetworkTransportQUIC() string {
+	return Catalog.Format(msgs.locale, "NetworkTransportQUIC", nil)
+}
+
+// NetworkTransportKCP says "KCP"
+// in the language the app shows.
+func NetworkTransportKCP() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkTransportKCP() })
+}
+
+// NetworkTransportKCP says "KCP"
+// in the language of msgs.
+func (msgs Messages) NetworkTransportKCP() string {
+	return Catalog.Format(msgs.locale, "NetworkTransportKCP", nil)
+}
+
+// NetworkTransportTCP says "TCP"
+// in the language the app shows.
+func NetworkTransportTCP() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkTransportTCP() })
+}
+
+// NetworkTransportTCP says "TCP"
+// in the language of msgs.
+func (msgs Messages) NetworkTransportTCP() string {
+	return Catalog.Format(msgs.locale, "NetworkTransportTCP", nil)
+}
+
+// NetworkFEC says "Packet loss protection"
+// in the language the app shows.
+func NetworkFEC() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkFEC() })
+}
+
+// NetworkFEC says "Packet loss protection"
+// in the language of msgs.
+func (msgs Messages) NetworkFEC() string {
+	return Catalog.Format(msgs.locale, "NetworkFEC", nil)
+}
+
+// NetworkFECHint says "Adds repair packets on UDP links. Auto enables it for TCP sessions and lets QUIC or KCP recover losses on their own."
+// in the language the app shows.
+func NetworkFECHint() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkFECHint() })
+}
+
+// NetworkFECHint says "Adds repair packets on UDP links. Auto enables it for TCP sessions and lets QUIC or KCP recover losses on their own."
+// in the language of msgs.
+func (msgs Messages) NetworkFECHint() string {
+	return Catalog.Format(msgs.locale, "NetworkFECHint", nil)
+}
+
+// NetworkFECAuto says "Auto"
+// in the language the app shows.
+func NetworkFECAuto() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkFECAuto() })
+}
+
+// NetworkFECAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) NetworkFECAuto() string {
+	return Catalog.Format(msgs.locale, "NetworkFECAuto", nil)
+}
+
+// NetworkFECOn says "On"
+// in the language the app shows.
+func NetworkFECOn() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkFECOn() })
+}
+
+// NetworkFECOn says "On"
+// in the language of msgs.
+func (msgs Messages) NetworkFECOn() string {
+	return Catalog.Format(msgs.locale, "NetworkFECOn", nil)
+}
+
+// NetworkFECOff says "Off"
+// in the language the app shows.
+func NetworkFECOff() string {
+	return i18n.Say(func(l string) string { return In(l).NetworkFECOff() })
+}
+
+// NetworkFECOff says "Off"
+// in the language of msgs.
+func (msgs Messages) NetworkFECOff() string {
+	return Catalog.Format(msgs.locale, "NetworkFECOff", nil)
+}
+
 // NetworkListenPort says "port {port}"
 // in the language the app shows.
 func NetworkListenPort(port string) string {

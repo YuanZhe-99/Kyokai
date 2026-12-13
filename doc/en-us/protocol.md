@@ -318,6 +318,9 @@ outside the range this build speaks (10 to 10) is refused as incompatible.
 | `pq-kem` | the hybrid X25519 + ML-KEM-1024 handshake and transport (`host_hello`'s `pq_kem`, frame 3's envelope; see Post-quantum encryption) |
 | `pq-identity` | ML-DSA-65 device signatures (`pq_device_key`, `pq_signature`) and their pinning |
 | `multi-display` | `displays-watch`, streams tagged `0x06`, `stream` and `display` on stream messages, a pointer's `display` |
+| `quic-v1` | multi-stream QUIC transport (Control, Video and Bulk streams + RFC 9221 unreliable datagrams for audio, cursor and unbiased RTT probes) with per-channel HKDF keys derived from the Noise+PQ verdict's `media_key` |
+| `kcp-v1` | pure-Rust KCP-Turbo ARQ transport with independent Control/Video/Bulk streams and unreliable datagrams sharing UDP port 47310 |
+| `compact-ctrl` | compact binary control frames (`0x08` RTT probe/echo, `0x09` cursor, `0x0A` frame acknowledgement) |
 
 ## Decoders
 

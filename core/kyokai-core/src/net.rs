@@ -190,6 +190,13 @@ struct Stored {
     /// `latency_first`), in every network; absent in older settings: off.
     #[serde(default)]
     latency_first: bool,
+    /// Preferred session transport (`auto`, `quic`, `kcp`, `tcp`); absent in
+    /// older settings: `auto` (QUIC BBR + multi-stream + datagrams, TCP fallback).
+    #[serde(default)]
+    transport: crate::transport::TransportMode,
+    /// EasyTier underlay UDP FEC mode (`auto`, `on`, `off`).
+    #[serde(default)]
+    udp_fec: crate::transport::UdpFecMode,
     #[serde(default)]
     profiles: Vec<Profile>,
     /// The official EasyTier core every network runs on, by its tag (a
@@ -204,6 +211,8 @@ impl Default for Stored {
         Stored {
             direct: true,
             latency_first: false,
+            transport: crate::transport::TransportMode::Auto,
+            udp_fec: crate::transport::UdpFecMode::Auto,
             profiles: Vec::new(),
             easytier: None,
         }
@@ -341,6 +350,70 @@ struct SeenPeer {
     latency: i32,
     /// Relayed, yet on this device's LAN (`mark_lan`).
     lan: bool,
+    /// Underlay tunnel protocol of the active next-hop connection (`udp`,
+    /// `tcp`, `quic`, `wg`, `ws`, `wss`, or empty if unknown).
+    tunnel: String,
+    /// EasyTier ping loss rate on the active next-hop connection (0..=100 %).
+    loss_rate: f32,
+    /// Whether EasyTier UDP FEC is active on the next-hop connection.
+    fec_active: bool,
+    /// Cumulative packets recovered by EasyTier UDP FEC on the next-hop link.
+    fec_recovered: u64,
+    /// Cumulative FEC repair bytes transmitted on the next-hop link.
+    fec_repair_bytes: u64,
+    /// Cumulative TX / RX bytes on the next-hop connection.
+    tx_bytes: u64,
+    rx_bytes: u64,
+    /// Effective next-hop peer ID (for detecting path switches).
+    next_hop: u32,
+    /// Whether the active link is a shared relay link.
+    shared_conn: bool,
+}
+
+/// Extracts underlay link telemetry for one route from EasyTier's peer snapshots.
+fn peer_underlay_info(
+    peers: &[easytier_core::peers::peer_manager::PeerSnapshot],
+    peer_id: u32,
+    next_hop: u32,
+    direct: bool,
+) -> (String, f32, bool, u64, u64, u64, u64) {
+    let target = if direct { peer_id } else { next_hop };
+    let Some(snap) = peers.iter().find(|p| p.peer_id == target) else {
+        return (String::new(), 0.0, false, 0, 0, 0, 0);
+    };
+    let conn = snap
+        .conns
+        .iter()
+        .find(|c| !c.is_closed)
+        .or_else(|| snap.conns.first());
+    let Some(c) = conn else {
+        return (String::new(), 0.0, false, 0, 0, 0, 0);
+    };
+    let tunnel = c
+        .tunnel
+        .as_ref()
+        .map(|t| t.tunnel_type.clone())
+        .unwrap_or_default();
+    let loss_rate = (c.loss_rate * 100.0).clamp(0.0, 100.0);
+    let (fec_active, fec_recovered, fec_repair_bytes) = c
+        .fec
+        .as_ref()
+        .map(|f| (f.active, f.recovered, f.tx_repair_bytes))
+        .unwrap_or((false, 0, 0));
+    let (tx_bytes, rx_bytes) = c
+        .stats
+        .as_ref()
+        .map(|s| (s.tx_bytes, s.rx_bytes))
+        .unwrap_or((0, 0));
+    (
+        tunnel,
+        loss_rate,
+        fec_active,
+        fec_recovered,
+        fec_repair_bytes,
+        tx_bytes,
+        rx_bytes,
+    )
 }
 
 impl Core {
@@ -359,15 +432,40 @@ impl Core {
                 let others = routes
                     .into_iter()
                     .filter(|r| r.peer_id != my_peer)
-                    .map(|r| SeenPeer {
-                        id: r.peer_id,
-                        lan: false,
-                        direct: peers.iter().any(|p| {
+                    .map(|r| {
+                        let direct = peers.iter().any(|p| {
                             p.peer_id == r.peer_id && !p.directly_connected_conns.is_empty()
-                        }),
-                        ip: r.ipv4_addr.and_then(|a| a.address).map(Ipv4Addr::from),
-                        hostname: r.hostname,
-                        latency: r.path_latency,
+                        });
+                        let next_hop = r
+                            .next_hop_peer_id_latency_first
+                            .filter(|&id| id != 0)
+                            .unwrap_or(r.next_hop_peer_id);
+                        let (
+                            tunnel,
+                            loss_rate,
+                            fec_active,
+                            fec_recovered,
+                            fec_repair_bytes,
+                            tx_bytes,
+                            rx_bytes,
+                        ) = peer_underlay_info(&peers, r.peer_id, next_hop, direct);
+                        SeenPeer {
+                            id: r.peer_id,
+                            lan: false,
+                            direct,
+                            ip: r.ipv4_addr.and_then(|a| a.address).map(Ipv4Addr::from),
+                            hostname: r.hostname,
+                            latency: r.path_latency,
+                            tunnel,
+                            loss_rate,
+                            fec_active,
+                            fec_recovered,
+                            fec_repair_bytes,
+                            tx_bytes,
+                            rx_bytes,
+                            next_hop,
+                            shared_conn: !direct,
+                        }
                     })
                     .collect();
                 Some(Seen {
@@ -397,6 +495,15 @@ impl Core {
                             ip: r.ip(),
                             direct: r.direct(),
                             latency: r.latency(),
+                            tunnel: String::new(),
+                            loss_rate: 0.0,
+                            fec_active: false,
+                            fec_recovered: 0,
+                            fec_repair_bytes: 0,
+                            tx_bytes: 0,
+                            rx_bytes: 0,
+                            next_hop: 0,
+                            shared_conn: !r.direct(),
                         })
                         .collect(),
                 })
@@ -404,7 +511,8 @@ impl Core {
         }
     }
 
-    /// Opens a connection to Kyokai's port at `ip` in the network.
+    /// Opens a TCP connection to Kyokai's port at `ip` in the network (used for
+    /// lightweight `look_name` probes and TCP fallback).
     async fn connect(&self, ip: Ipv4Addr) -> Option<Box<dyn Io>> {
         match self {
             Core::Native(n) => {
@@ -415,6 +523,77 @@ impl Core {
             Core::External(slot) => {
                 let stream = slot.get()?.connect(ip, KYOKAI_PORT, DIAL_TIMEOUT).await?;
                 Some(Box::new(stream))
+            }
+        }
+    }
+
+    /// Opens a session link to `ip` using `mode` (`auto` tries QUIC BBR over
+    /// EasyTier's UDP data plane with fast 350 ms Happy-Eyeballs TCP fallback;
+    /// `quic` / `kcp` try UDP first with 1 s TCP fallback; `tcp` dials TCP).
+    async fn connect_link(
+        &self,
+        ip: Ipv4Addr,
+        mode: crate::transport::TransportMode,
+    ) -> Option<crate::transport::SessionLink> {
+        use crate::transport::{SessionLink, TransportMode, UdpHub};
+        match self {
+            Core::External(_) => self.connect(ip).await.map(SessionLink::tcp),
+            Core::Native(n) => {
+                if mode == TransportMode::Tcp {
+                    return self.connect(ip).await.map(SessionLink::tcp);
+                }
+                let addr = SocketAddr::new(ip.into(), KYOKAI_PORT);
+                let stagger = match mode {
+                    TransportMode::Auto => Duration::from_millis(350),
+                    TransportMode::Quic | TransportMode::Kcp => Duration::from_millis(1000),
+                    TransportMode::Tcp => Duration::ZERO,
+                };
+                let udp_node = n.clone();
+                let udp_fut = async move {
+                    let sock = udp_node.data_plane_udp_bind(0, DIAL_TIMEOUT).await.ok()?;
+                    let hub = UdpHub::from_dataplane(sock, false).ok()?;
+                    match mode {
+                        TransportMode::Kcp => hub.connect_kcp(addr, DIAL_TIMEOUT).await.ok(),
+                        TransportMode::Auto | TransportMode::Quic | TransportMode::Tcp => {
+                            hub.connect_quic(addr, DIAL_TIMEOUT).await.ok()
+                        }
+                    }
+                };
+                let tcp_node = n.clone();
+                let tcp_fut = async move {
+                    tokio::time::sleep(stagger).await;
+                    let s = tcp_node
+                        .data_plane_tcp_connect(addr, DIAL_TIMEOUT)
+                        .await
+                        .ok()?;
+                    Some(SessionLink::tcp(s))
+                };
+                tokio::pin!(udp_fut);
+                tokio::pin!(tcp_fut);
+                let mut udp_done = false;
+                let mut tcp_done = false;
+                loop {
+                    tokio::select! {
+                        res = &mut udp_fut, if !udp_done => {
+                            udp_done = true;
+                            if res.is_some() {
+                                return res;
+                            }
+                            if tcp_done {
+                                return None;
+                            }
+                        }
+                        res = &mut tcp_fut, if !tcp_done => {
+                            tcp_done = true;
+                            if res.is_some() {
+                                return res;
+                            }
+                            if udp_done {
+                                return None;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -463,6 +642,9 @@ pub struct Network {
     local_error: Option<String>,
     /// Keeps the nodes' views of their networks current (`refresh_seen`).
     refresher: Option<JoinHandle<()>>,
+    /// Live transport preference shared with `Dialer` so changing transport
+    /// takes effect on the next dial immediately.
+    transport: Arc<Mutex<crate::transport::TransportMode>>,
 }
 
 impl Network {
@@ -490,11 +672,13 @@ impl Network {
             let _in = rt.enter();
             sigchld_on_stack();
         }
+        let stored = load(secrets);
+        let transport = Arc::new(Mutex::new(stored.transport));
         let mut net = Network {
             rt,
             device_id: ctx.identity.device_id(),
             ctx,
-            stored: load(secrets),
+            stored,
             nodes: Arc::default(),
             always_direct,
             by_address: None,
@@ -506,6 +690,7 @@ impl Network {
             local: None,
             local_error: None,
             refresher: None,
+            transport,
         };
         let joined: Vec<Profile> = net
             .stored
@@ -566,6 +751,8 @@ impl Network {
         json!({
             "direct": self.direct(),
             "latency_first": self.stored.latency_first,
+            "transport": self.stored.transport.as_str(),
+            "udp_fec": self.stored.udp_fec.as_str(),
             "easytier": self.stored.easytier,
             "profiles": profiles,
         })
@@ -675,15 +862,43 @@ impl Network {
         self.apply(secrets, stored)
     }
 
+    /// Sets the preferred session transport (`auto`, `quic`, `kcp`, `tcp`).
+    /// Side effects: rewrites the secrets store; restarts EasyTier nodes only
+    /// if the resolved EasyTier UDP FEC flag changed.
+    pub fn set_transport(&mut self, secrets: &Secrets, mode: &str) -> Result<(), String> {
+        let mode = crate::transport::TransportMode::parse(mode)?;
+        let mut stored = self.stored.clone();
+        stored.transport = mode;
+        self.apply(secrets, stored)
+    }
+
+    /// Sets EasyTier underlay UDP forward error correction (`auto`, `on`, `off`).
+    /// Side effects: rewrites the secrets store; restarts nodes if effective FEC changed.
+    pub fn set_udp_fec(&mut self, secrets: &Secrets, mode: &str) -> Result<(), String> {
+        let mode = crate::transport::UdpFecMode::parse(mode)?;
+        let mut stored = self.stored.clone();
+        stored.udp_fec = mode;
+        self.apply(secrets, stored)
+    }
+
     /// Stores `stored` and brings the nodes in line with it: a network left,
     /// removed or changed stops, one joined or changed starts, and every one
     /// restarts when whether to try direct paths changed.
     fn apply(&mut self, secrets: &Secrets, stored: Stored) -> Result<(), String> {
         save(secrets, &stored)?;
         let old = std::mem::replace(&mut self.stored, stored);
+        if let Ok(mut t) = self.transport.lock() {
+            *t = self.stored.transport;
+        }
+        let old_fec = old.udp_fec.enable_easytier_fec(old.transport);
+        let new_fec = self
+            .stored
+            .udp_fec
+            .enable_easytier_fec(self.stored.transport);
         let restart_all = old.direct != self.stored.direct
             || old.latency_first != self.stored.latency_first
-            || old.easytier != self.stored.easytier;
+            || old.easytier != self.stored.easytier
+            || old_fec != new_fec;
         let running: Vec<String> = self
             .nodes
             .lock()
@@ -794,6 +1009,18 @@ impl Network {
                                         "path": if r.direct { "direct" } else { "relay" },
                                         "latency_ms": r.latency.max(0),
                                     });
+                                    if !r.tunnel.is_empty() {
+                                        d["tunnel"] = json!(r.tunnel);
+                                    }
+                                    if r.loss_rate > 0.0 {
+                                        d["loss_rate"] = json!(r.loss_rate);
+                                    }
+                                    if r.fec_active {
+                                        d["fec_active"] = json!(true);
+                                    }
+                                    if r.fec_recovered > 0 {
+                                        d["fec_recovered"] = json!(r.fec_recovered);
+                                    }
                                     if let Some(name) = self.names.of(id) {
                                         d["name"] = json!(name);
                                     }
@@ -893,11 +1120,16 @@ impl Network {
             }
             return;
         }
+        let udp_fec = self
+            .stored
+            .udp_fec
+            .enable_easytier_fec(self.stored.transport);
         match config(
             p,
             &self.device_id,
             direct,
             self.stored.latency_first,
+            udp_fec,
             listen,
         )
         .and_then(create_native_instance)
@@ -983,6 +1215,7 @@ impl Network {
             ctx: self.ctx.clone(),
             probes: self.probes.clone(),
             stale: self.stale.clone(),
+            transport: self.transport.clone(),
         }
     }
 
@@ -1032,34 +1265,81 @@ impl Network {
                 return;
             }
         };
+        // Also bind UDP on KYOKAI_PORT for direct QUIC + KCP-Turbo sessions
+        // (best effort: if UDP cannot bind, TCP still serves).
+        let udp_v4 = listen_udp(IpAddr::V4(Ipv4Addr::UNSPECIFIED), KYOKAI_PORT)
+            .ok()
+            .and_then(|s| crate::transport::UdpHub::from_os(s, true).ok());
+        let udp_v6 = listen_udp(IpAddr::V6(Ipv6Addr::UNSPECIFIED), KYOKAI_PORT)
+            .ok()
+            .and_then(|s| crate::transport::UdpHub::from_os(s, true).ok());
         let ctx = self.ctx.clone();
         let external = self.stored.easytier.is_some();
         self.by_address = Some(self.rt.spawn(async move {
             loop {
-                let accepted = match &v6 {
-                    Some(v6) => tokio::select! {
-                        a = v4.accept() => a,
-                        a = v6.accept() => a,
-                    },
-                    None => v4.accept().await,
-                };
-                let Ok((stream, from)) = accepted else {
-                    // Out of descriptors and the like: try again shortly.
-                    tokio::time::sleep(BIND_RETRY).await;
-                    continue;
-                };
-                let ip = from.ip().to_canonical();
-                // With an official core, loopback is how it hands over the
-                // network's connections (`accept_local` otherwise).
-                let network = if external && ip.is_loopback() {
-                    EXTERNAL_NETWORK
-                } else if by.admits(ip) {
-                    0
-                } else {
-                    continue; // dropped: closed without a word
-                };
-                let _ = stream.set_nodelay(true);
-                tokio::spawn(session::serve(ctx.clone(), stream, Source { network, ip }));
+                tokio::select! {
+                    a = v4.accept() => {
+                        let Ok((stream, from)) = a else {
+                            tokio::time::sleep(BIND_RETRY).await;
+                            continue;
+                        };
+                        let ip = from.ip().to_canonical();
+                        let network = if external && ip.is_loopback() {
+                            EXTERNAL_NETWORK
+                        } else if by.admits(ip) {
+                            0
+                        } else {
+                            continue;
+                        };
+                        let _ = stream.set_nodelay(true);
+                        tokio::spawn(session::serve(ctx.clone(), stream, Source { network, ip }));
+                    }
+                    a = async {
+                        match &v6 {
+                            Some(v6) => v6.accept().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let Ok((stream, from)) = a else {
+                            tokio::time::sleep(BIND_RETRY).await;
+                            continue;
+                        };
+                        let ip = from.ip().to_canonical();
+                        let network = if external && ip.is_loopback() {
+                            EXTERNAL_NETWORK
+                        } else if by.admits(ip) {
+                            0
+                        } else {
+                            continue;
+                        };
+                        let _ = stream.set_nodelay(true);
+                        tokio::spawn(session::serve(ctx.clone(), stream, Source { network, ip }));
+                    }
+                    Some((link, from)) = async {
+                        match &udp_v4 {
+                            Some(hub) => hub.accept().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let ip = from.ip().to_canonical();
+                        if !by.admits(ip) {
+                            continue;
+                        }
+                        tokio::spawn(session::serve_link(ctx.clone(), link, Source { network: 0, ip }));
+                    }
+                    Some((link, from)) = async {
+                        match &udp_v6 {
+                            Some(hub) => hub.accept().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let ip = from.ip().to_canonical();
+                        if !by.admits(ip) {
+                            continue;
+                        }
+                        tokio::spawn(session::serve_link(ctx.clone(), link, Source { network: 0, ip }));
+                    }
+                }
             }
         }));
         self.accept_local();
@@ -1162,6 +1442,94 @@ fn current(seen: Option<&Reading>, now: Instant) -> Option<Seen> {
     }
 }
 
+/// Cached EasyTier underlay telemetry per `(network_number, peer_ipv4)` for
+/// non-blocking diagnostic sampling from running sessions (`underlay_sample`).
+#[derive(Clone)]
+struct CachedUnderlay {
+    at: Instant,
+    next_hop: u32,
+    direct: bool,
+    switches: u32,
+    sample: crate::diag::UnderlaySample,
+}
+
+static UNDERLAY_CACHE: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<(u64, Ipv4Addr), CachedUnderlay>>,
+> = std::sync::LazyLock::new(Mutex::default);
+
+/// Updates `UNDERLAY_CACHE` from a freshly refreshed EasyTier `Seen` snapshot.
+fn update_underlay_cache(network: u64, seen: &Seen) {
+    let Ok(mut cache) = UNDERLAY_CACHE.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    for p in &seen.peers {
+        let Some(ip) = p.ip else {
+            continue;
+        };
+        let key = (network, ip);
+        let switches = match cache.get(&key) {
+            Some(prev)
+                if prev.direct != p.direct
+                    || (prev.next_hop != 0 && prev.next_hop != p.next_hop) =>
+            {
+                prev.switches.saturating_add(1)
+            }
+            Some(prev) => prev.switches,
+            None => 0,
+        };
+        cache.insert(
+            key,
+            CachedUnderlay {
+                at: now,
+                next_hop: p.next_hop,
+                direct: p.direct,
+                switches,
+                sample: crate::diag::UnderlaySample {
+                    direct: p.direct,
+                    tunnel: p.tunnel.clone(),
+                    latency_ms: p.latency.max(0) as u32,
+                    loss_pct: p.loss_rate,
+                    fec_active: p.fec_active,
+                    fec_recovered: p.fec_recovered,
+                    fec_repair_bytes: p.fec_repair_bytes,
+                    tx_bytes: p.tx_bytes,
+                    rx_bytes: p.rx_bytes,
+                    path_switches: switches,
+                    sample_age_ms: 0,
+                    shared_conn: p.shared_conn,
+                },
+            },
+        );
+    }
+}
+
+/// Returns the latest EasyTier (or direct-IP) underlay telemetry for `path`
+/// without blocking on async node snapshots.
+pub fn underlay_sample(path: Option<Source>) -> crate::diag::UnderlaySample {
+    let Some(src) = path else {
+        return crate::diag::UnderlaySample::default();
+    };
+    if src.network == 0 {
+        return crate::diag::UnderlaySample {
+            direct: true,
+            tunnel: "direct-ip".into(),
+            ..Default::default()
+        };
+    }
+    let IpAddr::V4(ip) = src.ip else {
+        return crate::diag::UnderlaySample::default();
+    };
+    if let Ok(cache) = UNDERLAY_CACHE.lock()
+        && let Some(entry) = cache.get(&(src.network, ip))
+    {
+        let mut s = entry.sample.clone();
+        s.sample_age_ms = entry.at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+        return s;
+    }
+    crate::diag::UnderlaySample::default()
+}
+
 /// Reads every running node's view of its network again, all at once, every
 /// SEEN_EVERY, so that the status never waits for a node (an official
 /// core's view starts an `easytier-cli` process). Beside each reading of
@@ -1175,12 +1543,19 @@ async fn refresh_seen(nodes: Nodes) {
             .lock()
             .map(|n| {
                 n.iter()
-                    .filter_map(|n| Some((n.node.clone()?, n.seen.clone(), n.lan.clone())))
+                    .filter_map(|n| {
+                        Some((
+                            network_number(&n.id),
+                            n.node.clone()?,
+                            n.seen.clone(),
+                            n.lan.clone(),
+                        ))
+                    })
                     .collect()
             })
             .unwrap_or_default();
         let mut all = tokio::task::JoinSet::new();
-        for (node, slot, lan) in reading {
+        for (net_no, node, slot, lan) in reading {
             all.spawn(async move {
                 let mut seen = tokio::time::timeout(SEEN_TIMEOUT, node.seen())
                     .await
@@ -1188,6 +1563,9 @@ async fn refresh_seen(nodes: Nodes) {
                     .flatten();
                 if let (Core::Native(n), Some(s)) = (&node, seen.as_mut()) {
                     mark_lan(n, s, &lan);
+                }
+                if let Some(s) = &seen {
+                    update_underlay_cache(net_no, s);
                 }
                 if let Ok(mut s) = slot.lock() {
                     *s = Some((Instant::now(), seen));
@@ -1440,6 +1818,12 @@ async fn serve_node(
                 continue;
             }
         };
+        // Also bind the data-plane UDP port 47310 for native QUIC (BBR +
+        // multi-stream + datagrams) and KCP-Turbo sessions over EasyTier.
+        let udp_hub = match node.data_plane_udp_bind(KYOKAI_PORT, DIAL_TIMEOUT).await {
+            Ok(sock) => crate::transport::UdpHub::from_dataplane(sock, true).ok(),
+            Err(_) => None,
+        };
         let mut check = tokio::time::interval(BIND_RETRY);
         loop {
             tokio::select! {
@@ -1449,6 +1833,14 @@ async fn serve_node(
                     }
                     Err(_) => break,
                 },
+                Some((link, from)) = async {
+                    match &udp_hub {
+                        Some(hub) => hub.accept().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    tokio::spawn(session::serve_link(ctx.clone(), link, Source { network, ip: from.ip() }));
+                }
                 _ = check.tick() => {
                     if node.node_snapshot().await.ipv4_addr != Some(address) {
                         break;
@@ -1633,6 +2025,8 @@ fn migrate(old: OldSettings) -> Stored {
     Stored {
         direct: old.direct,
         latency_first: false,
+        transport: crate::transport::TransportMode::Auto,
+        udp_fec: crate::transport::UdpFecMode::Auto,
         profiles,
         easytier: None,
     }
@@ -1985,7 +2379,7 @@ impl Names {
 async fn look_name(nodes: Vec<Core>, device_id: &str) -> Option<Option<String>> {
     for c in candidates(&nodes, device_id).await {
         let look = async {
-            let stream = open(Target::Net(c), nodes.clone()).await?;
+            let stream = nodes.get(c.node)?.connect(c.ip).await?;
             session::identify(stream).await.ok()
         };
         if let Ok(Some((id, name))) = tokio::time::timeout(PROBE_WAIT, look).await
@@ -2052,45 +2446,160 @@ impl Target {
 trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Io for T {}
 
-/// Opens a connection over one target.
-async fn open(target: Target, nodes: Vec<Core>) -> Option<Box<dyn Io>> {
+/// Opens a session link (QUIC, KCP-Turbo, or TCP) over one target.
+async fn open_link(
+    target: Target,
+    nodes: Vec<Core>,
+    mode: crate::transport::TransportMode,
+) -> Option<crate::transport::SessionLink> {
     match target {
-        Target::Net(c) => nodes.get(c.node)?.connect(c.ip).await,
-        Target::Addr(a) => {
-            let (stream, _) = connect_address(&a, DIAL_TIMEOUT).await.ok()?;
-            Some(Box::new(stream))
-        }
+        Target::Net(c) => nodes.get(c.node)?.connect_link(c.ip, mode).await,
+        Target::Addr(a) => connect_address_link(&a, mode, DIAL_TIMEOUT).await.ok(),
     }
 }
 
-/// Opens the first connection that answers among `targets`, the next one
+/// Opens the first session link that answers among `targets`, the next one
 /// starting STAGGER after the one before it unless that answered first.
-/// Returns: the index of the target that won, and its connection; the
-/// targets whose connection failed before it are `failed`.
-async fn race(
+/// Returns: the index of the target that won, and its link; the targets whose
+/// connection failed before it are `failed`.
+async fn race_links(
     targets: &[Target],
     nodes: &[Core],
+    mode: crate::transport::TransportMode,
     failed: &mut Vec<usize>,
-) -> Option<(usize, Box<dyn Io>)> {
+) -> Option<(usize, crate::transport::SessionLink)> {
     let mut set = tokio::task::JoinSet::new();
     for (i, t) in targets.iter().enumerate() {
         let (t, nodes) = (t.clone(), nodes.to_vec());
         set.spawn(async move {
             tokio::time::sleep(STAGGER * i as u32).await;
-            (i, open(t, nodes).await)
+            (i, open_link(t, nodes, mode).await)
         });
     }
     while let Some(done) = set.join_next().await {
         match done {
-            Ok((i, Some(io))) => {
+            Ok((i, Some(link))) => {
                 set.abort_all();
-                return Some((i, io));
+                return Some((i, link));
             }
             Ok((i, None)) => failed.push(i),
             Err(_) => {}
         }
     }
     None
+}
+
+/// A UDP listener on `port` (KYOKAI_PORT) of every address of one family
+/// (IPv6 only for IPv6, so both families can listen side by side).
+fn listen_udp(any: IpAddr, port: u16) -> std::io::Result<tokio::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let domain = if any.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    };
+    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    if any.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::new(any, port).into())?;
+    socket.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(socket.into())
+}
+
+/// Opens a direct-by-address session link (QUIC/KCP over UDP with TCP
+/// Happy-Eyeballs fallback, or TCP directly).
+async fn connect_address_link(
+    address: &str,
+    mode: crate::transport::TransportMode,
+    wait: Duration,
+) -> Result<crate::transport::SessionLink, session::Failure> {
+    use crate::transport::{SessionLink, TransportMode, UdpHub};
+    if mode == TransportMode::Tcp {
+        let (stream, _) = connect_address(address, wait).await?;
+        return Ok(SessionLink::tcp(stream));
+    }
+    let (host, port) = split_address(address).map_err(|_| session::Failure::Unreachable)?;
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(wait, tokio::net::lookup_host((host.as_str(), port)))
+            .await
+            .map_err(|_| session::Failure::Unreachable)?
+            .map_err(|_| session::Failure::Unreachable)?
+            .collect();
+    if addrs.is_empty() {
+        return Err(session::Failure::Unreachable);
+    }
+    let stagger = match mode {
+        TransportMode::Auto => Duration::from_millis(350),
+        TransportMode::Quic | TransportMode::Kcp => Duration::from_millis(1000),
+        TransportMode::Tcp => Duration::ZERO,
+    };
+    let udp_addrs = addrs.clone();
+    let udp_fut = async move {
+        for addr in udp_addrs {
+            let bind_any: SocketAddr = if addr.is_ipv4() {
+                (Ipv4Addr::UNSPECIFIED, 0).into()
+            } else {
+                (Ipv6Addr::UNSPECIFIED, 0).into()
+            };
+            let Ok(sock) = tokio::net::UdpSocket::bind(bind_any).await else {
+                continue;
+            };
+            let Ok(hub) = UdpHub::from_os(sock, false) else {
+                continue;
+            };
+            let res = match mode {
+                TransportMode::Kcp => hub.connect_kcp(addr, wait).await,
+                TransportMode::Auto | TransportMode::Quic | TransportMode::Tcp => {
+                    hub.connect_quic(addr, wait).await
+                }
+            };
+            if let Ok(link) = res {
+                return Some(link);
+            }
+        }
+        None
+    };
+    let tcp_fut = async move {
+        tokio::time::sleep(stagger).await;
+        for addr in addrs {
+            if let Ok(Ok(stream)) =
+                tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr)).await
+            {
+                let _ = stream.set_nodelay(true);
+                return Some(SessionLink::tcp(stream));
+            }
+        }
+        None
+    };
+    tokio::pin!(udp_fut);
+    tokio::pin!(tcp_fut);
+    let mut udp_done = false;
+    let mut tcp_done = false;
+    loop {
+        tokio::select! {
+            res = &mut udp_fut, if !udp_done => {
+                udp_done = true;
+                if let Some(link) = res {
+                    return Ok(link);
+                }
+                if tcp_done {
+                    return Err(session::Failure::Unreachable);
+                }
+            }
+            res = &mut tcp_fut, if !tcp_done => {
+                tcp_done = true;
+                if let Some(link) = res {
+                    return Ok(link);
+                }
+                if udp_done {
+                    return Err(session::Failure::Unreachable);
+                }
+            }
+        }
+    }
 }
 
 /// A TCP listener on `port` (KYOKAI_PORT) of every address of one family
@@ -2298,9 +2807,17 @@ pub struct Dialer {
     ctx: Arc<Ctx>,
     probes: Arc<Probes>,
     stale: Arc<Stale>,
+    transport: Arc<Mutex<crate::transport::TransportMode>>,
 }
 
 impl Dialer {
+    /// Current session transport preference.
+    fn transport_mode(&self) -> crate::transport::TransportMode {
+        self.transport
+            .lock()
+            .map(|t| *t)
+            .unwrap_or(crate::transport::TransportMode::Auto)
+    }
     /// The state its sessions share.
     pub fn ctx(&self) -> &Arc<Ctx> {
         &self.ctx
@@ -2396,6 +2913,7 @@ impl Dialer {
                     &stop,
                     (ids.as_slice(), nodes.as_slice()),
                     &targets,
+                    dialer.transport_mode(),
                     &device_id,
                     &password,
                     &want,
@@ -2601,6 +3119,7 @@ async fn dial(
     stop: &Arc<tokio::sync::Notify>,
     (ids, nodes): (&[String], &[Core]),
     targets: &[Target],
+    mode: crate::transport::TransportMode,
     device_id: &str,
     password: &zeroize::Zeroizing<String>,
     want: &[Permission],
@@ -2611,13 +3130,13 @@ async fn dial(
     let mut over_network = false;
     while !rest.is_empty() {
         let mut failed = Vec::new();
-        let won = race(rest, nodes, &mut failed).await;
+        let won = race_links(rest, nodes, mode, &mut failed).await;
         for &i in &failed {
             if let Target::Addr(a) = &rest[i] {
                 let _ = ctx.access.note_route(device_id, a, None);
             }
         }
-        let Some((i, io)) = won else {
+        let Some((i, link)) = won else {
             break;
         };
         let target = rest[i].clone();
@@ -2627,11 +3146,11 @@ async fn dial(
         };
         over_network |= network != 0;
         session::dials(ctx, id, target.address(), network);
-        let outcome = session::connect(
+        let outcome = session::connect_link(
             ctx.clone(),
             id,
             stop.clone(),
-            io,
+            link,
             device_id.to_owned(),
             password.clone(),
             want.to_vec(),
@@ -2771,12 +3290,13 @@ fn config(
     device_id: &str,
     direct: bool,
     latency_first: bool,
+    udp_fec: bool,
     listen: Option<u16>,
 ) -> anyhow::Result<TomlConfig> {
     use easytier_core::config::toml::{ConfigLoader, FlagsPatch};
     let cfg = TomlConfig::new_from_str(&config_text(s, device_id, direct, latency_first, listen))?;
     cfg.patch_flags(FlagsPatch {
-        enable_udp_fec: Some(true),
+        enable_udp_fec: Some(udp_fec),
         ..Default::default()
     });
     Ok(cfg)
@@ -2828,7 +3348,11 @@ private_mode = true
         off = !direct,
         protocol = if direct { "udp" } else { "tcp" },
         listeners = match listen.filter(|_| direct) {
-            Some(port) => format!(r#""tcp://0.0.0.0:{port}", "udp://0.0.0.0:{port}""#),
+            Some(port) => {
+                format!(
+                    r#""tcp://0.0.0.0:{port}", "udp://0.0.0.0:{port}", "quic://0.0.0.0:{port}""#
+                )
+            }
             None => String::new(),
         },
         // STUN only serves hole punching; its UDP sockets on every address
@@ -3342,8 +3866,8 @@ mod tests {
             ..profile(&["tcp://b:1"], "office", "t")
         };
         let (ca, cb) = (
-            config(&a, "100000002", false, false, None).unwrap(),
-            config(&b, "100000002", false, false, None).unwrap(),
+            config(&a, "100000002", false, false, false, None).unwrap(),
+            config(&b, "100000002", false, false, false, None).unwrap(),
         );
         assert_eq!(ca.get_id(), cb.get_id());
         assert_eq!(ca.get_id(), instance_id("100000002"));
@@ -3554,7 +4078,7 @@ mod tests {
         use easytier_core::config::toml::ConfigLoader;
         let name = "n\"\nnetwork_secret = \"x";
         let s = profile(&["tcp://a:1"], name, "p\"w\\");
-        let cfg = config(&s, "100000002", false, false, None).unwrap();
+        let cfg = config(&s, "100000002", false, false, false, None).unwrap();
         let identity = cfg.get_network_identity();
         assert_eq!(identity.network_name, name);
         assert_eq!(identity.network_secret.as_deref(), Some("p\"w\\"));
@@ -3573,18 +4097,28 @@ mod tests {
     fn every_node_refuses_proxy_input_and_foreign_networks() {
         use easytier_core::config::toml::ConfigLoader;
         let s = profile(&["tcp://a:1"], "n", "p");
-        for (direct, latency_first) in [(false, false), (true, false), (false, true), (true, true)]
-        {
-            let f = config(&s, "100000002", direct, latency_first, Some(47_311))
-                .unwrap()
-                .get_flags();
+        for (direct, latency_first, udp_fec) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, false),
+        ] {
+            let f = config(
+                &s,
+                "100000002",
+                direct,
+                latency_first,
+                udp_fec,
+                Some(47_311),
+            )
+            .unwrap()
+            .get_flags();
             // A network member must never reach this computer's loopback
             // through EasyTier's QUIC or KCP proxy, nor use a listening node as
             // a relay for its own network.
             assert!(f.disable_quic_input && f.disable_kcp_input && f.private_mode);
             assert_eq!(f.latency_first, latency_first);
-            // Lone losses on UDP connections are repaired, not retransmitted.
-            assert!(f.enable_udp_fec);
+            assert_eq!(f.enable_udp_fec, udp_fec);
         }
     }
 
@@ -3592,6 +4126,8 @@ mod tests {
     fn latency_first_reads_as_off_from_older_settings() {
         let s: Stored = serde_json::from_str(r#"{"direct":true,"profiles":[]}"#).unwrap();
         assert!(s.direct && !s.latency_first);
+        assert_eq!(s.transport, crate::transport::TransportMode::Auto);
+        assert_eq!(s.udp_fec, crate::transport::UdpFecMode::Auto);
     }
 
     #[test]
@@ -3604,7 +4140,7 @@ mod tests {
         use easytier_core::config::toml::ConfigLoader;
         let s = profile(&["tcp://a:1"], "n", "p");
         for direct in [false, true] {
-            let cfg = config(&s, "100000002", direct, false, Some(47_311)).unwrap();
+            let cfg = config(&s, "100000002", direct, false, false, Some(47_311)).unwrap();
             let f = cfg.get_flags();
             // Off: nothing waits for unsolicited packets, so no firewall
             // prompt; the node still dials a device that listens (regression:
@@ -3621,7 +4157,7 @@ mod tests {
                 !direct,
                 "no STUN without direct paths"
             );
-            // On: devices on the same network reach the listeners directly.
+            // On: devices on the same network reach TCP, UDP and QUIC listeners directly.
             let listeners: Vec<String> = cfg
                 .get_listeners()
                 .unwrap_or_default()
@@ -3629,7 +4165,11 @@ mod tests {
                 .map(|u| u.to_string())
                 .collect();
             let want: &[&str] = if direct {
-                &["tcp://0.0.0.0:47311", "udp://0.0.0.0:47311"]
+                &[
+                    "tcp://0.0.0.0:47311",
+                    "udp://0.0.0.0:47311",
+                    "quic://0.0.0.0:47311",
+                ]
             } else {
                 &[]
             };
@@ -3637,7 +4177,7 @@ mod tests {
             assert!(f.no_tun);
         }
         // No free port: direct paths without a listener.
-        let cfg = config(&s, "100000002", true, false, None).unwrap();
+        let cfg = config(&s, "100000002", true, false, false, None).unwrap();
         assert!(cfg.get_listeners().unwrap_or_default().is_empty());
     }
 

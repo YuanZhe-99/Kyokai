@@ -383,3 +383,55 @@ fn random_loss_is_not_taken_for_congestion() {
     );
     assert!(mbit(&full) > 6.5, "{:.1} Mbit/s through 10", mbit(&full));
 }
+
+/// Losing the last segment of an application message (no following segments
+/// to trigger 3 duplicate ACKs) recovers via Tail Loss Probe (RFC 8985) in
+/// ~2-3 RTTs instead of waiting out the 200 ms+ retransmission timeout.
+#[test]
+fn tail_loss_probe_recovers_before_rto() {
+    // 10 ms each way (20 ms RTT): send a 4 KiB warmup burst to establish SRTT,
+    // wait for it to arrive, then send a 2 KiB message whose last segment is
+    // dropped once. Without TLP this stalls >= 210 ms; with TLP it finishes
+    // well below 120 ms.
+    let warmup = vec![1u8; 4096];
+    let msg = vec![2u8; 2048];
+    let mut stage = 0u8;
+    let mut sent_msg_at = 0u64;
+    let mut got = 0usize;
+    let mut msg_took = 0u64;
+    simulate(
+        Path {
+            delay: 10,
+            // Drop the tail segment of the second message (bytes 4096 + 1244..).
+            lose: |start| (4096 + 1000..4096 + 2048).contains(&start),
+            bottleneck: None,
+        },
+        |now, a, b| {
+            if stage == 0 && a.can_send() {
+                a.send_slice(&warmup).unwrap();
+                stage = 1;
+            }
+            while b.can_recv() {
+                b.recv(|buf| {
+                    got += buf.len();
+                    (buf.len(), ())
+                })
+                .unwrap();
+            }
+            if stage == 1 && got == warmup.len() && a.send_queue() == 0 && a.can_send() {
+                a.send_slice(&msg).unwrap();
+                sent_msg_at = now;
+                stage = 2;
+            }
+            if stage == 2 && got == warmup.len() + msg.len() {
+                msg_took = now - sent_msg_at;
+                return true;
+            }
+            false
+        },
+    );
+    assert!(
+        msg_took > 30 && msg_took < 120,
+        "tail loss should recover via TLP well before 200 ms RTO, took {msg_took} ms"
+    );
+}

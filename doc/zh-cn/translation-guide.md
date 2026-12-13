@@ -182,6 +182,9 @@
 | Host layout / Side by side / Stacked / Grid | 跟随被控端 / 横向并排 / 纵向堆叠 / 网格 |
 | Navigation layout / Sidebar / Top tabs | 导航栏布局 / 侧边栏 / 顶栏选项卡 |
 | Relative mouse (3D games) | 相对鼠标（3D 游戏） |
+| Session transport (Auto / QUIC / KCP / TCP) | 会话传输（自动 / QUIC / KCP / TCP） |
+| Packet loss protection (Auto / On / Off) | 丢包保护（自动 / 开启 / 关闭） |
+| Tail Loss Probe | 尾包丢失探测 |
 
 ## 6. 审阅清单
 

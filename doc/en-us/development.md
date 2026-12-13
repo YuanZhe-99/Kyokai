@@ -164,6 +164,14 @@ bottleneck), `LINKBENCH_FEC` (`0,1`), `LINKBENCH_MBIT` and `LINKBENCH_SECONDS` c
 cargo test --release --manifest-path core/Cargo.toml -p kyokai-core linkbench -- --ignored --nocapture
 ```
 
+The core's `transportbench` test compares `tcp` (vendored smoltcp with CUBIC + TLP), `quic`
+(BBR + multi-stream + RFC 9221 datagrams) and `kcp` (pure-Rust KCP-Turbo ARQ + multi-stream +
+datagrams) head-to-head over two live embedded EasyTier nodes through the same impaired relay:
+
+```bash
+cargo test --release --manifest-path core/Cargo.toml -p kyokai-core transportbench -- --ignored --nocapture
+```
+
 The core's `streambench` test runs the full Kyokai session path (PQ/Noise framing, chunking,
 `DeliveryControl`, `VideoQoS`, frame acknowledgements, input probes and optional bulk transfer)
 over `testproxy`'s simulated links (`STREAMBENCH_SECONDS` controls duration per scenario):

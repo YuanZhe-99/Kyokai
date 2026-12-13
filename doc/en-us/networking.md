@@ -15,13 +15,14 @@ EasyTier core instead ([Official EasyTier core](#official-easytier-core)).
 | Instance name | `kyokai-<network id>` |
 | TUN | none (`no_tun`); traffic uses EasyTier's in-process data plane (smoltcp) |
 | Address | IPv4 from the network's DHCP |
-| Listeners | with direct paths on (the default), TCP and UDP on every address at the first port of 47311–47320 free for both and not another of this engine's nodes' (none when direct paths are turned off or all ports are taken, as by other engines on the computer) |
+| Listeners | with direct paths on (the default), TCP, UDP and QUIC on every address at the first port of 47311–47320 free for both and not another of this engine's nodes' (none when direct paths are turned off or all ports are taken, as by other engines on the computer) |
 | Direct paths | on by default (`direct`, under Advanced on the Network page, for every network), and always on in the helper (see below): UDP hole punching, the listeners and direct connections, preferring UDP (`default_protocol`). Turned off: no UDP or symmetric hole punching, no STUN and no listener, so nothing waits for unsolicited packets and Windows Firewall does not ask (the NAT type then reads "unknown"); the node still dials a peer that listens (TCP first, an outgoing connection), and otherwise traffic goes through the server's relay. TCP hole punching and UPnP are not part of the build (EasyTier's `tcp-hole-punching` and `upnp` features are off), so their switches change nothing |
 | Data plane whitelists | TCP and UDP port 47310 only; everything else from the network is dropped |
-| Proxy input and foreign networks | every node refuses EasyTier's QUIC and KCP proxy input (`disable_quic_input`, `disable_kcp_input`: a network member could otherwise open a connection to this computer's loopback through them, guarded only by the whitelist) and peers of other networks at its listener (`private_mode`: a listening node relays no foreign network). Kyokai's sessions never use those proxies: the data plane always carries them over smoltcp |
+| Proxy input and foreign networks | every node refuses EasyTier's QUIC and KCP proxy input (`disable_quic_input`, `disable_kcp_input`: a network member could otherwise open a connection to this computer's loopback through them, guarded only by the whitelist) and peers of other networks at its listener (`private_mode`: a listening node relays no foreign network). Kyokai's sessions never use those proxies: they terminate inside `kyokai-core` on data-plane port 47310 (TCP and UDP) |
 | Routing | the fewest hops, or with "Latency-first routing" (`latency_first`, under Advanced, for every network) the lowest delay |
+| Session transport | `auto` (default), `quic`, `kcp` or `tcp` (`transport`, under Advanced): `auto` dials native QUIC (BBR congestion control, independent Control/Video/Bulk streams and RFC 9221 unreliable datagrams for audio, cursor and unbiased RTT probes) over EasyTier's UDP data plane (or direct UDP) on port 47310 and falls back via Happy-Eyeballs (350 ms stagger) to TCP 47310 for older peers (`<= 1.3.1`), official EasyTier cores, or UDP-filtered paths; `kcp` uses pure-Rust KCP-Turbo ARQ (10 ms tick, 30 ms min RTO, 1.5× backoff, fast-resend=2, 32-bit SACK bitmask, independent streams + zero-HOL datagrams) sharing UDP port 47310 cleanly with QUIC by header byte 0 (KCP clears QUIC's fixed bit 6) |
 | Runtime | a Tokio runtime owned by the core, shared by the nodes and sessions: half the logical processors as worker threads, at least 2 and at most 4 |
-| Forward error correction | asked for on every UDP connection (`enable_udp_fec`): a repair packet for every five data packets, so most lone losses are repaired without a retransmission, for at least a fifth more bytes on that connection. Either end may ask, so a connection with any EasyTier node that supports it gets it both ways, a relay server's included; TCP connections never do. An official core does not ask (an older one may not know the flag); the network's own options can |
+| Forward error correction | configurable (`udp_fec`: `auto`, `on`, `off`, under Advanced): `on` requests EasyTier's `enable_udp_fec` on every UDP link (1 repair packet per 5 data packets); `off` disables it; `auto` enables it for `tcp` sessions (repairing lone losses before TCP stalls) and leaves it off when `quic` or `kcp` handles fast loss recovery itself so narrow links do not suffer fixed 20 % parity saturation. Official cores do not request it unless configured in their options |
 
 A node runs for each joined network while the engine runs. Changing a network restarts its node
 only, leaving it stops it, and changing Try direct connections restarts them all.
@@ -50,6 +51,10 @@ manifest, which every socket EasyTier makes then gets) and from its own vendored
 - A loss with no queue behind it (the smoothed round trip within three segments' worth of the
   least measured, TCP Veno's test), as random loss on Wi-Fi, cuts CUBIC's window by a tenth instead
   of 30 %; a full bottleneck still counts as congestion.
+- Tail Loss Probe (RFC 8985): when data is in flight on an established SACK connection with a
+  measured SRTT and no active loss or RTO recovery, a short probe fires after `max(2 × srtt, 25 ms)`
+  (plus 10 ms delayed-ACK margin for a single segment) before RTO, retransmitting the tail segment
+  once without collapsing `cwnd` or backing off `rto`.
 
 The core's `linkbench` test measures the effect, with and without forward error correction, over
 simulated paths ([development.md](development.md); figures in

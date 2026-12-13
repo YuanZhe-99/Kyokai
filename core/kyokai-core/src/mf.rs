@@ -565,6 +565,21 @@ impl Encoder {
                 false,
             );
             codec_value(&t, &CODECAPI_AVEncCommonMeanBitRate, bitrate, false);
+            // Cap hardware peak burst rate (1.5× mean) and leaky-bucket VBV
+            // buffer (0.5 s) so keyframes and scrolling bursts do not flood
+            // narrow WAN/relay links.
+            codec_value(
+                &t,
+                &CODECAPI_AVEncCommonMaxBitRate,
+                bitrate.saturating_add(bitrate / 2),
+                false,
+            );
+            codec_value(
+                &t,
+                &CODECAPI_AVEncCommonBufferSize,
+                (bitrate / 2).max(64_000),
+                false,
+            );
             codec_value(&t, &CODECAPI_AVEncMPVGOPSize, GOP, false);
             codec_value(&t, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, false);
             codec_value(&t, &CODECAPI_AVEncVideoMaxQP, MAX_QP, false);
@@ -600,9 +615,21 @@ impl Encoder {
         })
     }
 
-    /// Changes the target bitrate while running (RustDesk's QoS drives it).
+    /// Changes the target bitrate and peak/VBV burst cap while running.
     pub fn set_bitrate(&self, bitrate: u32) {
         codec_value(&self.t, &CODECAPI_AVEncCommonMeanBitRate, bitrate, false);
+        codec_value(
+            &self.t,
+            &CODECAPI_AVEncCommonMaxBitRate,
+            bitrate.saturating_add(bitrate / 2),
+            false,
+        );
+        codec_value(
+            &self.t,
+            &CODECAPI_AVEncCommonBufferSize,
+            (bitrate / 2).max(64_000),
+            false,
+        );
     }
 
     /// An input sample no frame in the transform still uses: one whose frame

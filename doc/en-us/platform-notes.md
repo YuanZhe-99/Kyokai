@@ -157,6 +157,39 @@ baseline (`local`: 721 frames, p50 1 / p99 6 ms, input p99 4 ms, bulk 284.2 Mbit
 frames, p50 64 / p99 185 ms, late 0.6 %, input p99 76 ms, bulk 8.7 Mbit/s; `limited`: 577 frames,
 p50 130 / p99 199 ms, late 1.0 %, input p99 20 ms, bulk 8.1 Mbit/s).
 
+### Multi-transport EasyTier benchmarks (QUIC-BBR, KCP-Turbo, TCP+TLP)
+
+2026-12-13, Windows 11 ARM64, release build. `transportbench` (`LINKBENCH_SECONDS=8`,
+`LINKBENCH_MBIT=4`, 60 fps synthetic video + 100 Hz reverse input over two live embedded EasyTier
+v2.7.1 nodes through the impaired UDP relay) compared `tcp` (vendored smoltcp + CUBIC + RFC 8985
+Tail Loss Probe, EasyTier UDP FEC on), `quic` (`quinn` BBR + independent Control/Video/Bulk streams
++ RFC 9221 unreliable datagrams, FEC off) and `kcp` (pure-Rust KCP-Turbo ARQ + independent streams +
+datagrams, FEC off). Both QUIC-BBR and KCP-Turbo achieved 0.0 % late frames (`> 200 ms`) across
+every path while eliminating the 20 % link FEC overhead:
+
+| Path | Transport | FEC | Frames | Frame p50 / p99 / max (ms) | Late (>200 ms) | Max gap (ms) | Input p50 / p99 / max (ms) |
+|---|---|---|---:|---|---:|---:|---|
+| `lan:2:0:1:0` | `tcp` | 1 | 481 | 1 / 2 / 5 | 0.0 % | 31 | — |
+| `lan:2:0:1:0` | `quic` | 0 | 481 | 1 / 1 / 2 | 0.0 % | 30 | 1 / 1 / 2 |
+| `lan:2:0:1:0` | `kcp` | 0 | 480 | 1 / 1 / 2 | 0.0 % | 32 | 1 / 1 / 2 |
+| `near:20:0:1:5` | `tcp` | 1 | 376 | 324 / 668 / 761 | 94.7 % | 239 | — |
+| `near:20:0:1:5` | `quic` | 0 | 481 | 25 / 34 / 36 | 0.0 % | 32 | 10 / 10 / 11 |
+| `near:20:0:1:5` | `kcp` | 0 | 481 | 27 / 48 / 54 | 0.0 % | 35 | 10 / 10 / 20 |
+| `loss:20:1:1:12` | `tcp` | 1 | 481 | 17 / 51 / 68 | 0.0 % | 61 | — |
+| `loss:20:1:1:12` | `quic` | 0 | 481 | 16 / 48 / 70 | 0.0 % | 67 | 10 / 46 / 47 |
+| `loss:20:1:1:12` | `kcp` | 0 | 481 | 16 / 41 / 58 | 0.0 % | 56 | 10 / 40 / 46 |
+| `bursty:40:0.5:4:50` | `tcp` | 1 | 481 | 21 / 102 / 137 | 0.0 % | 81 | — |
+| `bursty:40:0.5:4:50` | `quic` | 0 | 481 | 21 / 77 / 79 | 0.0 % | 76 | 20 / 76 / 91 |
+| `bursty:40:0.5:4:50` | `kcp` | 0 | 481 | 61 / 141 / 182 | 0.0 % | 82 | 20 / 72 / 83 |
+
+Also verified on Windows 11 ARM64: full Rust workspace (`339` `kyokai-core` including end-to-end
+PQ QUIC & KCP sessions on a single UDP hub, `6` `smoltcp` including `tail_loss_probe_recovers_before_rto`,
+`2` `rustdesk-dxgi`, `75` `rustdesk-qos`), vendored smoltcp's `683` unit tests, `cargo clippy -- -D warnings`,
+`cargo deny check`, Go full gate (`gofmt`, `go vet` for Windows/Linux/macOS, `mygo vet`, `mygo i18n check -generated`
+1272 messages, `go test ./...` and `CGO_ENABLED=0 go test ./...`), `checkdocs`, and rendered Network
+settings screenshots in English and Simplified Chinese. Not yet run: physical two-machine WAN QUIC/KCP
+sessions over a live public relay and macOS/Linux/Android native hardware runs.
+
 ## macOS
 
 | Check | Result |

@@ -424,7 +424,78 @@ func (e directEngine) Handle(ctx context.Context, req localapi.Request) localapi
 	if req.Type == localapi.RequestNetworkDirect && req.Direct != nil {
 		resp.Networks = &localapi.NetworkProfiles{Direct: *req.Direct}
 	}
+	if req.Type == localapi.RequestNetworkTransport && req.Transport != nil {
+		resp.Networks = &localapi.NetworkProfiles{Direct: true, Transport: *req.Transport, UDPFEC: "auto"}
+	}
+	if req.Type == localapi.RequestNetworkUDPFEC && req.UDPFEC != nil {
+		resp.Networks = &localapi.NetworkProfiles{Direct: true, Transport: "auto", UDPFEC: *req.UDPFEC}
+	}
 	return resp
+}
+
+// TestNetworkTransportAndFECControls verifies that selecting Session transport
+// (Auto/QUIC/KCP/TCP) and Packet loss protection (Auto/On/Off) sends the local
+// API requests and that viewPath includes the active transport in its tooltip.
+func TestNetworkTransportAndFECControls(t *testing.T) {
+	i18n.SetLocaleFunc(func() string { return "en" })
+	defer i18n.SetLocaleFunc(nil)
+	dir, err := os.MkdirTemp("", "ky")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "e.sock")
+	ln, err := localapi.ListenWith(localapi.ListenOptions{Path: sock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	engine := directEngine{&recordEngine{}}
+	go localapi.ServeWith(ctx, ln, engine, localapi.Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: localapi.CurrentSID()})
+
+	a := New("", t.TempDir(), sock)
+	t.Cleanup(func() { _ = a.writePrefs() })
+	a.connected = true
+	a.net.loaded = true
+	a.net.take(&localapi.NetworkProfiles{Direct: true})
+	if a.net.transport != "auto" || a.net.udpFEC != "auto" {
+		t.Fatalf("defaults = (%q, %q), want (auto, auto)", a.net.transport, a.net.udpFEC)
+	}
+
+	a.setTransport("quic")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if req, ok := engine.last(localapi.RequestNetworkTransport); ok && req.Transport != nil && *req.Transport == "quic" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if req, ok := engine.last(localapi.RequestNetworkTransport); !ok || req.Transport == nil || *req.Transport != "quic" {
+		t.Fatalf("network.transport sent %v: %+v", ok, req.Transport)
+	}
+
+	a.setUDPFEC("on")
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if req, ok := engine.last(localapi.RequestNetworkUDPFEC); ok && req.UDPFEC != nil && *req.UDPFEC == "on" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if req, ok := engine.last(localapi.RequestNetworkUDPFEC); !ok || req.UDPFEC == nil || *req.UDPFEC != "on" {
+		t.Fatalf("network.udp_fec sent %v: %+v", ok, req.UDPFEC)
+	}
+
+	pv := viewPath(bar{
+		start: videoStart{Codec: "hevc", Width: 1920, Height: 1080, Encoder: "media-foundation", Hardware: true},
+		host:  hostStats{DelayMS: 22, FPS: 60, EncodeMS: 5, Transport: "quic"},
+		fps:   60,
+		kbps:  4200,
+	}, false)
+	if !strings.Contains(pv.tip, "QUIC") {
+		t.Fatalf("viewPath tooltip missing active transport: %q", pv.tip)
+	}
 }
 
 // TestViewerOffersDirect: the viewer offers Connect directly only while

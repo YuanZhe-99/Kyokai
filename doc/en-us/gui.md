@@ -352,7 +352,8 @@ when `SCREENSHOT_DIR` is set.
   per line, with Save and Cancel; the row warns when it cannot listen. Last, **Advanced**: Try
   direct connections (on by default; on and fixed in the helper modes; applied as it is switched,
   [networking.md](networking.md)), its ⓘ warning that it makes this device listen and easier to
-  find, which a protocol choice does not; and Latency-first routing. Between the summary and the
+  find, which a protocol choice does not; Latency-first routing; Session transport (Auto / QUIC / KCP /
+  TCP); and Packet loss protection (Auto / On / Off). Between the summary and the
   networks, **Runs on** (`engineSection`): Kyokai Network (built in), then the official EasyTier
   cores this system can run, newest first, marked preview or "download"; choosing one not
   downloaded downloads it with a loading indicator, and choosing Kyokai Network asks first, naming

@@ -20,6 +20,8 @@ type netState struct {
 	loaded       bool
 	direct       bool
 	latencyFirst bool
+	transport    string // "auto", "quic", "kcp", "tcp"
+	udpFEC       string // "auto", "on", "off"
 	profiles     []localapi.NetworkProfile
 	form         *netForm
 	// easytier is the official EasyTier core the networks run on (its
@@ -33,6 +35,16 @@ type netState struct {
 // take keeps what the engine answered of the networks.
 func (s *netState) take(n *localapi.NetworkProfiles) {
 	s.direct, s.latencyFirst, s.profiles, s.easytier = n.Direct, n.LatencyFirst, n.Profiles, n.EasyTier
+	if n.Transport != "" {
+		s.transport = n.Transport
+	} else {
+		s.transport = "auto"
+	}
+	if n.UDPFEC != "" {
+		s.udpFEC = n.UDPFEC
+	} else {
+		s.udpFEC = "auto"
+	}
 }
 
 // netForm is one network's editable settings. The secret field is
@@ -145,6 +157,24 @@ func (a *App) advancedSection() {
 		defer a.mu.Unlock()
 		return a.net.latencyFirst
 	}, a.uiRev)
+	transportModes := []string{"auto", "quic", "kcp", "tcp"}
+	transportIdx := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if i := slices.Index(transportModes, a.net.transport); i >= 0 {
+			return i
+		}
+		return 0
+	}, a.uiRev)
+	fecModes := []string{"auto", "on", "off"}
+	fecIdx := syncedSignal(func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if i := slices.Index(fecModes, a.net.udpFEC); i >= 0 {
+			return i
+		}
+		return 0
+	}, a.uiRev)
 	disabledDirect := func() bool {
 		a.uiRev.Get()
 		a.statusRev.Get()
@@ -178,6 +208,46 @@ func (a *App) advancedSection() {
 				a.setLatencyFirst(latencySig.Peek())
 			})
 		})
+		r.row("net-transport", tile(navNetwork), setting{title: L.NetworkTransport(), about: L.NetworkTransportHint()}, func() {
+			ui.Segmented(transportIdx, L.NetworkTransportAuto(), L.NetworkTransportQUIC(), L.NetworkTransportKCP(), L.NetworkTransportTCP()).Key("net-transport-seg").Disabled(disabledLatency).OnChange(func() {
+				idx := transportIdx.Peek()
+				if idx >= 0 && idx < len(transportModes) {
+					a.setTransport(transportModes[idx])
+				}
+			})
+		})
+		r.row("net-fec", tile(navSecurity), setting{title: L.NetworkFEC(), about: L.NetworkFECHint()}, func() {
+			ui.Segmented(fecIdx, L.NetworkFECAuto(), L.NetworkFECOn(), L.NetworkFECOff()).Key("net-fec-seg").Disabled(disabledLatency).OnChange(func() {
+				idx := fecIdx.Peek()
+				if idx >= 0 && idx < len(fecModes) {
+					a.setUDPFEC(fecModes[idx])
+				}
+			})
+		})
+	})
+}
+
+// setTransport sets the preferred session transport ("auto", "quic", "kcp",
+// "tcp") for subsequent sessions and updates EasyTier FEC when needed.
+func (a *App) setTransport(mode string) {
+	a.mu.Lock()
+	a.net.transport = mode
+	a.mu.Unlock()
+	a.bumpUI()
+	a.changeNetworks(localapi.Request{Type: localapi.RequestNetworkTransport, Transport: &mode}, func() {
+		a.setToast(L.NetworkSaved(), false)
+	})
+}
+
+// setUDPFEC sets the EasyTier underlay UDP forward error correction policy
+// ("auto", "on", "off").
+func (a *App) setUDPFEC(mode string) {
+	a.mu.Lock()
+	a.net.udpFEC = mode
+	a.mu.Unlock()
+	a.bumpUI()
+	a.changeNetworks(localapi.Request{Type: localapi.RequestNetworkUDPFEC, UDPFEC: &mode}, func() {
+		a.setToast(L.NetworkSaved(), false)
 	})
 }
 

@@ -73,6 +73,12 @@ pub mod feature {
     pub const TUNNEL_UDP: &str = "tunnel-udp";
     /// Dynamic host display resolution & Retina/HiDPI scaling (`display-config`).
     pub const DYNAMIC_DISPLAY: &str = "dynamic-display";
+    /// Multi-stream QUIC transport (BBR + Control/Video/Bulk streams + RFC 9221 datagrams).
+    pub const QUIC_V1: &str = "quic-v1";
+    /// Pure-Rust KCP-Turbo ARQ transport with independent streams + unreliable datagrams.
+    pub const KCP_V1: &str = "kcp-v1";
+    /// Compact binary control frames (0x08 RTT probe, 0x09 cursor, 0x0A frame ack).
+    pub const COMPACT_CTRL: &str = "compact-ctrl";
 }
 
 /// The features this build announces.
@@ -91,6 +97,9 @@ pub const FEATURES: &[&str] = &[
     feature::PQ_IDENTITY,
     feature::MULTI_DISPLAY,
     feature::TUNNEL_UDP,
+    feature::QUIC_V1,
+    feature::KCP_V1,
+    feature::COMPACT_CTRL,
     #[cfg(any(windows, target_os = "macos"))]
     feature::DYNAMIC_DISPLAY,
     #[cfg(windows)]
@@ -318,6 +327,12 @@ struct Verdict {
     /// With an acceptance by key: the key that admitted (base64 Ed25519).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    /// With an acceptance over a multi-channel QUIC/KCP transport: 32 random
+    /// bytes (base64, encrypted inside this Noise+PQ verdict) used with the
+    /// handshake hash and ML-KEM-1024 secret to derive independent Video, Bulk,
+    /// and Datagram channel keys (`transport::ChannelKeys`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_key: Option<String>,
 }
 
 /// How a host admitted a controller (`Verdict.via`).
@@ -426,6 +441,21 @@ enum Message {
         /// Excess delivery/writer queuing delay in ms above baseline RTT.
         #[serde(default, skip_serializing_if = "is_zero_u32")]
         queue_ms: u32,
+        /// Active session transport (`quic`, `kcp`, `tcp`; omitted on older peers).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        transport: String,
+        /// Underlay tunnel protocol (`udp`, `tcp`, `quic`, `direct-ip`, etc.).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        underlay: String,
+        /// EasyTier underlay ping loss rate in percent (`0.0..=100.0`).
+        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        loss_pct: f32,
+        /// Whether EasyTier UDP FEC is active on the peer link.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fec_active: bool,
+        /// Active video chunk pacing ceiling in kbit/s (`0` when bypassed on LAN).
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        pacing_kbps: u32,
     },
     /// either way (`clipboard`): text copied on the sender's side.
     Clipboard {
@@ -753,6 +783,11 @@ struct MultiStream {
 /// Helper for `serde(skip_serializing_if)` on optional diagnostic metrics.
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
+}
+
+/// Helper for `serde(skip_serializing_if)` on optional float percentages.
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// Polls all active multi-display sources with priority for `active_display`
@@ -2195,14 +2230,26 @@ fn decode_kem_offer(offer: Option<&PqKemHello>) -> Result<Option<Vec<u8>>, Failu
     Ok(Some(ek))
 }
 
-/// Serves one incoming connection as the host.
+/// Serves one incoming TCP (or duplex test) connection as the host.
 /// Side effects: registers the session, may ask the host's user, records the
 /// controller as trusted when accepted, counts failed logins.
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ctx: Arc<Ctx>,
-    mut stream: S,
+    stream: S,
     from: Source,
 ) {
+    serve_link(ctx, crate::transport::SessionLink::tcp(stream), from).await;
+}
+
+/// Serves one incoming connection (QUIC, KCP-Turbo, or TCP) as the host.
+/// Side effects: registers the session, may ask the host's user, records the
+/// controller as trusted when accepted, counts failed logins.
+pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from: Source) {
+    let crate::transport::SessionLink {
+        kind: transport_kind,
+        control: mut stream,
+        media: media_handle,
+    } = link;
     // Counted until the login ends; a flood of connections is dropped.
     let Some(incoming) = enter(&ctx) else {
         return;
@@ -2250,7 +2297,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }
         let h3 = hs.get_handshake_hash().to_vec();
         let remote_static = hs.get_remote_static().map(<[u8]>::to_vec);
-        let (client, transport, context, kem_ct) = match (env.pq_kem, env.pq_sealed) {
+        let (client, transport, context, kem_ct, kem_ss) = match (env.pq_kem, env.pq_sealed) {
             (Some(reply), Some(sealed_b64)) => {
                 if reply.alg != crate::pq::KEM_ALG {
                     return Err(Failure::Broken);
@@ -2270,14 +2317,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     noise: hs.into_transport_mode()?,
                     pq: crate::pq::Layer::new(false, &h3, &ss),
                 };
-                (client, transport, context, ct)
+                (client, transport, context, ct, Some(ss))
             }
             (None, None) => {
                 drop(kem);
                 let client: ClientHello =
                     serde_json::from_slice(&buf[..n]).map_err(|_| Failure::Broken)?;
                 let transport = Transport::Classical(hs.into_transport_mode()?);
-                (client, transport, h3, Vec::new())
+                (client, transport, h3.clone(), Vec::new(), None)
             }
             _ => return Err(Failure::Broken),
         };
@@ -2298,10 +2345,19 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             noise: transport,
             buf,
         };
-        Ok::<_, Failure>((channel, client, client_key, client_pq_key, context, h2))
+        Ok::<_, Failure>((
+            channel,
+            client,
+            client_key,
+            client_pq_key,
+            context,
+            h2,
+            h3,
+            kem_ss,
+        ))
     }
     .await;
-    let Ok((mut ch, client, client_key, client_pq_key, context, h2)) = result else {
+    let Ok((mut ch, client, client_key, client_pq_key, context, h2, h3, kem_ss)) = result else {
         return;
     };
     let device_id = identity::device_id(&client_key);
@@ -2323,6 +2379,18 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         e.pq = ch.noise.is_pq();
         e.pq_identity = client_pq_key.is_some();
     });
+    let peer_supports_media = match transport_kind {
+        crate::transport::TransportKind::Quic => {
+            client.features.iter().any(|f| f == feature::QUIC_V1)
+        }
+        crate::transport::TransportKind::Kcp => {
+            client.features.iter().any(|f| f == feature::KCP_V1)
+        }
+        crate::transport::TransportKind::Tcp => false,
+    };
+    let want_media_key = media_handle.is_some()
+        && peer_supports_media
+        && matches!(kind, Kind::Desktop | Kind::Nanokvm);
     let login = host_login(
         &ctx,
         &mut ch,
@@ -2336,6 +2404,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         from,
         id,
         kind,
+        want_media_key,
     )
     .await;
     drop(incoming);
@@ -2461,7 +2530,12 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             ctx.sessions.forget(id);
         }
         Ok(admitted) => {
-            let Admitted { granted, peer, .. } = admitted;
+            let Admitted {
+                granted,
+                peer,
+                media_key,
+                ..
+            } = admitted;
             ctx.sessions.update(id, |e| e.peer = peer);
             // A NanoKVM session sees and operates the computer wired to the
             // host, and nothing of the host's own.
@@ -2479,8 +2553,28 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 e.state = State::Connected;
                 e.granted = granted;
             });
+            let active_media = match (media_handle, media_key) {
+                (Some(handle), Some(mk)) => match handle.activate(true).await {
+                    Ok(opened) => Some(ActiveMedia {
+                        opened,
+                        keys: crate::transport::ChannelKeys::derive(
+                            true,
+                            &mk,
+                            &h3,
+                            kem_ss.as_deref(),
+                        ),
+                    }),
+                    Err(e) => {
+                        log::info!(
+                            "host session: auxiliary media channel skipped ({e}); continuing on control stream"
+                        );
+                        None
+                    }
+                },
+                _ => None,
+            };
             let failure = tokio::select! {
-                r = run(
+                r = run_with_media(
                     ch,
                     &stop,
                     Side::Host {
@@ -2489,11 +2583,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         input,
                         access: ctx.access.clone(),
                         says_no_picture: client.features.iter().any(|f| f == feature::RECOVERY),
+                        compact_ctrl: client.features.iter().any(|f| f == feature::COMPACT_CTRL),
                         path: Some(from),
                         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                         kvm,
                     },
                     clipboard,
+                    transport_kind,
+                    active_media,
                 ) => r.err(),
                 // A resumed connection took this session's place: its
                 // connection is gone, so it ends at once, with no goodbye,
@@ -2559,6 +2656,20 @@ struct Admitted {
     /// A NanoKVM session's devices, its serial port open.
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     kvm: Option<Wired>,
+    /// Fresh 32-byte session media key delivered inside the encrypted verdict
+    /// when a multi-channel QUIC/KCP link is in use.
+    media_key: Option<zeroize::Zeroizing<[u8; 32]>>,
+}
+
+/// Generates a fresh 32-byte CSPRNG media key when `want` is true.
+fn generate_media_key(want: bool) -> Option<(zeroize::Zeroizing<[u8; 32]>, String)> {
+    if !want {
+        return None;
+    }
+    let mut raw = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::fill(raw.as_mut()).ok()?;
+    let b64 = STANDARD.encode(*raw);
+    Some((raw, b64))
 }
 
 /// The host's side of login and confirmation.
@@ -2579,6 +2690,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     from: Source,
     id: u64,
     kind: Kind,
+    want_media_key: bool,
 ) -> Result<Admitted, Failure> {
     let key_b64 = STANDARD.encode(client_key);
     let trusted = ctx.access.trusted();
@@ -2591,6 +2703,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         about: None,
         via: None,
         key: None,
+        media_key: None,
     };
     if ctx.access.require_pq() && (!ch.noise.is_pq() || client_pq_key.is_none()) {
         let _ = ch.send(&refuse(Refusal::Denied)).await;
@@ -2641,6 +2754,10 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             origin,
             if tunnel { old } else { id },
         );
+        let (media_key, media_key_b64) = match generate_media_key(want_media_key) {
+            Some((k, s)) => (Some(k), Some(s)),
+            None => (None, None),
+        };
         step(ch.send(&Verdict {
             accepted: true,
             granted: granted.clone(),
@@ -2649,6 +2766,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             about: Some(ctx.about()),
             via: Some(Via::Resume),
             key: None,
+            media_key: media_key_b64,
         }))
         .await?;
         // A resumed controller sent no description: the last one stands.
@@ -2665,6 +2783,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             resumes: tunnel.then_some(old),
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             kvm: None,
+            media_key,
         });
     }
     let busy = match kind {
@@ -2922,6 +3041,10 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             })
         })
         .flatten();
+    let (media_key, media_key_b64) = match generate_media_key(want_media_key) {
+        Some((k, s)) => (Some(k), Some(s)),
+        None => (None, None),
+    };
     step(ch.send(&Verdict {
         accepted: true,
         granted: granted.clone(),
@@ -2930,6 +3053,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         about: Some(ctx.about()),
         via: Some(via),
         key: admitting_key,
+        media_key: media_key_b64,
     }))
     .await?;
     Ok(Admitted {
@@ -2939,6 +3063,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         resumes: None,
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         kvm,
+        media_key,
     })
 }
 
@@ -3063,6 +3188,7 @@ pub fn local_kvm(
             input: true,
             access: ctx.access.clone(),
             says_no_picture: true,
+            compact_ctrl: false,
             path: None,
             kvm: Some(Wired {
                 chosen,
@@ -3123,23 +3249,55 @@ fn is_version(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
-/// Connects to a host as the controller, over a stream already open to it.
-/// Inputs: the Device ID that was dialed, the password the person typed (empty
-/// asks the host's user without one), the
-/// permissions to ask for, and a resume token when resuming.
-/// Side effects: pins the host key on success, then keeps the session alive
-/// until either side ends it; records how it ended unless it returns `Lost`.
+/// Connects to a host as the controller, over a TCP (or duplex test) stream.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ctx: Arc<Ctx>,
     id: u64,
     stop: Arc<Notify>,
-    mut stream: S,
+    stream: S,
     device_id: String,
     password: zeroize::Zeroizing<String>,
     want: Vec<Permission>,
     resume: Option<zeroize::Zeroizing<String>>,
 ) -> Outcome {
+    connect_link(
+        ctx,
+        id,
+        stop,
+        crate::transport::SessionLink::tcp(stream),
+        device_id,
+        password,
+        want,
+        resume,
+    )
+    .await
+}
+
+/// Connects to a host as the controller, over a QUIC, KCP-Turbo, or TCP link.
+/// Inputs: the Device ID that was dialed, the password the person typed (empty
+/// asks the host's user without one), the permissions to ask for, and a resume
+/// token when resuming.
+/// Side effects: pins the host key on success, activates auxiliary media
+/// channels when negotiated over QUIC/KCP, then keeps the session alive until
+/// either side ends it; records how it ended unless it returns `Lost`.
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_link(
+    ctx: Arc<Ctx>,
+    id: u64,
+    stop: Arc<Notify>,
+    link: crate::transport::SessionLink,
+    device_id: String,
+    password: zeroize::Zeroizing<String>,
+    want: Vec<Permission>,
+    resume: Option<zeroize::Zeroizing<String>>,
+) -> Outcome {
+    let crate::transport::SessionLink {
+        kind: transport_kind,
+        control: mut stream,
+        media: media_handle,
+    } = link;
     let result = async {
         let (mut hs, my_static) = noise(true)?;
         let mut buf = vec![0u8; MAX_FRAME];
@@ -3318,15 +3476,15 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let n = hs.write_message(&payload, &mut buf)?;
         step(write_frame(&mut stream, &buf[..n])).await?;
         let h3 = hs.get_handshake_hash().to_vec();
-        let (context, transport) = match kem_ss {
+        let (context, transport) = match &kem_ss {
             Some(ss) => (
-                crate::pq::opaque_context(&h3, &ss),
+                crate::pq::opaque_context(&h3, ss),
                 Transport::HybridPq {
                     noise: hs.into_transport_mode()?,
-                    pq: crate::pq::Layer::new(true, &h3, &ss),
+                    pq: crate::pq::Layer::new(true, &h3, ss),
                 },
             ),
-            None => (h3, Transport::Classical(hs.into_transport_mode()?)),
+            None => (h3.clone(), Transport::Classical(hs.into_transport_mode()?)),
         };
         let mut ch = Channel {
             stream,
@@ -3450,7 +3608,12 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let _ = ctx.access.save_password(&device_id, &password);
         }
         ctx.sessions.update(id, |e| e.peer = peer);
-        Ok((ch, granted, verdict.resume, kind))
+        let media_key = verdict.media_key.as_deref().and_then(|b64| {
+            let bytes = STANDARD.decode(b64).ok()?;
+            let arr: [u8; 32] = bytes.try_into().ok()?;
+            Some(zeroize::Zeroizing::new(arr))
+        });
+        Ok((ch, granted, verdict.resume, kind, h3, kem_ss, media_key))
     };
     // A session closed here while it signs in or waits for the host's
     // answer ends at once (regression: a close took effect only once the
@@ -3469,7 +3632,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         // A tunnel carries the GUI's bytes until either side ends; with a
         // token from a host that moves sessions, a connection that fails or
         // falls silent is resumed with nothing lost or repeated.
-        Ok((ch, granted, token, Kind::Tunnel(_))) => {
+        Ok((ch, granted, token, Kind::Tunnel(_), _, _, _)) => {
             ctx.sessions.update(id, |e| {
                 e.state = State::Connected;
                 e.granted = granted;
@@ -3503,7 +3666,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }
         // A status watch hands the host's samples to the watch manager, and
         // the lease's pace to the host.
-        Ok((ch, granted, _, Kind::Watch)) => {
+        Ok((ch, granted, _, Kind::Watch, _, _, _)) => {
             ctx.sessions.update(id, |e| {
                 e.state = State::Connected;
                 e.granted = granted;
@@ -3517,11 +3680,33 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             ctx.sessions.end(id, result.err());
             Outcome::Done
         }
-        Ok((ch, granted, token, Kind::Desktop | Kind::Nanokvm)) => {
+        Ok((ch, granted, token, Kind::Desktop | Kind::Nanokvm, h3, kem_ss, media_key)) => {
             let clipboard = shared(&ctx, &granted);
             let side = ctx.sessions.side(id, granted).ok_or(Failure::Broken);
+            let active_media = match (media_handle, media_key) {
+                (Some(handle), Some(mk)) => match handle.activate(false).await {
+                    Ok(opened) => Some(ActiveMedia {
+                        opened,
+                        keys: crate::transport::ChannelKeys::derive(
+                            false,
+                            &mk,
+                            &h3,
+                            kem_ss.as_deref(),
+                        ),
+                    }),
+                    Err(e) => {
+                        log::info!(
+                            "controller session: auxiliary media channel skipped ({e}); continuing on control stream"
+                        );
+                        None
+                    }
+                },
+                _ => None,
+            };
             let result = match side {
-                Ok(side) => run(ch, &stop, side, clipboard).await,
+                Ok(side) => {
+                    run_with_media(ch, &stop, side, clipboard, transport_kind, active_media).await
+                }
                 Err(f) => Err(f),
             };
             match (result, token) {
@@ -3826,6 +4011,9 @@ pub enum Side {
         /// picture (`recovery`): its key-frame requests then are only
         /// requests, never taken for key frames it could not use.
         says_no_picture: bool,
+        /// Whether the controller accepts compact binary control frames
+        /// (`compact-ctrl`: 0x08 probe, 0x09 cursor, 0x0A frame ack).
+        compact_ctrl: bool,
         /// Where the controller's connection comes from, to drop the
         /// direct link to it when it falls silent (None in tests).
         path: Option<Source>,
@@ -3950,15 +4138,64 @@ type Newest = Mutex<Option<Vec<u8>>>;
 /// so a flood of tiny ones is bounded too.
 const URGENT_ENTRY: usize = 64;
 
+/// Activated auxiliary media channels for a multi-channel QUIC or KCP session.
+struct ActiveMedia {
+    opened: crate::transport::OpenedMedia,
+    keys: crate::transport::ChannelKeys,
+}
+
+/// Token-bucket chunk pacer used by `Out` to spread large keyframes and bursts
+/// smoothly over milliseconds instead of dumping 150 KiB in 0.1 ms into a
+/// narrow link's 128 KiB buffer. Bypassed when `kbps == 0` (high-speed LAN).
+struct VideoPacer {
+    tokens: f64,
+    last: Instant,
+}
+
+impl VideoPacer {
+    fn new() -> Self {
+        Self {
+            tokens: 16_384.0,
+            last: Instant::now(),
+        }
+    }
+
+    /// Returns how long to wait before sending the next video chunk at `kbps`
+    /// (`Duration::ZERO` when tokens are available or pacing is bypassed).
+    fn wait_for(&mut self, kbps: u32) -> Duration {
+        if kbps == 0 {
+            self.last = Instant::now();
+            return Duration::ZERO;
+        }
+        let now = Instant::now();
+        let rate_bps = f64::from(kbps) * 1000.0 / 8.0;
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        let max_burst = (rate_bps * 0.015).clamp(8_192.0, 65_536.0);
+        self.tokens = (self.tokens + rate_bps * dt).min(max_burst);
+        if self.tokens >= 0.0 {
+            Duration::ZERO
+        } else {
+            let need_s = (-self.tokens) / rate_bps;
+            Duration::from_secs_f64(need_s.clamp(0.001, 0.080))
+        }
+    }
+
+    /// Debits `bytes` just written onto the wire.
+    fn consume(&mut self, bytes: usize, kbps: u32) {
+        if kbps > 0 {
+            self.tokens -= bytes as f64;
+        }
+    }
+}
+
 /// A running session's way out (doc/en-us/protocol.md, "Session"): the
-/// session hands its plaintexts to a writer of their own and never waits
+/// session hands its plaintexts to dedicated writers and never waits
 /// on the network, so input, acknowledgements and the host's word go out
-/// and come in whatever the video does. The writer takes what is urgent
-/// first — everything but the video — and the video's chunks in between
-/// (regression: the session wrote each frame whole before it read again;
-/// on a slow path a frame took seconds, the host read no input meanwhile,
-/// the controller's writes stalled behind it, and video and input held
-/// each other up until the session broke).
+/// and come in whatever the video does. Over QUIC/KCP, Video and Bulk flow on
+/// independent encrypted streams and Audio/Cursor/Probes travel as zero-HOL
+/// unreliable datagrams; over TCP, the single writer prioritizes urgent > video
+/// > bulk with token-bucket video chunk pacing.
 struct Out {
     urgent: mpsc::UnboundedSender<Outgoing>,
     /// What the urgent plaintexts waiting for the writer count against
@@ -3968,6 +4205,10 @@ struct Out {
     /// Queued video plaintext bytes waiting for the writer, used for backpressure
     /// and bulk yielding.
     video_bytes: Arc<AtomicUsize>,
+    /// Video plaintext bytes currently inside an in-progress `write_all` call.
+    inflight_bytes: Arc<AtomicUsize>,
+    /// Target video pacing rate in kbit/s (`0` bypasses pacing on fast LAN).
+    pacing_kbps: Arc<AtomicU32>,
     /// Low-priority bulk lane (file transfer chunks and large clipboard blobs),
     /// always drained strictly after `urgent` and `video`.
     bulk: mpsc::UnboundedSender<Vec<u8>>,
@@ -3977,6 +4218,15 @@ struct Out {
     /// Total encrypted wire bytes written since the last telemetry sample.
     wire_bytes: Arc<AtomicU64>,
     room: Arc<Notify>,
+    /// Optional zero-HOL unreliable datagram channel (QUIC RFC 9221 / KCP).
+    dgram: Option<(
+        crate::transport::DatagramSender,
+        Arc<Mutex<crate::transport::DatagramCipher>>,
+    )>,
+    /// Auxiliary writer tasks (video + bulk streams on QUIC/KCP), aborted on drop.
+    _aux: Vec<AbortOnDrop>,
+    /// Keeps an ephemeral client `UdpHub` alive for the full session lifetime.
+    _hub: Option<Arc<crate::transport::UdpHub>>,
     /// Whether a pong, or an echo of the host's delay probe, waits for the
     /// writer: the peer's pings and probes are answered once per write,
     /// however many come.
@@ -4005,14 +4255,36 @@ const BULK_VIDEO_BYTES: usize = 128 << 10;
 /// no bound, and a peer that sent pings and never read let it fill memory).
 const URGENT_BYTES: usize = 32 << 20;
 
+/// Auxiliary write channels handed to [`Out::start_with_media`] on QUIC/KCP.
+struct OutAux {
+    video_tx: Box<dyn AsyncWrite + Unpin + Send>,
+    bulk_tx: Box<dyn AsyncWrite + Unpin + Send>,
+    video_cipher: Arc<Mutex<crate::transport::StreamCipher>>,
+    bulk_cipher: Arc<Mutex<crate::transport::StreamCipher>>,
+    dgram_tx: crate::transport::DatagramSender,
+    dgram_cipher: Arc<Mutex<crate::transport::DatagramCipher>>,
+    hub: Option<Arc<crate::transport::UdpHub>>,
+}
+
 impl Out {
-    /// Starts the writer on `w`, encrypting with the session's `noise`.
-    /// Returns: the way out, and the writer's task (it ends with the first
-    /// failed write, or once the way out is dropped).
+    /// Starts a single-stream prioritized writer on `w` (TCP / tests).
+    #[cfg(test)]
     fn start<W: AsyncWrite + Unpin + Send + 'static>(
+        w: W,
+        noise: Arc<Mutex<Transport>>,
+        buf: Vec<u8>,
+    ) -> (Out, tokio::task::JoinHandle<()>) {
+        Self::start_with_media(w, noise, buf, None)
+    }
+
+    /// Starts the writer on `w` (Control stream) plus optional dedicated QUIC/KCP
+    /// Video, Bulk, and unreliable Datagram channels.
+    /// Returns: the way out, and the primary writer task.
+    fn start_with_media<W: AsyncWrite + Unpin + Send + 'static>(
         mut w: W,
         noise: Arc<Mutex<Transport>>,
         mut buf: Vec<u8>,
+        aux: Option<OutAux>,
     ) -> (Out, tokio::task::JoinHandle<()>) {
         let (urgent, mut urgent_rx) = mpsc::unbounded_channel();
         let urgent_bytes = Arc::new(AtomicUsize::new(0));
@@ -4020,6 +4292,10 @@ impl Out {
         let (video, mut video_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let video_bytes = Arc::new(AtomicUsize::new(0));
         let vbytes_r = video_bytes.clone();
+        let inflight_bytes = Arc::new(AtomicUsize::new(0));
+        let inflight_w = inflight_bytes.clone();
+        let pacing_kbps = Arc::new(AtomicU32::new(0));
+        let pacing_r = pacing_kbps.clone();
         let (bulk, mut bulk_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let queued = Arc::new(AtomicUsize::new(0));
         let wire_bytes = Arc::new(AtomicU64::new(0));
@@ -4028,71 +4304,222 @@ impl Out {
         let (left, freed) = (queued.clone(), room.clone());
         // The length's two bytes, then a whole sealed frame.
         buf.resize(2 + MAX_FRAME, 0);
-        let task = tokio::spawn(async move {
-            loop {
-                let next = tokio::select! {
-                    biased;
-                    Some(o) = urgent_rx.recv() => {
-                        if let Outgoing::Plain(p) = &o {
-                            waiting.fetch_sub(p.len() + URGENT_ENTRY, Ordering::Relaxed);
-                        }
-                        o
+
+        let (dgram, aux_tasks, hub, task) = if let Some(aux) = aux {
+            let mut aux_tasks = Vec::new();
+            // Dedicated Video stream writer with smooth token-bucket pacing.
+            let mut vtx = aux.video_tx;
+            let vcipher = aux.video_cipher;
+            let wire_v = wire_bytes.clone();
+            let left_v = queued.clone();
+            let freed_v = room.clone();
+            aux_tasks.push(AbortOnDrop(tokio::spawn(async move {
+                let mut scratch = Vec::with_capacity(MAX_FRAME);
+                let mut pacer = VideoPacer::new();
+                while let Some(v) = video_rx.recv().await {
+                    let rate = pacing_r.load(Ordering::Relaxed);
+                    let wait = pacer.wait_for(rate);
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
                     }
-                    Some(v) = video_rx.recv() => {
-                        vbytes_r.fetch_sub(v.len(), Ordering::Relaxed);
-                        left.fetch_sub(1, Ordering::Relaxed);
-                        freed.notify_waiters();
-                        Outgoing::Plain(v)
+                    let len = v.len();
+                    vbytes_r.fetch_sub(len, Ordering::Relaxed);
+                    left_v.fetch_sub(1, Ordering::Relaxed);
+                    inflight_w.store(len, Ordering::Relaxed);
+                    freed_v.notify_waiters();
+                    let sealed = vcipher
+                        .lock()
+                        .ok()
+                        .and_then(|mut c| c.seal(&v, &mut scratch).ok())
+                        .and_then(|()| u16::try_from(scratch.len()).ok());
+                    let Some(n) = sealed else {
+                        inflight_w.store(0, Ordering::Relaxed);
+                        return;
+                    };
+                    let mut frame = Vec::with_capacity(2 + scratch.len());
+                    frame.extend_from_slice(&n.to_be_bytes());
+                    frame.extend_from_slice(&scratch);
+                    let res =
+                        step(async { vtx.write_all(&frame).await.map_err(Failure::from) }).await;
+                    inflight_w.store(0, Ordering::Relaxed);
+                    if res.is_err() {
+                        return;
                     }
-                    Some(b) = bulk_rx.recv() => {
-                        left.fetch_sub(1, Ordering::Relaxed);
-                        freed.notify_waiters();
-                        Outgoing::Plain(b)
-                    }
-                    else => return,
-                };
-                let plain = match next {
-                    Outgoing::Plain(plain) => plain,
-                    Outgoing::Once(flag, plain) => {
-                        flag.store(false, Ordering::Relaxed);
-                        plain
-                    }
-                    Outgoing::Latest(slot) => {
-                        let Some(plain) = slot.lock().ok().and_then(|mut s| s.take()) else {
-                            continue;
-                        };
-                        plain
-                    }
-                    Outgoing::Flushed(done) => {
-                        let _ = w.flush().await;
-                        let _ = done.send(());
-                        continue;
-                    }
-                };
-                // Sealed after room for the length (`write_sealed`).
-                let sealed = noise
-                    .lock()
-                    .map_err(|_| ())
-                    .and_then(|mut n| n.write_message(&plain, &mut buf[2..]).map_err(|_| ()));
-                let Ok(n) = sealed else {
-                    return;
-                };
-                if step(write_sealed(&mut w, &mut buf, n)).await.is_err() {
-                    return;
+                    let written = frame.len();
+                    pacer.consume(written, rate);
+                    wire_v.fetch_add(written as u64, Ordering::Relaxed);
                 }
-                wire_w.fetch_add((2 + n) as u64, Ordering::Relaxed);
-            }
-        });
+            })));
+
+            // Dedicated Bulk stream writer (files & large clipboard blobs).
+            let mut btx = aux.bulk_tx;
+            let bcipher = aux.bulk_cipher;
+            let wire_b = wire_bytes.clone();
+            let left_b = queued.clone();
+            let freed_b = room.clone();
+            aux_tasks.push(AbortOnDrop(tokio::spawn(async move {
+                let mut scratch = Vec::with_capacity(MAX_FRAME);
+                while let Some(b) = bulk_rx.recv().await {
+                    left_b.fetch_sub(1, Ordering::Relaxed);
+                    freed_b.notify_waiters();
+                    let sealed = bcipher
+                        .lock()
+                        .ok()
+                        .and_then(|mut c| c.seal(&b, &mut scratch).ok())
+                        .and_then(|()| u16::try_from(scratch.len()).ok());
+                    let Some(n) = sealed else {
+                        return;
+                    };
+                    let mut frame = Vec::with_capacity(2 + scratch.len());
+                    frame.extend_from_slice(&n.to_be_bytes());
+                    frame.extend_from_slice(&scratch);
+                    if step(async { btx.write_all(&frame).await.map_err(Failure::from) })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    wire_b.fetch_add(frame.len() as u64, Ordering::Relaxed);
+                }
+            })));
+
+            // Primary Control stream writer: urgent control messages ONLY.
+            let ctrl_task = tokio::spawn(async move {
+                while let Some(next) = urgent_rx.recv().await {
+                    if let Outgoing::Plain(p) = &next {
+                        waiting.fetch_sub(p.len() + URGENT_ENTRY, Ordering::Relaxed);
+                    }
+                    let plain = match next {
+                        Outgoing::Plain(plain) => plain,
+                        Outgoing::Once(flag, plain) => {
+                            flag.store(false, Ordering::Relaxed);
+                            plain
+                        }
+                        Outgoing::Latest(slot) => {
+                            let Some(plain) = slot.lock().ok().and_then(|mut s| s.take()) else {
+                                continue;
+                            };
+                            plain
+                        }
+                        Outgoing::Flushed(done) => {
+                            let _ = w.flush().await;
+                            let _ = done.send(());
+                            continue;
+                        }
+                    };
+                    let sealed = noise
+                        .lock()
+                        .map_err(|_| ())
+                        .and_then(|mut n| n.write_message(&plain, &mut buf[2..]).map_err(|_| ()));
+                    let Ok(n) = sealed else {
+                        return;
+                    };
+                    if step(write_sealed(&mut w, &mut buf, n)).await.is_err() {
+                        return;
+                    }
+                    wire_w.fetch_add((2 + n) as u64, Ordering::Relaxed);
+                }
+            });
+            (
+                Some((aux.dgram_tx, aux.dgram_cipher)),
+                aux_tasks,
+                aux.hub,
+                ctrl_task,
+            )
+        } else {
+            // Classic single-stream writer (TCP) with urgent preemption & video pacer.
+            let task = tokio::spawn(async move {
+                let mut pacer = VideoPacer::new();
+                loop {
+                    let rate = pacing_r.load(Ordering::Relaxed);
+                    let pace_wait = pacer.wait_for(rate);
+                    let (next, is_video) = tokio::select! {
+                        biased;
+                        Some(o) = urgent_rx.recv() => {
+                            if let Outgoing::Plain(p) = &o {
+                                waiting.fetch_sub(p.len() + URGENT_ENTRY, Ordering::Relaxed);
+                            }
+                            (o, false)
+                        }
+                        () = async {
+                            if pace_wait.is_zero() {
+                                std::future::pending::<()>().await;
+                            } else {
+                                tokio::time::sleep(pace_wait).await;
+                            }
+                        } => continue,
+                        Some(v) = video_rx.recv(), if pace_wait.is_zero() => {
+                            vbytes_r.fetch_sub(v.len(), Ordering::Relaxed);
+                            left.fetch_sub(1, Ordering::Relaxed);
+                            freed.notify_waiters();
+                            (Outgoing::Plain(v), true)
+                        }
+                        Some(b) = bulk_rx.recv(), if pace_wait.is_zero() => {
+                            left.fetch_sub(1, Ordering::Relaxed);
+                            freed.notify_waiters();
+                            (Outgoing::Plain(b), false)
+                        }
+                        else => return,
+                    };
+                    let plain = match next {
+                        Outgoing::Plain(plain) => plain,
+                        Outgoing::Once(flag, plain) => {
+                            flag.store(false, Ordering::Relaxed);
+                            plain
+                        }
+                        Outgoing::Latest(slot) => {
+                            let Some(plain) = slot.lock().ok().and_then(|mut s| s.take()) else {
+                                continue;
+                            };
+                            plain
+                        }
+                        Outgoing::Flushed(done) => {
+                            let _ = w.flush().await;
+                            let _ = done.send(());
+                            continue;
+                        }
+                    };
+                    if is_video {
+                        inflight_w.store(plain.len(), Ordering::Relaxed);
+                    }
+                    // Sealed after room for the length (`write_sealed`).
+                    let sealed = noise
+                        .lock()
+                        .map_err(|_| ())
+                        .and_then(|mut n| n.write_message(&plain, &mut buf[2..]).map_err(|_| ()));
+                    let Ok(n) = sealed else {
+                        inflight_w.store(0, Ordering::Relaxed);
+                        return;
+                    };
+                    let res = step(write_sealed(&mut w, &mut buf, n)).await;
+                    if is_video {
+                        inflight_w.store(0, Ordering::Relaxed);
+                        pacer.consume(2 + n, rate);
+                    }
+                    if res.is_err() {
+                        return;
+                    }
+                    wire_w.fetch_add((2 + n) as u64, Ordering::Relaxed);
+                }
+            });
+            (None, Vec::new(), None, task)
+        };
+
         (
             Out {
                 urgent,
                 urgent_bytes,
                 video,
                 video_bytes,
+                inflight_bytes,
+                pacing_kbps,
                 bulk,
                 queued,
                 wire_bytes,
                 room,
+                dgram,
+                _aux: aux_tasks,
+                _hub: hub,
                 pong: Arc::default(),
                 echo: Arc::default(),
                 received: Arc::default(),
@@ -4105,6 +4532,61 @@ impl Out {
     /// Video plaintext bytes currently queued waiting for the writer.
     fn video_bytes(&self) -> usize {
         self.video_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Video plaintext bytes currently being encrypted/written onto the wire.
+    fn inflight_bytes(&self) -> usize {
+        self.inflight_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Updates the smooth video chunk pacing ceiling in kbit/s (`0` = bypass).
+    fn set_pacing_kbps(&self, kbps: u32) {
+        self.pacing_kbps.store(kbps, Ordering::Relaxed);
+    }
+
+    /// Sends an unreliable zero-HOL encrypted datagram if QUIC/KCP datagrams are
+    /// active; returns `true` when queued on the datagram path, `false` when the
+    /// caller should fall back to the Control stream.
+    fn dgram(&self, plain: &[u8]) -> bool {
+        let Some((tx, cipher)) = &self.dgram else {
+            return false;
+        };
+        let sealed = cipher.lock().ok().and_then(|mut c| c.seal(plain).ok());
+        let Some(pkt) = sealed else {
+            return false;
+        };
+        let len = pkt.len() as u64;
+        if tx.send(pkt) {
+            self.wire_bytes.fetch_add(len, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Transport-level RTT estimate in ms from QUIC/KCP if available (`0` on TCP).
+    fn transport_rtt_ms(&self) -> u32 {
+        self.dgram.as_ref().map_or(0, |(tx, _)| tx.rtt_ms())
+    }
+
+    /// Whether zero-HOL unreliable datagrams are active on this session.
+    fn has_dgram(&self) -> bool {
+        self.dgram.is_some()
+    }
+
+    /// Queues an urgent binary latest-wins payload (`slot`: `received` or `cursor`).
+    fn latest_plain(&self, slot: &Arc<Newest>, plain: Vec<u8>) -> Result<(), Failure> {
+        let waited = slot
+            .lock()
+            .map_err(|_| Failure::Broken)?
+            .replace(plain)
+            .is_some();
+        if waited {
+            return Ok(());
+        }
+        self.urgent
+            .send(Outgoing::Latest(slot.clone()))
+            .map_err(|_| Failure::Broken)
     }
 
     /// Reads and resets the count of encrypted wire bytes written so far.
@@ -4319,11 +4801,30 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Keeps an established session alive: pings, answers pings, carries
-/// media, and ends on `bye`, silence, a broken channel or a local stop.
-/// Notes: a reader task reads whole frames into a channel, so a select
-/// branch that wins never leaves a frame half read.
+/// Keeps an established single-stream (TCP / local / test) session alive.
 async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    ch: Channel<S>,
+    stop: &Notify,
+    side: Side,
+    clipboard: Option<Shared>,
+) -> Result<(), Failure> {
+    run_with_media(
+        ch,
+        stop,
+        side,
+        clipboard,
+        crate::transport::TransportKind::Tcp,
+        None,
+    )
+    .await
+}
+
+/// Keeps an established session alive across TCP, QUIC (BBR + multi-stream +
+/// RFC 9221 datagrams), or KCP-Turbo (multi-stream + datagrams): runs pings,
+/// sub-second `DeliveryControl`, token-bucket pacing, per-stage `SessionDiag`
+/// spike capture, `AutoResolution`, and ends on `bye`, silence, a broken
+/// channel or a local stop.
+async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ch: Channel<S>,
     stop: &Notify,
     #[cfg_attr(
@@ -4332,13 +4833,127 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     )]
     mut side: Side,
     clipboard: Option<Shared>,
+    transport_kind: crate::transport::TransportKind,
+    active_media: Option<ActiveMedia>,
 ) -> Result<(), Failure> {
     let Channel { stream, noise, buf } = ch;
     let (mut rd, wr) = tokio::io::split(stream);
     // Sent by a writer of its own (Out), received here: the Noise state is
     // shared, each side holding it briefly.
     let noise = Arc::new(Mutex::new(noise));
-    let (out, writer) = Out::start(wr, noise.clone(), buf);
+
+    let (aux_tx, mut aux_rx) = mpsc::channel::<Vec<u8>>(128);
+    let mut aux_readers: Vec<AbortOnDrop> = Vec::new();
+    let has_aux = active_media.is_some();
+    let out_aux = active_media.map(|am| {
+        let crate::transport::OpenedMedia {
+            mut video_rx,
+            video_tx,
+            mut bulk_rx,
+            bulk_tx,
+            dgram_tx,
+            mut dgram_rx,
+            _hub,
+        } = am.opened;
+        let crate::transport::ChannelKeys { video, bulk, dgram } = am.keys;
+        let dgram = Arc::new(Mutex::new(dgram));
+
+        // Split directional StreamCiphers cleanly? Wait: StreamCipher holds
+        // send+recv in one struct, so wrap Video and Bulk ciphers only for rx/tx:
+        // Video stream is host->controller, Bulk stream is bidirectional; wrap
+        // each StreamCipher in an Arc<Mutex> so independent reader/writer tasks
+        // never contend on the Control Noise lock.
+        let video_cipher_w = Arc::new(Mutex::new(video));
+        let video_cipher_r = video_cipher_w.clone();
+        let bulk_cipher_w = Arc::new(Mutex::new(bulk));
+        let bulk_cipher_r = bulk_cipher_w.clone();
+        let dgram_r = dgram.clone();
+
+        // Video auxiliary stream reader task.
+        let v_tx = aux_tx.clone();
+        aux_readers.push(AbortOnDrop(tokio::spawn(async move {
+            let mut fbuf = Vec::with_capacity(MAX_FRAME);
+            loop {
+                let mut head = [0u8; 2];
+                if video_rx.read_exact(&mut head).await.is_err() {
+                    break;
+                }
+                let n = u16::from_be_bytes(head) as usize;
+                if n < crate::transport::AEAD_TAG_LEN {
+                    break;
+                }
+                fbuf.resize(n, 0);
+                if video_rx.read_exact(&mut fbuf).await.is_err() {
+                    break;
+                }
+                let ok = video_cipher_r
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut c| c.open_in_place(&mut fbuf).is_ok());
+                if !ok {
+                    break;
+                }
+                if v_tx.send(std::mem::take(&mut fbuf)).await.is_err() {
+                    break;
+                }
+            }
+        })));
+
+        // Bulk auxiliary stream reader task.
+        let b_tx = aux_tx.clone();
+        aux_readers.push(AbortOnDrop(tokio::spawn(async move {
+            let mut fbuf = Vec::with_capacity(MAX_FRAME);
+            loop {
+                let mut head = [0u8; 2];
+                if bulk_rx.read_exact(&mut head).await.is_err() {
+                    break;
+                }
+                let n = u16::from_be_bytes(head) as usize;
+                if n < crate::transport::AEAD_TAG_LEN {
+                    break;
+                }
+                fbuf.resize(n, 0);
+                if bulk_rx.read_exact(&mut fbuf).await.is_err() {
+                    break;
+                }
+                let ok = bulk_cipher_r
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut c| c.open_in_place(&mut fbuf).is_ok());
+                if !ok {
+                    break;
+                }
+                if b_tx.send(std::mem::take(&mut fbuf)).await.is_err() {
+                    break;
+                }
+            }
+        })));
+
+        // Unreliable zero-HOL datagram reader task (audio, cursor, RTT probes).
+        let d_tx = aux_tx;
+        aux_readers.push(AbortOnDrop(tokio::spawn(async move {
+            while let Some(pkt) = dgram_rx.recv().await {
+                let plain = dgram_r.lock().ok().and_then(|mut c| c.open(&pkt).ok());
+                if let Some(p) = plain {
+                    // Unreliable: drop silently if main loop is momentarily full.
+                    let _ = d_tx.try_send(p);
+                }
+            }
+        })));
+
+        OutAux {
+            video_tx,
+            bulk_tx,
+            video_cipher: video_cipher_w,
+            bulk_cipher: bulk_cipher_w,
+            dgram_tx,
+            dgram_cipher: dgram,
+            hub: _hub,
+        }
+    });
+    let _aux_readers = aux_readers;
+
+    let (out, writer) = Out::start_with_media(wr, noise.clone(), buf, out_aux);
     let _writer = AbortOnDrop(writer);
     let (frames_tx, mut frames) = mpsc::channel::<Vec<u8>>(64);
     // A host stays awake while someone is connected.
@@ -4369,6 +4984,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             ..
         }
     );
+    let compact_ctrl = match &side {
+        Side::Host { compact_ctrl, .. } => *compact_ctrl,
+        Side::Controller { host, .. } => host.has(feature::COMPACT_CTRL),
+    };
     let may_hear = matches!(side, Side::Host { sound: true, .. });
     let mut source: Option<video::Source> = None;
     // The host's sound, while the controller asks for it.
@@ -4665,12 +5284,22 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         qos.set_support_changing_quality(QOS_DISPLAY, true);
     }
     let mut probe = tokio::time::interval(Duration::from_secs(1));
+    let mut fast_tick = tokio::time::interval(Duration::from_millis(80));
+    fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut probe_sent: Option<Instant> = None;
+    let mut dgram_probe_seq: u32 = 0;
+    let mut dgram_probe_sent: Option<(u32, Instant)> = None;
     let mut last_delay = 0u32;
+    let mut last_desired_kbps = 0u32;
     // The frames that may go ahead of the acknowledgements (`video::window`),
-    // plus delivery-aware pacing/byte/age budgeting (`DeliveryControl`).
+    // plus delivery-aware pacing/byte/age budgeting (`DeliveryControl`),
+    // automatic resolution hysteresis (`AutoResolution`), and ring-buffer
+    // spike diagnostics (`SessionDiag`).
     let mut window = IN_FLIGHT;
     let mut delivery = video::DeliveryControl::default();
+    let mut auto_res = video::AutoResolution::default();
+    let mut diag = crate::diag::SessionDiag::new(transport_kind.as_str(), Instant::now());
+    let mut last_path_switches = 0u32;
     // The viewer's frame-rate cap, when a person's input last came, and the
     // bitrate last set (kbit/s), for the input boost.
     let mut fps_cap = rustdesk_qos::FPS;
@@ -4821,10 +5450,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let effective_size = if dynamic_size_active && matches!(size, video::Size::Auto) {
                     video::Size::Native
                 } else {
-                    size
+                    auto_res.effective(size)
                 };
                 #[cfg(not(any(windows, target_os = "macos")))]
-                let effective_size = size;
+                let effective_size = auto_res.effective(size);
                 let want = video::Want {
                     fps: qos.fps(),
                     ratio: qos.ratio(),
@@ -5156,7 +5785,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     None => std::future::pending().await,
                 }
             } => {
-                out.plain(sound_packet(&p))?;
+                let pkt = sound_packet(&p);
+                if out.dgram(&pkt) {
+                    diag.note_audio_dgram(Instant::now());
+                } else {
+                    out.plain(pkt)?;
+                }
             }
             () = async {
                 match codecs_due {
@@ -5184,7 +5818,19 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     let now = (display, ((x * 4096.0) as i32, (y * 4096.0) as i32), visible);
                     if pointer_sent != Some(now) {
                         pointer_sent = Some(now);
-                        out.latest(&out.cursor, &Message::Cursor { x, y, visible, display })?;
+                        if out.has_dgram() {
+                            let c = media::encode_cursor(x, y, visible, display);
+                            if !out.dgram(&c) {
+                                out.latest(&out.cursor, &Message::Cursor { x, y, visible, display })?;
+                            }
+                        } else if compact_ctrl {
+                            out.latest_plain(
+                                &out.cursor,
+                                media::encode_cursor(x, y, visible, display).to_vec(),
+                            )?;
+                        } else {
+                            out.latest(&out.cursor, &Message::Cursor { x, y, visible, display })?;
+                        }
                     }
                 }
             }
@@ -5283,16 +5929,105 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                 }
             }
+            _ = fast_tick.tick(), if source.is_some() || !multi_streams.is_empty() => {
+                let now = Instant::now();
+                let trtt = out.transport_rtt_ms();
+                if trtt > 0 {
+                    delivery.on_unbiased_rtt(trtt);
+                }
+                let writer_q = out.video_bytes();
+                let writer_in = out.inflight_bytes();
+                if last_desired_kbps > 0
+                    && delivery.on_fast_tick(now, last_desired_kbps, writer_q, writer_in)
+                {
+                    let congested = delivery.is_congested();
+                    let eff = boosted(
+                        qos.fps(),
+                        fps_cap,
+                        input_at,
+                        last_delay,
+                        delivery.queue_ms(),
+                        qos.user_in_congestion(QOS_VIEWER) || congested,
+                        writer_q + writer_in,
+                    );
+                    active_fps = eff;
+                    window = video::window(active_fps, delivery.min_rtt_ms());
+                    if !multi_streams.is_empty() {
+                        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                        let active_disp = pointer_display;
+                        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                        let active_disp: Option<usize> = None;
+                        let rates = multi_stream_bitrates(
+                            &multi_streams,
+                            qos.ratio(),
+                            eff,
+                            delivery.cap_kbps(),
+                            active_disp,
+                        );
+                        let total: u32 = rates.iter().copied().sum();
+                        let room_all = delivery.room(active_fps, total, writer_q + writer_in, now);
+                        for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
+                            ms.source.set_targets(eff, rate.saturating_mul(1000));
+                            ms.source.set_congested(congested);
+                            ms.source.set_room(
+                                room_all.min(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked))),
+                            );
+                        }
+                        last_kbps = total;
+                    } else if let Some(s) = &source {
+                        let rate = delivery.apply_cap(last_desired_kbps);
+                        s.set_targets(eff, rate.saturating_mul(1000));
+                        s.set_congested(congested);
+                        s.set_room(delivery.room(active_fps, rate, writer_q + writer_in, now));
+                        last_kbps = rate;
+                    }
+                    let is_raw_placeholder =
+                        source.as_ref().is_some_and(|s| s.start.codec == "raw-rgba");
+                    out.set_pacing_kbps(if is_raw_placeholder || delivery.min_rtt_ms() == 0 {
+                        0
+                    } else {
+                        delivery.pacing_kbps(last_kbps)
+                    });
+                }
+                let probe_pending_ms = probe_sent
+                    .map(|t| now.saturating_duration_since(t).as_millis() as u32)
+                    .unwrap_or(0);
+                let active_streaming = sent_this_second > 0
+                    || delivery.oldest_inflight_ms(now) > 0
+                    || writer_q > 0;
+                let _ = diag.on_tick(
+                    now,
+                    active_streaming,
+                    delivery.queue_ms(),
+                    delivery.oldest_inflight_ms(now),
+                    probe_pending_ms,
+                    writer_q,
+                    writer_in,
+                    delivery.pacing_kbps(last_kbps),
+                );
+            }
             _ = probe.tick(), if source.is_some() || !multi_streams.is_empty() => {
+                let now = Instant::now();
+                if out.has_dgram() {
+                    dgram_probe_seq = dgram_probe_seq.wrapping_add(1);
+                    if out.dgram(&media::encode_probe(false, dgram_probe_seq)) {
+                        dgram_probe_sent = Some((dgram_probe_seq, now));
+                    }
+                }
                 match probe_sent {
                     None => {
-                        probe_sent = Some(Instant::now());
+                        probe_sent = Some(now);
                         out.json(&Message::TestDelay { reply: false })?;
                     }
                     Some(t) => qos.user_delay_response_elapsed(QOS_VIEWER, t.elapsed().as_millis()),
                 }
+                let underlay = crate::net::underlay_sample(path);
+                if underlay.path_switches > last_path_switches {
+                    last_path_switches = underlay.path_switches;
+                    delivery.on_path_change();
+                }
+                diag.set_underlay(underlay.clone());
                 let display_count = multi_streams.len().max(1);
-                let now = Instant::now();
                 qos.update_display_data(QOS_DISPLAY, sent_this_second / display_count);
                 let encode_ms = (took_this_second / sent_this_second.max(1) as u64 / 1000) as u32;
                 let frames = sent_this_second as u32;
@@ -5306,8 +6041,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     recent_at,
                     last_delay,
                     delivery.queue_ms(),
-                    qos.user_in_congestion(QOS_VIEWER),
-                    out.video_bytes(),
+                    qos.user_in_congestion(QOS_VIEWER) || delivery.is_congested(),
+                    out.video_bytes() + out.inflight_bytes(),
                 );
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 let active_disp = pointer_display;
@@ -5330,18 +6065,25 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         )
                     })
                 };
-                delivery.on_tick(now, desired_kbps, sent_this_second, out.video_bytes());
+                last_desired_kbps = desired_kbps;
+                delivery.on_tick(
+                    now,
+                    desired_kbps,
+                    sent_this_second,
+                    out.video_bytes() + out.inflight_bytes(),
+                );
                 sent_this_second = 0;
                 sent_bytes_this_second = 0;
                 took_this_second = 0;
+                let congested = delivery.is_congested();
                 let fps = boosted(
                     qos.fps(),
                     fps_cap,
                     recent_at,
                     last_delay,
                     delivery.queue_ms(),
-                    qos.user_in_congestion(QOS_VIEWER),
-                    out.video_bytes(),
+                    qos.user_in_congestion(QOS_VIEWER) || congested,
+                    out.video_bytes() + out.inflight_bytes(),
                 );
                 active_fps = fps;
                 window = video::window(active_fps, delivery.min_rtt_ms());
@@ -5353,21 +6095,71 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         delivery.cap_kbps(),
                         active_disp,
                     );
+                    let total: u32 = rates.iter().copied().sum();
+                    let room_all = delivery.room(
+                        active_fps,
+                        total,
+                        out.video_bytes() + out.inflight_bytes(),
+                        now,
+                    );
                     for (ms, rate) in multi_streams.iter().zip(rates.iter()) {
                         ms.source.set_targets(fps, rate.saturating_mul(1000));
-                        ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
+                        ms.source.set_congested(congested);
+                        ms.source.set_room(
+                            room_all.min(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked))),
+                        );
                     }
-                    rates.iter().copied().sum()
+                    total
                 } else {
                     let rate = delivery.apply_cap(desired_kbps);
                     if let Some(s) = &source {
                         s.set_targets(fps, rate.saturating_mul(1000));
-                        s.set_room(delivery.room(active_fps, rate, out.video_bytes(), now));
+                        s.set_congested(congested);
+                        s.set_room(delivery.room(
+                            active_fps,
+                            rate,
+                            out.video_bytes() + out.inflight_bytes(),
+                            now,
+                        ));
                     }
                     rate
                 };
                 last_kbps = kbps;
+                // Do not pace raw uncompressed placeholder frames or before
+                // the first RTT baseline is observed.
+                let is_raw_placeholder =
+                    source.as_ref().is_some_and(|s| s.start.codec == "raw-rgba");
+                let pacing_kbps = if is_raw_placeholder || delivery.min_rtt_ms() == 0 {
+                    0
+                } else {
+                    delivery.pacing_kbps(kbps)
+                };
+                out.set_pacing_kbps(pacing_kbps);
                 qos.store_bitrate(kbps);
+                // Automatic resolution step-down / recovery when the viewer
+                // left Resolution on Auto (never overrides explicit choices or
+                // active dynamic-display Retina sizing).
+                #[cfg(any(windows, target_os = "macos"))]
+                let allow_auto_res = !dynamic_size_active;
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let allow_auto_res = true;
+                if allow_auto_res
+                    && multi_streams.is_empty()
+                    && !wired
+                    && let Some(s) = &source
+                    && s.why.is_none()
+                    && opening.is_none()
+                {
+                    let cur_short = s.start.width.min(s.start.height);
+                    if auto_res.on_second(size, cur_short, kbps, congested, frames as usize) {
+                        log::info!(
+                            "host session: auto resolution adjusted to {} at {} kbit/s",
+                            auto_res.effective(size).name(),
+                            kbps,
+                        );
+                        reopen!(want_display);
+                    }
+                }
                 // Late acknowledgements are a slow path: the frames wait,
                 // and the delay the probes measure lowers the bitrate.
                 if source.is_some() && frame_no != acked && acked_at.elapsed() >= ACK_SLOW && !slow_logged {
@@ -5428,6 +6220,11 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     sent_bitrate,
                     wire_bitrate,
                     queue_ms: delivery.queue_ms(),
+                    transport: transport_kind.as_str().into(),
+                    underlay: underlay.tunnel,
+                    loss_pct: underlay.loss_pct,
+                    fec_active: underlay.fec_active,
+                    pacing_kbps,
                 };
                 out.json(&stats)?;
             }
@@ -5459,6 +6256,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 }
                 frame_no = frame_no.wrapping_add(1);
                 delivery.on_send(frame_no, f.data.len(), now);
+                diag.note_frame(
+                    now,
+                    f.data.len(),
+                    f.flags & media::KEY_FRAME != 0,
+                    f.took_us,
+                    active_fps,
+                    out.video_bytes(),
+                    out.inflight_bytes(),
+                );
                 due_since = None;
                 if f.flags & media::KEY_FRAME != 0 {
                     key_sent = Some((frame_no, now));
@@ -5480,8 +6286,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         Some(now),
                         last_delay,
                         delivery.queue_ms(),
-                        qos.user_in_congestion(QOS_VIEWER),
-                        out.video_bytes(),
+                        qos.user_in_congestion(QOS_VIEWER) || delivery.is_congested(),
+                        out.video_bytes() + out.inflight_bytes(),
                     );
                     active_fps = fps;
                     s.set_targets(fps, last_kbps.saturating_mul(1000));
@@ -5496,25 +6302,47 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         let Some(p) = sound.as_mut().and_then(|s| s.packets.try_recv().ok()) else {
                             break;
                         };
-                        out.plain(sound_packet(&p))?;
+                        let pkt = sound_packet(&p);
+                        if out.dgram(&pkt) {
+                            diag.note_audio_dgram(now);
+                        } else {
+                            out.plain(pkt)?;
+                        }
                     }
                     Ok::<(), Failure>(())
                 })?;
                 if let Some(s) = &source {
-                    s.set_room(delivery.room(active_fps, last_kbps, out.video_bytes(), now));
-                }
-            }
-            () = out.wait_video_drain(), if source.is_some()
-                && frame_no.wrapping_sub(acked) < window
-                && out.video_bytes() > 0
-                && delivery.room(active_fps, last_kbps, out.video_bytes(), Instant::now()) == 0 => {
-                if let Some(s) = &source {
                     s.set_room(delivery.room(
                         active_fps,
                         last_kbps,
-                        out.video_bytes(),
-                        Instant::now(),
+                        out.video_bytes() + out.inflight_bytes(),
+                        now,
                     ));
+                }
+            }
+            () = out.wait_video_drain(), if (source.is_some() || !multi_streams.is_empty())
+                && out.video_bytes() > 0
+                && delivery.room(
+                    active_fps,
+                    last_kbps,
+                    out.video_bytes() + out.inflight_bytes(),
+                    Instant::now(),
+                ) == 0 => {
+                let now = Instant::now();
+                let room_now = delivery.room(
+                    active_fps,
+                    last_kbps,
+                    out.video_bytes() + out.inflight_bytes(),
+                    now,
+                );
+                if let Some(s) = &source {
+                    s.set_room(room_now);
+                } else {
+                    for ms in &multi_streams {
+                        ms.source.set_room(
+                            room_now.min(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked))),
+                        );
+                    }
                 }
             }
             (idx, f) = recv_multi(
@@ -5527,7 +6355,13 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
                     { None }
                 },
-            ), if !multi_streams.is_empty() => {
+            ), if !multi_streams.is_empty()
+                && delivery.room(
+                    active_fps,
+                    last_kbps,
+                    out.video_bytes() + out.inflight_bytes(),
+                    Instant::now(),
+                ) > 0 => {
                 let Some(f) = f else {
                     log::info!("host session: a multi-display capture ended; reopening watched displays");
                     if watched.len() >= 2 {
@@ -5540,7 +6374,25 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 ms.frame_no = ms.frame_no.wrapping_add(1);
                 let frame_n = ms.frame_no;
                 let stream_id = ms.index as u8;
-                ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
+                delivery.on_send_stream(stream_id, frame_n, f.data.len(), now);
+                diag.note_frame(
+                    now,
+                    f.data.len(),
+                    f.flags & media::KEY_FRAME != 0,
+                    f.took_us,
+                    active_fps,
+                    out.video_bytes(),
+                    out.inflight_bytes(),
+                );
+                let room_all = delivery.room(
+                    active_fps,
+                    last_kbps,
+                    out.video_bytes() + out.inflight_bytes(),
+                    now,
+                );
+                ms.source.set_room(
+                    room_all.min(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked))),
+                );
                 if f.flags & media::KEY_FRAME != 0 {
                     ms.key_sent = Some((frame_n, now));
                 }
@@ -5554,7 +6406,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         let Some(p) = sound.as_mut().and_then(|s| s.packets.try_recv().ok()) else {
                             break;
                         };
-                        out.plain(sound_packet(&p))?;
+                        let pkt = sound_packet(&p);
+                        if out.dgram(&pkt) {
+                            diag.note_audio_dgram(now);
+                        } else {
+                            out.plain(pkt)?;
+                        }
                     }
                     Ok::<(), Failure>(())
                 })?;
@@ -5655,8 +6512,14 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     out.json(&m)?;
                 }
             }
-            frame = frames.recv() => {
-                let frame = frame.ok_or(Failure::Broken)?;
+            inbound = async {
+                tokio::select! {
+                    biased;
+                    f = frames.recv() => f.map(|b| (true, b)),
+                    a = aux_rx.recv(), if has_aux => a.map(|b| (false, b)),
+                }
+            } => {
+                let (is_cipher, raw_in) = inbound.ok_or(Failure::Broken)?;
                 heard = Instant::now();
                 (ping_out, dropped_link) = (None, false);
                 // The gate refuses input once a host that sends video falls
@@ -5664,14 +6527,22 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if host_sends_video && let Some((g, _)) = &gate {
                     g.heard(heard);
                 }
-                let n = noise
-                    .lock()
-                    .map_err(|_| Failure::Broken)?
-                    .read_message(&frame, &mut plain)?;
-                let plain = &plain[..n];
+                let plain: &[u8] = if is_cipher {
+                    let n = noise
+                        .lock()
+                        .map_err(|_| Failure::Broken)?
+                        .read_message(&raw_in, &mut plain)?;
+                    &plain[..n]
+                } else {
+                    &raw_in
+                };
                 if plain.first() == Some(&media::CHUNK_TAG) {
                     if let Some(frame) = media::last_chunk(plain) {
-                        out.latest(&out.received, &Message::Received { frame, stream: None })?;
+                        if compact_ctrl {
+                            out.latest_plain(&out.received, media::encode_ack(frame, None).to_vec())?;
+                        } else {
+                            out.latest(&out.received, &Message::Received { frame, stream: None })?;
+                        }
                     }
                     if let (Some(q), Some(f)) = (&queue, reassembler.push(plain)) {
                         let mut packet = Vec::with_capacity(10 + f.data.len());
@@ -5693,13 +6564,20 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if plain.first() == Some(&media::STREAM_CHUNK_TAG) {
                     if let Some((stream_id, frame)) = media::last_stream_chunk(plain) {
                         let slot = stream_acks.entry(stream_id).or_default().clone();
-                        out.latest(
-                            &slot,
-                            &Message::Received {
-                                frame,
-                                stream: Some(stream_id as usize),
-                            },
-                        )?;
+                        if compact_ctrl {
+                            out.latest_plain(
+                                &slot,
+                                media::encode_ack(frame, Some(stream_id as usize)).to_vec(),
+                            )?;
+                        } else {
+                            out.latest(
+                                &slot,
+                                &Message::Received {
+                                    frame,
+                                    stream: Some(stream_id as usize),
+                                },
+                            )?;
+                        }
                     }
                     if let (Some(q), Some((stream_id, f))) = (&queue, stream_reassemblers.push(plain)) {
                         let mut packet = Vec::with_capacity(11 + f.data.len());
@@ -5725,6 +6603,89 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         packet.push(media::packet::AUDIO);
                         packet.extend_from_slice(&plain[1..]);
                         q.push(packet);
+                    }
+                    continue;
+                }
+                if plain.first() == Some(&media::PROBE_TAG) {
+                    if let Some((reply, seq)) = media::decode_probe(plain) {
+                        if !reply {
+                            let echo = media::encode_probe(true, seq);
+                            if !out.dgram(&echo) {
+                                out.plain(echo.to_vec())?;
+                            }
+                        } else if let Some((sent_seq, at)) = dgram_probe_sent
+                            && sent_seq == seq
+                        {
+                            dgram_probe_sent = None;
+                            let now = Instant::now();
+                            let rtt = now.saturating_duration_since(at).as_millis() as u32;
+                            delivery.on_unbiased_rtt(rtt);
+                            diag.note_unbiased_rtt(now, rtt);
+                        }
+                    }
+                    continue;
+                }
+                if plain.first() == Some(&media::CURSOR_TAG) {
+                    if let Some((x, y, visible, display)) = media::decode_cursor(plain)
+                        && let Some(q) = &queue
+                    {
+                        let mut packet = vec![media::packet::CURSOR];
+                        let mut body = json!({"x": x, "y": y, "visible": visible});
+                        if let Some(d) = display {
+                            body["display"] = json!(d);
+                        }
+                        packet.extend(serde_json::to_vec(&body).map_err(|_| Failure::Broken)?);
+                        q.push(packet);
+                    }
+                    continue;
+                }
+                if plain.first() == Some(&media::ACK_TAG) {
+                    if let Some((frame, stream)) = media::decode_ack(plain) {
+                        let now = Instant::now();
+                        match stream {
+                            Some(s_idx) => {
+                                if let Some(ms) = multi_streams.iter_mut().find(|m| m.index == s_idx)
+                                    && ms.frame_no.wrapping_sub(frame) < ms.frame_no.wrapping_sub(ms.acked)
+                                {
+                                    let delta = frame.wrapping_sub(ms.acked);
+                                    ms.acked = frame;
+                                    delivery.on_ack_stream(s_idx as u8, frame, now);
+                                    diag.note_ack(now, delta, delivery.goodput_kbps());
+                                    window = video::window(active_fps, delivery.min_rtt_ms());
+                                    let room_all = delivery.room(
+                                        active_fps,
+                                        last_kbps,
+                                        out.video_bytes() + out.inflight_bytes(),
+                                        now,
+                                    );
+                                    ms.source.set_room(
+                                        room_all.min(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked))),
+                                    );
+                                }
+                            }
+                            None => {
+                                if frame_no.wrapping_sub(frame) < frame_no.wrapping_sub(acked) {
+                                    let delta = frame.wrapping_sub(acked);
+                                    acked = frame;
+                                    acked_at = now;
+                                    slow_logged = false;
+                                    delivery.on_ack(frame, now);
+                                    diag.note_ack(now, delta, delivery.goodput_kbps());
+                                    window = video::window(active_fps, delivery.min_rtt_ms());
+                                    if due_since.is_some() {
+                                        due_since = Some(now);
+                                    }
+                                    if let Some(s) = &source {
+                                        s.set_room(delivery.room(
+                                            active_fps,
+                                            last_kbps,
+                                            out.video_bytes() + out.inflight_bytes(),
+                                            now,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -5754,6 +6715,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             && next != size
                         {
                             size = next;
+                            auto_res.reset();
                             if wants_video && (!watched.is_empty() && (!multi_streams.is_empty() || multi_opening.is_some())) {
                                 reopen_multi!();
                             } else if wants_video && (source.is_some() || opening.is_some()) {
@@ -5825,17 +6787,32 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         if let Some(ms) = multi_streams.iter_mut().find(|m| m.index == s_idx)
                             && ms.frame_no.wrapping_sub(frame) < ms.frame_no.wrapping_sub(ms.acked)
                         {
+                            let now = Instant::now();
+                            let delta = frame.wrapping_sub(ms.acked);
                             ms.acked = frame;
-                            ms.source.set_room(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked)));
+                            delivery.on_ack_stream(s_idx as u8, frame, now);
+                            diag.note_ack(now, delta, delivery.goodput_kbps());
+                            window = video::window(active_fps, delivery.min_rtt_ms());
+                            let room_all = delivery.room(
+                                active_fps,
+                                last_kbps,
+                                out.video_bytes() + out.inflight_bytes(),
+                                now,
+                            );
+                            ms.source.set_room(
+                                room_all.min(window.saturating_sub(ms.frame_no.wrapping_sub(ms.acked))),
+                            );
                         }
                     }
                     Message::Received { frame, stream: None } => {
                         if frame_no.wrapping_sub(frame) < frame_no.wrapping_sub(acked) {
                             let now = Instant::now();
+                            let delta = frame.wrapping_sub(acked);
                             acked = frame;
                             acked_at = now;
                             slow_logged = false;
                             delivery.on_ack(frame, now);
+                            diag.note_ack(now, delta, delivery.goodput_kbps());
                             window = video::window(active_fps, delivery.min_rtt_ms());
                             // A picture due counts from when there is room
                             // to send it.
@@ -5843,7 +6820,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                 due_since = Some(now);
                             }
                             if let Some(s) = &source {
-                                s.set_room(delivery.room(active_fps, last_kbps, out.video_bytes(), now));
+                                s.set_room(delivery.room(
+                                    active_fps,
+                                    last_kbps,
+                                    out.video_bytes() + out.inflight_bytes(),
+                                    now,
+                                ));
                             }
                         }
                     }
@@ -5880,8 +6862,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     Message::TestDelay { reply: true } => {
                         if let Some(t) = probe_sent.take() {
+                            let now = Instant::now();
                             last_delay = t.elapsed().as_millis() as u32;
                             delivery.on_probe(last_delay);
+                            diag.note_probe(now, last_delay, delivery.queue_ms());
                             window = video::window(active_fps, delivery.min_rtt_ms());
                             if let Some(m) = &meter {
                                 m.delay(last_delay);
@@ -5889,7 +6873,22 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             qos.user_network_delay(QOS_VIEWER, last_delay);
                         }
                     }
-                    Message::Stats { delay_ms, fps, bitrate, encode_ms, frames, video, sent_bitrate, wire_bitrate, queue_ms } => {
+                    Message::Stats {
+                        delay_ms,
+                        fps,
+                        bitrate,
+                        encode_ms,
+                        frames,
+                        video,
+                        sent_bitrate,
+                        wire_bitrate,
+                        queue_ms,
+                        transport,
+                        underlay,
+                        loss_pct,
+                        fec_active,
+                        pacing_kbps,
+                    } => {
                         host_sends_video = true;
                         if let Some(m) = &meter {
                             // Only record route throughput when active traffic is
@@ -5923,6 +6922,11 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                 "sent_bitrate": sent_bitrate,
                                 "wire_bitrate": wire_bitrate,
                                 "queue_ms": queue_ms,
+                                "transport": transport,
+                                "underlay": underlay,
+                                "loss_pct": loss_pct,
+                                "fec_active": fec_active,
+                                "pacing_kbps": pacing_kbps,
                             })).map_err(|_| Failure::Broken)?);
                             q.push(packet);
                         }
@@ -6202,9 +7206,14 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         let mut unused = false;
                         if let Some(s) = &source {
                             // A key frame already on its way answers this ask:
-                            // no new one, and no picture counted as due.
+                            // no new one, and no picture counted as due. Under
+                            // active congestion, also coalesce duplicate asks
+                            // within 500 ms of a recently delivered key frame
+                            // to prevent keyframe storms on jittery links.
                             let in_flight = key_in_flight(key_sent, acked);
-                            if !in_flight {
+                            let cooled = delivery.is_congested()
+                                && key_sent.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(500));
+                            if !in_flight && !cooled {
                                 s.key_frame();
                             }
                             announce(&out, s, &displays)?;
@@ -6604,6 +7613,7 @@ mod compat_tests {
             about: None,
             via: Some(Via::Key),
             key: Some("k".into()),
+            media_key: None,
         };
         let old: legacy::Verdict =
             serde_json::from_value(serde_json::to_value(&verdict).unwrap()).unwrap();
@@ -8612,6 +9622,7 @@ mod tests {
             input: false,
             access: host.access.clone(),
             says_no_picture: true,
+            compact_ctrl: false,
             path: None,
             kvm: None,
         };
@@ -8669,6 +9680,7 @@ mod tests {
             input: false,
             access: host.access.clone(),
             says_no_picture: true,
+            compact_ctrl: false,
             path: None,
             kvm: None,
         };
@@ -8949,6 +9961,7 @@ mod tests {
             input: false,
             access: host.access.clone(),
             says_no_picture: true,
+            compact_ctrl: false,
             path: None,
             kvm: None,
         };
@@ -10800,6 +11813,7 @@ mod hardening_tests {
             about: None,
             via: Some(Via::Password),
             key: None,
+            media_key: None,
         })
         .await
         .unwrap();
@@ -12123,6 +13137,7 @@ mod hardening_tests {
                 input: false,
                 access: host.access.clone(),
                 says_no_picture: true,
+                compact_ctrl: true,
                 path: None,
                 kvm: None,
             };
@@ -12153,6 +13168,7 @@ mod hardening_tests {
             let mut total_bytes = 0u64;
             let mut last_stats: Option<Value> = None;
             let mut queue_samples = Vec::<u64>::new();
+            let mut delay_samples = Vec::<u64>::new();
             while start.elapsed() < Duration::from_secs(run_secs) {
                 match queue.pop(Duration::from_millis(50)) {
                     Ok(p) if p.first() == Some(&media::packet::FRAME) => {
@@ -12169,6 +13185,11 @@ mod hardening_tests {
                             if let Some(qms) = v["queue_ms"].as_u64() {
                                 queue_samples.push(qms);
                             }
+                            if let Some(dms) = v["delay_ms"].as_u64()
+                                && dms > 0
+                            {
+                                delay_samples.push(dms);
+                            }
                             last_stats = Some(v);
                         }
                     }
@@ -12183,6 +13204,8 @@ mod hardening_tests {
             rev.abort();
 
             gaps_ms.sort_unstable();
+            queue_samples.sort_unstable();
+            delay_samples.sort_unstable();
             let pct = |xs: &[u64], p: usize| -> u64 {
                 if xs.is_empty() {
                     0
@@ -12194,24 +13217,137 @@ mod hardening_tests {
             let stats_str = last_stats
                 .map(|v| {
                     format!(
-                        "delay={}ms queue={}ms fps={} sent={}kbps wire={}kbps",
-                        v["delay_ms"],
-                        v["queue_ms"],
+                        "delay p50={} p95={} max={}ms queue p95={}ms fps={} sent={}kbps wire={}kbps pacing={}kbps",
+                        pct(&delay_samples, 50),
+                        pct(&delay_samples, 95),
+                        delay_samples.last().copied().unwrap_or(0),
+                        pct(&queue_samples, 95),
                         v["fps"],
                         v["sent_bitrate"].as_u64().unwrap_or(0) / 1000,
                         v["wire_bitrate"].as_u64().unwrap_or(0) / 1000,
+                        v["pacing_kbps"].as_u64().unwrap_or(0),
                     )
                 })
                 .unwrap_or_default();
             println!(
-                "streambench {name:<18} | frames {frames:4} ({:.1} fps, {:.2} Mbit/s) | gap p50 {:3} p99 {:4} max {:4} ms stalls>200ms {stalls:2} | queue p95 {:3} ms | {stats_str}",
+                "streambench {name:<18} | frames {frames:4} ({:.1} fps, {:.2} Mbit/s) | gap p50 {:3} p99 {:4} max {:4} ms stalls>200ms {stalls:2} | {stats_str}",
                 frames as f64 / run_secs as f64,
                 total_bytes as f64 * 8.0 / run_secs as f64 / 1_000_000.0,
                 pct(&gaps_ms, 50),
                 pct(&gaps_ms, 99),
                 gaps_ms.last().copied().unwrap_or(0),
-                pct(&queue_samples, 95),
             );
         }
+    }
+
+    /// Full end-to-end authenticated PQ Kyokai sessions running over both QUIC
+    /// (BBR + multi-stream + RFC 9221 datagrams) and pure-Rust KCP-Turbo ARQ
+    /// sharing one UDP port: verifies handshake, ML-KEM-1024 + ML-DSA-65 auth,
+    /// auxiliary Video/Bulk/Datagram channel derivation, compact ACKs, frames,
+    /// and transport telemetry in `Message::Stats`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn full_pq_sessions_run_over_quic_and_kcp_on_one_udp_hub() {
+        let srv_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let srv_addr = srv_sock.local_addr().unwrap();
+        let srv_hub = crate::transport::UdpHub::from_os(srv_sock, true).unwrap();
+
+        let host = device("1.3.1");
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen, Permission::ControlInput])
+            .unwrap();
+        host.access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("secret-pass-1234", &host.identity.public_key())
+            .unwrap();
+        let host_id = host.identity.device_id();
+
+        let host_srv = host.clone();
+        let accept_hub = srv_hub.clone();
+        let server_loop = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Some((link, from)) = accept_hub.accept().await {
+                    let h = host_srv.clone();
+                    tokio::spawn(serve_link(
+                        h,
+                        link,
+                        Source {
+                            network: 0,
+                            ip: from.ip(),
+                        },
+                    ));
+                }
+            }
+        });
+
+        for want_kind in [
+            crate::transport::TransportKind::Quic,
+            crate::transport::TransportKind::Kcp,
+        ] {
+            let ctrl = device("1.3.1");
+            let cli_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let cli_hub = crate::transport::UdpHub::from_os(cli_sock, false).unwrap();
+            let link = match want_kind {
+                crate::transport::TransportKind::Quic => cli_hub
+                    .connect_quic(srv_addr, Duration::from_secs(4))
+                    .await
+                    .unwrap(),
+                crate::transport::TransportKind::Kcp => cli_hub
+                    .connect_kcp(srv_addr, Duration::from_secs(4))
+                    .await
+                    .unwrap(),
+                crate::transport::TransportKind::Tcp => unreachable!(),
+            };
+            assert_eq!(link.kind, want_kind);
+
+            let (cid, stop) = begin(&ctrl, &host_id, Remember::default());
+            let (queue, ctrl_tx) = ctrl.sessions.media(cid).unwrap();
+            let c_task = tokio::spawn(connect_link(
+                ctrl.clone(),
+                cid,
+                stop.clone(),
+                link,
+                host_id.clone(),
+                zeroize::Zeroizing::new("secret-pass-1234".into()),
+                vec![Permission::ViewScreen, Permission::ControlInput],
+                None,
+            ));
+
+            // Request synthetic test pattern stream so test runs headless.
+            let _ = ctrl_tx
+                .send(json!({"type": "codecs", "decode": ["none"], "i444": []}))
+                .await;
+
+            let deadline = Instant::now() + Duration::from_secs(6);
+            let mut got_frames = 0usize;
+            let mut got_transport = String::new();
+            while Instant::now() < deadline && (got_frames < 3 || got_transport.is_empty()) {
+                match queue.pop(Duration::from_millis(100)) {
+                    Ok(p) if p.first() == Some(&media::packet::FRAME) => got_frames += 1,
+                    Ok(p) if p.first() == Some(&media::packet::STATS) => {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&p[1..])
+                            && let Some(t) = v["transport"].as_str()
+                            && !t.is_empty()
+                        {
+                            got_transport = t.to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            stop.notify_one();
+            let _ = tokio::time::timeout(Duration::from_secs(3), c_task).await;
+            assert!(
+                got_frames >= 3,
+                "{want_kind:?}: expected >= 3 frames over multi-channel link, got {got_frames}"
+            );
+            assert_eq!(
+                got_transport,
+                want_kind.as_str(),
+                "{want_kind:?}: stats should report active transport"
+            );
+        }
+        server_loop.abort();
     }
 }

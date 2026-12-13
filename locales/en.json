@@ -953,6 +953,17 @@
   "NetworkLabelHint": "Optional; the network name shows otherwise.",
   "NetworkLatencyFirst": "Latency-first routing",
   "NetworkLatencyFirstHint": "Prefer the route with the lowest delay over the one with the fewest hops, in every network.",
+  "NetworkTransport": "Session transport",
+  "NetworkTransportHint": "Auto uses QUIC with independent media channels and falls back to TCP. KCP uses aggressive UDP recovery on lossy paths.",
+  "NetworkTransportAuto": "Auto",
+  "NetworkTransportQUIC": "QUIC",
+  "NetworkTransportKCP": "KCP",
+  "NetworkTransportTCP": "TCP",
+  "NetworkFEC": "Packet loss protection",
+  "NetworkFECHint": "Adds repair packets on UDP links. Auto enables it for TCP sessions and lets QUIC or KCP recover losses on their own.",
+  "NetworkFECAuto": "Auto",
+  "NetworkFECOn": "On",
+  "NetworkFECOff": "Off",
   "NetworkListenPort": "port {port}",
   "@NetworkListenPort": {
     "placeholders": {

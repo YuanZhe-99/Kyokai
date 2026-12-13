@@ -113,6 +113,8 @@ const (
 	RequestRoutesProbe          RequestType = "routes.probe"               // look at these known hosts' addresses in the background (Request.Probe); the status shows what was found
 	RequestTunnelOpen           RequestType = "tunnel.open"                // a tunnel to a device's own service (Request.Tunnel); the connection then carries its bytes
 	RequestNetworkLatencyFirst  RequestType = "network.latency_first"      // prefer the lowest-latency route in every network (Request.LatencyFirst)
+	RequestNetworkTransport     RequestType = "network.transport"          // preferred session transport: auto, quic, kcp, tcp (Request.Transport)
+	RequestNetworkUDPFEC        RequestType = "network.udp_fec"            // EasyTier UDP FEC policy: auto, on, off (Request.UDPFEC)
 	RequestNetworkBackend       RequestType = "network.backend"            // run every network on an official EasyTier core, or Kyokai Network (Request.EasyTier)
 	RequestCores                RequestType = "cores.list"                 // the official EasyTier cores downloaded and downloadable
 	RequestCoreInstall          RequestType = "cores.install"              // download an official EasyTier core (Request.Tag)
@@ -230,6 +232,10 @@ type Request struct {
 	Tunnel *TunnelRequest `json:"tunnel,omitempty"`
 	// LatencyFirst is RequestNetworkLatencyFirst's.
 	LatencyFirst *bool `json:"latency_first,omitempty"`
+	// Transport is RequestNetworkTransport's ("auto", "quic", "kcp", "tcp").
+	Transport *string `json:"transport,omitempty"`
+	// UDPFEC is RequestNetworkUDPFEC's ("auto", "on", "off").
+	UDPFEC *string `json:"udp_fec,omitempty"`
 	// EasyTier is RequestNetworkBackend's: the official core's tag, or
 	// empty for Kyokai Network; Tag is RequestCoreInstall's.
 	EasyTier *string `json:"easytier,omitempty"`
@@ -643,8 +649,12 @@ type NetworkSettings struct {
 type NetworkProfiles struct {
 	Direct bool `json:"direct"`
 	// LatencyFirst prefers the lowest-latency route over the fewest hops.
-	LatencyFirst bool             `json:"latency_first,omitempty"`
-	Profiles     []NetworkProfile `json:"profiles"`
+	LatencyFirst bool `json:"latency_first,omitempty"`
+	// Transport is the preferred session transport ("auto", "quic", "kcp", "tcp").
+	Transport string `json:"transport,omitempty"`
+	// UDPFEC is the EasyTier UDP FEC policy ("auto", "on", "off").
+	UDPFEC   string           `json:"udp_fec,omitempty"`
+	Profiles []NetworkProfile `json:"profiles"`
 	// EasyTier is the official EasyTier core every network runs on, by its
 	// tag; empty runs Kyokai Network, the embedded node.
 	EasyTier string `json:"easytier,omitempty"`
@@ -743,6 +753,14 @@ type NetworkDevice struct {
 	DeviceID  string `json:"device_id"`
 	Path      string `json:"path"` // "direct" or "relay"
 	LatencyMS int    `json:"latency_ms"`
+	// Tunnel is the active underlay tunnel protocol ("udp", "tcp", "quic", etc.).
+	Tunnel string `json:"tunnel,omitempty"`
+	// LossRate is the EasyTier peer-link ping loss rate in percent.
+	LossRate float32 `json:"loss_rate,omitempty"`
+	// FECActive reports whether EasyTier UDP FEC is active on the link.
+	FECActive bool `json:"fec_active,omitempty"`
+	// FECRecovered is the cumulative packet recovery count for EasyTier UDP FEC.
+	FECRecovered uint64 `json:"fec_recovered,omitempty"`
 	// Name is the friendly name the device shows in its networks before any
 	// login, if it does: its claim, shown beside its Device ID.
 	Name string `json:"name,omitempty"`

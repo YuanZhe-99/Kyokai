@@ -197,6 +197,9 @@ net, battery, services, offers}`，每 2 秒一次，此外只有 `ping`、`pong
 | `pq-kem` | 混合 X25519 + ML-KEM-1024 握手与传输（`host_hello` 的 `pq_kem`、第 3 帧的信封；见后量子加密） |
 | `pq-identity` | ML-DSA-65 设备签名（`pq_device_key`、`pq_signature`）及其固定 |
 | `multi-display` | `displays-watch`、以 `0x06` 标记的流、流消息上的 `stream` 与 `display`、指针的 `display` |
+| `quic-v1` | 多流 QUIC 传输（控制、视频与批量流，加上承载声音、光标与无偏 RTT 探测的 RFC 9221 不可靠数据报），各通道密钥由加密 `verdict` 中的 `media_key` 经 HKDF 派生 |
+| `kcp-v1` | 纯 Rust KCP-Turbo ARQ 传输，带独立控制/视频/批量流与不可靠数据报，与 QUIC 共用 UDP 端口 47310 |
+| `compact-ctrl` | 紧凑二进制控制帧（`0x08` RTT 探测/回声、`0x09` 光标、`0x0A` 帧确认） |
 
 ## 解码
 

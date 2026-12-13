@@ -61,6 +61,13 @@ zeroize = "1.9.1"
 png = "0.18.1"
 # SSH user-auth signatures with RSA and ECDSA sign-in keys (keys.rs).
 ring = "0.17.14"
+# Native QUIC session transport (BBR + multi-stream + RFC 9221 datagrams) over
+# EasyTier's UDP data plane and direct UDP; all four crates are already in
+# EasyTier's dependency graph (Cargo.lock).
+bytes = "1.12.2"
+quinn = { version = "0.11.12", features = ["ring"] }
+rcgen = "0.14.12"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
 
 # libvpx, libaom, Opus and the system clipboard everywhere but on Android,
 # which is only a controller: its app decodes, and the clipboard is the

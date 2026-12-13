@@ -46,7 +46,7 @@
 | 分组 | 命令 |
 |---|---|
 | 这台设备 | `status`、`password`、`regenerate`、`permanent`、`name-set`、`access`、`password-grants`、`trusted`、`untrust`、`backup`、`restore`、`reset-identity` |
-| 网络 | `network`、`network-set`、`networks`、`network-profile`、`network-remove`、`network-direct`、`network-restart`、`network-backend`、`cores`、`core-install` |
+| 网络 | `network`、`network-set`、`networks`、`network-profile`、`network-remove`、`network-direct`、`network-transport`、`network-fec`、`network-restart`、`network-backend`、`cores`、`core-install` |
 | 会话与设备 | `connect`、`identify`、`close`、`allow`、`deny`、`forget`、`remove`、`devices`、`route-add`、`route-remove`、`route-prefer`、`screenshot`、`watch`、`watch-status` |
 | 密钥、隧道与登录信息 | `keys`、`keys-generate`、`keys-remove`、`authorized`、`authorized-add`、`authorized-remove`、`tunnel`、`credentials-set`、`credentials-get`、`credentials-forget` |
 | 引擎 | `background`、`helper-update`、`move`、`capture-show`、`no-logs`、`protect`、`clipboard-mine`、`legacy-ai-clear`、`logs`、`shutdown` |

@@ -386,6 +386,277 @@ async fn run(ip: IpAddr, path: &Path, fec: bool, mbit: f64, secs: u64) {
     a.stop().await;
 }
 
+/// Measures a 60 fps synthetic video stream + 100 Hz reverse input + 100 Hz
+/// forward audio over two live embedded EasyTier nodes comparing `tcp`
+/// (smoltcp + TLP), `quic` (BBR + multi-stream + RFC 9221 datagrams), and
+/// `kcp` (KCP-Turbo ARQ + multi-stream + datagrams).
+async fn run_transport(
+    ip: IpAddr,
+    path: &Path,
+    kind: crate::transport::TransportKind,
+    fec: bool,
+    mbit: f64,
+    secs: u64,
+) {
+    use crate::transport::{TransportKind, UdpHub};
+    let network = format!("kyokai-tbench-{}", uuid::Uuid::new_v4().simple());
+    let a_port = UdpSocket::bind((ip, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let flags = if fec { "enable_udp_fec = true" } else { "" };
+    let a = node(
+        &network,
+        2,
+        Some(format!("udp://{}", SocketAddr::new(ip, a_port))),
+        &[],
+        true,
+        flags,
+    )
+    .await;
+    let relay = Relay::start(ip, SocketAddr::new(ip, a_port), path.clone());
+    let b = node(
+        &network,
+        3,
+        None,
+        &[format!("udp://{}", relay.addr)],
+        true,
+        flags,
+    )
+    .await;
+    until("B links to A", || async { direct(&b, &a).await }).await;
+
+    let base = Instant::now();
+    let frame = (mbit * 1e6 / 8.0 / 60.0) as usize;
+    let to = SocketAddr::new(Ipv4Addr::new(10, 126, 0, 2).into(), PORT);
+
+    match kind {
+        TransportKind::Tcp => {
+            let server = tokio::spawn(serve(a.clone(), base, frame, secs));
+            let s = loop {
+                if let Ok(s) = b.data_plane_tcp_connect(to, Duration::from_secs(3)).await {
+                    break s;
+                }
+            };
+            let (mut r, mut w) = tokio::io::split(s);
+            w.write_all(b"v").await.unwrap();
+            let typing = Arc::new(AtomicBool::new(true));
+            let writer = tokio::spawn({
+                let typing = typing.clone();
+                async move {
+                    let mut tick = tokio::time::interval(Duration::from_millis(10));
+                    let mut msg = [0; 16];
+                    while typing.load(Ordering::Relaxed) {
+                        tick.tick().await;
+                        msg[..8].copy_from_slice(&micros(base).to_le_bytes());
+                        if w.write_all(&msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = w.shutdown().await;
+                }
+            });
+            let (mut delays, mut gap, mut last) = (Vec::new(), Duration::ZERO, None::<Instant>);
+            let mut len = [0; 4];
+            let mut body = vec![0; frame];
+            while r.read_exact(&mut len).await.is_ok() {
+                r.read_exact(&mut body).await.unwrap();
+                let sent = u64::from_le_bytes(body[..8].try_into().unwrap());
+                delays.push(Duration::from_micros(micros(base) - sent));
+                let now = Instant::now();
+                if let Some(l) = last {
+                    gap = gap.max(now - l);
+                }
+                last = Some(now);
+            }
+            typing.store(false, Ordering::Relaxed);
+            writer.await.unwrap();
+            // Cleanly finish `serve`'s second loop iteration so it returns `input` without panicking.
+            if let Ok(mut s2) = b.data_plane_tcp_connect(to, Duration::from_secs(2)).await {
+                let _ = s2.write_all(b"b").await;
+                let _ = s2.shutdown().await;
+            }
+            let input = tokio::time::timeout(Duration::from_secs(3), server)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let late = delays.iter().filter(|d| **d > LATE).count();
+            let total = delays.len().max(1);
+            println!(
+                "transportbench {:<8} {:<4} fec {} | frames {:>4} {} | late {:>5.1}% gap {:>5} ms | input {}",
+                path.name,
+                kind.as_str(),
+                u8::from(fec),
+                delays.len(),
+                spread(delays),
+                late as f64 * 100.0 / total as f64,
+                gap.as_millis(),
+                spread(input),
+            );
+        }
+        TransportKind::Quic | TransportKind::Kcp => {
+            let a_udp = a
+                .data_plane_udp_bind(PORT, Duration::from_secs(10))
+                .await
+                .expect("A binds UDP");
+            let a_hub = UdpHub::from_dataplane(a_udp, true).expect("A udp hub");
+            let b_udp = b
+                .data_plane_udp_bind(0, Duration::from_secs(10))
+                .await
+                .expect("B binds UDP");
+            let b_hub = UdpHub::from_dataplane(b_udp, false).expect("B udp hub");
+
+            let srv = tokio::spawn(async move {
+                let (mut link, _) = a_hub.accept().await.expect("A accepts");
+                let mut media = link.media.take().unwrap().activate(true).await.unwrap();
+                let mut ctrl_rx = link.control;
+                let reader = tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    let mut msg = [0u8; 16];
+                    while ctrl_rx.read_exact(&mut msg).await.is_ok() {
+                        let sent = u64::from_le_bytes(msg[..8].try_into().unwrap());
+                        got.push(Duration::from_micros(micros(base) - sent));
+                    }
+                    got
+                });
+                let end = Instant::now() + Duration::from_secs(secs);
+                let mut tick = tokio::time::interval(Duration::from_micros(16_667));
+                let mut body = vec![0u8; frame];
+                while Instant::now() < end {
+                    tick.tick().await;
+                    body[..8].copy_from_slice(&micros(base).to_le_bytes());
+                    if media
+                        .video_tx
+                        .write_all(&(frame as u32).to_le_bytes())
+                        .await
+                        .is_err()
+                        || media.video_tx.write_all(&body).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = media.video_tx.shutdown().await;
+                tokio::time::timeout(Duration::from_secs(2), reader)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_default()
+            });
+
+            let mut link = match kind {
+                TransportKind::Quic => b_hub
+                    .connect_quic(to, Duration::from_secs(5))
+                    .await
+                    .expect("B quic connects"),
+                TransportKind::Kcp => b_hub
+                    .connect_kcp(to, Duration::from_secs(5))
+                    .await
+                    .expect("B kcp connects"),
+                TransportKind::Tcp => unreachable!(),
+            };
+            let mut media = link.media.take().unwrap().activate(false).await.unwrap();
+            let mut ctrl_tx = link.control;
+            let typing = Arc::new(AtomicBool::new(true));
+            let writer = tokio::spawn({
+                let typing = typing.clone();
+                async move {
+                    let mut tick = tokio::time::interval(Duration::from_millis(10));
+                    let mut msg = [0u8; 16];
+                    while typing.load(Ordering::Relaxed) {
+                        tick.tick().await;
+                        msg[..8].copy_from_slice(&micros(base).to_le_bytes());
+                        if ctrl_tx.write_all(&msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = ctrl_tx.shutdown().await;
+                }
+            });
+
+            let (mut delays, mut gap, mut last) = (Vec::new(), Duration::ZERO, None::<Instant>);
+            let mut len = [0u8; 4];
+            let mut body = vec![0u8; frame];
+            let deadline = Instant::now() + Duration::from_secs(secs + 4);
+            while Instant::now() < deadline
+                && tokio::time::timeout(Duration::from_secs(2), media.video_rx.read_exact(&mut len))
+                    .await
+                    .is_ok_and(|r| r.is_ok())
+            {
+                if tokio::time::timeout(
+                    Duration::from_secs(2),
+                    media.video_rx.read_exact(&mut body),
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+                let sent = u64::from_le_bytes(body[..8].try_into().unwrap());
+                delays.push(Duration::from_micros(micros(base) - sent));
+                let now = Instant::now();
+                if let Some(l) = last {
+                    gap = gap.max(now - l);
+                }
+                last = Some(now);
+            }
+            typing.store(false, Ordering::Relaxed);
+            let _ = writer.await;
+            let input = tokio::time::timeout(Duration::from_secs(3), srv)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let late = delays.iter().filter(|d| **d > LATE).count();
+            let total = delays.len().max(1);
+            println!(
+                "transportbench {:<8} {:<4} fec {} | frames {:>4} {} | late {:>5.1}% gap {:>5} ms | input {}",
+                path.name,
+                kind.as_str(),
+                u8::from(fec),
+                delays.len(),
+                spread(delays),
+                late as f64 * 100.0 / total as f64,
+                gap.as_millis(),
+                spread(input),
+            );
+        }
+    }
+    drop(relay);
+    b.stop().await;
+    a.stop().await;
+}
+
+#[ignore = "two live EasyTier nodes comparing TCP, QUIC (BBR) and KCP-Turbo; run by hand, in release"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transportbench() {
+    use crate::transport::TransportKind;
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    let paths: Vec<Path> = env(
+        "LINKBENCH_PATHS",
+        "lan:2:0:1:0,near:20:0:1:5,loss:20:1:1:12,bursty:40:0.5:4:50",
+    )
+    .split(',')
+    .map(Path::parse)
+    .collect();
+    let mbit: f64 = env("LINKBENCH_MBIT", "4").parse().unwrap();
+    let secs: u64 = env("LINKBENCH_SECONDS", "8").parse().unwrap();
+    let ip = lan_ip();
+    println!(
+        "transportbench: stream {mbit} Mbit/s for {secs} s a run (TCP vs QUIC-BBR vs KCP-Turbo)"
+    );
+    for path in &paths {
+        for (kind, fec) in [
+            (TransportKind::Tcp, true),
+            (TransportKind::Quic, false),
+            (TransportKind::Kcp, false),
+        ] {
+            run_transport(ip, path, kind, fec, mbit, secs).await;
+        }
+    }
+}
+
 #[ignore = "two live EasyTier nodes on the LAN address; run by hand, in release"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn linkbench() {

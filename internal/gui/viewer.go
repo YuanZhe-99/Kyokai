@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,6 +77,16 @@ type hostStats struct {
 	// QueueMS is the host's measured delivery/writer queue delay in ms above
 	// baseline RTT (0 from 1.2.2 and older hosts).
 	QueueMS int `json:"queue_ms,omitempty"`
+	// Transport is the active session transport ("quic", "kcp", "tcp").
+	Transport string `json:"transport,omitempty"`
+	// Underlay is the active underlay tunnel protocol ("udp", "tcp", "quic", "direct-ip").
+	Underlay string `json:"underlay,omitempty"`
+	// LossPct is the EasyTier underlay ping loss rate in percent.
+	LossPct float32 `json:"loss_pct,omitempty"`
+	// FECActive reports whether EasyTier UDP FEC is active on the peer link.
+	FECActive bool `json:"fec_active,omitempty"`
+	// PacingKbps is the host's active video chunk pacing ceiling (0: bypassed).
+	PacingKbps int `json:"pacing_kbps,omitempty"`
 }
 
 // hostPointer is where the host's pointer is (media CURSOR), as fractions
@@ -3587,7 +3598,11 @@ func viewPath(b bar, out bool) pathView {
 	if start.I444 {
 		codec += " 4:4:4"
 	}
-	tip := fmt.Sprintf("%d×%d · %s · %.0f fps · %.0f kbit/s", start.Width, start.Height, codec, b.fps, b.kbps) + "\n" +
+	header := fmt.Sprintf("%d×%d · %s · %.0f fps · %.0f kbit/s", start.Width, start.Height, codec, b.fps, b.kbps)
+	if b.host.Transport != "" {
+		header += " · " + strings.ToUpper(b.host.Transport)
+	}
+	tip := header + "\n" +
 		L.ViewerEncoding(codec, implLabel(codecImpl{start.Encoder, start.Hardware})) + "\n" +
 		L.ViewerDecoding(codec, implLabel(b.decoder)) + "\n" +
 		L.ViewerTimes(b.host.EncodeMS, b.host.DelayMS, int(b.decodeMS+0.5), int(b.drawMS+0.5), int(b.fps+0.5), b.host.FPS)
