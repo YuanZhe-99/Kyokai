@@ -2576,3 +2576,65 @@ func TestDisplayConfigAfterReconnect(t *testing.T) {
 		}
 	}
 }
+
+// TestNetworkReloadsAfterFailedInitialLoad verifies that a transient failure
+// fetching network profiles (e.g. while the helper restarts during an update)
+// does not permanently mark the Network page as loaded with an empty list
+// ("No network yet"), and recovers as soon as statusPushed arrives.
+func TestNetworkReloadsAfterFailedInitialLoad(t *testing.T) {
+	a := demoApp(t)
+	a.socket = filepath.Join(t.TempDir(), "missing.sock")
+	a.net.loaded = false
+	a.net.loadErr = false
+	a.net.profiles = nil
+	a.status.Network.Networks = []localapi.NetworkState{
+		{ID: "n1", Label: "Default Kyokai Network", Joined: true, State: "connecting"},
+	}
+
+	a.loadNetworks()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		a.mu.Lock()
+		busy := a.busy["network"]
+		loaded := a.net.loaded
+		loadErr := a.net.loadErr
+		a.mu.Unlock()
+		if !busy {
+			if loaded {
+				t.Fatal("failed loadNetworks must not mark net.loaded = true")
+			}
+			if !loadErr {
+				t.Fatal("failed loadNetworks must set net.loadErr = true")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("loadNetworks stayed busy")
+		}
+	}
+
+	// While loadErr is true, the Network page must not show "No network yet".
+	a.page = pageNetwork
+	tt := ui.NewTester(a.networkView, 900, 700)
+	tt.Frame()
+	if _, shown := tt.Find(L.NetworkNone()); shown {
+		t.Fatal("Network page showed 'No network yet' after a failed profile load")
+	}
+
+	// Once the engine pushes a fresh status, loadErr clears so the page reloads.
+	a.statusPushed(&localapi.Status{
+		Version: version.Version,
+		Started: time.Now(),
+		Network: localapi.NetworkStatus{
+			State: "online",
+			Networks: []localapi.NetworkState{
+				{ID: "n1", Label: "Default Kyokai Network", Joined: true, State: "online"},
+			},
+		},
+	})
+	a.mu.Lock()
+	loaded, loadErr := a.net.loaded, a.net.loadErr
+	a.mu.Unlock()
+	if loaded || loadErr {
+		t.Fatalf("after statusPushed: loaded=%v loadErr=%v, want false/false", loaded, loadErr)
+	}
+}

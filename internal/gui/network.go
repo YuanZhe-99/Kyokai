@@ -18,6 +18,7 @@ import (
 // for adding a network (id "") or editing one.
 type netState struct {
 	loaded       bool
+	loadErr      bool
 	direct       bool
 	latencyFirst bool
 	transport    string // "auto", "quic", "kcp", "tcp"
@@ -84,7 +85,7 @@ func (a *App) networkView() {
 		a.withEngineReady(func() {
 			a.ensureSigs()
 			a.mu.Lock()
-			needLoad := !a.net.loaded && !a.busy["network"]
+			needLoad := !a.net.loaded && !a.net.loadErr && !a.busy["network"]
 			a.mu.Unlock()
 			if needLoad {
 				a.loadNetworks()
@@ -303,7 +304,7 @@ func (a *App) networksSection() {
 			}
 			a.mu.Unlock()
 			if !st.loaded {
-				if !busy {
+				if !st.loadErr && !busy {
 					a.loadNetworks()
 				}
 				r.block("net-loading", func() { busyMark(L.NetworkTitle(), busySizeLarge) })
@@ -535,7 +536,7 @@ func networkLabel(p localapi.NetworkProfile) string {
 // loadNetworks fetches the networks kept (never a secret).
 func (a *App) loadNetworks() {
 	a.mu.Lock()
-	if a.busy["network"] {
+	if a.busy["network"] || a.net.loadErr {
 		a.mu.Unlock()
 		return
 	}
@@ -546,11 +547,14 @@ func (a *App) loadNetworks() {
 		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestNetworkProfiles})
 		a.update(func() {
 			delete(a.busy, "network")
-			a.net.loaded = true
 			if err != nil || resp.Networks == nil {
+				a.net.loaded = false
+				a.net.loadErr = true
 				a.setToast(L.EngineDown(), true)
 				return
 			}
+			a.net.loaded = true
+			a.net.loadErr = false
 			a.net.take(resp.Networks)
 		})
 	}()
@@ -572,10 +576,14 @@ func (a *App) changeNetworks(req localapi.Request, done func()) {
 			case errors.As(err, &refused):
 				a.setToast(refused.Message, true)
 				a.net.loaded = false
+				a.net.loadErr = false
 			case err != nil || resp.Networks == nil:
 				a.setToast(L.EngineDown(), true)
 				a.net.loaded = false
+				a.net.loadErr = true
 			default:
+				a.net.loaded = true
+				a.net.loadErr = false
 				a.net.take(resp.Networks)
 				if done != nil {
 					done()

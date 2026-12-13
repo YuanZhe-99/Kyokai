@@ -1,6 +1,14 @@
 # 版本历史
 
-## 1.3.2（2026-12-13）
+## 1.3.3（2026-12-13）
+
+- **修复 EasyTier 直连监听端口冲突（`kyokai-core`）**：移除 `1.3.2` 中新增并与 `udp://0.0.0.0:{port}` 占用同一 UDP 端口的 `quic://0.0.0.0:{port}` 底层监听（该冲突会导致所有开启“尝试直接连接”或助手模式的网络启动即报 `Address already in use` / `os error 48` / `os error 10048`）。EasyTier 原有的 `tcp://` 与 `udp://` 直连监听已可稳定承载 Kyokai 数据面的 QUIC-BBR 与 KCP-Turbo 会话（新增真机节点启动回归测试 `direct_node_starts_listeners_without_port_collision`）。
+- **修复引擎重启期间网络页误显示“暂无网络”（`internal/gui`）**：`loadNetworks` 在引擎/助手重启瞬间拉取配置失败时不再将 `net.loaded` 锁死为 `true`，引擎恢复并推送状态后 `statusPushed` 会自动清除错误标记并重新拉取已保存网络列表（`TestNetworkReloadsAfterFailedInitialLoad`）。
+- **修复 Windows CI 测试竞态（`kyokai-core`）**：`full_pq_sessions_run_over_quic_and_kcp_on_one_udp_hub` 改为等待会话进入 `State::Connected` 后再发送无界面 `no-codec` 测试流请求，避免被 `Side::controller` 提前排空丢弃。
+- **Android**：`versionCode = 10303`。
+- **上游**：已检查，未变：MyGo v1.0.0-beta.13、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-13 检查）。
+
+## 1.3.2（2026-12-13，已撤销，由 1.3.3 替代）
 
 - **多传输协议会话栈——QUIC-BBR、纯 Rust KCP-Turbo ARQ 与零队头阻塞数据报（`kyokai-core`、`internal/*`）**：新增 `transport.rs`（`UdpHub`、`quinn` QUIC + BBR 拥塞控制 + 1200 B 固定 MTU + RFC 9221 不可靠数据报）与 `kcp.rs`（纯 Rust KCP-Turbo ARQ：10 ms 滴答、30 ms 最小 RTO、1.5× 退避、2 次快重传、32 位 SACK、按通道背压与突发匀流），在不开启 EasyTier 不安全回环代理（保持 `disable_quic_input = true`、`disable_kcp_input = true`）的前提下，在 EasyTier 数据面与按地址直连的同一 UDP 端口（`47310`）上自动复用。会话将控制、视频与批量数据拆分为独立多流，并将探测、光标与帧确认迁移至不可靠数据报，各通道采用绑定 Noise + ML-KEM-1024 握手的独立 HKDF-SHA256 ChaCha20-Poly1305 密钥加密（数据报附带 64 包抗重放滑窗）。本地 API、CLI（`kyokai network-transport`、`kyokai network-fec`）与“设置 › 网络 › 高级”新增 `network.transport`（默认 `auto` = QUIC 优先 + 350 ms Happy-Eyeballs 回退 TCP；可选 `quic`/`kcp`/`tcp`）与 `network.udp_fec`（默认 `auto` = 仅 TCP 会话开启 EasyTier UDP FEC；可选 `on`/`off`）；EasyTier 直连监听同时加入 `quic://`。在真实双内嵌 EasyTier 节点发布构建 `transportbench` 中，`near:20:0:1:5` 帧耗时 p99 由 TCP+FEC 的 `668 ms`（`94.7 %` 迟到）降至 QUIC-BBR 的 `34 ms`（`0.0 %` 迟到，输入 p99 `10 ms`）与 KCP-Turbo 的 `48 ms`（`0.0 %` 迟到），同时省去 20 % 链路 FEC 冗余流量（[networking.md](networking.md)、[protocol.md](protocol.md)、[platform-notes.md](platform-notes.md)）。
 - **内置 smoltcp RFC 8985 尾包丢失探测（`core/third_party/smoltcp`）**：在 TCP 回退路径新增 TLP（`remote_has_sack`、`rto_count == 0`），丢尾包时约 2 个 RTT 即可恢复，无需等待 200 ms 以上 RTO 或折半拥塞窗口（`tail_loss_probe_recovers_before_rto`；`core/third_party/smoltcp/KYOKAI.md`）。

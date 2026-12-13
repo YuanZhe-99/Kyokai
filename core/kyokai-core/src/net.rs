@@ -3348,11 +3348,7 @@ private_mode = true
         off = !direct,
         protocol = if direct { "udp" } else { "tcp" },
         listeners = match listen.filter(|_| direct) {
-            Some(port) => {
-                format!(
-                    r#""tcp://0.0.0.0:{port}", "udp://0.0.0.0:{port}", "quic://0.0.0.0:{port}""#
-                )
-            }
+            Some(port) => format!(r#""tcp://0.0.0.0:{port}", "udp://0.0.0.0:{port}""#),
             None => String::new(),
         },
         // STUN only serves hole punching; its UDP sockets on every address
@@ -4157,7 +4153,9 @@ mod tests {
                 !direct,
                 "no STUN without direct paths"
             );
-            // On: devices on the same network reach TCP, UDP and QUIC listeners directly.
+            // On: devices on the same network reach TCP and UDP listeners
+            // directly (never a second UDP-based scheme such as quic:// on the
+            // same port, which collides with udp:// and fails with EADDRINUSE).
             let listeners: Vec<String> = cfg
                 .get_listeners()
                 .unwrap_or_default()
@@ -4165,11 +4163,7 @@ mod tests {
                 .map(|u| u.to_string())
                 .collect();
             let want: &[&str] = if direct {
-                &[
-                    "tcp://0.0.0.0:47311",
-                    "udp://0.0.0.0:47311",
-                    "quic://0.0.0.0:47311",
-                ]
+                &["tcp://0.0.0.0:47311", "udp://0.0.0.0:47311"]
             } else {
                 &[]
             };
@@ -4179,6 +4173,49 @@ mod tests {
         // No free port: direct paths without a listener.
         let cfg = config(&s, "100000002", true, false, false, None).unwrap();
         assert!(cfg.get_listeners().unwrap_or_default().is_empty());
+    }
+
+    /// Regression for 1.3.2 (`os error 48` / `os error 10048`): starting a
+    /// real embedded EasyTier node with `direct = true` and a chosen listen
+    /// port must bind its listeners cleanly without port collisions.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn direct_node_starts_listeners_without_port_collision() {
+        let Some(port) = free_port(&[]) else {
+            return eprintln!("skipped: no port of the range is free");
+        };
+        let p = profile(&[], "kyokai-direct-bind-test", "bind-test-secret");
+        let cfg = config(&p, "100000002", true, false, false, Some(port)).unwrap();
+        let node = create_native_instance(cfg).unwrap();
+        let run = tokio::time::timeout(Duration::from_secs(5), node.start()).await;
+        match run {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                panic!("direct EasyTier node failed to start listeners on port {port}: {e:#}")
+            }
+            Err(_) => panic!("direct EasyTier node timed out starting listeners on port {port}"),
+        }
+        // Also verify Kyokai's data-plane TCP + UDP (QUIC/KCP) listeners bind
+        // cleanly once DHCP assigns the node's virtual address.
+        let addr_deadline = Instant::now() + Duration::from_secs(5);
+        while node.node_snapshot().await.ipv4_addr.is_none() && Instant::now() < addr_deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            node.node_snapshot().await.ipv4_addr.is_some(),
+            "direct EasyTier node should obtain a DHCP virtual IPv4 address"
+        );
+        let tcp = node
+            .data_plane_tcp_bind(KYOKAI_PORT, Duration::from_secs(3))
+            .await
+            .expect("data_plane_tcp_bind(47310)");
+        let udp = node
+            .data_plane_udp_bind(KYOKAI_PORT, Duration::from_secs(3))
+            .await
+            .expect("data_plane_udp_bind(47310)");
+        let hub = crate::transport::UdpHub::from_dataplane(udp, true)
+            .expect("UdpHub::from_dataplane(47310)");
+        drop((tcp, hub));
+        node.stop().await;
     }
 
     /// The port check finds a port of the range, and skips one taken by

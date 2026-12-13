@@ -234,12 +234,23 @@ func (a *App) attachedStatus(ctx context.Context) func(*localapi.Status) error {
 // run waits for macOS to answer whether Kyokai may show them).
 func (a *App) statusPushed(st *localapi.Status) {
 	var asking string
+	var reloadNets bool
 	a.updateStatus(func() {
 		if a.status == nil || a.status.PasswordSerial != st.PasswordSerial {
 			a.password, a.showPassword = "", false
 		}
 		if fresh := newRequests(a.status, st); len(fresh) > 0 {
 			asking = fresh[0].DeviceID
+		}
+		// If the engine restarted or an earlier network.profiles fetch failed
+		// while the engine was restarting, clear the stale failure/empty state
+		// so the Network page immediately re-fetches saved profiles instead of
+		// showing "No network yet".
+		reconnected := !a.connected || (a.status != nil && !st.Started.IsZero() && !a.status.Started.Equal(st.Started))
+		if !a.busy["network"] && (reconnected || a.net.loadErr || (a.net.loaded && len(a.net.profiles) == 0 && len(st.Network.Networks) > 0)) {
+			a.net.loaded = false
+			a.net.loadErr = false
+			reloadNets = true
 		}
 		a.permissionsChanged(st)
 		a.helperChanged(st)
@@ -254,6 +265,9 @@ func (a *App) statusPushed(st *localapi.Status) {
 	// The connections' tabs follow the sessions (main thread), with or
 	// without the main window.
 	a.later(func() {
+		if reloadNets {
+			a.bumpUI()
+		}
 		a.syncViewers()
 		if runtime.GOOS == "android" {
 			a.mobileSyncSessions()

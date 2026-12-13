@@ -1,6 +1,26 @@
 # Version history
 
-## 1.3.2 (2026-12-13)
+## 1.3.3 (2026-12-13)
+
+- **Fix EasyTier direct-listener port collision (`kyokai-core`)**: removed the conflicting
+  `quic://0.0.0.0:{port}` EasyTier underlay listener added in `1.3.2` (which collided on the same
+  UDP port as `udp://0.0.0.0:{port}` and failed every direct-mode network with `Address already in
+  use` / `os error 48` / `os error 10048`). EasyTier's existing `tcp://` and `udp://` direct
+  listeners carry Kyokai's data-plane QUIC-BBR and KCP-Turbo sessions cleanly without a second
+  underlay UDP listener (`direct_node_starts_listeners_without_port_collision`).
+- **Fix Network page falsely showing "No network yet" after an engine restart (`internal/gui`)**:
+  `loadNetworks` no longer locks `net.loaded = true` with an empty list when the initial profile
+  fetch fails during an engine/helper restart, and `statusPushed` automatically clears the failed
+  load state and reloads saved networks once the engine reconnects
+  (`TestNetworkReloadsAfterFailedInitialLoad`).
+- **Fix Windows CI test race (`kyokai-core`)**: `full_pq_sessions_run_over_quic_and_kcp_on_one_udp_hub`
+  now waits for `State::Connected` before requesting the headless `no-codec` test pattern so
+  `Side::controller` never drains the request before `run_with_media` starts.
+- **Android**: `versionCode = 10303`.
+- **Upstreams**: checked, unchanged: MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`), RustDesk
+  1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-13).
+
+## 1.3.2 (2026-12-13, revoked — superseded by 1.3.3)
 
 - **Multi-transport session stack — QUIC-BBR, pure-Rust KCP-Turbo ARQ & zero-HOL datagrams (`kyokai-core`, `internal/*`)**:
   added `transport.rs` (`UdpHub`, `quinn` QUIC with BBR congestion control, 1200 B fixed MTU and
