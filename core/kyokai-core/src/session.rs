@@ -13314,17 +13314,48 @@ mod hardening_tests {
                 None,
             ));
 
-            // Request synthetic test pattern stream so test runs headless.
+            // Wait until `Sessions::side` has marked the session `Connected`
+            // (after `Side::controller` drains pre-connect control messages)
+            // before requesting the headless `no-codec` test pattern; sending
+            // earlier lets `Side::controller` discard the request and leaves a
+            // static headless Windows desktop emitting only 1 initial keyframe.
+            let conn_deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < conn_deadline {
+                if ctrl
+                    .sessions
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .1
+                    .iter()
+                    .any(|e| e.id == cid && e.state == State::Connected)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             let _ = ctrl_tx
                 .send(json!({"type": "codecs", "decode": ["none"], "i444": []}))
                 .await;
 
-            let deadline = Instant::now() + Duration::from_secs(6);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut in_pattern = false;
             let mut got_frames = 0usize;
             let mut got_transport = String::new();
-            while Instant::now() < deadline && (got_frames < 3 || got_transport.is_empty()) {
+            while Instant::now() < deadline
+                && (!in_pattern || got_frames < 3 || got_transport.is_empty())
+            {
                 match queue.pop(Duration::from_millis(100)) {
-                    Ok(p) if p.first() == Some(&media::packet::FRAME) => got_frames += 1,
+                    Ok(p) if p.first() == Some(&media::packet::VIDEO_START) => {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&p[1..])
+                            && v["codec"].as_str() == Some("raw-rgba")
+                        {
+                            in_pattern = true;
+                        }
+                    }
+                    Ok(p) if p.first() == Some(&media::packet::FRAME) && in_pattern => {
+                        got_frames += 1;
+                    }
                     Ok(p) if p.first() == Some(&media::packet::STATS) => {
                         if let Ok(v) = serde_json::from_slice::<Value>(&p[1..])
                             && let Some(t) = v["transport"].as_str()
@@ -13339,8 +13370,8 @@ mod hardening_tests {
             stop.notify_one();
             let _ = tokio::time::timeout(Duration::from_secs(3), c_task).await;
             assert!(
-                got_frames >= 3,
-                "{want_kind:?}: expected >= 3 frames over multi-channel link, got {got_frames}"
+                in_pattern && got_frames >= 3,
+                "{want_kind:?}: expected >= 3 raw-rgba frames over multi-channel link, got {got_frames} (in_pattern={in_pattern})"
             );
             assert_eq!(
                 got_transport,
