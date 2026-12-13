@@ -1582,14 +1582,19 @@ func (vw *viewerWindow) panesView() {
 		vw.mu.Unlock()
 		vw.areaSig.Set(ar)
 	})
+	// area absorbs no-op drops inside the panes container (e.g. dropping a pane
+	// back onto itself or on the gap between panes) so DragData does not treat
+	// the release as a tear-off outside Kyokai. Leaving area for a child drop
+	// zone must not clear dragged: MyGo fires area.OnDragOver(false)
+	// synchronously before zone.OnDragOver(true) (and before dataTarget on
+	// native drops), which would unmount the zone and make it flicker on every
+	// move; attachTabDrag and OnDrop clear dragged when the drag ends.
 	area.OnDragOver(func(dr tabDrag, over bool) {
 		if dr.key == "" {
 			return
 		}
 		if over {
 			vw.setDragged(dr.key)
-		} else {
-			vw.clearDragged(dr.key)
 		}
 	}).OnDrop(func(dr tabDrag, _ ui.Point) {
 		if dr.key == "" {

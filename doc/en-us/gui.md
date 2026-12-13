@@ -101,9 +101,10 @@ when `SCREENSHOT_DIR` is set.
   group of four only the middle shows); dropped in a pane's middle it takes that pane's place, and
   that pane keeps an entry of its own. A pane of the group shown, dragged by its header or its row
   in the group's card, only swaps places with the pane it is dropped on: that pane shows one zone,
-  Swap places (`paneDraw.zones`). Dropped on the sidebar's list a pane leaves its group for an
-  entry of its own. A drop takes effect once the frame is drawn (`dropLater`): changing the panes
-  halfway through it drew a desktop twice and crashed. A group left with one pane is that pane's entry; an emptied entry goes and the one
+  Swap places (`viewerWindow.zonesFor`). Dropped on the sidebar's list a pane leaves its group for an
+  entry of its own. While a drag is active (`attachTabDrag`), `panesView` keeps the panes' drop zones
+  mounted across pointer transitions between the panes container and child zones (never clearing
+  `dragged` on `area.OnDragOver(false)`) and clears `dragged` when the drag drops or ends. A group left with one pane is that pane's entry; an emptied entry goes and the one
   before it shows; with nothing left, Home shows. The dividers move, and stop where a pane would
   go below its minimum (`keepRoom`; MyGo's split keeps none of its own).
 - **Pane sizes.** A pane in a group is at least 360 × 280 points (`paneMinW`, `paneMinH`), so

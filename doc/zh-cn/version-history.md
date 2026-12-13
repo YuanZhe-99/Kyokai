@@ -1,5 +1,11 @@
 # 版本历史
 
+## 1.3.1（2026-12-13）
+
+- **修复分屏小窗交换位置失效与闪烁（`internal/gui`）**：不再在 `panesView` 外层容器 `area.OnDragOver(false)` 中清除 `dragged`——此前指针从容器移入子放置区时 MyGo 会先同步触发 `area.OnDragOver(false)`（原生拖放放下前也会先清理悬停），导致“交换位置”放置区在每次移动时反复卸载与重新挂载、提示持续闪烁且松手无法交换。现在拖动期间放置区保持稳定挂载，放下即可正常交换位置（`TestPaneSwapAcrossAreaDoesNotFlicker`；[gui.md](gui.md)，“分组”）。
+- **Android**：`versionCode = 10301`。
+- **上游**：已检查，未变：MyGo v1.0.0-beta.12、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（2026-12-13 检查）。
+
 ## 1.3.0（2026-12-13）
 
 - **高刷串流与原尺寸 `raw-rgba`/`mjpeg` 解码修复（`core/third_party/rustdesk-qos`、`kyokai-core`、`internal/gui`）**：将 `VideoQoS` `MAX_FPS` 由 120 提升至 240，下调帧率上限立即生效并引入拥塞感知输入提帧（`user_in_congestion`），使最高 240 fps 的各档位稳定收敛并在排队/拥塞时及时退让；将 NV12 `Bitmap.UpdateYUV` 限定为仅对输出 YUV 的编解码器启用（`codecOutputsYUV` / `wantsNV12`），修复原尺寸 `raw-rgba` 占位画面与 NanoKVM `mjpeg` 解码失败（`TestViewerShowFullSizeRawAndMJPEG`；[remote-desktop.md](remote-desktop.md)）。

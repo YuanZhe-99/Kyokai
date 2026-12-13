@@ -1,5 +1,17 @@
 # Version history
 
+## 1.3.1 (2026-12-13)
+
+- **Split-pane Swap drop fix (`internal/gui`)**: stopped clearing `dragged` in `panesView`'s outer
+  `area.OnDragOver(false)`, which previously fired synchronously before a child drop zone's
+  `OnDragOver(true)` (and before drop target lookup on native drags), unmounting the Swap zone on
+  every move so the prompt flashed and swapping panes failed. Dragged panes now keep their drop
+  zones steadily mounted across container-to-zone transitions and swap cleanly on drop
+  (`TestPaneSwapAcrossAreaDoesNotFlicker`; [gui.md](gui.md), "Groups").
+- **Android**: `versionCode = 10301`.
+- **Upstreams**: checked, unchanged: MyGo v1.0.0-beta.12, EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5
+  (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked 2026-12-13).
+
 ## 1.3.0 (2026-12-13)
 
 - **High-FPS streaming & full-size `raw-rgba`/`mjpeg` decode fixes (`core/third_party/rustdesk-qos`, `kyokai-core`, `internal/gui`)**:
