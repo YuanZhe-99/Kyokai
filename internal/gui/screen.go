@@ -186,9 +186,19 @@ func (sc *screenClient) picturing() bool {
 
 // barInHead decides whether the RDP/VNC toolbar docks into the pane's header,
 // by the desktop toolbar's rule (viewer.barInHead, barStays).
-func (sc *screenClient) barInHead(empty float32, whole bool) bool {
-	sc.inHead = barStays(sc.picturing(), sc.inHead, whole, empty, sc.headW, sc.barW)
+func (sc *screenClient) barInHead(empty float32) bool {
+	sc.inHead = barStays(sc.picturing(), sc.inHead, empty, sc.headW, sc.barW)
 	return sc.inHead
+}
+
+// recordHeadW remembers the widest the toolbar has been in the header or top
+// tab without firing signals, returning true if headW grew.
+func (sc *screenClient) recordHeadW(w float32) bool {
+	if w <= sc.headW {
+		return false
+	}
+	sc.headW = w
+	return true
 }
 
 // fold folds or unfolds the floating toolbar and saves the preference.
@@ -1299,20 +1309,12 @@ func (sc *screenClient) hudText() string {
 }
 
 // headBar renders the RDP/VNC toolbar in the pane's header without the grip or
-// fold toggle (which only the floating toolbar carries).
+// fold toggle (which only the floating toolbar carries); its width is tracked
+// by viewerWindow.measureHeadBar.
 func (sc *screenClient) headBar(s *serviceTab) {
 	sc.ensureSigs()
 	s.ensureSigs()
-	barEl := ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
-	barSize := barEl.Size()
-	ui.Watch(barSize.Get, func(sz ui.Size, _ ui.Size) {
-		// The widest it has been, as for the desktop's (viewer.headBar).
-		if sz.Width > sc.headW {
-			sc.headW = sz.Width
-			s.headWSig.Set(sz.Width)
-		}
-	})
-	barEl.Children(func() {
+	ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
 		ui.Toolbar(func() { sc.barControls(s) }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
 	})
 }
@@ -1375,7 +1377,9 @@ func (sc *screenClient) toolbar(s *serviceTab, stageSize ui.Reader[ui.Size]) {
 					if s2.Width > 0 && s2.Width != sc.barW {
 						sc.barW = s2.Width
 						barWSig.Set(s2.Width)
-						s.headWSig.Set(s2.Width)
+						if sc.headW == 0 {
+							s.headWSig.Set(s2.Width)
+						}
 					}
 				})
 				barEl.Children(func() {

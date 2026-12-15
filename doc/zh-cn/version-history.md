@@ -1,5 +1,14 @@
 # 版本历史
 
+## 1.4.3（2026-12-15）
+
+- **修复查看器控制栏在标题栏与顶栏选项卡边界持续闪烁（`internal/gui`）**：
+  - 将 `paneHeader` 中间空白区域包裹在单一 `Basis(0)`/`Grow(1)` 容器（`head-drag`）内，使其测量宽度无论桌面/RDP/VNC 控制栏停靠或浮动都保持不变（消除 8 点额外间距损耗，并根除因 `checkSizes` 创建顺序在 `headBar` 汇报新宽度前即卸载控制栏导致 `headW` 滞留旧值、在贴靠半屏宽度下 `VideoStart` 与 `DISPLAYS` 到来后逐帧在标题栏与悬浮栏之间反复闪烁的问题）。
+  - 通过 `viewerWindow.measureHeadBar` 统一测量停靠中的控制栏宽度，在触发 `ctlRev` 与 `headWSig` 信号之前同时写入 `headW` 与 `ctlW[key].bar`，并在已知 `headW > 0` 后不再让悬浮控制栏尺寸覆盖 `headWSig`。
+  - 将 `topTabsView` 的选项卡列表与拖动区包裹在单一不变容器 `top-strip` 内，并直接测量当前选项卡自身标题与边框宽度（`pillOwnSig`）替代 `pill.w - ctl` 减法，消除控制栏变宽或其他选项卡切换名称/图标形态时顶栏与悬浮栏之间的反复闪烁（`TestBarDockingNeverOscillates`；[gui.md](gui.md)）。
+- **Android** 使用 `versionCode = 10403`。
+- **上游**于 2026-12-15 检查，均未变更。MyGo v1.0.0-beta.13、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0。
+
 ## 1.4.2（2026-12-15）
 
 - **Android 全面摸排与叠层触控修复（`internal/gui`）**：

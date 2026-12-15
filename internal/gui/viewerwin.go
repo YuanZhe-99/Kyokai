@@ -137,13 +137,15 @@ type viewerWindow struct {
 	// areaSig is the panes' room as last laid out.
 	areaSig *ui.Signal[size]
 	// inTabSig is inTab for the views; ctlRev bumps as ctlW changes;
-	// pillSig is the shown tab's width in the top tab bar and the key of the
-	// pane whose controls it may hold; stripSig the form of the other top
-	// tabs (fitTabs).
-	inTabSig *ui.Signal[string]
-	ctlRev   *ui.Signal[uint64]
-	pillSig  *ui.Signal[pillWidth]
-	stripSig *ui.Signal[stripFit]
+	// pillSig is the shown tab's total width in the top tab bar (for fitTabs);
+	// pillOwnSig is its own width without controls (for controlsInTab, so a
+	// widening toolbar never inflates own before measureHeadBar updates ctlW);
+	// stripSig is the form of the other top tabs (fitTabs).
+	inTabSig   *ui.Signal[string]
+	ctlRev     *ui.Signal[uint64]
+	pillSig    *ui.Signal[pillWidth]
+	pillOwnSig *ui.Signal[pillWidth]
+	stripSig   *ui.Signal[stripFit]
 }
 
 // ctlWidths are the widest a pane's controls have been, in its header or its
@@ -172,6 +174,7 @@ func (vw *viewerWindow) ensureSigs() {
 		vw.inTabSig = ui.NewSignal("")
 		vw.ctlRev = ui.NewSignal[uint64](0)
 		vw.pillSig = ui.NewSignal(pillWidth{})
+		vw.pillOwnSig = ui.NewSignal(pillWidth{})
 		vw.stripSig = ui.NewSignal(stripFit{})
 	})
 }
@@ -248,6 +251,39 @@ func (vw *viewerWindow) measureCtl(el ui.Element, key string, part func(*ctlWidt
 	})
 }
 
+// measureHeadBar keeps the widest laid-out width of pane key's docked toolbar
+// across both the tab's headW and the window's ctlW[key].bar, updating both
+// before signaling ctlRev and headWSig so neither paneHeader nor
+// watchTabControls can unmount the toolbar before both widths are recorded.
+func (vw *viewerWindow) measureHeadBar(el ui.Element, key string, hb headToolbarTab) {
+	vw.ensureSigs()
+	sz := el.Size()
+	ui.Watch(sz.Get, func(s, _ ui.Size) {
+		if s.Width <= 0 {
+			return
+		}
+		hbWider := hb.recordHeadW(s.Width)
+		vw.mu.Lock()
+		if vw.ctlW == nil {
+			vw.ctlW = map[string]ctlWidths{}
+		}
+		cw := vw.ctlW[key]
+		ctlWider := s.Width > cw.bar
+		if ctlWider {
+			cw.bar = s.Width
+			vw.ctlW[key] = cw
+		}
+		vw.mu.Unlock()
+		if ctlWider {
+			bumpSignal(vw.ctlRev)
+		}
+		if hbWider {
+			_, headWSig, _ := hb.barSignals()
+			headWSig.Set(s.Width)
+		}
+	})
+}
+
 // hasToolbar reports whether pane v has a toolbar that docks (a desktop, a
 // Remote Desktop or VNC screen).
 func hasToolbar(v tab) bool {
@@ -311,8 +347,8 @@ func (vw *viewerWindow) tabControls(v tab) {
 			hb.holdInHead()
 			tabRule()
 			bar := ui.Row().Key("tab-bar-"+key).Style(style.Align(style.Center), style.NoShrink(true))
-			vw.measureCtl(bar, key, func(cw *ctlWidths) *float32 { return &cw.bar })
 			bar.Children(hb.headBar)
+			vw.measureHeadBar(bar, key, hb)
 		}
 		tabRule()
 		vw.paneButtons(paneDraw{g: g}, v, several, func() bool { return false })
@@ -1970,7 +2006,8 @@ func noRoomHint(z dropZone) string {
 type headToolbarTab interface {
 	ensureBarSigs()
 	barSignals() (inHead *ui.Signal[bool], headW *ui.Signal[float32], rev *ui.Signal[uint64])
-	barInHead(empty float32, whole bool) bool
+	barInHead(empty float32) bool
+	recordHeadW(w float32) bool
 	holdInHead()
 	headBar()
 }
@@ -2062,29 +2099,38 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 			})
 		})
 		// The empty part moves the window; a desktop/RDP/VNC toolbar sits in its
-		// middle while both sides keep barDragRoom (barInHead).
-		drag := ui.Box().Key("head-drag-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
+		// middle while both sides keep barDragRoom (barInHead). Wrapping it in
+		// one Basis(0)/Grow(1) container keeps mid's measured width invariant
+		// whether the toolbar is docked or floating, so a widening toolbar can
+		// never trigger a stale-headW unmount/remount loop.
+		mid := ui.Row().Key("head-drag-"+key).Style(
+			style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill),
+			style.Align(style.Center), style.Overflow(style.Clip),
+		).DragWindow()
 		if hb != nil {
 			hb.ensureBarSigs()
 			inHeadSig, headWSig, barRev := hb.barSignals()
-			dragSize := drag.Size()
+			midSize := mid.Size()
 			ui.Watch(func() [3]float32 {
-				return [3]float32{dragSize.Get().Width, headWSig.Get(), float32(barRev.Get())}
+				return [3]float32{midSize.Get().Width, headWSig.Get(), float32(barRev.Get())}
 			}, func(vals, _ [3]float32) {
 				// Before the header's first layout there is nothing to go by.
 				if headSize.Peek().Width <= 0 {
 					return
 				}
-				inHeadSig.Set(hb.barInHead(vals[0], !inHeadSig.Peek()))
+				inHeadSig.Set(hb.barInHead(vals[0]))
 			})
 			ui.OnCleanup(func() {
 				inHeadSig.Set(false)
 			})
-			ui.Show(inHeadSig.Get, func() {
-				bar := ui.Row().Key("head-bar-box-"+key).Style(style.Align(style.Center), style.NoShrink(true))
-				vw.measureCtl(bar, key, func(cw *ctlWidths) *float32 { return &cw.bar })
-				bar.Children(hb.headBar)
-				ui.Box().Key("head-drag-end-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
+			mid.Children(func() {
+				ui.Show(inHeadSig.Get, func() {
+					ui.Box().Key("head-drag-start-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
+					bar := ui.Row().Key("head-bar-box-"+key).Style(style.Align(style.Center), style.NoShrink(true))
+					bar.Children(hb.headBar)
+					vw.measureHeadBar(bar, key, hb)
+					ui.Box().Key("head-drag-end-"+key).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).DragWindow()
+				})
 			})
 		}
 		vw.paneButtons(d, v, several, narrow.Get)

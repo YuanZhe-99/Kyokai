@@ -2342,19 +2342,26 @@ func (v *viewer) barSignals() (*ui.Signal[bool], *ui.Signal[float32], *ui.Signal
 }
 
 // barInHead decides whether the toolbar goes into the pane's header, in
-// the middle of its empty part (doc/en-us/gui.md, "The viewer"): it stays
-// there while the empty room left on each side of it keeps barDragRoom, to
-// move the window by; it goes there once the empty part has room for it as
-// it last was there (else as it floats) and barDragRoom on each side. Only
-// while the picture shows.
-// Inputs: the width of the empty part in the last frame — the room on the
-// toolbar's left while it was there, else the whole of it (whole); a
-// toolbar meant to stay that was not there (back from its top tab,
-// holdInHead) stays with room for it and barDragRoom on each side.
-// Notes: call on the main thread, as the header builds (inHead, headW).
-func (v *viewer) barInHead(empty float32, whole bool) bool {
-	v.inHead = barStays(v.picturing(), v.inHead, whole, empty, v.headW, v.barW)
+// the middle of its empty part (doc/en-us/gui.md, "Connections"): it stays
+// there while the empty middle container leaves at least barDragRoom on each
+// side of it to move the window by, and enters once that container also has
+// barHeadSlack to spare. Only while the picture shows.
+// Inputs: empty is the full width of the header's middle container (invariant
+// whether the toolbar is docked or floating).
+// Notes: call on the main thread, as the header lays out (inHead, headW).
+func (v *viewer) barInHead(empty float32) bool {
+	v.inHead = barStays(v.picturing(), v.inHead, empty, v.headW, v.barW)
 	return v.inHead
+}
+
+// recordHeadW remembers the widest the toolbar has been in the header or top
+// tab without firing signals, returning true if headW grew.
+func (v *viewer) recordHeadW(w float32) bool {
+	if w <= v.headW {
+		return false
+	}
+	v.headW = w
+	return true
 }
 
 // holdInHead keeps the toolbar meant for the header while its controls are
@@ -2364,14 +2371,12 @@ func (v *viewer) holdInHead() { v.inHead = true }
 // barStays is barInHead's rule for the desktop, Remote Desktop and VNC
 // toolbars alike.
 // Inputs: picturing, whether the picture shows; inHead, the last answer;
-// whole, empty and the widths as barInHead takes them; headW, the widest the
-// toolbar has been in the header (0 before it was there), barW floating.
-func barStays(picturing, inHead, whole bool, empty, headW, barW float32) bool {
-	switch {
-	case !picturing:
+// empty, the whole width of the header's middle container; headW, the widest
+// the toolbar has been in the header or top tab (0 before it was measured
+// there); barW, the floating toolbar's width.
+func barStays(picturing, inHead bool, empty, headW, barW float32) bool {
+	if !picturing {
 		return false
-	case inHead && !whole:
-		return empty >= barDragRoom
 	}
 	want := headW
 	if want == 0 {
@@ -2387,20 +2392,11 @@ func barStays(picturing, inHead, whole bool, empty, headW, barW float32) bool {
 // headBar is the toolbar in the pane's header: its menus, toggles and the
 // path, without the grip and the fold, which only the floating toolbar has
 // (it moves along the picture, and folds over it).
-// Notes: call on the main thread, as the header builds.
+// Notes: call on the main thread, as the header builds; its width is tracked
+// by viewerWindow.measureHeadBar.
 func (v *viewer) headBar() {
 	v.ensureSigs()
-	barEl := ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
-	barSize := barEl.Size()
-	ui.Watch(barSize.Get, func(sz ui.Size, _ ui.Size) {
-		// The widest it has been: a notice that comes and goes moves it at
-		// most once (barStays).
-		if sz.Width > v.headW {
-			v.headW = sz.Width
-			v.headWSig.Set(sz.Width)
-		}
-	})
-	barEl.Children(func() {
+	ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
 		ui.Toolbar(func() { v.barControls() }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
 		v.pathChip()
 	})
@@ -2993,7 +2989,9 @@ func (v *viewer) toolbar(stageSize ui.Reader[ui.Size]) {
 				if s.Width > 0 && s.Width != v.barW {
 					v.barW = s.Width
 					barWSig.Set(s.Width)
-					v.headWSig.Set(s.Width)
+					if v.headW == 0 {
+						v.headWSig.Set(s.Width)
+					}
 				}
 			})
 			barEl.Children(func() {

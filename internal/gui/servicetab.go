@@ -255,7 +255,7 @@ func (s *serviceTab) activeScreen() *screenClient {
 
 // barInHead decides whether an active RDP/VNC screen's toolbar docks into the
 // pane header when width allows.
-func (s *serviceTab) barInHead(empty float32, whole bool) bool {
+func (s *serviceTab) barInHead(empty float32) bool {
 	if s.service != serviceRDP && s.service != serviceVNC {
 		return false
 	}
@@ -263,7 +263,16 @@ func (s *serviceTab) barInHead(empty float32, whole bool) bool {
 	if sc == nil {
 		return false
 	}
-	return sc.barInHead(empty, whole)
+	return sc.barInHead(empty)
+}
+
+// recordHeadW remembers the widest the active RDP/VNC toolbar has been in the
+// header or top tab without firing signals.
+func (s *serviceTab) recordHeadW(w float32) bool {
+	if sc := s.activeScreen(); sc != nil {
+		return sc.recordHeadW(w)
+	}
+	return false
 }
 
 // holdInHead keeps an active RDP/VNC screen's toolbar meant for the header

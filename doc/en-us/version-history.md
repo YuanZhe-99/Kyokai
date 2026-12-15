@@ -1,5 +1,25 @@
 # Version history
 
+## 1.4.3 (2026-12-15)
+
+- **Fix viewer toolbar header and top-tab docking oscillation (`internal/gui`)**:
+  - Wrapped `paneHeader`'s empty middle area in a single `Basis(0)`/`Grow(1)` container
+    (`head-drag`) whose width stays invariant whether the desktop/RDP/VNC toolbar is docked or
+    floating (removing the 8 pt gap loss and eliminating creation-order `checkSizes` unmounts
+    that kept `headW` stale and caused frame-by-frame `float ↔ head` flickering when `VideoStart`
+    and `DISPLAYS` widened the toolbar at snapped half-screen widths).
+  - Unified docked toolbar measurement in `viewerWindow.measureHeadBar` so both the tab's `headW`
+    and the window's `ctlW[key].bar` are recorded before signaling `ctlRev` and `headWSig`, and
+    stopped floating toolbar size updates from overwriting `headWSig` once `headW > 0`.
+  - Wrapped `topTabsView`'s tab list and drag spacer in a single invariant `top-strip` container
+    and measured the shown tab's own width directly (`pillOwnSig`) instead of subtracting `ctl`
+    from `pill.w`, eliminating `float ↔ tab` oscillation when a docked toolbar widens or other
+    top tabs switch between named and icon forms (`TestBarDockingNeverOscillates`;
+    [gui.md](gui.md)).
+- **Android** uses `versionCode = 10403`.
+- **Upstreams** checked, unchanged on 2026-12-15. MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0.
+
 ## 1.4.2 (2026-12-15)
 
 - **Comprehensive Android UI & touch overlay fixes (`internal/gui`)**:

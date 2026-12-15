@@ -83,7 +83,7 @@ when `SCREENSHOT_DIR` is set.
   and forth. So as the window narrows the other tabs lose their names and their × first, then the
   controls go to the header (and the other tabs may take their names back in the room they leave),
   and only then do tabs go into More. Each width compared is the same whichever row holds the controls — the bar's room for
-  its tabs and its empty part, the tab's own width without them, the controls at their widest yet —
+  its tabs and its empty part (measured on a single `top-strip` container so `list` and `drag` trading width never spikes it), the tab's own width without them (`pillOwnSig`, measured directly from the tab title + chrome rather than subtracting `ctl`), the controls at their widest yet (`measureHeadBar` updating both the tab's `headW` and `ctlW` before signaling) —
   and the networks' state counts at its widest yet, so that something in them that comes and goes
   moves them at most once; a toolbar in a pane's header goes by its widest there too. Switching to
   another tab carries the controls along at once when they were in a tab and its own have been laid
@@ -577,8 +577,11 @@ when `SCREENSHOT_DIR` is set.
   is let go is kept for every viewer (`toolbar_at` in `gui.json`); ⌃ folds it to a small handle
   (the grip and ⌄) at the same place, kept for each device. While the pane's header has room for
   it — its width and at least 48 points of empty header on each side to move the window by
-  (`barDragRoom`) — it sits in the middle of the header instead, without the grip and ⌃
-  (`barInHead`, `headBar`), on a desktop pane in the main window or in a window of its own; it
+  (`barDragRoom`), measured on a single `Basis(0)`/`Grow(1)` middle container (`head-drag`) whose
+  width stays invariant whether the toolbar is docked or floating — it sits in the middle of the
+  header instead, without the grip and ⌃ (`barInHead`, `headBar`, width recorded into both `headW`
+  and `ctlW` by `measureHeadBar` before signaling), on a desktop pane in the main window or in a
+  window of its own; it
   goes there only with 16 points more than it needs to stay (`barHeadSlack`), so it never goes
   back and forth, and floats again when the room runs out and in full screen, which has no
   header. With the pane's controls in its top tab (Top tabs, in [Windows](#windows)) it sits
