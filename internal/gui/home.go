@@ -198,6 +198,10 @@ func (a *App) homeVisible() bool {
 		return a.visible && a.mobile != nil && a.mobile.navTab == 0 && a.mobile.activeSession == ""
 	}
 	a.mu.Lock()
+	if a.trayPanelOpen && !a.protected() {
+		a.mu.Unlock()
+		return true
+	}
 	shown := a.visible && !a.settingsOpen && !a.protected()
 	main := a.main
 	a.mu.Unlock()
@@ -209,12 +213,13 @@ func (a *App) homeVisible() bool {
 	return main.homeShownLocked()
 }
 
-// mainOpen reports whether the main window is open (not closed to the
-// tray), outside protected mode: Home's hosts stay watched, shown or not.
+// mainOpen reports whether the main window or the tray quick panel is open
+// (not hidden without any panel), outside protected mode: Home's hosts stay
+// watched, shown or not.
 func (a *App) mainOpen() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.visible && !a.protected()
+	return (a.visible || a.trayPanelOpen) && !a.protected()
 }
 
 // homeVisibilityChanged sends the watch lease at once as Home shows or
@@ -1067,6 +1072,9 @@ func (a *App) deviceMenu(r deviceRow, services []string) {
 				a.runAction(r, s)
 			})
 		}
+		m.Submenu(L.ProfilesMenu(), func(sm *ui.Menu) {
+			a.fillDeviceProfileSubmenu(sm, r.id)
+		})
 		m.Separator()
 		m.Item(L.ActionRename()).OnClick(func() {
 			a.mu.Lock()

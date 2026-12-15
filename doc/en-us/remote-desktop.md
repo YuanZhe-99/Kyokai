@@ -428,21 +428,20 @@ slices that look at a stop flag, so a stop asked before it ran is not lost (in 0
 could clear the shared handle a newer tap needed, which then stayed off once macOS switched it off,
 and a stop asked too early left a tap running).
 
-On Linux the grab is GTK's own, inside the GUI (0.7.3; before, Linux viewers had Legacy mode
-only): while a viewer grabs, a seat grab of its window takes the keyboard from the desktop — on X11
-an active keyboard grab, ahead of the window manager's shortcuts (Super, Alt+Tab, Alt+F4); on
-Wayland the keyboard-shortcuts inhibitor, which GNOME asks the person to allow for Kyokai once
-(refused, the system's shortcuts stay the desktop's and the other keys still go by position) — and
-an event handler in front of GTK's takes the viewer window's keys by their hardware keycodes (the
-evdev code plus 8, on X11 and Wayland alike), turned into the PC scan codes the host maps back,
-before Kyokai's interface sees them; keys no scan code names stay the controller's. The handler
-takes keys only for the window that grabbed last and while the viewer reads them, and never waits
-for its lock (a key that comes while another thread holds it passes). GTK is called only on its
-main thread: a grab asked from another thread is made there from an idle callback. A seat grab GTK
-lost (another grab took the seat, the window was hidden) is taken again when the viewer renews its
-grab; one another part of Kyokai holds (a menu's) is neither taken nor let go. In Translate a key
-that types passes to GTK, whose layout types it; dead keys go by position (with the input method
-off, GTK composes nothing), and AltGr (ISO_Level3_Shift) stays the controller's.
+On Linux the grab uses the GTK 4 already loaded by MyGo (`libgtk-4.so.1`, `RTLD_NOLOAD`; ported
+from GTK 3 in 1.4.0): a capture-phase `GtkEventControllerLegacy` on the viewer's `GtkWindow`
+(`GTK_PHASE_CAPTURE`) intercepts `GDK_KEY_PRESS` and `GDK_KEY_RELEASE` before MyGo's own bubble
+handlers, turning hardware keycodes (evdev + 8, on X11 and Wayland alike) into PC scan codes with
+lock state from `gdk_device_get_caps_lock_state` / `gdk_device_get_num_lock_state`; keys no scan
+code names stay the controller's. For system shortcuts (Super, Alt+Tab, Alt+F4), X11 takes an
+active `XGrabKeyboard` via `libX11.so.6` (`gdk_x11_surface_get_xid`, guarded by
+`gdk_x11_display_error_trap_*`) only while `gtk_window_is_active` is true (re-checked on
+`notify::is-active` and released on `destroy` so hovering an unfocused window never steals keys
+from another program); Wayland calls `gdk_toplevel_inhibit_system_shortcuts` /
+`restore_system_shortcuts` (refused, system shortcuts stay the desktop's while other keys still go
+by scan code). All GTK/X11 calls run on GTK's main thread via `g_idle_add`. In Translate a key that
+types passes to GTK, whose layout types it; dead keys go by position (with the input method off,
+GTK composes nothing), and AltGr (`ISO_Level3_Shift`) stays the controller's.
 
 The keyboard follows the pointer. In Map and Translate a viewer grabs while its picture shows and the
 pointer is anywhere in its pane — its header, its toolbar, its clipboard panel, the picture — and the
@@ -745,8 +744,8 @@ shown as current.
 | Capture | the display's rectangle of the root window through MIT-SHM into a System V segment that only this user can read and that is removed as soon as the X server attached it, BGRA at the display's pixel size, without the pointer; a picture identical to the last is no picture (still screen), looked at up to 60 times a second; a display that moved or changed size is lost and opened again. While Hide Kyokai from capture is on, the parts of Kyokai's windows the screen shows (each Kyokai window less other programs' windows above it, from the window manager's stacking list, else the root's children, read every 250 ms) are blacked out before the picture leaves the capture; a window's process comes from the X-Resource extension, else `_NET_WM_PID`, and is Kyokai's by its executable as on the other systems |
 | Encode | VA-API where the GPU's driver encodes it (`core/kyokai-core/src/va.rs`; probed once per process), both low delay (P frames only, one reference), constant bitrate with the quantizer capped at 38 (uncapped, Intel's driver squeezed a busy screen's key frame into a few frames' bits and sent noise; capped, a key frame goes over the bitrate for a moment), key frames only on request (an interval limit of 65 535 frames), its rate control planned by the frame rate, Annex B with the parameter sets on each key frame. **H.264** through `cros-codecs`' stateless encoder (High, else Main, else Constrained Baseline; the full entry point before the low-power one); a key frame asked for opens it again (about 9 ms at 1080p), as `cros-codecs` 0.0.6 answers a forced one with an I frame that is not an IDR; the picture is copied into a new surface of the driver's for each frame (the encoder takes each surface it is given and destroys it). **HEVC** Main on libva directly (`va/hevc.rs`), as `cros-codecs` has no HEVC encoder and `cros-libva` passes no packed headers, which Intel's driver needs: Kyokai writes the VPS, SPS, PPS and every slice header (FFmpeg `hevc_vaapi`'s choices: coding tree blocks of 32, coding blocks from 8, transforms 4 to 32, AMP, no SAO or temporal motion vector prediction, the picture order count in 12 bits, each slice carrying its own one-picture reference set; the driver's block-size and feature attributes where it reports them), the driver codes the slices; one input and two reconstructed surfaces made once, the coded buffer 3 × width × height + 64 KB (FFmpeg's size). The picture is converted into NV12 of its own first. HEVC goes before H.264 when the driver has it. Then the software codecs (`vp9-sw`, `av1`, `vp8`) |
 | Decode | H.264 and HEVC through the system's FFmpeg (`core/kyokai-core/src/ff.rs`: libavcodec 58 to 62, loaded at run time as Firefox does, on one thread with low delay, 4:2:0 into RGBA), offered only where it loads and has the decoder; the software codecs always. Not the GPU: `cros-codecs` decodes into GBM buffers, and Mesa allocates no NV12 buffers through GBM; buffers of Kyokai's own came back in the driver's tiled layout (Intel, 2026-10-30) |
-| Input | XTest: pointer moves and buttons on the root window, the wheel as buttons 4–7 by whole notches, named keys and scan codes through evdev codes (the X keycode is the evdev code plus 8, so the host's layout decides what a key types, as Map mode wants), Caps Lock and Num Lock following the controller's before a key they change; text through spare keycodes (those with no keysym), each run of characters mapped at once, one code per character, given 50 ms before its keys and before the codes change again (X programs read a changed mapping only when they next look a key up). The guard drops presses over Kyokai's windows (the topmost window at the point, looked up alone, the active window for keys) as on the other systems. Everything is injected in order on a thread of its own (`kyokai-x11-input`, a queue of 256), so the 50 ms waits never hold up the session; whether an event may reach Kyokai's windows is decided again just before it is injected, and once the session ends nothing queued is injected (held keys and buttons are released) |
-| Input (Wayland) | the RemoteDesktop portal on the portal thread: absolute moves on the display's stream, evdev buttons and keys (scan codes by place; the compositor keeps its own lock state), the wheel by whole notches, text as keysyms |
+| Input | XTest: pointer moves and buttons on the root window, the wheel as buttons 4–7 by whole notches, named keys and scan codes through evdev codes (the X keycode is the evdev code plus 8, so the host's layout decides what a key types, as Map mode wants), Caps Lock and Num Lock following the controller's before a key they change; text uses a cached `XKeymap` (refreshed on `MappingNotify`) to type characters already present in the active keymap directly with their keycode and Shift/AltGr level (inverting Shift for ASCII letters when Caps Lock is on) with zero remapping, remapping only absent characters by packing contiguous spare keycodes into a single `ChangeKeyboardMapping` per run and injecting in 128-character slices so interactive input interleaves smoothly and disconnect cancels immediately. The guard drops presses over Kyokai's windows (the topmost window at the point, looked up alone, the active window for keys) as on the other systems. Everything is injected in order on a thread of its own (`kyokai-x11-input`, a queue of 256); whether an event may reach Kyokai's windows is decided again just before it is injected, and once the session ends nothing queued is injected (held keys and buttons are released) |
+| Input (Wayland) | the RemoteDesktop portal on the portal thread: absolute moves on the display's stream, evdev buttons and keys (scan codes by place; the compositor keeps its own lock state), the wheel by whole notches, text in 64-character slices pipelining 16 characters at a time over D-Bus (`join_all`) so long clipboard typing stays fast and responsive |
 | Display power | DPMS tells whether the display is off; waking turns DPMS on and resets the screen saver |
 
 ## Not yet

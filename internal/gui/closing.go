@@ -237,6 +237,12 @@ const closeControllersWait = time.Second
 // modes the helper outlives the GUI), waiting closeControllersWait at most.
 func (a *App) BeforeQuit() {
 	a.MarkQuitting()
+	a.mu.Lock()
+	t := a.tray
+	a.mu.Unlock()
+	if t != nil {
+		mygo.RunOnMain(t.ClosePanel)
+	}
 	_ = a.writePrefs() // the preferences the writer has not saved yet
 	ctx, cancel := context.WithTimeout(context.Background(), closeControllersWait)
 	defer cancel()

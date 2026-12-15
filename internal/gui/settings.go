@@ -90,7 +90,10 @@ type settingsSection struct {
 // own preferences, this computer, and Kyokai itself.
 func settingsSections() []settingsSection {
 	return []settingsSection{
-		{L.SettingsGroupPreferences(), []settingsItem{{pageGeneral, navGeneral, L.SettingsGeneral()}}},
+		{L.SettingsGroupPreferences(), []settingsItem{
+			{pageGeneral, navGeneral, L.SettingsGeneral()},
+			{pageDisplayProfiles, barDisplay, L.SettingsDisplayProfiles()},
+		}},
 		{L.SettingsGroupThisComputer(), []settingsItem{
 			{pageAccess, navPermissions, L.NavAccess()},
 			{pageNetwork, navNetwork, L.NavNetwork()},
@@ -594,6 +597,7 @@ func settingsHits() []settingsHit {
 		{pageGeneral, L.TermSize(), L.SectionTerminal()},
 		{pageGeneral, L.TermCursor(), join(L.TermCursorBlock(), L.TermCursorBar(), L.TermCursorUnderline())},
 		{pageGeneral, L.TermBlink(), join(L.TermBlinkOn(), L.TermBlinkOff())},
+		{pageDisplayProfiles, L.SettingsDisplayProfiles(), join(L.ProfilesAbout(), L.ProfilesAdd())},
 		{pageAccess, L.SignInTemporary(), L.SignInTemporaryAbout()},
 		{pageAccess, L.PermanentTitle(), L.PermanentSetAbout()},
 		{pageAccess, L.SignInKeys(), join(L.KeysAuthorize(), L.KeysPair())},

@@ -194,9 +194,9 @@ when `SCREENSHOT_DIR` is set.
   (`settingsSheet`): the top layer, a sheet over the whole window, the sidebar included, 64 points
   from its sides, 48 from its top and 32 from its bottom, over the window dimmed. Its header says
   Settings, with × (and the window's buttons on Windows); on the left its sections — Preferences:
-  General; This computer: Access, Network, Security & privacy, Run mode; Kyokai: About &
-  updates — and beside them the page chosen ([Structure](#structure)). Escape, a click outside
-  it or × closes it; while it is up, no picture takes the keyboard (`covered`).
+  General, Multi-display profiles; This computer: Access, Network, Security & privacy, Run mode;
+  Kyokai: About & updates — and beside them the page chosen ([Structure](#structure)). Escape, a
+  click outside it or × closes it; while it is up, no picture takes the keyboard (`covered`).
 - **Search** sits above the sections: while it holds words, the settings whose title or words
   hold every one of them, ignoring case, replace the sections, titles that match first, each with
   its page (`settingsHits`, `searchSettings`; every entry shows on its page, a test checks it);
@@ -462,11 +462,41 @@ when `SCREENSHOT_DIR` is set.
 - From 0.8.4 the Display menu also offers **All displays** and **Select & arrange displays…**
   when the host announces `multi-display`: the pane then shows the chosen displays on one canvas
   ([remote-desktop.md](remote-desktop.md), "Video"). On the desktop the choice opens as a card over the
-  picture, on Android inside the session's menu sheet: a pill per display (number, Primary, size),
-  the layouts Host layout, Side by side, Stacked and Grid, a preview whose tiles can be dragged into
-  an arrangement of the person's own, and Reset to host layout. A drag can also leave one pane for
-  another of the same host on the desktop. The control bar shows **Legacy encryption** (amber) for a
-  session without post-quantum encryption; the connection's tooltip names the encryption in use.
+  picture, on Android inside the session's menu sheet: a pill per display (number, ★ Primary, size),
+  the layouts Host layout, Side by side, Stacked and Grid, a Size picker (Original, Same height,
+  Same width — scaled proportionally), an **Allow gaps between displays** switch (off by default:
+  custom drags snap to the nearest touching, non-overlapping edge and host layouts close gaps), a
+  preview whose tiles mark the primary display (★) and can be dragged into an arrangement of the
+  person's own, and Reset to host layout. Connecting to a device without a matching multi-display
+  profile opens only the host's primary display (the saved multi-display arrangement stays the card's
+  starting setup rather than auto-restoring on connect). A drag can also leave one pane for another
+  of the same host on the desktop.
+- **Multi-display profiles** (`profiles.go`, `profile_apply.go`, `gui.json` `display_profiles`):
+  named arrangements for 2–8 displays created and managed under **Settings › Multi-display profiles**
+  (list with layout thumbnails, default device count, Edit / Rename / Duplicate / Remove, plus an
+  inline **Add profile** card seeded from a remembered device with that display count or 1080p).
+  Each profile opens in its own **Profile editor** window (`profileEditor`, isolated signals, excluded
+  from capture with Kyokai's other windows): an upper **Reference displays** strip (numbered tiles
+  with width × height editing, Rotate, corner scale drag, **Reset sizes to… ▾**, and mismatch policy
+  **Scale the display's area** vs **Keep the area, fit the picture** — no primary display stored,
+  since hosts differ) above a **Session windows** workspace (main window splits up to 4 panes,
+  independent **windows of their own**, **All in windows** / **Put a pane in the main window**,
+  total panes + windows ≤ display count, drag displays from strip into/between/out of panes, per-pane
+  Arrange and Size, **Windows of their own open**: **Beside the main window** or **Where they were
+  last time**, and Advanced **Allow gaps**). A device's default profile is chosen in its Home card
+  ⋯ › **Multi-display profile** menu; on connect it applies only when the host's display count matches
+  (otherwise primary display only, with a toast naming the profile and counts). While connected, the
+  toolbar **Profile** button and Display › **Switch profile** switch layouts live without reconnecting
+  kept sessions, and offer **Set as this device's default**, **Save current layout as profile…** and
+  **Manage profiles…**; Android lists and applies only single-pane profiles. Independent windows set
+  to **Where they were last time** snapshot relative fractions of each controller display's logical
+  work area (`screens` signature excluding resolution and DPI scale) only while every window of the
+  profile is open, allowing partial overhang while the window fits its display and its entire title
+  bar remains on a display, and falling back to **Beside the main window** with a toast otherwise.
+  The control bar shows **Legacy encryption** (amber) for a session without post-quantum encryption;
+  the connection's tooltip names the encryption in use. While **Type the clipboard** is typing long
+  text, a floating progress pill ("Typing… 40%") with **Stop** shows over the stage and cancels cleanly
+  on Stop or disconnect without replaying after reconnect.
 - One connection per device, shown as a pane from the start, as RustDesk shows a tab; a host with
   several displays may have one desktop pane per display, opened from the Display menu's "Open
   Display 2 in a new pane" (its header names the display; [remote-desktop.md](remote-desktop.md),
@@ -671,10 +701,13 @@ colors a shell uses most, and the cursor (`termPreview`).
   (`WatchTouch`/`SetTouchBounds`) so tapping or dragging the collapsed handle never leaks to the
   remote cursor.
 - **Auto-open keyboard**: when `AutoKeyboard` (`auto_keyboard`, Settings › Input, on by default)
-  is enabled, Kyokai/NanoKVM and RDP/VNC viewers evaluate `shouldAutoOpenKeyboard` per viewport
-  geometry bucket and open the keyboard automatically when vertical letterbox space is generous
-  (at least 240 dp and 34% of available height). Rotating to landscape closes an auto-opened
-  keyboard automatically while preserving manual show/hide choices within that geometry bucket.
+  is enabled, Kyokai/NanoKVM and RDP/VNC viewers watch the remote picture's dimensions (so auto-open
+  re-evaluates as soon as the first video frame arrives rather than staying stuck on `0×0`),
+  evaluate `shouldAutoOpenKeyboard` per viewport + quantized picture aspect geometry bucket, and open
+  the keyboard automatically when vertical letterbox space is generous (at least 240 dp and 34% of
+  available height). Rotating to landscape or switching to a portrait remote picture closes an
+  auto-opened keyboard automatically while preserving manual show/hide choices within that bucket;
+  toggling `AutoKeyboard` off resets the bucket cache so re-enabling evaluates afresh.
 - **Computer keyboard and Foldable Laptop Mode**: elevated M3 keycaps keep lighter character key
   faces above tonal function keys and the deeper tray in both light and dark appearances, with
   vector SVG glyphs, secondary Shift legend hints on wide layouts, immediate press-down highlights
@@ -732,7 +765,28 @@ colors a shell uses most, and the cursor (`termPreview`).
 
 ## Tray
 
-- Menu: the Device ID (disabled), Show Kyokai, Quit Kyokai. It never shows the password.
+- **Click, double-click and right-click (`tray.go`, `trayClickRouter`):** left-clicking the tray icon
+  toggles a native floating **quick panel** (`mygo.NewFlyout`, `PlacementBottom`, `FitContent`,
+  anchored at the icon); left double-clicking opens and focuses the main window directly with zero
+  panel flash (250 ms disambiguation window on the UI main thread with `timerGen` cancellation, and
+  `PanelClosed()` handling macOS `NSPopover` closing before `OnClick`); right-clicking (or
+  Control+clicking on macOS) cancels any pending single-click timer, closes an open quick panel and
+  pops up the native menu (Device ID disabled, Show Kyokai, Quit Kyokai — never the password). On
+  Windows and macOS the menu is attached transiently inside `OnRightClick` so it never intercepts
+  left clicks; on Linux (`StatusNotifierItem`) the native menu stays attached with a **Quick panel**
+  entry while `OnClick` (`Activate`) feeds the same click router for KDE and Waybar.
+- **Quick panel content and signal isolation:** the quick panel shows this device's Device ID with
+  Copy (using `c.After` feedback; never the temporary or permanent password), engine/network state,
+  waiting connection requests with **Handle in the main window…** only (never Accept/Decline in the
+  panel, so identity and permission review always happens in the main window), active host and
+  outgoing connections with Disconnect/Open, up to four recent devices with Connect, and footer
+  buttons for Open Kyokai, Settings and Quit. Its reactive state lives in an isolated
+  `trayPanelSignals` bundle (`App.traySigs`) whose `ui.OnCleanup` never touches main-window signals;
+  while open it wakes Home's status refresh even if the main window is hidden, is excluded from
+  screen capture (`SetContentProtection`), closes automatically on `Focus()`, `Quit()`, tray
+  teardown or Wayland control, and matches native surface styling (transparent vibrancy on macOS,
+  solid surface without duplicate rounded border on Windows 11 DWM, rounded bordered surface on Linux
+  and tests).
 - Kyokai's windows are excluded from screen capture, so a viewer does not see them,
   and remote input never reaches them, unless Security's Hide Kyokai from capture is off.
   On a Wayland desktop, which cannot leave a window out of the picture,

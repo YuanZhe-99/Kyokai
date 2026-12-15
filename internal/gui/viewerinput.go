@@ -8,10 +8,13 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
@@ -451,12 +454,15 @@ func (v *viewer) keepSettings() {
 	if v.app == nil {
 		return
 	}
+	key := v.prefsKey()
+	prev, _ := v.app.viewerPrefs(key)
 	v.mu.Lock()
 	vp := ViewerPrefs{Preset: v.preset, FPS: v.fpsCap, Full: v.full, Codec: v.codec, Size: v.size, Swap: v.swap, Mute: v.mute, Volume: v.volume, Folded: v.folded,
 		Original: v.original, NoClipboard: v.clip.off, Custom: v.custom, Software: v.software, LockAfter: v.lockAfter,
-		DynamicResize: v.dynamicResize, DisableHiDPI: v.disableHiDPI, NoVirtualDisplay: v.noVirtualDisplay, HostResolution: v.hostResolution, Scale: v.scalePref, MultiDisplay: v.multiPrefsLocked()}
+		DynamicResize: v.dynamicResize, DisableHiDPI: v.disableHiDPI, NoVirtualDisplay: v.noVirtualDisplay, HostResolution: v.hostResolution, Scale: v.scalePref, MultiDisplay: v.multiPrefsLocked(),
+		Profile: prev.Profile, Displays: prev.Displays}
 	v.mu.Unlock()
-	v.app.setViewerPrefs(v.prefsKey(), vp)
+	v.app.setViewerPrefs(key, vp)
 }
 
 // scheduleDisplayConfig debounces and sends a `display-config` message to a
@@ -2007,6 +2013,125 @@ func (v *viewer) inPane() bool {
 // maxTextEvent is the most a host takes in one text event, in bytes.
 const maxTextEvent = 4096
 
+// typeClipPiece is the piece size (in bytes, split on UTF-8 rune boundaries)
+// sent per step by Type the clipboard: small enough that progress updates
+// smoothly, other input interleaves cleanly, and Stop takes effect at once.
+const typeClipPiece = 256
+
+// screenClipPiece is the piece size for RDP/VNC Type the clipboard so long
+// pastes stay cancellable and never overflow RDP's pending input queue.
+const screenClipPiece = 64
+
+// clipTyper coordinates one cancellable Type the clipboard job for a viewer
+// or Remote Desktop/VNC screen: progress reporting, Stop cancellation, and
+// automatic cancellation on disconnect/close so nothing replays on reconnect.
+type clipTyper struct {
+	mu     sync.Mutex
+	active bool
+	done   int
+	total  int
+	gen    uint64
+	stopCh chan struct{}
+}
+
+// start cancels any earlier typing job and begins a new one of total pieces.
+// Returns: a channel closed when stopped, and the job's generation ID.
+func (ct *clipTyper) start(total int) (<-chan struct{}, uint64) {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	if ct.stopCh != nil {
+		close(ct.stopCh)
+	}
+	ct.gen++
+	ct.stopCh = make(chan struct{})
+	ct.active = true
+	ct.done = 0
+	ct.total = total
+	return ct.stopCh, ct.gen
+}
+
+// progress records how many pieces of job gen have been handed off.
+func (ct *clipTyper) progress(gen uint64, done int) {
+	ct.mu.Lock()
+	if ct.gen == gen && ct.active {
+		ct.done = done
+	}
+	ct.mu.Unlock()
+}
+
+// finish clears active state when job gen completes normally.
+func (ct *clipTyper) finish(gen uint64) {
+	ct.mu.Lock()
+	if ct.gen == gen {
+		if ct.stopCh != nil {
+			close(ct.stopCh)
+			ct.stopCh = nil
+		}
+		ct.active = false
+	}
+	ct.mu.Unlock()
+}
+
+// stop cancels any active typing job immediately.
+func (ct *clipTyper) stop() bool {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	was := ct.active
+	if ct.stopCh != nil {
+		close(ct.stopCh)
+		ct.stopCh = nil
+	}
+	ct.active = false
+	return was
+}
+
+// state reports whether typing is active and its completion percentage (0..100).
+func (ct *clipTyper) state() (active bool, pct int) {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	if !ct.active || ct.total <= 0 {
+		return false, 0
+	}
+	pct = min(max(ct.done*100/ct.total, 0), 100)
+	return true, pct
+}
+
+// view renders the floating "Typing… XX%" progress pill with a Stop button
+// while clipboard typing is active.
+func (ct *clipTyper) view(key string, rev *ui.Signal[uint64], onStop func()) {
+	ui.Dynamic(func() {
+		if rev != nil {
+			rev.Get()
+		}
+		active, pct := ct.state()
+		if !active {
+			return
+		}
+		ui.Row().Key(key).Style(
+			style.Position(style.Absolute),
+			style.Left(0), style.Right(0), style.Bottom(20),
+			style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
+			ui.Row().Style(
+				style.Gap(10), style.Padding(6, 12), style.Radius(999),
+				style.Background(style.RGBA(20, 20, 24, 0.88)),
+				style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.16)),
+				style.Align(style.Center),
+			).Children(func() {
+				ui.Text(L.ViewerTypingProgress(strconv.Itoa(pct))).Style(
+					style.FontSize(sizeSmall), style.TextColor(style.Hex("#ffffff")),
+					style.FontFeatures("tnum"), style.SingleLine(true),
+				)
+				ui.Button(L.ViewerTypingStop()).Key(key + "-stop").OnClick(func() {
+					if onStop != nil {
+						onStop()
+					}
+				})
+			})
+		})
+	})
+}
+
 // textPieces splits text into pieces of at most max bytes, at character
 // boundaries, for text events.
 func textPieces(text string, max int) []string {
@@ -2025,10 +2150,35 @@ func textPieces(text string, max int) []string {
 	return out
 }
 
+// drainOut drops any stale packets buffered in v.out before a new connection's
+// writer begins, enforcing the no-replay contract across reconnects.
+func (v *viewer) drainOut() {
+	if v.out == nil {
+		return
+	}
+	for {
+		select {
+		case <-v.out:
+		default:
+			return
+		}
+	}
+}
+
+// stopTyping cancels any active Type the clipboard job and refreshes the pill.
+func (v *viewer) stopTyping() {
+	if v.typer.stop() {
+		v.updateStats(func() {})
+	}
+}
+
 // typeClipboard types this computer's clipboard text on the host, as keys
 // would type it (Actions, Type the clipboard): for a field that refuses
 // pasting, or a computer behind a NanoKVM, which has no clipboard; a host
 // types it into what has the focus, a NanoKVM as a US keyboard does.
+// Sends each piece with back-pressure on v.out (never dropping pieces),
+// updates progress with a Stop control, and stops immediately on Stop,
+// disconnect, or reconnect (never replaying after a reconnect).
 // Notes: reads the clipboard, so call it off the main thread.
 func (v *viewer) typeClipboard() {
 	text := clipboardRead()
@@ -2036,7 +2186,30 @@ func (v *viewer) typeClipboard() {
 		v.update(func() { v.app.setToast(L.ViewerClipboardNoText(), true) })
 		return
 	}
-	for _, piece := range textPieces(text, maxTextEvent) {
-		v.queue(inputEvent{Kind: "text", Text: piece})
+	v.typeText(text, typeClipPiece)
+}
+
+// typeText sends text in UTF-8 pieces of at most pieceMax bytes with
+// back-pressure on v.out until all pieces are queued or the job is stopped.
+func (v *viewer) typeText(text string, pieceMax int) {
+	pieces := textPieces(text, min(pieceMax, maxTextEvent))
+	if len(pieces) == 0 || v.out == nil {
+		return
+	}
+	stop, gen := v.typer.start(len(pieces))
+	v.updateStats(func() {})
+	defer func() {
+		v.typer.finish(gen)
+		v.updateStats(func() {})
+	}()
+	for i, piece := range pieces {
+		pkt := controlPacket(inputEvent{Kind: "text", Text: piece})
+		select {
+		case v.out <- pkt:
+		case <-stop:
+			return
+		}
+		v.typer.progress(gen, i+1)
+		v.updateStats(func() {})
 	}
 }

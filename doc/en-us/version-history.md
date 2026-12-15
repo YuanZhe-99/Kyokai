@@ -1,5 +1,50 @@
 # Version history
 
+## 1.4.0 (2026-12-15)
+
+- **Multi-display profiles and canvas improvements (`internal/gui`)**:
+  - Added named **Multi-display profiles** (2–8 displays) managed under **Settings › Multi-display
+    profiles** (list with thumbnails, default device count, inline Add/Rename cards, Edit /
+    Duplicate / Remove) and edited in a standalone **Profile editor** window (numbered reference
+    displays with W×H editing, Rotate, corner scale drag, **Reset sizes to… ▾** from matching
+    remembered devices or 1080p, mismatch policy **Scale the display's area** vs **Keep the area,
+    fit the picture**, main-window splits up to 4 panes, independent **windows of their own** and
+    **All in windows** mode, per-pane Arrange/Size, **Windows of their own open**: **Beside the
+    main window** or **Where they were last time** with relative work-area snapshots and fallback
+    rules, and Advanced **Allow gaps**).
+  - Applied device default profiles on connect when the host's display count matches (otherwise
+    primary display only, with a toast naming the profile and counts); added live mid-session
+    switching without reconnecting kept sessions via the toolbar **Profile** button, Display ›
+    **Switch profile**, Home device card ⋯ › **Multi-display profile**, **Set as this device's
+    default**, **Save current layout as profile…**, and Android single-pane profile filtering.
+  - Updated **Select & arrange displays…** so tiles touch by default (must-touch custom dragging
+    and host gap closing) with an optional **Allow gaps between displays** switch, proportional
+    **Size** options (`Original`, `Same height`, `Same width`), ★ primary display badge on tiles,
+    and primary-display-only default on connect without a matching profile.
+- **Tray quick panel & click/double-click/right-click (`internal/gui`)**: left-clicking the tray
+  icon toggles an anchored native quick panel (`mygo.NewFlyout`, isolated `trayPanelSignals`,
+  Device ID + Copy without password, engine/network status, waiting requests with **Handle in the
+  main window…** only, active connections, recent devices, and footer actions); left double-click
+  opens and focuses the main window with zero panel flash (250 ms `trayClickRouter`, macOS
+  `NSPopover` `PanelClosed()` ordering); right-click cancels pending clicks and opens the native
+  menu (transient on Windows/macOS, persistent SNI menu + Activate on Linux).
+- **Linux controller keyboard grab on GTK 4 (`kyokai-core`)**: ported `linux_impl` from GTK 3 to
+  GTK 4 (`libgtk-4.so.1` via `RTLD_NOLOAD`, capture-phase `GtkEventControllerLegacy`, active-window
+  `XGrabKeyboard` on X11, `gdk_toplevel_inhibit_system_shortcuts` on Wayland, and GDK lock states),
+  restoring Map mode, host IME typing, and the toolbar keyboard status dots on Linux controllers.
+- **Faster Type the clipboard & progress/Stop UI (`kyokai-core`, `internal/rdp`, `internal/gui`)**:
+  X11 cached `XKeymap` direct typing + batched contiguous spare remaps + 128-char slices; Wayland
+  64-char slices pipelining 16 chars over D-Bus; Windows/macOS surrogate-safe slices; NanoKVM HID
+  skip-release between distinct same-modifier keys; RDP 128-event scancode batching + interactive
+  input priority; controller back-pressure with floating `"Typing… {pct}%"` + **Stop** pill and no
+  replay after reconnect.
+- **Android auto-open keyboard fix (`internal/gui`)**: Kyokai/NanoKVM and RDP/VNC mobile viewers
+  now watch remote frame dimensions and quantized aspect ratio so auto-open re-evaluates once the
+  first video frame arrives and resets cleanly when toggled.
+- **Android** uses `versionCode = 10400`.
+- **Upstreams** checked, unchanged on 2026-12-15. MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0.
+
 ## 1.3.4 (2026-12-13)
 
 - **Desktop quality.** Balanced and Sharper keep the desktop at native size with Resolution set

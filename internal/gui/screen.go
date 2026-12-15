@@ -87,8 +87,9 @@ func (s *pcmSound) close() {
 // is in front, and a toolbar of Display, Keyboard, Ctrl+Alt+Del and Full
 // screen. Fields after mu are guarded by it.
 type screenClient struct {
-	s    *serviceTab
-	desk remoteDesk
+	s     *serviceTab
+	desk  remoteDesk
+	typer clipTyper
 	// pending: a redraw is asked for and not yet run (one at a time).
 	pending atomic.Bool
 	// pic is the picture, which takes the keyboard again after a choice in
@@ -732,6 +733,7 @@ func (sc *screenClient) scan(ev core.KeyEvent) {
 }
 
 func (sc *screenClient) close() {
+	sc.stopTyping()
 	sc.mu.Lock()
 	alreadyClosed := sc.closed
 	sc.closed = true
@@ -868,9 +870,18 @@ func (sc *screenClient) ctrlAltDel() {
 	}
 }
 
+// stopTyping cancels any active Type the clipboard job on this screen.
+func (sc *screenClient) stopTyping() {
+	if sc.typer.stop() && sc.s != nil {
+		sc.s.update(sc.bump)
+	}
+}
+
 // typeClipboard types this computer's clipboard text on the other
 // desktop as keys would (Actions, Type the clipboard): Remote Desktop by
-// scan codes and Unicode key events, VNC by keysyms.
+// scan codes and Unicode key events, VNC by keysyms. Sends in cancellable
+// pieces with live progress and a Stop button so long text never overflows
+// RDP's input queue or locks out Stop.
 // Notes: reads the clipboard, so call it off the main thread.
 func (sc *screenClient) typeClipboard(s *serviceTab) {
 	text := clipboardRead()
@@ -878,8 +889,30 @@ func (sc *screenClient) typeClipboard(s *serviceTab) {
 		s.app.update(func() { s.app.setToast(L.ViewerClipboardNoText(), true) })
 		return
 	}
-	if sc.desk != nil {
-		_ = sc.desk.text(text)
+	if sc.desk == nil {
+		return
+	}
+	pieces := textPieces(text, screenClipPiece)
+	if len(pieces) == 0 {
+		return
+	}
+	stop, gen := sc.typer.start(len(pieces))
+	s.update(sc.bump)
+	defer func() {
+		sc.typer.finish(gen)
+		s.update(sc.bump)
+	}()
+	for i, piece := range pieces {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if err := sc.desk.text(piece); err != nil {
+			return
+		}
+		sc.typer.progress(gen, i+1)
+		s.update(sc.bump)
 	}
 }
 
@@ -1013,6 +1046,7 @@ func (sc *screenClient) view(s *serviceTab) {
 			sc.toolbar(s, stageSize)
 			sc.hudOverlay(s)
 			sc.clipNote.view()
+			sc.typer.view("screen-typing", sc.rev, sc.stopTyping)
 		})
 	})
 }

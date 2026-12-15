@@ -207,6 +207,36 @@ impl Event {
     }
 }
 
+/// Maximum UTF-16 code units sent in one Windows `SendInput` batch so long
+/// text does not starve the target program or the input thread.
+#[cfg_attr(not(windows), allow(dead_code))]
+const WIN_TEXT_SLICE: usize = 64;
+
+/// Splits `text` into UTF-16 slices of at most `max_units` code units without
+/// ever splitting a surrogate pair across slices.
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn utf16_slices(text: &str, max_units: usize) -> Vec<Vec<u16>> {
+    if text.is_empty() || max_units == 0 {
+        return Vec::new();
+    }
+    let cap = max_units.max(2);
+    let mut out = Vec::new();
+    let mut cur = Vec::with_capacity(cap);
+    let mut buf = [0u16; 2];
+    for c in text.chars() {
+        let encoded = c.encode_utf16(&mut buf);
+        if !cur.is_empty() && cur.len() + encoded.len() > cap {
+            out.push(std::mem::take(&mut cur));
+            cur.reserve(cap);
+        }
+        cur.extend_from_slice(encoded);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// What one event is to the keys and buttons held: a press starts holding
 /// one, a release ends it, the rest leave them alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -712,15 +742,22 @@ mod windows_impl {
                     send(&batch);
                 }
                 Event::Text { text } => {
-                    let mut batch = Vec::new();
-                    // Release held modifiers before KEYEVENTF_UNICODE so Shift/Ctrl/Alt
-                    // do not corrupt or suppress Unicode text injection.
-                    self.sync_mods(&Mods::default(), &mut batch);
-                    for unit in text.encode_utf16() {
-                        batch.push(unicode(unit, false));
-                        batch.push(unicode(unit, true));
+                    // Release held modifiers once before KEYEVENTF_UNICODE so Shift/Ctrl/Alt
+                    // do not corrupt or suppress Unicode text injection, then send in slices
+                    // so long pastes never freeze the input thread or drop events.
+                    let mut mods_batch = Vec::new();
+                    self.sync_mods(&Mods::default(), &mut mods_batch);
+                    if !mods_batch.is_empty() {
+                        send(&mods_batch);
                     }
-                    send(&batch);
+                    for slice in utf16_slices(text, WIN_TEXT_SLICE) {
+                        let mut batch = Vec::with_capacity(slice.len() * 2);
+                        for unit in slice {
+                            batch.push(unicode(unit, false));
+                            batch.push(unicode(unit, true));
+                        }
+                        send(&batch);
+                    }
                 }
                 Event::Scan {
                     code,
@@ -1400,6 +1437,20 @@ mod tests {
             caps: false,
             num: false,
         }
+    }
+
+    #[test]
+    fn utf16_slices_keep_surrogate_pairs_intact() {
+        assert!(utf16_slices("", 4).is_empty());
+        // "a😀b" is [0x61, 0xD83D, 0xDE00, 0x62]: with max_units=2, '😀' must
+        // start the next slice rather than split across the boundary.
+        let slices = utf16_slices("a😀b", 2);
+        let decoded: Vec<String> = slices
+            .iter()
+            .map(|u| String::from_utf16(u).expect("valid UTF-16"))
+            .collect();
+        assert_eq!(decoded, vec!["a", "😀", "b"]);
+        assert_eq!(utf16_slices("鏡界", 64).len(), 1);
     }
 
     #[test]

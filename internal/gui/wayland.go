@@ -86,9 +86,15 @@ func (a *App) controlledHere() bool {
 // (shown and not minimized). Call on the main thread.
 func (a *App) windowShown() bool {
 	a.mu.Lock()
-	wins := make([]*mygo.Window, 0, len(a.viewerWins)+1)
+	wins := make([]*mygo.Window, 0, len(a.viewerWins)+2)
 	if a.window != nil {
 		wins = append(wins, a.window)
+	}
+	if a.tray != nil && a.tray.panel != nil {
+		wins = append(wins, a.tray.panel)
+	}
+	if a.profEdit != nil && a.profEdit.win != nil {
+		wins = append(wins, a.profEdit.win)
 	}
 	for _, vw := range a.viewerWins {
 		wins = append(wins, vw.win)
@@ -97,18 +103,25 @@ func (a *App) windowShown() bool {
 	return slices.ContainsFunc(wins, func(w *mygo.Window) bool { return w.IsVisible() && !w.IsMinimized() })
 }
 
-// minimizeWindows minimizes the main window and every window of its own.
-// Call on the main thread.
+// minimizeWindows minimizes the main window and every window of its own, and
+// closes any open tray quick panel. Call on the main thread.
 func (a *App) minimizeWindows() {
 	a.mu.Lock()
+	t := a.tray
 	wins := make([]*mygo.Window, 0, len(a.viewerWins)+1)
 	if a.window != nil {
 		wins = append(wins, a.window)
+	}
+	if a.profEdit != nil && a.profEdit.win != nil {
+		wins = append(wins, a.profEdit.win)
 	}
 	for _, vw := range a.viewerWins {
 		wins = append(wins, vw.win)
 	}
 	a.mu.Unlock()
+	if t != nil {
+		t.ClosePanel()
+	}
 	for _, w := range wins {
 		w.Minimize()
 	}

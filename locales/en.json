@@ -1,4 +1,5 @@
 {
+  "@@locale": "en",
   "AboutLicense": "AGPL-3.0-only. Includes MyGo (MIT).",
   "AboutSource": "Source code",
   "AboutTagline": "Remote Desktop & Encrypted Service Tunnels Across Devices",
@@ -31,9 +32,7 @@
   "ActionSaveLogs": "Save logs…",
   "ActionShow": "Show",
   "ActionStartOver": "Start over",
-  "AppearanceDark": "Appearance: dark",
-  "AppearanceFollow": "Appearance: follow the system",
-  "AppearanceLight": "Appearance: light",
+  "AppUpToDate": "Kyokai is up to date.",
   "AppUpdateAvailable": "Version {version} is available.",
   "@AppUpdateAvailable": {
     "placeholders": {
@@ -43,6 +42,7 @@
     }
   },
   "AppUpdateCheckFailed": "Could not check for updates.",
+  "AppUpdateInstallFailed": "The update could not be installed.",
   "AppUpdateInstalled": "Kyokai {version} is installed.",
   "@AppUpdateInstalled": {
     "placeholders": {
@@ -51,7 +51,6 @@
       }
     }
   },
-  "AppUpdateInstallFailed": "The update could not be installed.",
   "AppUpdateInstalling": "Installing… {percent}%",
   "@AppUpdateInstalling": {
     "placeholders": {
@@ -61,7 +60,9 @@
     }
   },
   "AppUpdateUnavailable": "This copy of Kyokai cannot update itself.",
-  "AppUpToDate": "Kyokai is up to date.",
+  "AppearanceDark": "Appearance: dark",
+  "AppearanceFollow": "Appearance: follow the system",
+  "AppearanceLight": "Appearance: light",
   "AutoInstallDaily": "Every day at",
   "AutoInstallIdle": "When the computer is idle",
   "AutoInstallOff": "Never",
@@ -163,8 +164,8 @@
     }
   },
   "FailKeyChanged": "That device's identity changed since you last connected. If you expected this, forget the old identity and connect again.",
-  "FailPassword": "Wrong password.",
   "FailPQRequired": "The other device does not support post-quantum encryption. Update it or turn off Require post-quantum encryption.",
+  "FailPassword": "Wrong password.",
   "FailRateLimited": "Too many attempts. Try again later.",
   "FailTimeout": "No one answered on the other device.",
   "FailUnreachable": "Couldn't reach that device. Check that it's online in the same network.",
@@ -197,8 +198,8 @@
   },
   "FilesDone": "Done",
   "FilesDownload": "Download",
-  "FilesDownloading": "Downloading",
   "FilesDownloadTo": "Download to…",
+  "FilesDownloading": "Downloading",
   "FilesDropHint": "Drop files on a folder to upload them there",
   "FilesDropInto": "Drop to upload into {folder}",
   "@FilesDropInto": {
@@ -256,8 +257,8 @@
       }
     }
   },
-  "FilesOpening": "Opening the files…",
   "FilesOpenInTerminal": "Open the folder in the terminal",
+  "FilesOpening": "Opening the files…",
   "FilesPanel": "Files",
   "FilesPathOn": "Path on {device}",
   "@FilesPathOn": {
@@ -402,8 +403,8 @@
     }
   },
   "KeysSave": "Save to a file…",
-  "KeysSaved": "Private key saved.",
   "KeysSaveFailed": "The file could not be written.",
+  "KeysSaved": "Private key saved.",
   "KeysShownHint": "This private key is shown only now. Copy it or save it to a file; once you choose Done it is gone from this page.",
   "KeysShownOnce": "Private key of “{name}”",
   "@KeysShownOnce": {
@@ -425,11 +426,6 @@
       }
     }
   },
-  "legacyAiBody": "Leftover local AI configuration files or saved API keys from an earlier version remain on this device. Kyokai no longer uses them.",
-  "legacyAiClean": "Clean up",
-  "legacyAiCleanedToast": "Leftover AI files and saved API keys were removed.",
-  "legacyAiTitle": "AI Computer Use has been discontinued",
-  "@@locale": "en",
   "LogsFileKind": "Text file",
   "LogsSaved": "Logs saved.",
   "MarkdownFileKind": "Markdown file",
@@ -592,9 +588,6 @@
   "MobileKeepBackgroundHint": "Off by default to save battery and data: active sessions disconnect when Kyokai moves to the background. Closing Kyokai from Recents always disconnects sessions and the network.",
   "MobileKeyAdd": "Add key",
   "MobileKeyAdmitted": "Admitted",
-  "MobileKeyboard": "Keyboard",
-  "MobileKeyboardFull": "Full",
-  "MobileKeyboardSplit": "Split",
   "MobileKeyImportFile": "Import a key file",
   "MobileKeyImportHint": "PKCS#8 ML-DSA-65, or OpenSSH/PEM RSA or ECDSA",
   "MobileKeyImportPaste": "Paste a private key",
@@ -606,6 +599,9 @@
   "MobileKeyPassphrase": "Key passphrase",
   "MobileKeyUnsupported": "This kind of key can't be imported. Use ML-DSA-65 for Kyokai, or RSA (2048 bits or more) or ECDSA P-256 or P-384 for SSH.",
   "MobileKeyWrongPassphrase": "That passphrase didn't open the key",
+  "MobileKeyboard": "Keyboard",
+  "MobileKeyboardFull": "Full",
+  "MobileKeyboardSplit": "Split",
   "MobileLanguage": "Language",
   "MobileLaptopMode": "Laptop mode on foldables",
   "MobileLaptopModeHint": "Half-fold the phone like a laptop: the screen above the hinge, the keyboard and a touchpad below it",
@@ -640,22 +636,22 @@
   "MobileNetworkEdit": "Edit network",
   "MobileNetworkLabel": "Label",
   "MobileNetworkName": "Network name",
-  "MobileNetworks": "Networks",
   "MobileNetworkSecret": "Network secret",
   "MobileNetworkSecretKeep": "Leave empty to keep the current secret",
   "MobileNetworkServerAdd": "Add server",
   "MobileNetworkServerHint": "Such as tcp://host:11010",
   "MobileNetworkServers": "Servers",
+  "MobileNetworks": "Networks",
   "MobileNetworksExplain": "Join up to 8 EasyTier networks. Devices on any of them can reach each other.",
-  "MobileNoDevices": "No devices yet",
   "MobileNoDeviceSelected": "Choose a device",
+  "MobileNoDevices": "No devices yet",
   "MobileNoDevicesHint": "Devices on your networks appear here. You can also connect by ID or address.",
   "MobileNoDevicesNoNetwork": "Join a network in Settings to see your devices.",
   "MobileNoSessions": "No open sessions",
   "MobileNoSignIn": "No sign-in",
+  "MobileNoViewPermission": "This device may not view the host's screen.",
   "MobileNotInThisBuild": "Not in this build yet",
   "MobileNotSaved": "Not saved",
-  "MobileNoViewPermission": "This device may not view the host's screen.",
   "MobileOfflineHint": "The device is offline. It shows up when it's back on a network you share.",
   "MobileOk": "OK",
   "MobileOpenDesktop": "Open desktop",
@@ -782,11 +778,11 @@
   "MobileStatBattery": "Battery",
   "MobileStatCpu": "CPU",
   "MobileStatDisk": "Disk",
-  "MobileStateConfirming": "Waiting for the host",
-  "MobileStateConnected": "Connected",
   "MobileStatGpu": "GPU",
   "MobileStatMemory": "Memory",
   "MobileStatUptime": "Uptime",
+  "MobileStateConfirming": "Waiting for the host",
+  "MobileStateConnected": "Connected",
   "MobileStatusNeedsSignIn": "Sign in once to see this device's status.",
   "MobileSvcNeedSignIn": "Sign in to continue",
   "MobileSvcNoAnswer": "The server didn't answer",
@@ -948,22 +944,16 @@
       }
     }
   },
+  "NetworkFEC": "Packet loss protection",
+  "NetworkFECAuto": "Auto",
+  "NetworkFECHint": "Adds repair packets on UDP links. Auto enables it for TCP sessions and lets QUIC or KCP recover losses on their own.",
+  "NetworkFECOff": "Off",
+  "NetworkFECOn": "On",
   "NetworkJoin": "Join",
   "NetworkLabel": "Name shown here",
   "NetworkLabelHint": "Optional; the network name shows otherwise.",
   "NetworkLatencyFirst": "Latency-first routing",
   "NetworkLatencyFirstHint": "Prefer the route with the lowest delay over the one with the fewest hops, in every network.",
-  "NetworkTransport": "Session transport",
-  "NetworkTransportHint": "Auto uses QUIC with independent media channels and falls back to TCP. KCP uses aggressive UDP recovery on lossy paths.",
-  "NetworkTransportAuto": "Auto",
-  "NetworkTransportQUIC": "QUIC",
-  "NetworkTransportKCP": "KCP",
-  "NetworkTransportTCP": "TCP",
-  "NetworkFEC": "Packet loss protection",
-  "NetworkFECHint": "Adds repair packets on UDP links. Auto enables it for TCP sessions and lets QUIC or KCP recover losses on their own.",
-  "NetworkFECAuto": "Auto",
-  "NetworkFECOn": "On",
-  "NetworkFECOff": "Off",
   "NetworkListenPort": "port {port}",
   "@NetworkListenPort": {
     "placeholders": {
@@ -993,7 +983,6 @@
   "NetworkSecretWeak": "This network secret is short. Anyone who guesses it can join the network, though joining alone grants no access to this device.",
   "NetworkServers": "Servers",
   "NetworkServersHint": "One address per line, for example tcp://example.org:11010",
-  "NetworksHint": "Join EasyTier networks through standard EasyTier servers, several at once if you like: this device has the same Device ID in each. A device you want to reach by its Device ID joins one of the same networks.",
   "NetworkSummary": "Networks connected: {online} of {joined}.",
   "@NetworkSummary": {
     "placeholders": {
@@ -1007,7 +996,14 @@
   },
   "NetworkSummaryNone": "Not in any network yet.",
   "NetworkTitle": "Networks",
+  "NetworkTransport": "Session transport",
+  "NetworkTransportAuto": "Auto",
+  "NetworkTransportHint": "Auto uses QUIC with independent media channels and falls back to TCP. KCP uses aggressive UDP recovery on lossy paths.",
+  "NetworkTransportKCP": "KCP",
+  "NetworkTransportQUIC": "QUIC",
+  "NetworkTransportTCP": "TCP",
   "NetworkUnreachable": "other devices can't reach this one",
+  "NetworksHint": "Join EasyTier networks through standard EasyTier servers, several at once if you like: this device has the same Device ID in each. A device you want to reach by its Device ID joins one of the same networks.",
   "NoLogsAbout": "Keeps no logs or record of connections on this computer.",
   "NoLogsConfirm": "This is a security risk: afterwards you can't find out who connected to this computer, or which devices it connected to. A device whose key changed is no longer recognized after Kyokai restarts, and a crash leaves nothing to investigate. The logs written so far are deleted.",
   "NoLogsEngineBehind": "The engine in use doesn't support this yet; it still keeps logs until it is updated.",
@@ -1044,16 +1040,25 @@
   "PasswordGrantsTitle": "With a correct password",
   "PathDirect": "Direct",
   "PathRelay": "Relayed",
+  "PermClipboard": "Share the clipboard",
+  "PermControlInput": "Use the mouse and keyboard",
+  "PermFiles": "Copy files",
+  "PermHearSound": "Hear sound",
+  "PermSeeStatus": "See this computer's status",
+  "PermShortClipboard": "Clipboard",
+  "PermShortInput": "Mouse & keyboard",
+  "PermShortStatus": "See status",
+  "PermUseNanokvm": "Use the computer wired to its NanoKVM USB",
+  "PermUseRDP": "Connect to its Remote Desktop",
+  "PermUseSSH": "Connect to its SSH",
+  "PermUseVNC": "Connect to its VNC or Screen Sharing",
+  "PermViewScreen": "See the screen",
   "PermanentChange": "Change…",
   "PermanentNotSet": "Not set.",
   "PermanentSaved": "Permanent password saved.",
   "PermanentSetAbout": "Set. Stays the same until you change it.",
   "PermanentSetButton": "Set…",
   "PermanentTitle": "Permanent password",
-  "PermClipboard": "Share the clipboard",
-  "PermControlInput": "Use the mouse and keyboard",
-  "PermFiles": "Copy files",
-  "PermHearSound": "Hear sound",
   "PermissionAccessibility": "Accessibility",
   "PermissionAccessibilityHint": "Lets other devices use the mouse and keyboard here.",
   "PermissionGranted": "Allowed",
@@ -1064,15 +1069,6 @@
   "PermissionsHelperHint": "In this run mode the helper captures and controls this Mac: allow these for Kyokai Helper, then restart it here.",
   "PermissionsHint": "macOS asks you before an app may record the screen or control the computer. Without these, other devices see a placeholder picture and cannot use the mouse or keyboard here. A permission you allow counts once Kyokai is reopened.",
   "PermissionsTitle": "Privacy permissions",
-  "PermSeeStatus": "See this computer's status",
-  "PermShortClipboard": "Clipboard",
-  "PermShortInput": "Mouse & keyboard",
-  "PermShortStatus": "See status",
-  "PermUseNanokvm": "Use the computer wired to its NanoKVM USB",
-  "PermUseRDP": "Connect to its Remote Desktop",
-  "PermUseSSH": "Connect to its SSH",
-  "PermUseVNC": "Connect to its VNC or Screen Sharing",
-  "PermViewScreen": "See the screen",
   "PickAlone": "On its own",
   "PickBeside": "Beside current",
   "PickByAddress": "Connect by address",
@@ -1103,6 +1099,234 @@
   "ProtectedAbout": "Locks settings and outgoing connections until the permanent password turns it off.",
   "ProtectedConfirm": "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password to turn protected mode off. Connection requests and devices connected here still show, so you can always deny and disconnect them.",
   "ProtectedHint": "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and security, until the permanent password turns it off. Needs a permanent password.",
+  "ProfileEditorAddMain": "Put a pane in the main window",
+  "ProfileEditorAddWindow": "Add window",
+  "ProfileEditorAdvanced": "Advanced",
+  "ProfileEditorAllWindows": "All in windows",
+  "ProfileEditorAllowGaps": "Allow gaps between displays in the same pane",
+  "ProfileEditorArrange": "Arrange",
+  "ProfileEditorDragHere": "Drag displays here",
+  "ProfileEditorErrEmptyPane": "{pane} has no displays yet.",
+  "@ProfileEditorErrEmptyPane": {
+    "placeholders": {
+      "pane": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorErrName": "Enter a profile name.",
+  "ProfileEditorErrUnplaced": "Display {number} is not placed yet.",
+  "@ProfileEditorErrUnplaced": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorHeight": "H",
+  "ProfileEditorMainWindow": "Main window",
+  "ProfileEditorMismatch": "When the real resolution differs:",
+  "ProfileEditorMismatchFit": "Keep the area, fit the picture",
+  "ProfileEditorMismatchScale": "Scale the display's area",
+  "ProfileEditorPaneLabel": "Pane {letter}",
+  "@ProfileEditorPaneLabel": {
+    "placeholders": {
+      "letter": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorPlaceHere": "Place display {number}",
+  "@ProfileEditorPlaceHere": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorPlacedIn": "In {pane}",
+  "@ProfileEditorPlacedIn": {
+    "placeholders": {
+      "pane": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorRefHeading": "Reference displays",
+  "ProfileEditorRefNote": "Reference only — real host resolutions do not need to match.",
+  "ProfileEditorResetSizes": "Reset sizes to…",
+  "ProfileEditorRotate": "Rotate",
+  "ProfileEditorScaleReset": "100%",
+  "ProfileEditorSelected": "Display {number}",
+  "@ProfileEditorSelected": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorSessions": "Session windows",
+  "ProfileEditorSplitDown": "Split down",
+  "ProfileEditorSplitRight": "Split right",
+  "ProfileEditorTitle": "Edit profile — {name}",
+  "@ProfileEditorTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorWidth": "W",
+  "ProfileEditorWinBeside": "Beside the main window",
+  "ProfileEditorWinLast": "Where they were last time",
+  "ProfileEditorWinLastNote": "Remembers their places while all windows are open; falls back to beside the main window if your displays change or a window wouldn't fit.",
+  "ProfileEditorWinPlaces": "Windows of their own open:",
+  "ProfileEditorWinPlacesHint": "Add a window of its own to choose where it opens.",
+  "ProfileEditorWindowLabel": "Window {number}",
+  "@ProfileEditorWindowLabel": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfileEditorWindowLimit": "Windows {used} / {max} (up to {max})",
+  "@ProfileEditorWindowLimit": {
+    "placeholders": {
+      "max": {
+        "type": "String"
+      },
+      "used": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesAbout": "Arrange a host's displays into windows and splits automatically when the display count matches.",
+  "ProfilesActionDuplicate": "Duplicate",
+  "ProfilesActionEdit": "Edit…",
+  "ProfilesAdd": "Add profile",
+  "ProfilesAddTitle": "Add profile",
+  "ProfilesButton": "Profile",
+  "ProfilesCopySuffix": "{name} (copy)",
+  "@ProfilesCopySuffix": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesCountMismatch": "This device has {actual} displays; profile \"{name}\" is for {expected}. Showing the primary display only.",
+  "@ProfilesCountMismatch": {
+    "placeholders": {
+      "actual": {
+        "type": "String"
+      },
+      "expected": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesCreateEdit": "Create & edit",
+  "ProfilesDefaultCleared": "Default profile cleared for this device.",
+  "ProfilesDefaultFor": "Default for {count} devices",
+  "@ProfilesDefaultFor": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesDefaultSet": "\"{name}\" set as default for this device.",
+  "@ProfilesDefaultSet": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesDisplayCount": "Displays",
+  "ProfilesEmpty": "No multi-display profiles yet. Add one to arrange displays into panes and windows automatically on connect.",
+  "ProfilesFallbackPlaces": "Opened windows beside the main window because your displays changed or a saved place wouldn't fit.",
+  "ProfilesLayoutMainWindow": "1 pane + {windows} windows",
+  "@ProfilesLayoutMainWindow": {
+    "placeholders": {
+      "windows": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesLayoutOnlyWindows": "{count} windows of their own",
+  "@ProfilesLayoutOnlyWindows": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesLayoutSingle": "1 pane",
+  "ProfilesLayoutSplit": "{count} split panes",
+  "@ProfilesLayoutSplit": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesLayoutSplitWindows": "{panes} split + {windows} windows",
+  "@ProfilesLayoutSplitWindows": {
+    "placeholders": {
+      "panes": {
+        "type": "String"
+      },
+      "windows": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesManage": "Manage profiles…",
+  "ProfilesMenu": "Multi-display profile",
+  "ProfilesName": "Name",
+  "ProfilesNamePlaceholder": "e.g. Office dual, Three 2+1",
+  "ProfilesNone": "None (primary display only)",
+  "ProfilesNotApplied": "not applied now — {count} displays",
+  "@ProfilesNotApplied": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesRef1080p": "1080p (1920×1080 each)",
+  "ProfilesRefDevice": "{name} ({count} displays)",
+  "@ProfilesRefDevice": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesRefSizes": "Reference sizes",
+  "ProfilesSaveCurrent": "Save current layout as profile…",
+  "ProfilesSaved": "Profile saved.",
+  "ProfilesSetDefault": "Set as this device's default",
+  "ProfilesSummary": "{count} displays · {layout}",
+  "@ProfilesSummary": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "layout": {
+        "type": "String"
+      }
+    }
+  },
+  "ProfilesSwitch": "Switch profile",
   "ProtectedNeedsPermanent": "Set a permanent password in Access first.",
   "ProtectedOnHint": "Settings and outgoing connections are locked. Enter the permanent password to turn protected mode off.",
   "ProtectedTitle": "Protected mode",
@@ -1291,8 +1515,8 @@
   "ServiceNanokvm": "NanoKVM USB",
   "ServiceNeedsSignIn": "This server needs a sign-in. Choose another way to sign in.",
   "ServiceNoAnswer": "The server did not answer the sign-in. After failed sign-ins a server can hold new ones for several minutes: wait a few minutes, check the user name and password, then reconnect.",
-  "ServiceNoneHint": "For a VNC server that asks for no password.",
   "ServiceNoTunnel": "That device runs an older Kyokai: update it there to reach its services.",
+  "ServiceNoneHint": "For a VNC server that asks for no password.",
   "ServiceNumbered": "{service} {n}",
   "@ServiceNumbered": {
     "placeholders": {
@@ -1305,9 +1529,6 @@
     }
   },
   "ServicePassword": "Password",
-  "ServicePortsHint": "Where SSH, Remote Desktop and VNC listen on this computer. Another device only chooses the service: Kyokai connects it to the port set here. Leave a field empty for the standard port.",
-  "ServicePortsInvalid": "A port is a number from 1 to 65535.",
-  "ServicePortsSaved": "Service ports saved.",
   "ServicePortStandard": "Empty: the standard port, {port}.",
   "@ServicePortStandard": {
     "placeholders": {
@@ -1316,6 +1537,9 @@
       }
     }
   },
+  "ServicePortsHint": "Where SSH, Remote Desktop and VNC listen on this computer. Another device only chooses the service: Kyokai connects it to the port set here. Leave a field empty for the standard port.",
+  "ServicePortsInvalid": "A port is a number from 1 to 65535.",
+  "ServicePortsSaved": "Service ports saved.",
   "ServicePortsTitle": "Ports of this computer's services",
   "ServiceRDP": "Remote Desktop",
   "ServiceRDPNoNLA": "That computer's Remote Desktop does not offer Network Level Authentication, so Kyokai sent it no password. Choose “{method}” and sign in on the other computer's own screen.",
@@ -1328,6 +1552,7 @@
   },
   "ServiceRememberMethod": "Remember",
   "ServiceReplaced": "Someone else signed in to that desktop, so this connection ended.",
+  "ServiceSSH": "SSH",
   "ServiceScreenHint": "The other computer's own sign-in screen asks once connected (Network Level Authentication must be off there).",
   "ServiceSignIn": "Sign in",
   "ServiceSignInHint": "Choose how to sign in to {service} on that device. With Remember, Kyokai signs in the same way next time, and asks again only if that fails.",
@@ -1338,7 +1563,6 @@
       }
     }
   },
-  "ServiceSSH": "SSH",
   "ServiceTabTitle": "{service} · {device}",
   "@ServiceTabTitle": {
     "placeholders": {
@@ -1400,6 +1624,7 @@
   "SettingsCloseButton": "Close button",
   "SettingsCloseButtonAbout": "What the window's close button does.",
   "SettingsDiagnostics": "Diagnostics",
+  "SettingsDisplayProfiles": "Multi-display profiles",
   "SettingsGeneral": "General",
   "SettingsGroupPreferences": "Preferences",
   "SettingsGroupThisComputer": "This computer",
@@ -1489,9 +1714,9 @@
   "StatusAvailable": "Available",
   "StatusAverage": "Average",
   "StatusBattery": "Battery",
+  "StatusCPU": "CPU",
   "StatusChargingNow": "Charging",
   "StatusCores": "Cores",
-  "StatusCPU": "CPU",
   "StatusDetails": "Details",
   "StatusDisk": "Disk",
   "StatusDownloading": "Downloading",
@@ -1512,8 +1737,8 @@
       }
     }
   },
-  "StatusGetting": "Getting its status…",
   "StatusGPU": "GPU",
+  "StatusGetting": "Getting its status…",
   "StatusInUseOf": "In use of {total}",
   "@StatusInUseOf": {
     "placeholders": {
@@ -1544,18 +1769,18 @@
   "StatusSystem": "System",
   "StatusTotal": "Total",
   "StatusUnsupported": "Its status shows once that device runs Kyokai 0.4.1 or later.",
-  "StatusUpdatedAgo": "Updated {seconds} s ago",
-  "@StatusUpdatedAgo": {
-    "placeholders": {
-      "seconds": {
-        "type": "String"
-      }
-    }
-  },
   "StatusUpFor": "Up {time}",
   "@StatusUpFor": {
     "placeholders": {
       "time": {
+        "type": "String"
+      }
+    }
+  },
+  "StatusUpdatedAgo": "Updated {seconds} s ago",
+  "@StatusUpdatedAgo": {
+    "placeholders": {
+      "seconds": {
         "type": "String"
       }
     }
@@ -1659,8 +1884,8 @@
   "TourArtReachIt": "Devices that reach it",
   "TourArtScreen": "Screen",
   "TourArtServer": "Your network's server",
-  "TourArtSignedIn": "Reachable while you're signed in",
   "TourArtSignInScreen": "The sign-in screen, before anyone signs in",
+  "TourArtSignedIn": "Reachable while you're signed in",
   "TourArtThis": "This computer",
   "TourArtThisMac": "This Mac",
   "TourArtViaServer": "Everything passes through the server",
@@ -1785,10 +2010,10 @@
   "TourWelcomeNote": "About two minutes. Nothing changes until you choose it, and Settings › General can show this again.",
   "TourWelcomeTitle": "Welcome to Kyokai",
   "TourWithNo": "No sound or services unless you allow them in Access.",
-  "TourWithoutAsk": "A request shows who it is and what it asks for. Turn off what you don't want to give, then Allow, or Deny.",
-  "TourWithoutPassword": "Without one",
   "TourWithPassword": "With the right password",
   "TourWithYes": "In at once, with the screen, mouse and keyboard, clipboard and files.",
+  "TourWithoutAsk": "A request shows who it is and what it asks for. Turn off what you don't want to give, then Allow, or Deny.",
+  "TourWithoutPassword": "Without one",
   "TourYouWin": "Your own keyboard and mouse always win over remote input.",
   "TrayDeviceID": "Device ID {id}",
   "@TrayDeviceID": {
@@ -1798,6 +2023,35 @@
       }
     }
   },
+  "TrayPanelConnections": "Active connections",
+  "TrayPanelControllingHere": "Controlling this computer",
+  "TrayPanelDeviceID": "This Device ID",
+  "TrayPanelEngineStopped": "Engine stopped",
+  "TrayPanelEngineStoppedHint": "Kyokai's engine is not running, so other devices can't reach this computer.",
+  "TrayPanelHandleInWindow": "Handle in the main window…",
+  "TrayPanelMyConnection": "Connected by me",
+  "TrayPanelNoDevices": "No recent devices yet.",
+  "TrayPanelOnline": "Online · {count} networks",
+  "@TrayPanelOnline": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "TrayPanelOnlineOne": "Online · 1 network",
+  "TrayPanelOpen": "Open Kyokai",
+  "TrayPanelQuit": "Quit",
+  "TrayPanelRecent": "Recent devices",
+  "TrayPanelRequestTitle": "{name} wants to connect",
+  "@TrayPanelRequestTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "TrayQuickPanel": "Quick panel",
   "TrayQuit": "Quit Kyokai",
   "TrayShow": "Show Kyokai",
   "TrustedHint": "Devices you allowed before. A removed device shows as new the next time.",
@@ -1812,6 +2066,7 @@
   "TrustedTitle": "Trusted devices",
   "ViewerActions": "Actions",
   "ViewerAllDisplays": "All displays",
+  "ViewerAllowGaps": "Allow gaps between displays",
   "ViewerArrangeDisplays": "Select & arrange displays…",
   "ViewerArrangeHint": "Choose which monitors to show together and drag tiles to customize their arrangement.",
   "ViewerArrangeTitle": "Displays in this view",
@@ -1819,8 +2074,6 @@
   "ViewerBlockInput": "Block their keyboard and mouse",
   "ViewerByAddressHint": "Connected by address, outside the Kyokai network.",
   "ViewerClipBehind": "Not shared right now: another tab or the Kyokai tab is in front.",
-  "ViewerClipboard": "Clipboard",
-  "ViewerClipboardNoText": "The clipboard has no text to type.",
   "ViewerClipClear": "Clear",
   "ViewerClipEmpty": "Nothing has crossed yet.",
   "ViewerClipFiles": "{count, plural, one{# file} other{# files}}, {size}",
@@ -1861,6 +2114,8 @@
       }
     }
   },
+  "ViewerClipboard": "Clipboard",
+  "ViewerClipboardNoText": "The clipboard has no text to type.",
   "ViewerCodec": "Codec",
   "ViewerCodecAuto": "Auto",
   "ViewerCodecRaw": "Raw (MJPEG)",
@@ -1909,8 +2164,8 @@
   "ViewerFrameRate": "Frame rate",
   "ViewerFullScreen": "Full screen",
   "ViewerHardwareCodec": "Hardware codec",
-  "ViewerHideBar": "Hide controls",
   "ViewerHiDPI": "High-DPI (Retina)",
+  "ViewerHideBar": "Hide controls",
   "ViewerHostAgent": "Kyokai Helper is getting ready there. Trying again…",
   "ViewerHostAsleep": "The screen there is asleep. Waking it…",
   "ViewerHostCannotCapture": "That computer can't share its screen.",
@@ -1964,6 +2219,7 @@
   "ViewerLayoutHorizontal": "Side by side",
   "ViewerLayoutHost": "Host layout",
   "ViewerLayoutReset": "Reset to host layout",
+  "ViewerLayoutSize": "Size",
   "ViewerLayoutVertical": "Stacked",
   "ViewerLock": "Lock screen",
   "ViewerLockAfter": "Lock when the session ends",
@@ -1979,6 +2235,9 @@
     }
   },
   "ViewerOriginal": "Original size",
+  "ViewerPQActive": "Post-quantum encrypted (ML-KEM-1024)",
+  "ViewerPQLegacyChip": "Legacy encryption",
+  "ViewerPQLegacyWarning": "Traditional encryption only — update the other device for post-quantum protection",
   "ViewerPasswordAgain": "Enter its password:",
   "ViewerPasswordHint": "Or enter its password:",
   "ViewerPathDirect": "Direct",
@@ -2007,9 +2266,6 @@
       }
     }
   },
-  "ViewerPQActive": "Post-quantum encrypted (ML-KEM-1024)",
-  "ViewerPQLegacyChip": "Legacy encryption",
-  "ViewerPQLegacyWarning": "Traditional encryption only — update the other device for post-quantum protection",
   "ViewerPrivacy": "Privacy mode (their screen goes black)",
   "ViewerQuality": "Quality",
   "ViewerReconnect": "Reconnect",
@@ -2033,6 +2289,9 @@
   "ViewerScrollReverse": "Reversed (Natural)",
   "ViewerScrollStandard": "Standard",
   "ViewerShowBar": "Show controls",
+  "ViewerSizeHeight": "Same height",
+  "ViewerSizeOriginal": "Original",
+  "ViewerSizeWidth": "Same width",
   "ViewerSound": "Sound",
   "ViewerSoundHint": "Plays what the other computer plays. Remembered for this device.",
   "ViewerSwapKeys": "Swap Ctrl and Cmd",
@@ -2069,6 +2328,15 @@
   },
   "ViewerToolbar": "Connection controls",
   "ViewerTypeClipboard": "Type the clipboard",
+  "ViewerTypingProgress": "Typing… {pct}%",
+  "@ViewerTypingProgress": {
+    "placeholders": {
+      "pct": {
+        "type": "String"
+      }
+    }
+  },
+  "ViewerTypingStop": "Stop",
   "ViewerUnsupported": "This picture uses {codec}, which this version can't show yet.",
   "@ViewerUnsupported": {
     "placeholders": {
@@ -2099,5 +2367,9 @@
   "WindowRestore": "Restore window",
   "WithoutAskingAbout": "Off: you allow each connection yourself.",
   "WithoutAskingHint": "A way to sign in checked above lets a device in with what passwords grant, without asking you. With nobody at this computer (Background service), only the permanent password or a key does. Off: you are always asked.",
-  "WithoutAskingTitle": "Connect without asking"
+  "WithoutAskingTitle": "Connect without asking",
+  "legacyAiBody": "Leftover local AI configuration files or saved API keys from an earlier version remain on this device. Kyokai no longer uses them.",
+  "legacyAiClean": "Clean up",
+  "legacyAiCleanedToast": "Leftover AI files and saved API keys were removed.",
+  "legacyAiTitle": "AI Computer Use has been discontinued"
 }

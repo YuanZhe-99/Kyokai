@@ -29,6 +29,20 @@ const (
 	layoutCustom     = "custom"
 )
 
+// Multi-display canvas tile sizing modes (MultiDisplayPrefs.SizeMode).
+const (
+	sizeOriginal   = "original"
+	sizeSameHeight = "height"
+	sizeSameWidth  = "width"
+)
+
+// touchEps is the virtual-pixel tolerance used for edge touching and overlap tests.
+const touchEps float32 = 0.5
+
+// minDragTouchRatio requires custom-dragged tiles to share at least 15% of the
+// smaller edge when snapping to touch, preventing fragile corner-only touches.
+const minDragTouchRatio float32 = 0.15
+
 // maxWatchDisplays matches core/kyokai-core's MAX_WATCH_DISPLAYS limit.
 const maxWatchDisplays = 6
 
@@ -160,10 +174,64 @@ func sanitizeSelection(displays []DisplayInfo, selected []int) []int {
 	return out
 }
 
+// normalizeSizeMode coerces empty or unknown size modes to sizeOriginal.
+func normalizeSizeMode(sizeMode string) string {
+	switch sizeMode {
+	case sizeSameHeight, sizeSameWidth:
+		return sizeMode
+	default:
+		return sizeOriginal
+	}
+}
+
+// scaledTileSizes returns the virtual (width, height) of each selected display
+// under sizeMode ("original", "height", or "width"), preserving every display's
+// aspect ratio.
+func scaledTileSizes(displays []DisplayInfo, sel []int, sizeMode string) [][2]float32 {
+	out := make([][2]float32, len(sel))
+	mode := normalizeSizeMode(sizeMode)
+	var refH, refW float32
+	for _, idx := range sel {
+		d := displays[idx]
+		if h := float32(d.Height); h > refH {
+			refH = h
+		}
+		if w := float32(d.Width); w > refW {
+			refW = w
+		}
+	}
+	for i, idx := range sel {
+		d := displays[idx]
+		w, h := float32(d.Width), float32(d.Height)
+		switch mode {
+		case sizeSameHeight:
+			if h > 0 && refH > 0 {
+				w = w * (refH / h)
+				h = refH
+			}
+		case sizeSameWidth:
+			if w > 0 && refW > 0 {
+				h = h * (refW / w)
+				w = refW
+			}
+		}
+		out[i] = [2]float32{w, h}
+	}
+	return out
+}
+
 // computeVirtualLayout places the selected host displays in virtual pixel
-// coordinates according to mode ("host", "horizontal", "vertical", "grid", or
-// "custom") and normalizes the union origin to (0, 0).
+// coordinates with original sizes and touching edges (no gaps).
 func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, custom map[int][2]float32) []DisplayRect {
+	return computeVirtualLayoutWith(displays, selected, mode, sizeOriginal, custom, false)
+}
+
+// computeVirtualLayoutWith places the selected host displays in virtual pixel
+// coordinates according to mode ("host", "horizontal", "vertical", "grid", or
+// "custom"), sizeMode ("original", "height", or "width"), and allowGap.
+// Notes: when allowGap is false, disconnected tiles are pulled together so all
+// tiles form one touching group; overlaps are always resolved.
+func computeVirtualLayoutWith(displays []DisplayInfo, selected []int, mode, sizeMode string, custom map[int][2]float32, allowGap bool) []DisplayRect {
 	sel := sanitizeSelection(displays, selected)
 	if len(sel) == 0 {
 		return nil
@@ -171,43 +239,50 @@ func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, c
 	if mode == "" {
 		mode = layoutHost
 	}
+	sizeMode = normalizeSizeMode(sizeMode)
 	effMode := mode
 	if effMode == layoutHost && !hasUsableHostCoords(displays, sel) {
 		effMode = layoutHorizontal
 	}
+	sizes := scaledTileSizes(displays, sel, sizeMode)
 
 	rects := make([]DisplayRect, len(sel))
 	switch effMode {
 	case layoutHost:
 		for i, idx := range sel {
 			d := displays[idx]
-			rects[i] = DisplayRect{Index: idx, X: float32(d.X), Y: float32(d.Y), W: float32(d.Width), H: float32(d.Height)}
+			w, h := sizes[i][0], sizes[i][1]
+			x, y := float32(d.X), float32(d.Y)
+			if sizeMode != sizeOriginal {
+				// Keep each scaled tile centered on its host position before overlap/gap pass.
+				x += (float32(d.Width) - w) / 2
+				y += (float32(d.Height) - h) / 2
+			}
+			rects[i] = DisplayRect{Index: idx, X: x, Y: y, W: w, H: h}
 		}
 	case layoutHorizontal:
 		var maxH float32
-		for _, idx := range sel {
-			if h := float32(displays[idx].Height); h > maxH {
-				maxH = h
+		for _, sz := range sizes {
+			if sz[1] > maxH {
+				maxH = sz[1]
 			}
 		}
 		var x float32
 		for i, idx := range sel {
-			d := displays[idx]
-			w, h := float32(d.Width), float32(d.Height)
+			w, h := sizes[i][0], sizes[i][1]
 			rects[i] = DisplayRect{Index: idx, X: x, Y: (maxH - h) / 2, W: w, H: h}
 			x += w
 		}
 	case layoutVertical:
 		var maxW float32
-		for _, idx := range sel {
-			if w := float32(displays[idx].Width); w > maxW {
-				maxW = w
+		for _, sz := range sizes {
+			if sz[0] > maxW {
+				maxW = sz[0]
 			}
 		}
 		var y float32
 		for i, idx := range sel {
-			d := displays[idx]
-			w, h := float32(d.Width), float32(d.Height)
+			w, h := sizes[i][0], sizes[i][1]
 			rects[i] = DisplayRect{Index: idx, X: (maxW - w) / 2, Y: y, W: w, H: h}
 			y += h
 		}
@@ -219,13 +294,13 @@ func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, c
 		rows := (len(sel) + cols - 1) / cols
 		colW := make([]float32, cols)
 		rowH := make([]float32, rows)
-		for i, idx := range sel {
+		for i := range sel {
 			r, c := i/cols, i%cols
-			if w := float32(displays[idx].Width); w > colW[c] {
-				colW[c] = w
+			if sizes[i][0] > colW[c] {
+				colW[c] = sizes[i][0]
 			}
-			if h := float32(displays[idx].Height); h > rowH[r] {
-				rowH[r] = h
+			if sizes[i][1] > rowH[r] {
+				rowH[r] = sizes[i][1]
 			}
 		}
 		colX := make([]float32, cols)
@@ -238,8 +313,7 @@ func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, c
 		}
 		for i, idx := range sel {
 			r, c := i/cols, i%cols
-			d := displays[idx]
-			w, h := float32(d.Width), float32(d.Height)
+			w, h := sizes[i][0], sizes[i][1]
 			rects[i] = DisplayRect{
 				Index: idx,
 				X:     colX[c] + (colW[c]-w)/2,
@@ -250,7 +324,7 @@ func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, c
 		}
 	case layoutCustom:
 		// Start from host (or horizontal fallback) for any index without a saved custom offset.
-		base := computeVirtualLayout(displays, sel, layoutHost, nil)
+		base := computeVirtualLayoutWith(displays, sel, layoutHost, sizeMode, nil, allowGap)
 		for i, b := range base {
 			if pos, ok := custom[b.Index]; ok {
 				rects[i] = DisplayRect{Index: b.Index, X: pos[0], Y: pos[1], W: b.W, H: b.H}
@@ -259,10 +333,334 @@ func computeVirtualLayout(displays []DisplayInfo, selected []int, mode string, c
 			}
 		}
 	default:
-		return computeVirtualLayout(displays, sel, layoutHost, nil)
+		return computeVirtualLayoutWith(displays, sel, layoutHost, sizeMode, nil, allowGap)
 	}
 
+	if len(rects) >= 2 {
+		rects = resolveDisplayOverlaps(rects)
+		if !allowGap {
+			rects = closeDisplayGaps(rects)
+		}
+	}
 	return normalizeDisplayRects(rects)
+}
+
+// rectsOverlap reports whether two tiles intersect with non-trivial area.
+func rectsOverlap(a, b DisplayRect) bool {
+	return min(a.X+a.W, b.X+b.W)-max(a.X, b.X) > touchEps &&
+		min(a.Y+a.H, b.Y+b.H)-max(a.Y, b.Y) > touchEps
+}
+
+// rectsTouchEdge reports whether two non-overlapping tiles share a flush edge
+// segment of at least minSpan virtual pixels.
+func rectsTouchEdge(a, b DisplayRect, minSpan float32) bool {
+	if rectsOverlap(a, b) {
+		return false
+	}
+	if abs32((a.X+a.W)-b.X) <= touchEps || abs32((b.X+b.W)-a.X) <= touchEps {
+		if min(a.Y+a.H, b.Y+b.H)-max(a.Y, b.Y) >= minSpan {
+			return true
+		}
+	}
+	if abs32((a.Y+a.H)-b.Y) <= touchEps || abs32((b.Y+b.H)-a.Y) <= touchEps {
+		if min(a.X+a.W, b.X+b.W)-max(a.X, b.X) >= minSpan {
+			return true
+		}
+	}
+	return false
+}
+
+// rectGapDist2 returns the squared Euclidean distance between the closest
+// points of two rectangles (0 when overlapping or touching).
+func rectGapDist2(a, b DisplayRect) float32 {
+	var dx, dy float32
+	if a.X+a.W < b.X {
+		dx = b.X - (a.X + a.W)
+	} else if b.X+b.W < a.X {
+		dx = a.X - (b.X + b.W)
+	}
+	if a.Y+a.H < b.Y {
+		dy = b.Y - (a.Y + a.H)
+	} else if b.Y+b.H < a.Y {
+		dy = a.Y - (b.Y + b.H)
+	}
+	return dx*dx + dy*dy
+}
+
+// nearestTouchingPos finds the closest position to (nx, ny) for a tile of size
+// (mw, mh) that touches at least one tile in others along a shared edge
+// (sharing at least minDragTouchRatio of the smaller edge) and overlaps none.
+// Flush alignments within snapDist along the free axis are snapped cleanly.
+func nearestTouchingPos(others []DisplayRect, mw, mh, nx, ny, snapDist float32) (float32, float32) {
+	if len(others) == 0 {
+		return nx, ny
+	}
+	overlapsAny := func(x, y float32) bool {
+		cand := DisplayRect{X: x, Y: y, W: mw, H: mh}
+		for _, o := range others {
+			if rectsOverlap(cand, o) {
+				return true
+			}
+		}
+		return false
+	}
+
+	bestX, bestY := nx, ny
+	bestCost := float32(math.MaxFloat32)
+	found := false
+
+	consider := func(cx, cy, metricX, metricY float32) {
+		if overlapsAny(cx, cy) {
+			return
+		}
+		dx, dy := metricX-nx, metricY-ny
+		cost := dx*dx + dy*dy
+		if !found || cost < bestCost {
+			found = true
+			bestCost = cost
+			bestX, bestY = cx, cy
+		}
+	}
+
+	for _, o := range others {
+		// Vertical shared edges (left or right of o); Y is free within touch span.
+		minSpanY := min(mh, o.H) * minDragTouchRatio
+		loY, hiY := o.Y-mh+minSpanY, o.Y+o.H-minSpanY
+		if loY > hiY {
+			loY, hiY = o.Y, o.Y
+		}
+		baseY := min(max(ny, loY), hiY)
+		yCands := []float32{baseY, o.Y, o.Y + o.H - mh, o.Y + (o.H-mh)/2}
+		for _, o2 := range others {
+			yCands = append(yCands, o2.Y-mh, o2.Y+o2.H, o2.Y, o2.Y+o2.H-mh)
+		}
+		for _, cx := range []float32{o.X + o.W, o.X - mw} {
+			// Prefer a flush alignment within snapDist of baseY if valid.
+			snappedY := baseY
+			if snapDist > 0 {
+				bestSnap := snapDist + 1
+				for _, alignY := range yCands[1:] {
+					if alignY < loY-touchEps || alignY > hiY+touchEps {
+						continue
+					}
+					if d := abs32(baseY - alignY); d < bestSnap && !overlapsAny(cx, alignY) {
+						bestSnap = d
+						snappedY = alignY
+					}
+				}
+			}
+			consider(cx, snappedY, cx, baseY)
+			for _, cy := range yCands {
+				if cy < loY-touchEps || cy > hiY+touchEps {
+					continue
+				}
+				consider(cx, cy, cx, cy)
+			}
+		}
+
+		// Horizontal shared edges (above or below o); X is free within touch span.
+		minSpanX := min(mw, o.W) * minDragTouchRatio
+		loX, hiX := o.X-mw+minSpanX, o.X+o.W-minSpanX
+		if loX > hiX {
+			loX, hiX = o.X, o.X
+		}
+		baseX := min(max(nx, loX), hiX)
+		xCands := []float32{baseX, o.X, o.X + o.W - mw, o.X + (o.W-mw)/2}
+		for _, o2 := range others {
+			xCands = append(xCands, o2.X-mw, o2.X+o2.W, o2.X, o2.X+o2.W-mw)
+		}
+		for _, cy := range []float32{o.Y + o.H, o.Y - mh} {
+			snappedX := baseX
+			if snapDist > 0 {
+				bestSnap := snapDist + 1
+				for _, alignX := range xCands[1:] {
+					if alignX < loX-touchEps || alignX > hiX+touchEps {
+						continue
+					}
+					if d := abs32(baseX - alignX); d < bestSnap && !overlapsAny(alignX, cy) {
+						bestSnap = d
+						snappedX = alignX
+					}
+				}
+			}
+			consider(snappedX, cy, baseX, cy)
+			for _, cx := range xCands {
+				if cx < loX-touchEps || cx > hiX+touchEps {
+					continue
+				}
+				consider(cx, cy, cx, cy)
+			}
+		}
+	}
+	if !found {
+		// Fallback (all tightly boxed in): place flush to the right of the rightmost tile.
+		maxR := others[0].X + others[0].W
+		refY := others[0].Y
+		for _, o := range others[1:] {
+			if o.X+o.W > maxR {
+				maxR = o.X + o.W
+				refY = o.Y
+			}
+		}
+		return maxR, refY
+	}
+	return bestX, bestY
+}
+
+// resolveDisplayOverlaps separates any overlapping tiles while preserving
+// non-overlapping layouts unchanged.
+func resolveDisplayOverlaps(rects []DisplayRect) []DisplayRect {
+	hasOverlap := false
+	for i := 0; i < len(rects) && !hasOverlap; i++ {
+		for j := i + 1; j < len(rects); j++ {
+			if rectsOverlap(rects[i], rects[j]) {
+				hasOverlap = true
+				break
+			}
+		}
+	}
+	if !hasOverlap {
+		return rects
+	}
+	out := make([]DisplayRect, len(rects))
+	copy(out, rects)
+	placed := []DisplayRect{out[0]}
+	for i := 1; i < len(out); i++ {
+		cur := out[i]
+		hit := false
+		for _, p := range placed {
+			if rectsOverlap(cur, p) {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			cur.X, cur.Y = nearestTouchingPos(placed, cur.W, cur.H, cur.X, cur.Y, 0)
+			out[i] = cur
+		}
+		placed = append(placed, out[i])
+	}
+	return out
+}
+
+// closeDisplayGaps pulls disconnected groups of display tiles together until
+// all tiles form a single edge-touching connected component with no overlaps.
+// Layouts that already form one touching component are returned unchanged.
+func closeDisplayGaps(rects []DisplayRect) []DisplayRect {
+	n := len(rects)
+	if n < 2 {
+		return rects
+	}
+	out := make([]DisplayRect, n)
+	copy(out, rects)
+
+	connectedComp := func() []bool {
+		vis := make([]bool, n)
+		vis[0] = true
+		queue := []int{0}
+		for len(queue) > 0 {
+			u := queue[0]
+			queue = queue[1:]
+			for v := range n {
+				if vis[v] {
+					continue
+				}
+				if rectsTouchEdge(out[u], out[v], 1) {
+					vis[v] = true
+					queue = append(queue, v)
+				}
+			}
+		}
+		return vis
+	}
+
+	for iter := 0; iter < n; iter++ {
+		inMain := connectedComp()
+		allIn := true
+		for _, ok := range inMain {
+			if !ok {
+				allIn = false
+				break
+			}
+		}
+		if allIn {
+			break
+		}
+		// Find the closest disconnected tile to the main connected component.
+		bestMain, bestOther := -1, -1
+		bestD2 := float32(math.MaxFloat32)
+		for i := range n {
+			if !inMain[i] {
+				continue
+			}
+			for j := range n {
+				if inMain[j] {
+					continue
+				}
+				if d2 := rectGapDist2(out[i], out[j]); d2 < bestD2 {
+					bestD2 = d2
+					bestMain = i
+					bestOther = j
+				}
+			}
+		}
+		if bestMain < 0 || bestOther < 0 {
+			break
+		}
+		// Collect bestOther's own connected component so rigid subgroups move together.
+		sub := make([]bool, n)
+		sub[bestOther] = true
+		q := []int{bestOther}
+		for len(q) > 0 {
+			u := q[0]
+			q = q[1:]
+			for v := range n {
+				if !inMain[v] && !sub[v] && rectsTouchEdge(out[u], out[v], 1) {
+					sub[v] = true
+					q = append(q, v)
+				}
+			}
+		}
+		mainRects := make([]DisplayRect, 0, n)
+		for i := range n {
+			if inMain[i] {
+				mainRects = append(mainRects, out[i])
+			}
+		}
+		target := out[bestOther]
+		tx, ty := nearestTouchingPos(mainRects, target.W, target.H, target.X, target.Y, 0)
+		dx, dy := tx-target.X, ty-target.Y
+		// Check if translating the entire subgroup by (dx, dy) stays overlap-free.
+		rigidOK := true
+		for i := range n {
+			if !sub[i] {
+				continue
+			}
+			moved := out[i]
+			moved.X += dx
+			moved.Y += dy
+			for _, m := range mainRects {
+				if rectsOverlap(moved, m) {
+					rigidOK = false
+					break
+				}
+			}
+			if !rigidOK {
+				break
+			}
+		}
+		if rigidOK {
+			for i := range n {
+				if sub[i] {
+					out[i].X += dx
+					out[i].Y += dy
+				}
+			}
+		} else {
+			out[bestOther].X, out[bestOther].Y = tx, ty
+		}
+	}
+	return out
 }
 
 // normalizeDisplayRects shifts rects so their union top-left sits at (0, 0).
@@ -390,28 +788,38 @@ func pointerInDisplayLayout(tiles []DisplayRect, displayIdx int, fx, fy float32)
 	return 0, 0, false
 }
 
-// snapCustomTile snaps a dragged display tile's edges and alignments to nearby
-// neighbor tiles within snapDist (in virtual pixel units) and pushes it clear
-// of overlaps.
+// snapCustomTile snaps a dragged display tile to the nearest touching,
+// non-overlapping position against neighbor tiles (allowGap = false).
 func snapCustomTile(tiles []DisplayRect, movedIdx int, nx, ny float32, snapDist float32) (float32, float32) {
+	return snapCustomTileWith(tiles, movedIdx, nx, ny, snapDist, false)
+}
+
+// snapCustomTileWith snaps a dragged display tile to neighbor tiles in virtual
+// pixel units and resolves overlaps.
+// Inputs: current tiles, moved display index, candidate (nx, ny), snapDist, and
+// allowGap (false requires edge contact; true permits free space with edge snap).
+// Returns: resolved virtual (x, y) position for the moved tile.
+func snapCustomTileWith(tiles []DisplayRect, movedIdx int, nx, ny float32, snapDist float32, allowGap bool) (float32, float32) {
 	var moved DisplayRect
 	found := false
+	others := make([]DisplayRect, 0, len(tiles))
 	for _, t := range tiles {
 		if t.Index == movedIdx {
 			moved = t
 			found = true
-			break
+		} else {
+			others = append(others, t)
 		}
 	}
-	if !found {
+	if !found || len(others) == 0 {
 		return nx, ny
+	}
+	if !allowGap {
+		return nearestTouchingPos(others, moved.W, moved.H, nx, ny, snapDist)
 	}
 	bestDX, bestDY := snapDist+1, snapDist+1
 	sx, sy := nx, ny
-	for _, o := range tiles {
-		if o.Index == movedIdx {
-			continue
-		}
+	for _, o := range others {
 		// Horizontal edge snapping: left↔right, right↔left, left↔left, right↔right.
 		for _, candX := range []float32{o.X + o.W, o.X - moved.W, o.X, o.X + o.W - moved.W} {
 			if d := abs32(nx - candX); d < bestDX {
@@ -427,14 +835,12 @@ func snapCustomTile(tiles []DisplayRect, movedIdx int, nx, ny float32, snapDist 
 			}
 		}
 	}
-	// Resolve any remaining overlap with a minimal axis push-out.
-	for _, o := range tiles {
-		if o.Index == movedIdx {
-			continue
-		}
+	// Resolve any remaining overlap with a minimal axis push-out; if pushing
+	// hits another tile, fall back to the nearest non-overlapping spot.
+	for _, o := range others {
 		overlapX := min(sx+moved.W, o.X+o.W) - max(sx, o.X)
 		overlapY := min(sy+moved.H, o.Y+o.H) - max(sy, o.Y)
-		if overlapX > 0 && overlapY > 0 {
+		if overlapX > touchEps && overlapY > touchEps {
 			if overlapX < overlapY {
 				if sx+moved.W/2 < o.X+o.W/2 {
 					sx = o.X - moved.W
@@ -448,6 +854,12 @@ func snapCustomTile(tiles []DisplayRect, movedIdx int, nx, ny float32, snapDist 
 					sy = o.Y + o.H
 				}
 			}
+		}
+	}
+	cand := DisplayRect{X: sx, Y: sy, W: moved.W, H: moved.H}
+	for _, o := range others {
+		if rectsOverlap(cand, o) {
+			return nearestTouchingPos(others, moved.W, moved.H, nx, ny, snapDist)
 		}
 	}
 	return sx, sy
@@ -465,10 +877,14 @@ func (v *viewer) hitTestWindowPoint(wx, wy float32) (dispIdx int, fx, fy float32
 	displays := v.displays
 	watched := v.watched
 	tiles := v.multiTiles
+	picTiles := v.multiPicTiles
 	screen := v.screen
 	v.mu.Unlock()
 	lx, ly := wx-box.X, wy-box.Y
 	if len(watched) >= 2 && len(tiles) > 0 {
+		if len(picTiles) > 0 {
+			return hitTestDisplayLayout(picTiles, lx, ly)
+		}
 		return hitTestDisplayLayout(tiles, lx, ly)
 	}
 	ox, oy, pw, ph := pictureBox(box, start.Width, start.Height)
@@ -578,6 +994,10 @@ func (v *viewer) watchedLayout() (displays []DisplayInfo, watched []int, mode st
 	d := v.displays
 	watched = slices.Clone(v.watched)
 	mode = v.layoutMode
+	sizeMode := v.layoutSize
+	allowGap := v.allowGap
+	tileRefs := slices.Clone(v.tileRefs)
+	tileMismatch := v.tileMismatch
 	offsets := make(map[int][2]float32, len(v.layoutOffsets))
 	for k, val := range v.layoutOffsets {
 		offsets[k] = val
@@ -587,7 +1007,16 @@ func (v *viewer) watchedLayout() (displays []DisplayInfo, watched []int, mode st
 	if mode == "" {
 		mode = layoutHost
 	}
-	virt = computeVirtualLayout(displays, watched, mode, offsets)
+	if len(tileRefs) > 0 && tileMismatch != "" {
+		virt = computeProfilePaneLayout(tileRefs, displays, tileMismatch, ProfilePane{
+			Displays: watched,
+			Arrange:  layoutToProfileArrange(mode),
+			Size:     sizeMode,
+			Offsets:  offsets,
+		}, allowGap)
+		return displays, watched, mode, virt
+	}
+	virt = computeVirtualLayoutWith(displays, watched, mode, sizeMode, offsets, allowGap)
 	return displays, watched, mode, virt
 }
 
@@ -597,9 +1026,13 @@ func (v *viewer) setSingleDisplay(index int) {
 	v.mu.Lock()
 	v.watched = nil
 	v.multiTiles = nil
+	v.multiPicTiles = nil
 	v.multiBounds = ui.Rect{}
+	v.tileRefs = nil
+	v.tileMismatch = ""
 	v.arrangeOpen = false
 	v.arrangeDragIdx = -1
+	v.arrangeDragOrig = nil
 	v.streams = nil
 	v.mu.Unlock()
 	v.screen = index + 1
@@ -638,6 +1071,7 @@ func (v *viewer) setWatchedDisplays(indices []int, mode string, offsets map[int]
 	} else if mode != layoutCustom {
 		v.layoutOffsets = nil
 	}
+	v.savedMulti = v.multiPrefsLocked()
 	v.mu.Unlock()
 	v.screen = 0
 	v.bump()
@@ -645,13 +1079,51 @@ func (v *viewer) setWatchedDisplays(indices []int, mode string, offsets map[int]
 	v.sendControl(map[string]any{"type": "displays-watch", "indices": sel})
 }
 
+// setLayoutSize updates the multi-display tile sizing mode ("original",
+// "height", or "width") and persists it.
+func (v *viewer) setLayoutSize(sizeMode string) {
+	v.mu.Lock()
+	v.layoutSize = normalizeSizeMode(sizeMode)
+	v.savedMulti = v.multiPrefsLocked()
+	v.mu.Unlock()
+	v.bumpArrange()
+	v.bump()
+	v.keepSettings()
+}
+
+// setAllowGap toggles whether empty gaps are allowed between display tiles in
+// this viewer and persists the preference.
+func (v *viewer) setAllowGap(allow bool) {
+	v.mu.Lock()
+	v.allowGap = allow
+	if !allow && v.layoutMode == layoutCustom && len(v.watched) >= 2 {
+		infos := displayInfos(v.displays)
+		closed := computeVirtualLayoutWith(infos, v.watched, layoutCustom, v.layoutSize, v.layoutOffsets, false)
+		norm := make(map[int][2]float32, len(closed))
+		for _, r := range closed {
+			norm[r.Index] = [2]float32{r.X, r.Y}
+		}
+		v.layoutOffsets = norm
+	}
+	v.savedMulti = v.multiPrefsLocked()
+	v.mu.Unlock()
+	v.bumpArrange()
+	v.bump()
+	v.keepSettings()
+}
+
 // watchAllDisplays selects all currently advertised host displays (up to
-// maxWatchDisplays) using the current or default host OS layout.
+// maxWatchDisplays) using the current or saved host OS layout.
 func (v *viewer) watchAllDisplays() {
 	v.mu.Lock()
-	n := min(len(v.displays.List), maxWatchDisplays)
+	infos := displayInfos(v.displays)
+	n := min(len(infos), maxWatchDisplays)
 	mode := v.layoutMode
 	offsets := v.layoutOffsets
+	if mode == "" && v.savedMulti != nil && v.savedMulti.Sig == displayTopologySig(infos) {
+		mode = v.savedMulti.Mode
+		offsets = v.savedMulti.Offsets
+	}
 	v.mu.Unlock()
 	if n < 2 {
 		return
@@ -666,9 +1138,12 @@ func (v *viewer) watchAllDisplays() {
 	v.setWatchedDisplays(all, mode, offsets)
 }
 
-// applyDisplaysTopology reconciles a fresh host display list against saved or
-// active multi-display preferences.
-// Returns: true if it sent a `displays-watch` command (so keepScreen skips).
+// applyDisplaysTopology reconciles a fresh host display list against an
+// already active multi-display session.
+// Returns: true if this pane stays in multi-display mode (so keepScreen skips).
+// Notes: opening a device without a matching profile stays on the host's
+// primary display; savedMulti is preserved as the starting arrangement for the
+// Select & arrange displays card rather than auto-restored on connect.
 func (v *viewer) applyDisplaysTopology(d hostDisplays) bool {
 	if v.kvm || !v.hostHas(featureMultiDisplay) || len(d.List) < 2 {
 		return false
@@ -677,9 +1152,6 @@ func (v *viewer) applyDisplaysTopology(d hostDisplays) bool {
 	sig := displayTopologySig(infos)
 	v.mu.Lock()
 	watched := slices.Clone(v.watched)
-	saved := v.savedMulti
-	v.savedMulti = nil
-	mode := v.layoutMode
 	layoutSig := v.layoutSig
 	v.mu.Unlock()
 
@@ -689,33 +1161,48 @@ func (v *viewer) applyDisplaysTopology(d hostDisplays) bool {
 			v.setSingleDisplay(0)
 			return false
 		}
-		if layoutSig != "" && layoutSig != sig {
+		if layoutSig == "" {
+			// Freshly opened profile pane pre-assigned multiple displays: send displays-watch now.
+			v.mu.Lock()
+			mode := v.layoutMode
+			offsets := v.layoutOffsets
+			v.mu.Unlock()
+			v.setWatchedDisplays(valid, mode, offsets)
+			return true
+		}
+		if layoutSig != sig {
 			// Host monitor arrangement changed: reset custom offsets to host OS layout.
 			v.setWatchedDisplays(valid, layoutHost, nil)
 			return true
 		}
 		return true
 	}
-	if v.n == 0 && saved != nil && len(saved.Selected) >= 2 {
-		valid := sanitizeSelection(infos, saved.Selected)
-		if len(valid) >= 2 {
-			if saved.Sig == sig {
-				v.setWatchedDisplays(valid, saved.Mode, saved.Offsets)
-			} else {
-				v.setWatchedDisplays(valid, layoutHost, nil)
-			}
-			return true
-		}
-	}
-	_ = mode
 	return false
 }
 
-// multiPrefsLocked builds a snapshot of MultiDisplayPrefs for gui.json;
-// returns nil when in single-display mode. Caller holds v.mu.
+// multiPrefsLocked builds a snapshot of MultiDisplayPrefs for gui.json.
+// Caller holds v.mu. Preserves savedMulti (with updated size/gap settings)
+// while in single-display mode so the card's starting arrangement is kept.
 func (v *viewer) multiPrefsLocked() *MultiDisplayPrefs {
+	sizeMode := normalizeSizeMode(v.layoutSize)
 	if len(v.watched) < 2 {
-		return nil
+		if v.savedMulti == nil && sizeMode == sizeOriginal && !v.allowGap {
+			return nil
+		}
+		var out MultiDisplayPrefs
+		if v.savedMulti != nil {
+			out = *v.savedMulti
+			out.Selected = slices.Clone(v.savedMulti.Selected)
+			if len(v.savedMulti.Offsets) > 0 {
+				out.Offsets = make(map[int][2]float32, len(v.savedMulti.Offsets))
+				for k, val := range v.savedMulti.Offsets {
+					out.Offsets[k] = val
+				}
+			}
+		}
+		out.SizeMode = sizeMode
+		out.AllowGap = v.allowGap
+		return &out
 	}
 	mode := v.layoutMode
 	if mode == "" {
@@ -732,6 +1219,8 @@ func (v *viewer) multiPrefsLocked() *MultiDisplayPrefs {
 		Sig:      v.layoutSig,
 		Selected: slices.Clone(v.watched),
 		Mode:     mode,
+		SizeMode: sizeMode,
+		AllowGap: v.allowGap,
 		Offsets:  offsets,
 	}
 }
@@ -1047,13 +1536,26 @@ func (v *viewer) multiPicture(state string, original bool) {
 				v.box = box
 				v.multiTiles = tiles
 				v.multiBounds = bounds
+				mismatch := v.tileMismatch
 				streams := make(map[int]*displayStream, len(v.streams))
 				for k, s := range v.streams {
 					streams[k] = s
 				}
+				picTiles := make([]DisplayRect, len(tiles))
+				for i, tile := range tiles {
+					picTiles[i] = tile
+					if ds := streams[tile.Index]; ds != nil {
+						ds.mu.Lock()
+						sw, sh := ds.start.Width, ds.start.Height
+						ds.mu.Unlock()
+						picTiles[i] = fitTilePicture(tile, sw, sh, mismatch)
+					}
+				}
+				v.multiPicTiles = picTiles
 				v.mu.Unlock()
 
-				for _, tile := range tiles {
+				for i, tile := range tiles {
+					picTile := picTiles[i]
 					ds := streams[tile.Index]
 					var bm *ui.Bitmap
 					var st videoStart
@@ -1066,7 +1568,10 @@ func (v *viewer) multiPicture(state string, original bool) {
 					if bm != nil && st.Placeholder == "" {
 						dsRef := ds
 						sw, sh := st.Width, st.Height
-						ui.Image(bm).Key(key).Style(style.Position(style.Absolute), style.Left(tile.X), style.Top(tile.Y), style.Width(tile.W), style.Height(tile.H)).
+						if mismatch == mismatchFit && picTile != tile {
+							ui.Box().Key(key+"-fitbg").Style(style.Position(style.Absolute), style.Left(tile.X), style.Top(tile.Y), style.Width(tile.W), style.Height(tile.H), style.Background(style.Hex("#141416"))).PassThrough(true)
+						}
+						ui.Image(bm).Key(key).Style(style.Position(style.Absolute), style.Left(picTile.X), style.Top(picTile.Y), style.Width(picTile.W), style.Height(picTile.H)).
 							PassThrough(true).
 							DrawOver(func(p *ui.Painter, r ui.Rect) {
 								if forceFit > 0 {
@@ -1105,6 +1610,12 @@ func (v *viewer) multiPicture(state string, original bool) {
 				_, watched, tiles, _ := computeTiles(sz)
 				if len(tiles) == 0 || len(watched) == 0 {
 					return 0, 0, false
+				}
+				v.mu.Lock()
+				picTiles := v.multiPicTiles
+				v.mu.Unlock()
+				if len(picTiles) == len(tiles) {
+					tiles = picTiles
 				}
 				disp := watched[0]
 				if ptr.Display != nil {
@@ -1180,11 +1691,12 @@ func (v *viewer) arrangeOverlay() {
 	})
 }
 
-// resetToHostLayout resets the active arrangement to the host OS monitor layout.
+// resetToHostLayout resets the active arrangement and sizing to the host OS monitor layout.
 func (v *viewer) resetToHostLayout() {
 	v.mu.Lock()
 	watched := slices.Clone(v.watched)
 	n := len(v.displays.List)
+	v.layoutSize = sizeOriginal
 	v.mu.Unlock()
 	if len(watched) < 2 && n >= 2 {
 		watched = make([]int, min(n, maxWatchDisplays))
@@ -1195,18 +1707,20 @@ func (v *viewer) resetToHostLayout() {
 	v.setWatchedDisplays(watched, layoutHost, nil)
 }
 
-// arrangeControls renders the shared monitor checklist, layout preset picker,
-// and interactive draggable tile preview canvas used by both Desktop's
-// arrangeOverlay and Android's display arrangement sheet.
+// arrangeControls renders the shared monitor checklist, layout preset and size
+// pickers, allow-gaps switch, and interactive draggable tile preview canvas
+// used by both Desktop's arrangeOverlay and Android's display arrangement sheet.
 func (v *viewer) arrangeControls(compact bool) {
 	c := ui.Current()
 	v.ensureSigs()
 
-	snapshot := func() (infos []DisplayInfo, activeSel []int, mode string, offsets map[int][2]float32, dragIdx int) {
+	snapshot := func() (infos []DisplayInfo, activeSel []int, mode, sizeMode string, allowGap bool, offsets map[int][2]float32, dragIdx int) {
 		v.mu.Lock()
 		d := v.displays
 		watched := slices.Clone(v.watched)
 		mode = v.layoutMode
+		sizeMode = normalizeSizeMode(v.layoutSize)
+		allowGap = v.allowGap
 		offsets = make(map[int][2]float32, len(v.layoutOffsets))
 		for k, val := range v.layoutOffsets {
 			offsets[k] = val
@@ -1228,11 +1742,11 @@ func (v *viewer) arrangeControls(compact bool) {
 		return
 	}
 
-	// 1. Monitor selection toggles + 2. Layout presets (update on v.rev / v.arrangeRev).
+	// 1. Monitor selection toggles + 2. Layout presets, Size mode, and Allow gaps.
 	ui.Dynamic(func() {
 		v.rev.Get()
 		v.arrangeRev.Get()
-		infos, activeSel, mode, offsets, _ := snapshot()
+		infos, activeSel, mode, sizeMode, allowGap, offsets, _ := snapshot()
 		if len(infos) == 0 {
 			return
 		}
@@ -1243,7 +1757,7 @@ func (v *viewer) arrangeControls(compact bool) {
 				selSig := ui.NewSignal(selected)
 				lbl := L.ViewerDisplayN(strconv.Itoa(info.Index + 1))
 				if info.Primary {
-					lbl += " (" + L.ViewerDisplayPrimary() + ")"
+					lbl += " ★ " + L.ViewerDisplayPrimary()
 				}
 				lbl += fmt.Sprintf(" · %d×%d", info.Width, info.Height)
 				ui.Toggle(selSig, lbl).Key("arrange-disp-" + strconv.Itoa(info.Index)).
@@ -1281,6 +1795,25 @@ func (v *viewer) arrangeControls(compact bool) {
 					ui.Text(L.ViewerLayoutCustom()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Accent))
 				}
 			})
+
+			sizeModes := []string{sizeOriginal, sizeSameHeight, sizeSameWidth}
+			sizeIdx := slices.Index(sizeModes, sizeMode)
+			sizeSig := ui.NewSignal(max(sizeIdx, 0))
+			ui.Row().Key("arrange-size-row").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text(L.ViewerLayoutSize()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				ui.Segmented(sizeSig,
+					L.ViewerSizeOriginal(), L.ViewerSizeHeight(), L.ViewerSizeWidth()).Key("arrange-size").
+					OnChange(func() {
+						v.setLayoutSize(sizeModes[sizeSig.Peek()])
+					})
+			})
+
+			gapSig := ui.NewSignal(allowGap)
+			ui.Row().Key("arrange-gaps-row").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Switch(gapSig, L.ViewerAllowGaps()).Key("arrange-allow-gaps").OnChange(func() {
+					v.setAllowGap(gapSig.Peek())
+				})
+			})
 		}
 	})
 
@@ -1295,14 +1828,14 @@ func (v *viewer) arrangeControls(compact bool) {
 		style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip),
 	)
 	previewSize := preview.Size()
-	previewLayout := func(pbox ui.Size) (infos []DisplayInfo, activeSel []int, virt, tiles []DisplayRect, scale float32, dragIdx int) {
+	previewLayout := func(pbox ui.Size) (infos []DisplayInfo, activeSel []int, sizeMode string, allowGap bool, virt, tiles []DisplayRect, scale float32, dragIdx int) {
 		var mode string
 		var offsets map[int][2]float32
-		infos, activeSel, mode, offsets, dragIdx = snapshot()
+		infos, activeSel, mode, sizeMode, allowGap, offsets, dragIdx = snapshot()
 		if len(infos) == 0 {
 			return
 		}
-		virt = computeVirtualLayout(infos, activeSel, mode, offsets)
+		virt = computeVirtualLayoutWith(infos, activeSel, mode, sizeMode, offsets, allowGap)
 		vw, vh := unionDisplayRects(virt)
 		tiles, _ = fitDisplayLayout(virt, ui.Rect{W: pbox.Width, H: pbox.Height}, 14, false)
 		scale = 1
@@ -1314,7 +1847,7 @@ func (v *viewer) arrangeControls(compact bool) {
 
 	preview.OnPointer(func(ev ui.PointerEvent) {
 		pbox := previewSize.Peek()
-		infos, activeSel, virt, tiles, scale, _ := previewLayout(pbox)
+		infos, activeSel, sizeMode, allowGap, virt, tiles, scale, _ := previewLayout(pbox)
 		if len(activeSel) < 2 || scale <= 0 {
 			return
 		}
@@ -1330,10 +1863,16 @@ func (v *viewer) arrangeControls(compact bool) {
 						tileStart = [2]float32{r.X, r.Y}
 					}
 				}
+				origCopy := make(map[int][2]float32, len(curOffsets))
+				for k, val := range curOffsets {
+					origCopy[k] = val
+				}
 				v.mu.Lock()
 				v.arrangeDragIdx = idx
 				v.arrangeDragStart = ui.Point{X: ev.X, Y: ev.Y}
 				v.arrangeTileStart = tileStart
+				v.arrangeDragOrig = origCopy
+				v.arrangeDragScale = scale
 				v.layoutOffsets = curOffsets
 				v.mu.Unlock()
 				v.bumpArrange()
@@ -1343,21 +1882,25 @@ func (v *viewer) arrangeControls(compact bool) {
 			di := v.arrangeDragIdx
 			ds := v.arrangeDragStart
 			ts := v.arrangeTileStart
-			curOffsets := make(map[int][2]float32, len(v.layoutOffsets))
-			for k, val := range v.layoutOffsets {
-				curOffsets[k] = val
+			dScale := v.arrangeDragScale
+			baseOffsets := make(map[int][2]float32, len(v.arrangeDragOrig))
+			for k, val := range v.arrangeDragOrig {
+				baseOffsets[k] = val
 			}
 			v.mu.Unlock()
 			if di < 0 {
 				return
 			}
-			nx := ts[0] + (ev.X-ds.X)/scale
-			ny := ts[1] + (ev.Y-ds.Y)/scale
-			curVirt := computeVirtualLayout(infos, activeSel, layoutCustom, curOffsets)
-			snap := float32(18) / scale
-			sx, sy := snapCustomTile(curVirt, di, nx, ny, snap)
-			curOffsets[di] = [2]float32{sx, sy}
-			norm := computeVirtualLayout(infos, activeSel, layoutCustom, curOffsets)
+			if dScale <= 0 {
+				dScale = scale
+			}
+			nx := ts[0] + (ev.X-ds.X)/dScale
+			ny := ts[1] + (ev.Y-ds.Y)/dScale
+			curVirt := computeVirtualLayoutWith(infos, activeSel, layoutCustom, sizeMode, baseOffsets, true)
+			snap := float32(18) / dScale
+			sx, sy := snapCustomTileWith(curVirt, di, nx, ny, snap, allowGap)
+			baseOffsets[di] = [2]float32{sx, sy}
+			norm := computeVirtualLayoutWith(infos, activeSel, layoutCustom, sizeMode, baseOffsets, allowGap)
 			normMap := make(map[int][2]float32, len(norm))
 			for _, r := range norm {
 				normMap[r.Index] = [2]float32{r.X, r.Y}
@@ -1365,12 +1908,14 @@ func (v *viewer) arrangeControls(compact bool) {
 			v.mu.Lock()
 			v.layoutMode = layoutCustom
 			v.layoutOffsets = normMap
+			v.savedMulti = v.multiPrefsLocked()
 			v.mu.Unlock()
 			v.bumpArrange()
 		case ui.PointerRelease, ui.PointerCancel:
 			v.mu.Lock()
 			was := v.arrangeDragIdx >= 0
 			v.arrangeDragIdx = -1
+			v.arrangeDragOrig = nil
 			v.mu.Unlock()
 			if was {
 				v.bumpArrange()
@@ -1384,7 +1929,7 @@ func (v *viewer) arrangeControls(compact bool) {
 		ui.Dynamic(func() {
 			v.rev.Get()
 			v.arrangeRev.Get()
-			infos, _, _, tiles, _, dragIdx := previewLayout(previewSize.Get())
+			infos, _, _, _, _, tiles, _, dragIdx := previewLayout(previewSize.Get())
 			for _, tile := range tiles {
 				bg := style.Palette.Surface
 				border := style.Palette.Border
@@ -1401,9 +1946,18 @@ func (v *viewer) arrangeControls(compact bool) {
 					style.BorderWidth(1.5), style.BorderColor(border),
 					style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
 				).PassThrough(true).Children(func() {
-					ui.Text(strconv.Itoa(tile.Index+1)).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Text(strconv.Itoa(tile.Index+1)).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
+						if info.Primary {
+							ui.Text("★").Key("arrange-tile-primary-"+strconv.Itoa(tile.Index)).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Accent))
+						}
+					})
 					if tile.W >= 72 && tile.H >= 46 {
-						ui.Textf("%d×%d", info.Width, info.Height).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+						sub := fmt.Sprintf("%d×%d", info.Width, info.Height)
+						if info.Primary && tile.W >= 115 {
+							sub = L.ViewerDisplayPrimary() + " · " + sub
+						}
+						ui.Text(sub).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 					}
 				})
 			}

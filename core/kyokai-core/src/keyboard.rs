@@ -6,9 +6,9 @@
 //!
 //! Windows takes the keys with a low-level keyboard hook, macOS with an
 //! event tap (it needs Kyokai's Accessibility permission), Linux with a
-//! GTK seat grab of the viewer's window (an X11 keyboard grab, Wayland's
-//! keyboard-shortcuts inhibitor) and an event handler in front of GTK's;
-//! all route them through `Grab`.
+//! GTK 4 capture-phase event controller on the viewer's window plus an X11
+//! keyboard grab (or Wayland's keyboard-shortcuts inhibitor); all route
+//! them through `Grab`.
 #![cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
@@ -1212,15 +1212,19 @@ mod windows_impl {
 /// X11 an active keyboard grab, ahead of the window manager's shortcuts; on
 /// Wayland the keyboard-shortcuts inhibitor, which GNOME asks the user to
 /// allow), and an event handler in front of GTK's takes the window's keys by
-/// their evdev codes before Kyokai's own interface sees them.
+/// The keyboard grab on Linux (GTK 4): a capture-phase event controller on
+/// each grabbing viewer's `GtkWindow` takes keys by their evdev codes before
+/// Kyokai's own interface sees them, while an X11 keyboard grab or Wayland's
+/// `gdk_toplevel_inhibit_system_shortcuts` keeps desktop shortcuts (Super,
+/// Alt+Tab, Alt+F4) from the window manager.
 /// Notes: GTK is called only on its main thread: a call from another
 /// thread queues the change there (`sync`). Nothing here loads GTK: without
-/// the GUI's GTK in the process there is no grab.
+/// the GUI's GTK 4 in the process there is no grab.
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::*;
     use std::collections::{HashMap, VecDeque};
-    use std::ffi::{CStr, c_void};
+    use std::ffi::{CStr, c_char, c_ulong, c_void};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Condvar, Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -1231,114 +1235,196 @@ mod linux_impl {
     /// keys: a GUI that stopped reading never keeps them from its window.
     const READER_GONE: Duration = Duration::from_secs(1);
 
-    // GDK's values (gdkevents.h, gdkseat.h, gdktypes.h).
-    const KEY_PRESS: i32 = 8;
-    const KEY_RELEASE: i32 = 9;
-    const GRAB_BROKEN: i32 = 35;
-    const SEAT_KEYBOARD: i32 = 1 << 3;
+    // GTK 4 / GDK 4 values (gtkeventcontroller.h, gdkevents.h, gdkenums.h).
+    const GTK_PHASE_CAPTURE: i32 = 1;
+    const KEY_PRESS: i32 = 4;
+    const KEY_RELEASE: i32 = 5;
+    const GRAB_BROKEN: i32 = 16;
     const GRAB_SUCCESS: i32 = 0;
+    const GRAB_MODE_ASYNC: i32 = 1;
     const LOCK_MASK: u32 = 1 << 1;
     /// Ctrl, Alt (Mod1), Super (Mod4, and GDK's virtual Super and Meta):
     /// with any of them a key makes a shortcut, not a character.
     const SHORTCUT_MASK: u32 = 1 << 2 | 1 << 3 | 1 << 6 | 1 << 26 | 1 << 28;
-    /// NumLock (Mod2).
+    /// NumLock (Mod2), used as a fallback if the keyboard device is absent.
     const NUM_MASK: u32 = 1 << 4;
     /// The keyvals of AltGr: ISO_Level3_Shift and Mode_switch.
     const ALTGR: [u32; 2] = [0xFE03, 0xFF7E];
 
     type Ptr = *mut c_void;
 
-    /// GTK's, GDK's and GLib's functions, from the libraries the GUI
-    /// loaded.
+    /// X11-only keyboard grab functions, resolved when the GUI runs on X11
+    /// (`gdk_toplevel_inhibit_system_shortcuts` is Wayland-only in GTK 4).
+    struct X11 {
+        display_get_type: unsafe extern "C" fn() -> usize,
+        display_get_xdisplay: unsafe extern "C" fn(Ptr) -> Ptr,
+        error_trap_push: unsafe extern "C" fn(Ptr),
+        error_trap_pop_ignored: unsafe extern "C" fn(Ptr),
+        surface_get_xid: unsafe extern "C" fn(Ptr) -> c_ulong,
+        grab_keyboard: unsafe extern "C" fn(Ptr, c_ulong, i32, i32, i32, c_ulong) -> i32,
+        ungrab_keyboard: unsafe extern "C" fn(Ptr, c_ulong) -> i32,
+        flush: unsafe extern "C" fn(Ptr) -> i32,
+    }
+
+    /// GTK 4, GDK 4, GObject and GLib functions from the libraries the GUI
+    /// already loaded.
     struct Gtk {
+        controller_legacy_new: unsafe extern "C" fn() -> Ptr,
+        controller_set_phase: unsafe extern "C" fn(Ptr, i32),
+        widget_add_controller: unsafe extern "C" fn(Ptr, Ptr),
+        widget_remove_controller: unsafe extern "C" fn(Ptr, Ptr),
+        native_get_surface: unsafe extern "C" fn(Ptr) -> Ptr,
+        window_is_active: unsafe extern "C" fn(Ptr) -> i32,
+        surface_get_mapped: unsafe extern "C" fn(Ptr) -> i32,
+        toplevel_inhibit_shortcuts: unsafe extern "C" fn(Ptr, Ptr),
+        toplevel_restore_shortcuts: unsafe extern "C" fn(Ptr),
         display_get_default: unsafe extern "C" fn() -> Ptr,
         display_get_default_seat: unsafe extern "C" fn(Ptr) -> Ptr,
         seat_get_keyboard: unsafe extern "C" fn(Ptr) -> Ptr,
-        seat_grab: unsafe extern "C" fn(Ptr, Ptr, i32, i32, Ptr, Ptr, Ptr, Ptr) -> i32,
-        seat_ungrab: unsafe extern "C" fn(Ptr),
-        device_grab_info: unsafe extern "C" fn(Ptr, Ptr, *mut Ptr, *mut i32) -> i32,
-        event_handler_set: unsafe extern "C" fn(unsafe extern "C" fn(Ptr, Ptr), Ptr, Ptr),
-        main_do_event: unsafe extern "C" fn(Ptr),
-        widget_get_window: unsafe extern "C" fn(Ptr) -> Ptr,
-        window_get_toplevel: unsafe extern "C" fn(Ptr) -> Ptr,
-        event_get_event_type: unsafe extern "C" fn(Ptr) -> i32,
-        event_get_window: unsafe extern "C" fn(Ptr) -> Ptr,
-        event_get_keycode: unsafe extern "C" fn(Ptr, *mut u16) -> i32,
-        event_get_keyval: unsafe extern "C" fn(Ptr, *mut u32) -> i32,
-        event_get_state: unsafe extern "C" fn(Ptr, *mut u32) -> i32,
+        device_get_caps_lock: unsafe extern "C" fn(Ptr) -> i32,
+        device_get_num_lock: unsafe extern "C" fn(Ptr) -> i32,
+        event_get_type: unsafe extern "C" fn(Ptr) -> i32,
+        event_get_modifier_state: unsafe extern "C" fn(Ptr) -> u32,
+        key_event_get_keycode: unsafe extern "C" fn(Ptr) -> u32,
+        key_event_get_keyval: unsafe extern "C" fn(Ptr) -> u32,
         keyval_to_unicode: unsafe extern "C" fn(u32) -> u32,
+        signal_connect_data: unsafe extern "C" fn(
+            Ptr,
+            *const c_char,
+            unsafe extern "C" fn(),
+            Ptr,
+            Ptr,
+            u32,
+        ) -> c_ulong,
+        signal_handler_disconnect: unsafe extern "C" fn(Ptr, c_ulong),
+        type_check_instance_is_a: unsafe extern "C" fn(Ptr, usize) -> i32,
+        object_get: unsafe extern "C" fn(Ptr, *const c_char, ...),
         main_context_default: unsafe extern "C" fn() -> Ptr,
         main_context_is_owner: unsafe extern "C" fn(Ptr) -> i32,
         idle_add: unsafe extern "C" fn(unsafe extern "C" fn(Ptr) -> i32, Ptr) -> u32,
+        x11: Option<X11>,
     }
 
-    /// GTK's functions, when the GUI loaded GTK 3 into this process.
+    /// GTK's functions, when the GUI loaded GTK 4 into this process.
     fn gtk() -> Option<&'static Gtk> {
         static GTK: OnceLock<Option<Gtk>> = OnceLock::new();
         GTK.get_or_init(load).as_ref()
     }
 
-    /// Finds the functions in the GTK, GDK and GLib already loaded.
-    /// Returns: None when one is not loaded or lacks a function.
+    /// Finds the GTK 4, GObject and GLib functions already loaded in this
+    /// process.
+    /// Returns: None when one is not loaded or lacks a required symbol.
     fn load() -> Option<Gtk> {
-        let open = |name: &CStr| {
-            // SAFETY: a NUL-terminated name; RTLD_NOLOAD only finds a library
-            // already loaded, and the handle is kept for the process.
-            let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
-            (!h.is_null()).then_some(h)
-        };
-        let (gdk, gtk, glib) = (
-            open(c"libgdk-3.so.0")?,
-            open(c"libgtk-3.so.0")?,
-            open(c"libglib-2.0.so.0")?,
-        );
-        /// A function by name, as the type it is declared with in `Gtk`.
-        fn sym<T: Copy>(lib: Ptr, name: &CStr) -> Option<T> {
-            // SAFETY: a handle from dlopen and a NUL-terminated name.
-            let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-            // SAFETY: `T` is a function pointer type matching the symbol's C
-            // declaration (the fields of `Gtk`), the size of a data pointer.
-            (!p.is_null()).then(|| unsafe { std::mem::transmute_copy::<Ptr, T>(&p) })
+        load_with(
+            |name| {
+                // SAFETY: a NUL-terminated name; RTLD_NOLOAD only finds a library
+                // already loaded, and the handle is kept for the process.
+                let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
+                (!h.is_null()).then_some(h)
+            },
+            |lib, name| {
+                // SAFETY: a handle from dlopen and a NUL-terminated name.
+                let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
+                (!p.is_null()).then_some(p)
+            },
+        )
+    }
+
+    /// Resolves every GTK 4 symbol through `open` and `resolve` so tests can
+    /// verify the exact library and symbol list without loading GTK.
+    fn load_with(
+        mut open: impl FnMut(&CStr) -> Option<Ptr>,
+        mut resolve: impl FnMut(Ptr, &CStr) -> Option<Ptr>,
+    ) -> Option<Gtk> {
+        let gtk = open(c"libgtk-4.so.1")?;
+        let gobj = open(c"libgobject-2.0.so.0")?;
+        let glib = open(c"libglib-2.0.so.0")?;
+        macro_rules! sym {
+            ($lib:expr, $name:expr) => {{
+                let p = resolve($lib, $name)?;
+                // SAFETY: the caller binds each symbol to the function pointer
+                // field of `Gtk`/`X11` matching its C declaration, which has
+                // the same size as a data pointer on Linux.
+                unsafe { std::mem::transmute_copy(&p) }
+            }};
         }
+        let x11 = (|| -> Option<X11> {
+            let xlib = open(c"libX11.so.6")?;
+            Some(X11 {
+                display_get_type: sym!(gtk, c"gdk_x11_display_get_type"),
+                display_get_xdisplay: sym!(gtk, c"gdk_x11_display_get_xdisplay"),
+                error_trap_push: sym!(gtk, c"gdk_x11_display_error_trap_push"),
+                error_trap_pop_ignored: sym!(gtk, c"gdk_x11_display_error_trap_pop_ignored"),
+                surface_get_xid: sym!(gtk, c"gdk_x11_surface_get_xid"),
+                grab_keyboard: sym!(xlib, c"XGrabKeyboard"),
+                ungrab_keyboard: sym!(xlib, c"XUngrabKeyboard"),
+                flush: sym!(xlib, c"XFlush"),
+            })
+        })();
         Some(Gtk {
-            display_get_default: sym(gdk, c"gdk_display_get_default")?,
-            display_get_default_seat: sym(gdk, c"gdk_display_get_default_seat")?,
-            seat_get_keyboard: sym(gdk, c"gdk_seat_get_keyboard")?,
-            seat_grab: sym(gdk, c"gdk_seat_grab")?,
-            seat_ungrab: sym(gdk, c"gdk_seat_ungrab")?,
-            device_grab_info: sym(gdk, c"gdk_device_grab_info_libgtk_only")?,
-            event_handler_set: sym(gdk, c"gdk_event_handler_set")?,
-            main_do_event: sym(gtk, c"gtk_main_do_event")?,
-            widget_get_window: sym(gtk, c"gtk_widget_get_window")?,
-            window_get_toplevel: sym(gdk, c"gdk_window_get_toplevel")?,
-            event_get_event_type: sym(gdk, c"gdk_event_get_event_type")?,
-            event_get_window: sym(gdk, c"gdk_event_get_window")?,
-            event_get_keycode: sym(gdk, c"gdk_event_get_keycode")?,
-            event_get_keyval: sym(gdk, c"gdk_event_get_keyval")?,
-            event_get_state: sym(gdk, c"gdk_event_get_state")?,
-            keyval_to_unicode: sym(gdk, c"gdk_keyval_to_unicode")?,
-            main_context_default: sym(glib, c"g_main_context_default")?,
-            main_context_is_owner: sym(glib, c"g_main_context_is_owner")?,
-            idle_add: sym(glib, c"g_idle_add")?,
+            controller_legacy_new: sym!(gtk, c"gtk_event_controller_legacy_new"),
+            controller_set_phase: sym!(gtk, c"gtk_event_controller_set_propagation_phase"),
+            widget_add_controller: sym!(gtk, c"gtk_widget_add_controller"),
+            widget_remove_controller: sym!(gtk, c"gtk_widget_remove_controller"),
+            native_get_surface: sym!(gtk, c"gtk_native_get_surface"),
+            window_is_active: sym!(gtk, c"gtk_window_is_active"),
+            surface_get_mapped: sym!(gtk, c"gdk_surface_get_mapped"),
+            toplevel_inhibit_shortcuts: sym!(gtk, c"gdk_toplevel_inhibit_system_shortcuts"),
+            toplevel_restore_shortcuts: sym!(gtk, c"gdk_toplevel_restore_system_shortcuts"),
+            display_get_default: sym!(gtk, c"gdk_display_get_default"),
+            display_get_default_seat: sym!(gtk, c"gdk_display_get_default_seat"),
+            seat_get_keyboard: sym!(gtk, c"gdk_seat_get_keyboard"),
+            device_get_caps_lock: sym!(gtk, c"gdk_device_get_caps_lock_state"),
+            device_get_num_lock: sym!(gtk, c"gdk_device_get_num_lock_state"),
+            event_get_type: sym!(gtk, c"gdk_event_get_event_type"),
+            event_get_modifier_state: sym!(gtk, c"gdk_event_get_modifier_state"),
+            key_event_get_keycode: sym!(gtk, c"gdk_key_event_get_keycode"),
+            key_event_get_keyval: sym!(gtk, c"gdk_key_event_get_keyval"),
+            keyval_to_unicode: sym!(gtk, c"gdk_keyval_to_unicode"),
+            signal_connect_data: sym!(gobj, c"g_signal_connect_data"),
+            signal_handler_disconnect: sym!(gobj, c"g_signal_handler_disconnect"),
+            type_check_instance_is_a: sym!(gobj, c"g_type_check_instance_is_a"),
+            object_get: sym!(gobj, c"g_object_get"),
+            main_context_default: sym!(glib, c"g_main_context_default"),
+            main_context_is_owner: sym!(glib, c"g_main_context_is_owner"),
+            idle_add: sym!(glib, c"g_idle_add"),
+            x11,
         })
     }
 
-    /// The grab's state, shared by GTK's main thread (the event handler,
-    /// `apply`) and the GUI's calls.
+    /// The GTK 4 controller and signals installed on one grabbing `GtkWindow`.
+    /// Notes: touched only on GTK's main thread.
+    #[derive(Debug, Clone, Copy)]
+    struct WindowHook {
+        controller: usize,
+        active_sig: c_ulong,
+        destroy_sig: c_ulong,
+    }
+
+    /// The grab's state, shared by GTK's main thread (`on_event`, `apply`,
+    /// `on_destroy`) and the GUI's calls.
     #[derive(Default)]
     struct State {
-        /// The viewer windows that grab, by native handle (a GtkWindow),
+        /// The viewer windows that grab, by native handle (a `GtkWindow`),
         /// and the one that grabbed last, whose keys are taken.
         windows: HashMap<usize, Grab>,
         front: Option<usize>,
-        /// The front window's toplevel GdkWindow, which its keys come for
-        /// (0 until GTK's main thread looked it up), and the GdkWindow
-        /// GTK's seat grab holds the keyboard for, while it does.
-        front_gdk: usize,
-        held: Option<usize>,
-        /// The handler is in front of GTK's; a change waits for the main
-        /// thread.
-        handler: bool,
+        /// Controllers and signal handlers currently attached to live
+        /// `GtkWindow`s.
+        hooks: HashMap<usize, WindowHook>,
+        /// Whether the front window is active and mapped with a controller.
+        front_active: bool,
+        front_ready: bool,
+        /// Whether the display is X11 (uses `XGrabKeyboard`) or Wayland
+        /// (uses `gdk_toplevel_inhibit_system_shortcuts`).
+        is_x11: bool,
+        /// The `GtkWindow` currently holding `XGrabKeyboard` on X11.
+        x11_held: Option<usize>,
+        /// `(window, surface)` currently requesting Wayland shortcut inhibit.
+        inhibited: Option<(usize, usize)>,
+        /// Last read `shortcuts-inhibited` property on Wayland.
+        shortcuts_inhibited: bool,
+        /// An `apply` idle callback is already queued on GTK's main thread.
         pending: bool,
         /// The controller's CapsLock and NumLock, from the last key's.
         caps: bool,
@@ -1371,20 +1457,35 @@ mod linux_impl {
                 }
             }
         }
+
+        /// Computes `Standing` for `window` from the cached grab state.
+        fn standing_for(&self, window: usize) -> Standing {
+            let grabbed = self.windows.contains_key(&window);
+            let is_front = self.front == Some(window);
+            let running = if is_front && self.front_active {
+                self.front_ready && (!self.is_x11 || self.x11_held == Some(window))
+            } else {
+                self.hooks.contains_key(&window)
+            };
+            let reader = self.read.is_some_and(|t| t.elapsed() <= READER_GONE);
+            standing(grabbed, running, None, is_front, reader, || {
+                (!self.front_active).then(String::new)
+            })
+        }
     }
 
     static STATE: Mutex<Option<State>> = Mutex::new(None);
     static READY: Condvar = Condvar::new();
 
     /// Grabs the keyboard for a viewer window in a mode, or ends its grab
-    /// (`Ask::Off`). A grab asked again takes the seat again where GTK's
-    /// grab was lost.
-    /// Returns: whether the window grabs (false without GTK in this
-    /// process, or for an ended grab); whether the seat grab holds, its
-    /// state says.
+    /// (`Ask::Off`). A grab asked again re-acquires the X11 grab or Wayland
+    /// shortcut inhibitor where lost.
+    /// Returns: whether the window grabs (false without GTK 4 in this
+    /// process, or for an ended grab).
     /// Side effects: queues the release of the keys a window's grab held
-    /// when its grab ends or changes mode; on GTK's main thread, grabs the
-    /// seat for the front window and lets it go with the last grab.
+    /// when its grab ends or changes mode; on GTK's main thread, attaches or
+    /// removes the capture-phase event controller and updates the X11 grab
+    /// or Wayland shortcut inhibitor.
     pub fn grab(window: usize, ask: Ask) -> bool {
         let Some(g) = gtk() else {
             return false;
@@ -1412,8 +1513,9 @@ mod linux_impl {
         ask != Ask::Off
     }
 
-    /// How a viewer window's grab stands now (`Standing`): `off` while
-    /// GTK's seat grab does not hold the keyboard for it.
+    /// How a viewer window's grab stands now (`Standing`): `off` while the
+    /// capture controller is missing or X11's keyboard grab does not hold;
+    /// `behind` while another program's window is active.
     pub fn state(window: usize) -> Standing {
         let Ok(guard) = STATE.lock() else {
             return Standing::Off;
@@ -1421,14 +1523,7 @@ mod linux_impl {
         let Some(st) = guard.as_ref() else {
             return Standing::None;
         };
-        standing(
-            st.windows.contains_key(&window),
-            st.front_gdk != 0 && st.held == Some(st.front_gdk),
-            None,
-            st.front == Some(window),
-            st.read.is_some_and(|t| t.elapsed() <= READER_GONE),
-            || None,
-        )
+        st.standing_for(window)
     }
 
     /// Waits up to `timeout` for the next key taken for a viewer.
@@ -1443,8 +1538,8 @@ mod linux_impl {
         guard.as_mut()?.queue.pop_front()
     }
 
-    /// Brings GTK's seat grab in line with the state: at once on GTK's main
-    /// thread, else from an idle callback there.
+    /// Brings GTK's controllers and shortcut grab in line with the state:
+    /// at once on GTK's main thread, else from an idle callback there.
     fn sync(g: &'static Gtk) {
         // SAFETY: GLib's main-context calls may be made from any thread.
         if unsafe { (g.main_context_is_owner)((g.main_context_default)()) } != 0 {
@@ -1471,12 +1566,13 @@ mod linux_impl {
         0
     }
 
-    /// Puts the event handler in front of GTK's, grabs the seat for the
-    /// front window and lets go of the grab with the last one. A grab
-    /// another part of Kyokai holds (a menu's) is neither taken nor let go.
+    /// Attaches capture-phase controllers to grabbing `GtkWindow`s, removes
+    /// them from windows that stopped grabbing, and keeps X11's keyboard
+    /// grab or Wayland's shortcut inhibitor in sync with the active front
+    /// viewer window.
     /// Notes: call on GTK's main thread only.
     fn apply(g: &Gtk) {
-        let (front, held, install) = {
+        let (to_add, to_remove, front, prev_x11, prev_inhibited) = {
             let Ok(mut guard) = STATE.lock() else {
                 return;
             };
@@ -1484,128 +1580,317 @@ mod linux_impl {
                 return;
             };
             st.pending = false;
-            (st.front, st.held, !std::mem::replace(&mut st.handler, true))
+            let to_add: Vec<usize> = st
+                .windows
+                .keys()
+                .copied()
+                .filter(|w| !st.hooks.contains_key(w))
+                .collect();
+            let to_remove: Vec<(usize, WindowHook)> = st
+                .hooks
+                .iter()
+                .filter(|(w, _)| !st.windows.contains_key(w))
+                .map(|(&w, &h)| (w, h))
+                .collect();
+            (to_add, to_remove, st.front, st.x11_held, st.inhibited)
         };
-        // SAFETY: on GTK's main thread (the caller's contract); `front` is a
-        // GtkWindow the GUI grabs for, alive while it does; the out
-        // pointers are locals.
-        let (target, now) = unsafe {
-            if install {
-                (g.event_handler_set)(handler, std::ptr::null_mut(), std::ptr::null_mut());
+
+        let mut added = Vec::with_capacity(to_add.len());
+        let mut removed = Vec::with_capacity(to_remove.len());
+        let mut next_x11 = prev_x11;
+        let mut next_inhibited = prev_inhibited;
+        let mut shortcuts_inhibited = false;
+        let mut front_active = false;
+        let mut front_mapped = false;
+        let mut is_x11 = false;
+
+        // SAFETY: called on GTK's main thread; windows in `to_add`/`to_remove`
+        // and `front` are live `GtkWindow` handles (destruction removes them
+        // via `on_destroy` on this same thread before the widget is finalized).
+        unsafe {
+            // Restore Wayland inhibitor before detaching any removed window.
+            if let Some((old_w, old_surf)) = next_inhibited
+                && to_remove.iter().any(|(w, _)| *w == old_w)
+            {
+                if old_surf != 0 {
+                    (g.toplevel_restore_shortcuts)(old_surf as Ptr);
+                }
+                next_inhibited = None;
             }
+            for (w, hook) in &to_remove {
+                (g.signal_handler_disconnect)(*w as Ptr, hook.active_sig);
+                (g.signal_handler_disconnect)(*w as Ptr, hook.destroy_sig);
+                (g.widget_remove_controller)(*w as Ptr, hook.controller as Ptr);
+                removed.push(*w);
+            }
+            for &w in &to_add {
+                let ctrl = (g.controller_legacy_new)();
+                if ctrl.is_null() {
+                    continue;
+                }
+                (g.controller_set_phase)(ctrl, GTK_PHASE_CAPTURE);
+                let event_cb: unsafe extern "C" fn() =
+                    std::mem::transmute::<unsafe extern "C" fn(Ptr, Ptr, Ptr) -> i32, _>(on_event);
+                (g.signal_connect_data)(
+                    ctrl,
+                    c"event".as_ptr(),
+                    event_cb,
+                    w as Ptr,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                (g.widget_add_controller)(w as Ptr, ctrl);
+                let active_cb: unsafe extern "C" fn() =
+                    std::mem::transmute::<unsafe extern "C" fn(Ptr, Ptr, Ptr), _>(on_active);
+                let active_sig = (g.signal_connect_data)(
+                    w as Ptr,
+                    c"notify::is-active".as_ptr(),
+                    active_cb,
+                    w as Ptr,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                let destroy_cb: unsafe extern "C" fn() =
+                    std::mem::transmute::<unsafe extern "C" fn(Ptr, Ptr), _>(on_destroy);
+                let destroy_sig = (g.signal_connect_data)(
+                    w as Ptr,
+                    c"destroy".as_ptr(),
+                    destroy_cb,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                );
+                added.push((
+                    w,
+                    WindowHook {
+                        controller: ctrl as usize,
+                        active_sig,
+                        destroy_sig,
+                    },
+                ));
+            }
+
             let display = (g.display_get_default)();
-            if display.is_null() {
-                return;
-            }
-            let seat = (g.display_get_default_seat)(display);
-            let keyboard = (g.seat_get_keyboard)(seat);
-            let mut grabbed: Ptr = std::ptr::null_mut();
-            let mut owner = 0;
-            let current = match keyboard.is_null() {
-                false if (g.device_grab_info)(display, keyboard, &mut grabbed, &mut owner) != 0 => {
-                    grabbed as usize
+            if !display.is_null() {
+                if let Some(x11) = &g.x11 {
+                    is_x11 = (g.type_check_instance_is_a)(display, (x11.display_get_type)()) != 0;
                 }
-                _ => 0,
-            };
-            let target = match front {
-                Some(w) => match (g.widget_get_window)(w as Ptr) {
-                    gdk if gdk.is_null() => 0,
-                    gdk => (g.window_get_toplevel)(gdk) as usize,
-                },
-                None => 0,
-            };
-            let now = match () {
-                _ if target == 0 => {
-                    if current != 0 && held == Some(current) {
-                        (g.seat_ungrab)(seat);
+                let surface = match front {
+                    Some(w) => {
+                        front_active = (g.window_is_active)(w as Ptr) != 0;
+                        let s = (g.native_get_surface)(w as Ptr);
+                        front_mapped = !s.is_null() && (g.surface_get_mapped)(s) != 0;
+                        s
                     }
-                    0
-                }
-                _ if current == target => target,
-                _ if current != 0 && held != Some(current) => 0,
-                _ => {
-                    let null = std::ptr::null_mut();
-                    let status = (g.seat_grab)(
-                        seat,
-                        target as Ptr,
-                        SEAT_KEYBOARD,
-                        1,
-                        null,
-                        null,
-                        null,
-                        null,
+                    None => std::ptr::null_mut(),
+                };
+                if is_x11 {
+                    let x11 = g.x11.as_ref().expect("is_x11 requires X11 symbols");
+                    let xdisp = (x11.display_get_xdisplay)(display);
+                    if !xdisp.is_null() {
+                        if let Some(w) = front
+                            && front_active
+                            && front_mapped
+                        {
+                            let xid = (x11.surface_get_xid)(surface);
+                            if xid != 0 {
+                                (x11.error_trap_push)(display);
+                                let rc = (x11.grab_keyboard)(
+                                    xdisp,
+                                    xid,
+                                    1, // owner_events = True
+                                    GRAB_MODE_ASYNC,
+                                    GRAB_MODE_ASYNC,
+                                    0, // CurrentTime
+                                );
+                                (x11.flush)(xdisp);
+                                (x11.error_trap_pop_ignored)(display);
+                                next_x11 = (rc == GRAB_SUCCESS).then_some(w);
+                            } else {
+                                next_x11 = None;
+                            }
+                        } else if next_x11.take().is_some() {
+                            (x11.error_trap_push)(display);
+                            (x11.ungrab_keyboard)(xdisp, 0);
+                            (x11.flush)(xdisp);
+                            (x11.error_trap_pop_ignored)(display);
+                        }
+                    }
+                } else if let Some(w) = front
+                    && front_active
+                    && front_mapped
+                {
+                    let surf_id = surface as usize;
+                    if next_inhibited != Some((w, surf_id)) {
+                        if let Some((_, old_surf)) = next_inhibited.take()
+                            && old_surf != 0
+                        {
+                            (g.toplevel_restore_shortcuts)(old_surf as Ptr);
+                        }
+                        (g.toplevel_inhibit_shortcuts)(surface, std::ptr::null_mut());
+                        next_inhibited = Some((w, surf_id));
+                    }
+                    let mut inhibited: i32 = 0;
+                    (g.object_get)(
+                        surface,
+                        c"shortcuts-inhibited".as_ptr(),
+                        &mut inhibited as *mut i32,
+                        std::ptr::null_mut::<c_void>(),
                     );
-                    if status == GRAB_SUCCESS { target } else { 0 }
+                    shortcuts_inhibited = inhibited != 0;
+                } else if let Some((_, old_surf)) = next_inhibited.take()
+                    && old_surf != 0
+                {
+                    (g.toplevel_restore_shortcuts)(old_surf as Ptr);
                 }
-            };
-            (target, now)
-        };
+            }
+        }
+
         if let Ok(mut guard) = STATE.lock()
             && let Some(st) = guard.as_mut()
         {
-            st.front_gdk = target;
-            st.held = (now != 0).then_some(now);
+            for w in removed {
+                st.hooks.remove(&w);
+            }
+            for (w, hook) in added {
+                st.hooks.insert(w, hook);
+            }
+            if let Some(w) = front
+                && !front_active
+            {
+                st.release(w);
+            }
+            st.is_x11 = is_x11;
+            st.front_active = front_active;
+            st.front_ready = front.is_some_and(|w| front_mapped && st.hooks.contains_key(&w));
+            st.x11_held = next_x11;
+            st.inhibited = next_inhibited;
+            st.shortcuts_inhibited = shortcuts_inhibited;
         }
     }
 
-    /// The event handler in front of GTK's: takes the front viewer's keys
-    /// and passes every other event, and the keys it leaves, to GTK.
-    unsafe extern "C" fn handler(event: Ptr, _data: Ptr) {
+    /// Keeps the keyboard grab in sync when a grabbing `GtkWindow` gains or
+    /// loses active focus.
+    unsafe extern "C" fn on_active(_obj: Ptr, _pspec: Ptr, _data: Ptr) {
+        if let Some(g) = gtk() {
+            let _ = catch_unwind(|| apply(g));
+        }
+    }
+
+    /// Cleans up state when a grabbing `GtkWindow` is destroyed so no stale
+    /// widget or surface pointer is ever touched.
+    unsafe extern "C" fn on_destroy(widget: Ptr, _data: Ptr) {
+        let w = widget as usize;
+        let _ = catch_unwind(|| {
+            let ungrab_x11 = {
+                let Ok(mut guard) = STATE.lock() else {
+                    return;
+                };
+                let Some(st) = guard.as_mut() else {
+                    return;
+                };
+                st.release(w);
+                st.windows.remove(&w);
+                st.hooks.remove(&w);
+                if st.front == Some(w) {
+                    st.front = None;
+                    st.front_active = false;
+                    st.front_ready = false;
+                }
+                if st.inhibited.is_some_and(|(iw, _)| iw == w) {
+                    st.inhibited = None;
+                    st.shortcuts_inhibited = false;
+                }
+                if st.x11_held == Some(w) {
+                    st.x11_held = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if ungrab_x11
+                && let Some(g) = gtk()
+                && let Some(x11) = &g.x11
+            {
+                // SAFETY: called on GTK's main thread during GtkWidget::destroy.
+                unsafe {
+                    let display = (g.display_get_default)();
+                    if !display.is_null() {
+                        let xdisp = (x11.display_get_xdisplay)(display);
+                        if !xdisp.is_null() {
+                            (x11.error_trap_push)(display);
+                            (x11.ungrab_keyboard)(xdisp, 0);
+                            (x11.flush)(xdisp);
+                            (x11.error_trap_pop_ignored)(display);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Capture-phase event callback on a grabbing `GtkWindow`: takes the
+    /// front viewer's keys before MyGo's surface controller sees them.
+    /// Returns: 1 (`TRUE`) when swallowed, 0 (`FALSE`) to continue.
+    unsafe extern "C" fn on_event(_ctrl: Ptr, event: Ptr, data: Ptr) -> i32 {
         let Some(g) = gtk() else {
-            return;
+            return 0;
         };
+        let window = data as usize;
         let taken = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: GTK hands the handler a valid event on its main thread.
-            let kind = unsafe { (g.event_get_event_type)(event) };
+            // SAFETY: GTK passes a valid `GdkEvent` on its main thread.
+            let kind = unsafe { (g.event_get_type)(event) };
             match kind {
-                KEY_PRESS | KEY_RELEASE => key(g, event, kind == KEY_PRESS),
+                KEY_PRESS | KEY_RELEASE => key(g, window, event, kind == KEY_PRESS),
                 GRAB_BROKEN => {
-                    broken(g, event);
+                    if let Ok(mut guard) = STATE.try_lock()
+                        && let Some(st) = guard.as_mut()
+                        && st.x11_held == Some(window)
+                    {
+                        st.x11_held = None;
+                    }
                     false
                 }
                 _ => false,
             }
         }));
-        if !matches!(taken, Ok(true)) {
-            // SAFETY: as above; GTK's own handler takes the event.
-            unsafe { (g.main_do_event)(event) };
-        }
+        i32::from(matches!(taken, Ok(true)))
     }
 
-    /// The toplevel GdkWindow an event came for (0 for none).
-    fn toplevel(g: &Gtk, event: Ptr) -> usize {
-        // SAFETY: a valid event, on GTK's main thread.
+    /// Reads the controller's CapsLock and NumLock state from GDK's keyboard
+    /// device when available, falling back to the event's modifier mask.
+    fn lock_state(g: &Gtk, mods: u32) -> (bool, bool) {
+        // SAFETY: called on GTK's main thread inside `on_event`.
         unsafe {
-            match (g.event_get_window)(event) {
-                w if w.is_null() => 0,
-                w => (g.window_get_toplevel)(w) as usize,
+            let display = (g.display_get_default)();
+            if !display.is_null() {
+                let seat = (g.display_get_default_seat)(display);
+                if !seat.is_null() {
+                    let kb = (g.seat_get_keyboard)(seat);
+                    if !kb.is_null() {
+                        return (
+                            (g.device_get_caps_lock)(kb) != 0,
+                            (g.device_get_num_lock)(kb) != 0,
+                        );
+                    }
+                }
             }
         }
+        (mods & LOCK_MASK != 0, mods & NUM_MASK != 0)
     }
 
-    /// Notes that GTK's seat grab ended (another grab took the seat, the
-    /// window was hidden): the state says so until a grab is asked again.
-    fn broken(g: &Gtk, event: Ptr) {
-        let window = toplevel(g, event);
-        if let Ok(mut guard) = STATE.try_lock()
-            && let Some(st) = guard.as_mut()
-            && st.held == Some(window)
-        {
-            st.held = None;
-        }
-    }
-
-    /// Handles one key event in the handler.
+    /// Handles one key event inside the capture controller.
     /// Returns: whether it is taken from GTK.
-    fn key(g: &Gtk, event: Ptr, down: bool) -> bool {
-        let window = toplevel(g, event);
-        let (mut keycode, mut keyval, mut mods) = (0u16, 0u32, 0u32);
-        // SAFETY: a valid key event; the out pointers are locals.
-        unsafe {
-            (g.event_get_keycode)(event, &mut keycode);
-            (g.event_get_keyval)(event, &mut keyval);
-            (g.event_get_state)(event, &mut mods);
-        }
+    fn key(g: &Gtk, window: usize, event: Ptr, down: bool) -> bool {
+        // SAFETY: a valid `GdkKeyEvent` on GTK's main thread.
+        let (keycode, keyval, mods) = unsafe {
+            (
+                (g.key_event_get_keycode)(event) as u16,
+                (g.key_event_get_keyval)(event),
+                (g.event_get_modifier_state)(event),
+            )
+        };
+        let (caps, num) = lock_state(g, mods);
         // The main thread never waits: a key that comes while another
         // thread holds the state passes.
         let Ok(mut guard) = STATE.try_lock() else {
@@ -1615,35 +1900,42 @@ mod linux_impl {
             return false;
         };
         // SAFETY: gdk_keyval_to_unicode is a pure lookup.
-        route(st, window, keycode, keyval, mods, down, |k| unsafe {
-            (g.keyval_to_unicode)(k)
-        })
+        route(
+            st,
+            window,
+            keycode,
+            keyval,
+            mods,
+            (caps, num),
+            down,
+            |k| unsafe { (g.keyval_to_unicode)(k) },
+        )
     }
 
     /// Routes one key of a Kyokai window: the front viewer's are taken by
     /// scan code (`Grab::route`), keys for another window or with nobody
     /// reading pass and let go of what the viewer held.
-    /// Inputs: `window` — the toplevel GdkWindow the key came for;
+    /// Inputs: `window` — the `GtkWindow` handle the key came for;
     /// `keycode` — GDK's hardware keycode (the evdev code plus 8, on X11
     /// and Wayland alike); `keyval`, `mods` — its keyval and the modifiers
-    /// and locks before it; `unicode` — a keyval's character (0 for none).
+    /// before it; `locks` — `(caps, num)` before this key; `unicode` — a
+    /// keyval's character (0 for none).
     /// Returns: whether to take the key from GTK.
+    #[allow(clippy::too_many_arguments)]
     fn route(
         st: &mut State,
         window: usize,
         keycode: u16,
         keyval: u32,
         mods: u32,
+        locks: (bool, bool),
         down: bool,
         unicode: impl Fn(u32) -> u32,
     ) -> bool {
         let Some(front) = st.front else {
             return false;
         };
-        if window == 0
-            || window != st.front_gdk
-            || st.read.is_none_or(|t| t.elapsed() > READER_GONE)
-        {
+        if window == 0 || window != front || st.read.is_none_or(|t| t.elapsed() > READER_GONE) {
             st.release(front);
             return false;
         }
@@ -1658,8 +1950,8 @@ mod linux_impl {
         };
         // The state is the one before the key: a lock's press turns its
         // lock over.
-        st.caps = (mods & LOCK_MASK != 0) ^ (down && code == 0x3A);
-        st.num = (mods & NUM_MASK != 0) ^ (down && code == 0x45);
+        st.caps = locks.0 ^ (down && code == 0x3A);
+        st.num = locks.1 ^ (down && code == 0x45);
         let Some(grab) = st.windows.get_mut(&front) else {
             return false;
         };
@@ -1696,7 +1988,6 @@ mod linux_impl {
             let fresh = |mode: Mode| State {
                 windows: HashMap::from([(7, Grab::new(mode))]),
                 front: Some(7),
-                front_gdk: 70,
                 read: Some(Instant::now()),
                 ..State::default()
             };
@@ -1705,7 +1996,8 @@ mod linux_impl {
                 let taken: Vec<bool> = keys
                     .iter()
                     .map(|&(code, val, mods, down)| {
-                        route(st, window, code, val, mods, down, unicode)
+                        let locks = (mods & LOCK_MASK != 0, mods & NUM_MASK != 0);
+                        route(st, window, code, val, mods, locks, down, unicode)
                     })
                     .collect();
                 let sent: Vec<(u32, bool)> =
@@ -1720,14 +2012,14 @@ mod linux_impl {
             ];
             let mut st = fresh(Mode::Map);
             assert_eq!(
-                run(&mut st, 70, &copy),
+                run(&mut st, 7, &copy),
                 (
                     vec![true; 4],
                     vec![(0x1D, true), (0x2E, true), (0x2E, false), (0x1D, false)]
                 )
             );
             let mut st = fresh(Mode::Translate);
-            let (taken, sent) = run(&mut st, 70, &copy);
+            let (taken, sent) = run(&mut st, 7, &copy);
             assert_eq!(taken, [false, true, true, false], "Ctrl goes both ways");
             assert_eq!(sent.len(), 4);
             let shifted: [Key; 4] = [
@@ -1738,12 +2030,12 @@ mod linux_impl {
             ];
             let mut st = fresh(Mode::Translate);
             assert_eq!(
-                run(&mut st, 70, &shifted),
+                run(&mut st, 7, &shifted),
                 (vec![false; 4], vec![(0x2A, true), (0x2A, false)]),
                 "the letter types on the controller; Shift goes too"
             );
             let mut st = fresh(Mode::Map);
-            assert_eq!(run(&mut st, 70, &shifted).1.len(), 4);
+            assert_eq!(run(&mut st, 7, &shifted).1.len(), 4);
             let other: [Key; 3] = [
                 (36, 0xFF0D, 0, true),
                 (36, 0xFF0D, 0, false),
@@ -1751,7 +2043,7 @@ mod linux_impl {
             ];
             let mut st = fresh(Mode::Translate);
             assert_eq!(
-                run(&mut st, 70, &other),
+                run(&mut st, 7, &other),
                 (
                     vec![true; 3],
                     vec![(0x1C, true), (0x1C, false), (0xE05B, true)]
@@ -1765,24 +2057,24 @@ mod linux_impl {
                 (108, 0xFE03, 1 << 7, false),
             ];
             let mut st = fresh(Mode::Translate);
-            assert_eq!(run(&mut st, 70, &altgr), (vec![false; 4], vec![]));
+            assert_eq!(run(&mut st, 7, &altgr), (vec![false; 4], vec![]));
             let mut st = fresh(Mode::Map);
-            assert_eq!(run(&mut st, 70, &altgr).1[0], (RIGHT_ALT, true));
+            assert_eq!(run(&mut st, 7, &altgr).1[0], (RIGHT_ALT, true));
             // A key for another of Kyokai's windows passes and lets go of
             // what the viewer held; so does one with nobody reading.
             let mut st = fresh(Mode::Map);
-            run(&mut st, 70, &copy[..2]);
+            run(&mut st, 7, &copy[..2]);
             assert_eq!(
-                run(&mut st, 71, &[(38, 'a' as u32, 0, true)]),
+                run(&mut st, 8, &[(38, 'a' as u32, 0, true)]),
                 (vec![false], vec![(0x1D, false), (0x2E, false)])
             );
             let mut st = fresh(Mode::Map);
             st.read = None;
-            assert_eq!(run(&mut st, 70, &copy[..1]), (vec![false], vec![]));
+            assert_eq!(run(&mut st, 7, &copy[..1]), (vec![false], vec![]));
             // A key with no scan code (XF86Launch1) passes.
             let mut st = fresh(Mode::Map);
             assert_eq!(
-                run(&mut st, 70, &[(156 + 8, 0x1008FF41, 0, true)]),
+                run(&mut st, 7, &[(156 + 8, 0x1008FF41, 0, true)]),
                 (vec![false], vec![])
             );
         }
@@ -1794,25 +2086,129 @@ mod linux_impl {
             let mut st = State {
                 windows: HashMap::from([(7, Grab::new(Mode::Map))]),
                 front: Some(7),
-                front_gdk: 70,
                 read: Some(Instant::now()),
                 ..State::default()
             };
             let none = |_| 0;
-            route(&mut st, 70, 66, 0xFFE5, 0, true, none); // CapsLock on
-            route(&mut st, 70, 66, 0xFFE5, LOCK_MASK, false, none);
+            route(&mut st, 7, 66, 0xFFE5, 0, (false, false), true, none); // CapsLock on
             route(
                 &mut st,
-                70,
+                7,
+                66,
+                0xFFE5,
+                LOCK_MASK,
+                (true, false),
+                false,
+                none,
+            );
+            route(
+                &mut st,
+                7,
                 38,
                 'A' as u32,
                 LOCK_MASK | NUM_MASK,
+                (true, true),
                 true,
                 none,
             );
             let caps: Vec<(u32, u8, u8)> =
                 st.queue.iter().map(|k| (k.code, k.caps, k.num)).collect();
             assert_eq!(caps, [(0x3A, 1, 0), (0x3A, 1, 0), (0x1E, 1, 1)]);
+        }
+
+        /// The loader asks for GTK 4, GObject and GLib (and optionally X11),
+        /// never GTK 3 libraries or GTK 3-only functions; missing any
+        /// required symbol refuses the grab (Legacy fallback), while a
+        /// Wayland-only process without libX11 still loads.
+        #[test]
+        fn linux_loader_uses_gtk4_symbols_only() {
+            let mut libs = Vec::new();
+            let mut syms = Vec::new();
+            let dummy = 1usize as Ptr;
+            let loaded = load_with(
+                |lib| {
+                    libs.push(lib.to_string_lossy().into_owned());
+                    Some(dummy)
+                },
+                |_lib, sym| {
+                    syms.push(sym.to_string_lossy().into_owned());
+                    Some(dummy)
+                },
+            );
+            assert!(loaded.is_some());
+            assert!(loaded.as_ref().unwrap().x11.is_some());
+            assert!(libs.iter().any(|l| l == "libgtk-4.so.1"));
+            assert!(
+                libs.iter()
+                    .all(|l| !l.contains("gtk-3") && !l.contains("gdk-3")),
+                "GTK 3 library requested: {libs:?}"
+            );
+            for gtk3_sym in [
+                "gdk_seat_grab",
+                "gdk_seat_ungrab",
+                "gdk_event_handler_set",
+                "gtk_main_do_event",
+                "gdk_device_grab_info_libgtk_only",
+            ] {
+                assert!(
+                    !syms.iter().any(|s| s == gtk3_sym),
+                    "GTK 3 symbol requested: {gtk3_sym}"
+                );
+            }
+            // Wayland-only (no libX11 loaded): still loads with x11 = None.
+            let wayland = load_with(
+                |lib| (lib != c"libX11.so.6").then_some(dummy),
+                |_, _| Some(dummy),
+            );
+            assert!(wayland.is_some());
+            assert!(wayland.unwrap().x11.is_none());
+            // Missing any required GTK 4 symbol fails cleanly (Legacy mode).
+            let missing = load_with(
+                |_| Some(dummy),
+                |_, sym| (sym != c"gtk_event_controller_legacy_new").then_some(dummy),
+            );
+            assert!(missing.is_none());
+        }
+
+        /// Standing reflects active X11 grab, broken X11 grab, Wayland
+        /// controller, inactive window (Behind), other window and dead reader.
+        #[test]
+        fn linux_standing_tracks_x11_and_wayland_grab() {
+            let hook = WindowHook {
+                controller: 1,
+                active_sig: 1,
+                destroy_sig: 2,
+            };
+            let base = || State {
+                windows: HashMap::from([(7, Grab::new(Mode::Map))]),
+                front: Some(7),
+                hooks: HashMap::from([(7, hook)]),
+                front_active: true,
+                front_ready: true,
+                is_x11: true,
+                x11_held: Some(7),
+                read: Some(Instant::now()),
+                ..State::default()
+            };
+            assert_eq!(base().standing_for(7), Standing::Taking);
+            let mut broken = base();
+            broken.x11_held = None;
+            assert_eq!(broken.standing_for(7), Standing::Off);
+            let mut behind = base();
+            behind.front_active = false;
+            behind.x11_held = None;
+            assert_eq!(behind.standing_for(7), Standing::Behind(String::new()));
+            let mut wayland = base();
+            wayland.is_x11 = false;
+            wayland.x11_held = None;
+            assert_eq!(wayland.standing_for(7), Standing::Taking);
+            let mut other = base();
+            other.front = Some(8);
+            assert_eq!(other.standing_for(7), Standing::OtherWindow);
+            let mut no_reader = base();
+            no_reader.read = None;
+            assert_eq!(no_reader.standing_for(7), Standing::NoReader);
+            assert_eq!(base().standing_for(99), Standing::None);
         }
     }
 }

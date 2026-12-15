@@ -67,7 +67,9 @@ const (
 
 	// Windows 11 26100 replaces Unicode input events that reach an application before it has read the
 	// previous one with the newest character; Notepad still lost characters at 10 ms and none at 15 ms.
-	typingInterval = 20 * time.Millisecond
+	typingInterval = 15 * time.Millisecond
+	// Maximum scancode input events packed into one unpaced fast-path batch.
+	scancodeTextBatch = 128
 	// Windows 11 26100 handed a Unicode key sent right after a mouse button to the application before
 	// the button (12 ms ahead in a WinForms test); a 20 ms gap between pointer and keyboard keeps the order.
 	switchInterval = 20 * time.Millisecond
@@ -117,6 +119,7 @@ type inputEvent struct {
 type inputGroup struct {
 	events              []inputEvent
 	paced               bool
+	typed               bool
 	motion              bool
 	gate                <-chan error
 	clipboard           *clipboardChannel
@@ -289,6 +292,21 @@ func (q *inputQueue) enqueue(groups ...inputGroup) error {
 		return nil
 	}
 	for _, group := range groups {
+		// Interactive input (pointer, live keys, sync) jumps ahead of queued
+		// typed-clipboard groups so long clipboard typing never stalls clicks
+		// or hotkeys.
+		if !group.typed {
+			cut := len(q.pending)
+			for cut > 0 && q.pending[cut-1].typed {
+				cut--
+			}
+			if group.motion && cut > 0 && q.pending[cut-1].motion {
+				q.pending[cut-1] = group
+			} else {
+				q.pending = slices.Insert(q.pending, cut, group)
+			}
+			continue
+		}
 		last := len(q.pending) - 1
 		if group.motion && last >= 0 && q.pending[last].motion {
 			q.pending[last] = group
@@ -513,6 +531,20 @@ func (c *Client) SendText(text string) error {
 	c.input.access.Lock()
 	defer c.input.access.Unlock()
 	var groups []inputGroup
+	var scancodes []inputEvent
+	flushScancodes := func() {
+		if len(scancodes) == 0 {
+			return
+		}
+		groups = append(groups, inputGroup{events: scancodes, typed: true})
+		scancodes = nil
+	}
+	appendScancodes := func(ev ...inputEvent) {
+		if len(scancodes)+len(ev) > scancodeTextBatch {
+			flushScancodes()
+		}
+		scancodes = append(scancodes, ev...)
+	}
 	var skipped int
 	for _, character := range strings.ReplaceAll(text, "\r\n", "\n") {
 		var code uint16
@@ -525,12 +557,13 @@ func (c *Client) SendText(text string) error {
 			code = scancodeBackspace
 		}
 		if code != 0 {
-			groups = append(groups, inputGroup{events: []inputEvent{scancodeEvent(code, true), scancodeEvent(code, false)}, paced: true})
+			appendScancodes(scancodeEvent(code, true), scancodeEvent(code, false))
 			continue
 		}
 		if c.input.unicode {
+			flushScancodes()
 			events := appendUnicodeEvents(nil, character, true)
-			groups = append(groups, inputGroup{events: appendUnicodeEvents(events, character, false), paced: true})
+			groups = append(groups, inputGroup{events: appendUnicodeEvents(events, character, false), paced: true, typed: true})
 			continue
 		}
 		events := c.input.keystroke(character)
@@ -538,8 +571,9 @@ func (c *Client) SendText(text string) error {
 			skipped++
 			continue
 		}
-		groups = append(groups, inputGroup{events: events, paced: true})
+		appendScancodes(events...)
 	}
+	flushScancodes()
 	err := c.input.enqueue(groups...)
 	if err != nil {
 		return err

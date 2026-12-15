@@ -35,6 +35,7 @@ const (
 	pageAccess
 	pageSecurity
 	pageGeneral
+	pageDisplayProfiles
 	pageAbout
 	pageRunMode
 )
@@ -62,7 +63,27 @@ type App struct {
 	mu     sync.Mutex
 	window *mygo.Window
 	tray   *Tray
-	prefs  Prefs
+	// trayPanelOpen is true while the tray quick panel flyout is showing,
+	// waking status watching even when the main window is hidden in the tray.
+	trayPanelOpen bool
+	// traySigs holds isolated signal bundles for mounted tray quick panels so
+	// closing a panel never touches main window signals.
+	traySigs []*trayPanelSignals
+	// profEdit is the open Profile editor window, if any (profiles.go).
+	profEdit *profileEditor
+	// profileAdd and profileRename hold inline form state on Settings › Multi-display profiles.
+	profileAdd    profileAddForm
+	profileRename profileRenameForm
+	// activeProfiles maps Device ID → currently applied DisplayProfile ID ("" for none).
+	activeProfiles map[string]string
+	// profileWinGroups tracks active small-window sets for "Where they were last time"
+	// snapshots, keyed by Device ID.
+	profileWinGroups map[string]*profileWindowGroup
+	// syncLater runs App.later callbacks synchronously in headless tests.
+	syncLater bool
+	// clock returns the current time (defaults to time.Now; tests inject a clock).
+	clock func() time.Time
+	prefs Prefs
 	// prefsGen counts the changes of prefs; prefsDirty wakes the
 	// preferences' writer, started with the first change (prefsChangedLocked).
 	prefsGen   uint64
@@ -308,23 +329,34 @@ func (a *App) ensureSigs() {
 	})
 }
 
-// bumpUI notifies views reading uiRev on the main thread (call from handlers).
+// nowTime returns the current time from App.clock or time.Now.
+func (a *App) nowTime() time.Time {
+	if a.clock != nil {
+		return a.clock()
+	}
+	return time.Now()
+}
+
+// bumpUI notifies views reading uiRev and mounted tray panels on the main thread.
 func (a *App) bumpUI() {
 	a.ensureSigs()
 	bumpSignal(a.uiRev)
+	a.bumpTrayPanels()
 }
 
-// bumpStatus notifies views reading statusRev on the main thread.
+// bumpStatus notifies views reading statusRev and mounted tray panels on the main thread.
 func (a *App) bumpStatus() {
 	a.ensureSigs()
 	bumpSignal(a.statusRev)
+	a.bumpTrayPanels()
 }
 
-// bumpPrefs notifies views reading prefsRev and uiRev on the main thread.
+// bumpPrefs notifies views reading prefsRev, uiRev and mounted tray panels on the main thread.
 func (a *App) bumpPrefs() {
 	a.ensureSigs()
 	bumpSignal(a.prefsRev)
 	bumpSignal(a.uiRev)
+	a.bumpTrayPanels()
 }
 
 // bumpToast notifies toastView on the main thread.
@@ -341,20 +373,36 @@ func (a *App) isBusy(name string) bool {
 }
 
 // later runs fn on the main thread after the caller returns, and redraws
-// the main window when there is one.
+// the main window and any open tray quick panel.
 func (a *App) later(fn func()) {
 	a.mu.Lock()
 	w := a.window
+	var panel *mygo.Window
+	if a.tray != nil {
+		panel = a.tray.panel
+	}
+	syncNow := a.syncLater
 	a.mu.Unlock()
 	if w != nil {
 		w.Update(fn)
+		if panel != nil {
+			panel.Update(func() {})
+		}
+		return
+	}
+	if panel != nil {
+		panel.Update(fn)
+		return
+	}
+	if syncNow {
+		fn()
 		return
 	}
 	go mygo.RunOnMain(fn)
 }
 
 // setShowInCapture saves whether capture may see Kyokai's windows and
-// applies it to the main window and every open viewer at once.
+// applies it to the main window, every open viewer, and an open tray panel.
 // Side effects: writes the preferences; changes the windows' display
 // affinity; tells the engine (sendCapture). Call it on the main thread.
 func (a *App) setShowInCapture(p Prefs, show bool) {
@@ -362,6 +410,12 @@ func (a *App) setShowInCapture(p Prefs, show bool) {
 	a.setPrefs(p)
 	a.mu.Lock()
 	wins := []*mygo.Window{a.window}
+	if a.tray != nil && a.tray.panel != nil {
+		wins = append(wins, a.tray.panel)
+	}
+	if a.profEdit != nil && a.profEdit.win != nil {
+		wins = append(wins, a.profEdit.win)
+	}
 	for _, vw := range a.viewerWins {
 		wins = append(wins, vw.win)
 	}
@@ -485,7 +539,15 @@ func (a *App) SetTray(t *Tray) {
 func (a *App) SetVisible(v bool) {
 	a.mu.Lock()
 	a.visible = v
+	expired := v && a.toast != "" && a.nowTime().Sub(a.toastAt) > 4*time.Second
+	if expired {
+		a.toast = ""
+	}
 	a.mu.Unlock()
+	if expired {
+		a.ensureSigs()
+		a.later(func() { bumpSignal(a.toastRev) })
+	}
 	a.syncDock()
 	a.homeVisibilityChanged()
 }
@@ -590,10 +652,17 @@ func (a *App) Stop() {
 	a.engine.stop(a.userSocket)
 }
 
-// Focus shows and raises the main window, made first when there is none.
+// Focus closes any open tray quick panel, cancels pending click timers, and
+// shows and raises the main window (made first when there is none).
 // Safe from any goroutine.
 func (a *App) Focus() {
 	mygo.RunOnMain(func() {
+		a.mu.Lock()
+		t := a.tray
+		a.mu.Unlock()
+		if t != nil {
+			t.ClosePanel()
+		}
 		w := a.mainWindow()
 		// The Dock icon first: an accessory app's window does not come
 		// forward.
@@ -603,11 +672,21 @@ func (a *App) Focus() {
 	})
 }
 
-// Quit ends the app; the engine stops with it.
+// Quit closes any open tray quick panel and ends the app; the engine stops
+// with it.
 func (a *App) Quit() {
 	a.mu.Lock()
 	a.quitting = true
+	t := a.tray
+	ed := a.profEdit
+	a.profEdit = nil
 	a.mu.Unlock()
+	if t != nil {
+		mygo.RunOnMain(t.ClosePanel)
+	}
+	if ed != nil && ed.win != nil {
+		mygo.RunOnMain(ed.win.Close)
+	}
 	mygo.App.Quit()
 }
 
@@ -617,6 +696,12 @@ func (a *App) Quit() {
 // takes its socket; only then does MyGo quit and start the app anew.
 func (a *App) relaunch() {
 	a.MarkQuitting()
+	a.mu.Lock()
+	t := a.tray
+	a.mu.Unlock()
+	if t != nil {
+		mygo.RunOnMain(t.ClosePanel)
+	}
 	_ = a.writePrefs()
 	a.cancel()
 	a.engine.stop(a.userSocket)
@@ -636,11 +721,17 @@ func (a *App) MarkQuitting() {
 func (a *App) update(fn func()) {
 	a.ensureSigs()
 	a.mu.Lock()
+	toastBefore := a.toastAt
 	fn()
+	toastChanged := a.toastAt != toastBefore
 	t := a.tray
 	a.mu.Unlock()
 	a.later(func() {
 		bumpSignal(a.uiRev)
+		if toastChanged {
+			bumpSignal(a.toastRev)
+		}
+		a.bumpTrayPanels()
 		if t != nil {
 			t.Refresh()
 		}
@@ -658,6 +749,7 @@ func (a *App) updateStatus(fn func()) {
 	a.mu.Unlock()
 	a.later(func() {
 		bumpSignal(a.statusRev)
+		a.bumpTrayPanels()
 		if t != nil {
 			t.Refresh()
 		}
@@ -674,6 +766,7 @@ func (a *App) updatePrefs(fn func()) {
 	a.later(func() {
 		bumpSignal(a.prefsRev)
 		bumpSignal(a.uiRev)
+		a.bumpTrayPanels()
 		if t != nil {
 			t.Refresh()
 		}
@@ -782,9 +875,14 @@ var clipboardRead = func() string { return mygo.Clipboard.ReadText() }
 // setToast shows a short message at the bottom for four seconds (caller holds
 // a.mu or runs on the main thread).
 func (a *App) setToast(msg string, isErr bool) {
-	a.toast, a.toastErr, a.toastAt = msg, isErr, time.Now()
+	a.toast, a.toastErr, a.toastAt = msg, isErr, a.nowTime()
 	a.ensureSigs()
-	// Avoid deadlock when caller already holds a.mu by reading window/ctx via goroutine-safe helper or scheduling toast bump.
+	if a.syncLater {
+		// Caller holds a.mu (e.g. inside App.update); App.update bumps toastRev
+		// after unlocking a.mu so reactive effects never deadlock on a.mu.
+		return
+	}
+	// Avoid deadlock when caller already holds a.mu by scheduling the toast bump.
 	go a.later(func() { bumpSignal(a.toastRev) })
 	time.AfterFunc(4*time.Second+100*time.Millisecond, func() {
 		a.later(func() { bumpSignal(a.toastRev) })
@@ -839,6 +937,8 @@ func (a *App) pageView(pg page) {
 			a.securityView()
 		case pageGeneral:
 			a.generalView()
+		case pageDisplayProfiles:
+			a.displayProfilesView()
 		case pageRunMode:
 			a.runModeView()
 		case pageAbout:

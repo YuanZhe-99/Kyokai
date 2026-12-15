@@ -519,6 +519,39 @@ func TestMobileAutoOpenKeyboard(t *testing.T) {
 	if u3 := a3.mobile.views[v3.tabKey()]; u3 != nil && u3.kbOpen {
 		t.Fatal("expected keyboard to stay closed when AutoKeyboard is disabled")
 	}
+
+	// 5. Regression: when the viewer mounts before the first video frame arrives
+	// (v.start is 0x0), arriving video dimensions must trigger auto-open without
+	// requiring a viewport resize or rotation.
+	a4 := demoApp(t)
+	a4.initMobile()
+	v4 := makeMobileConnectedViewer(t, a4, "657365333", 0, 0)
+	tt4 := ui.NewTester(a4.MobileView, 390, 844)
+	tt4.SetInsets(24, 0, 20, 0)
+	tt4.Frame()
+	u4 := a4.mobile.views[v4.tabKey()]
+	if u4 == nil || u4.kbOpen {
+		t.Fatalf("expected keyboard closed before first frame arrives (u4=%+v)", u4)
+	}
+	v4.mu.Lock()
+	v4.start = videoStart{Codec: "h264", Width: 1920, Height: 1080}
+	v4.mu.Unlock()
+	v4.bump()
+	tt4.Frame()
+	tt4.Frame()
+	if !u4.kbOpen || !u4.kbAutoOpened {
+		t.Fatalf("expected auto-open keyboard once first 16:9 frame arrives (u4=%+v)", u4)
+	}
+	// Switching to a portrait remote screen (no large letterbox) auto-closes it.
+	v4.mu.Lock()
+	v4.start = videoStart{Codec: "h264", Width: 1080, Height: 1920}
+	v4.mu.Unlock()
+	v4.bump()
+	tt4.Frame()
+	tt4.Frame()
+	if u4.kbOpen {
+		t.Fatalf("expected auto-opened keyboard to close when remote aspect turns portrait (u4=%+v)", u4)
+	}
 }
 
 func TestMobileHostStatusRichDashboard(t *testing.T) {

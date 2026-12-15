@@ -117,9 +117,10 @@ enum Cmd {
         code: i32,
         down: bool,
     },
-    Keysym {
-        sym: i32,
-        down: bool,
+    /// A slice of Unicode text typed by pipelining portal keysym calls in
+    /// ordered batches instead of awaiting every press and release one by one.
+    Text {
+        text: String,
     },
     ClipSet {
         mimes: Vec<String>,
@@ -601,14 +602,41 @@ async fn serve(ready: std::sync::mpsc::Sender<Result<Portal, String>>) {
                                         )
                                         .await
                                     }
-                                    Cmd::Keysym { sym, down } => {
-                                        rd.notify_keyboard_keysym(
-                                            &session,
-                                            sym,
-                                            state(down),
-                                            Default::default(),
-                                        )
-                                        .await
+                                    Cmd::Text { text } => {
+                                        let chars: Vec<char> = text.chars().collect();
+                                        let mut res = Ok(());
+                                        for chunk in chars.chunks(WAYLAND_TEXT_BATCH) {
+                                            let futs: Vec<_> = chunk
+                                                .iter()
+                                                .flat_map(|&c| {
+                                                    let sym = crate::linux::keysym(c) as i32;
+                                                    [
+                                                        rd.notify_keyboard_keysym(
+                                                            &session,
+                                                            sym,
+                                                            state(true),
+                                                            Default::default(),
+                                                        ),
+                                                        rd.notify_keyboard_keysym(
+                                                            &session,
+                                                            sym,
+                                                            state(false),
+                                                            Default::default(),
+                                                        ),
+                                                    ]
+                                                })
+                                                .collect();
+                                            for r in futures_util::future::join_all(futs).await {
+                                                if let Err(e) = r {
+                                                    res = Err(e);
+                                                    break;
+                                                }
+                                            }
+                                            if res.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        res
                                     }
                                     Cmd::ClipSet { mimes, reply } => {
                                         let ok = if let Some(c) = &cb {
@@ -1267,10 +1295,10 @@ impl Injector {
             }
             Event::Text { text } => {
                 self.sync_mods(&e.mods_held().unwrap_or_default());
-                for c in text.chars() {
-                    let sym = crate::linux::keysym(c) as i32;
-                    self.send(Cmd::Keysym { sym, down: true });
-                    self.send(Cmd::Keysym { sym, down: false });
+                for slice in wayland_text_slices(text, WAYLAND_TEXT_SLICE) {
+                    self.send(Cmd::Text {
+                        text: slice.to_owned(),
+                    });
                 }
             }
             Event::Scan { code, down, .. } => {
@@ -1306,9 +1334,48 @@ impl Drop for Injector {
     }
 }
 
+/// Characters per Wayland portal `Cmd::Text` slice queued on the worker so
+/// pointer and key events interleave between slices on long pastes.
+const WAYLAND_TEXT_SLICE: usize = 64;
+/// Characters whose portal `notify_keyboard_keysym` calls are pipelined in one
+/// `join_all` batch (2 × 16 = 32 ordered D-Bus calls per round trip).
+const WAYLAND_TEXT_BATCH: usize = 16;
+
+/// Splits `text` into UTF-8 slices of at most `max_chars` Unicode scalar values.
+fn wayland_text_slices(text: &str, max_chars: usize) -> Vec<&str> {
+    if text.is_empty() || max_chars == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut count = 0;
+    for (idx, _) in text.char_indices() {
+        if count == max_chars {
+            out.push(&text[start..idx]);
+            start = idx;
+            count = 0;
+        }
+        count += 1;
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_text_slices_respect_char_boundaries() {
+        assert!(wayland_text_slices("", 4).is_empty());
+        assert_eq!(
+            wayland_text_slices("ab鏡界😀x", 2),
+            vec!["ab", "鏡界", "😀x"]
+        );
+        assert_eq!(wayland_text_slices("abc", 10), vec!["abc"]);
+    }
 
     #[test]
     fn rows_are_copied_tight_and_rgb_turned_into_bgr() {

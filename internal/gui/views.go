@@ -629,7 +629,7 @@ func (a *App) toastView() {
 		a.mu.Lock()
 		msg, isErr, at := a.toast, a.toastErr, a.toastAt
 		a.mu.Unlock()
-		if msg == "" || time.Since(at) > 4*time.Second {
+		if msg == "" || a.nowTime().Sub(at) > 4*time.Second {
 			return
 		}
 		bg, fg := s.Palette.Surface, s.Palette.Text

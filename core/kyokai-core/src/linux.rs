@@ -954,7 +954,7 @@ impl Default for XInjector {
             buttons: BTreeSet::new(),
             scroll: (0.0, 0.0),
             owners: Owners::default(),
-            spares: None,
+            keymap: None,
         };
         let spawned = std::thread::Builder::new()
             .name("kyokai-x11-input".into())
@@ -972,7 +972,11 @@ impl Default for XInjector {
                             // is injected any more.
                             if !gone.load(Ordering::Acquire) {
                                 input.area = area;
-                                let _ = input.inject(&e, reachable_now(kyokai_ok, gate.as_ref()));
+                                let _ = input.inject(
+                                    &e,
+                                    reachable_now(kyokai_ok, gate.as_ref()),
+                                    &gone,
+                                );
                             }
                         }
                         Job::Release => input.release_all(),
@@ -1040,7 +1044,8 @@ impl XInjector {
 }
 
 /// The X11 injector's thread's state: its connection, what it holds, and
-/// the spare keycodes it types text through.
+/// its cached keyboard mapping (direct keycodes + spare keycodes for absent
+/// characters).
 struct XInput {
     x: X,
     area: Option<Area>,
@@ -1049,8 +1054,9 @@ struct XInput {
     buttons: BTreeSet<u8>,
     scroll: (f32, f32),
     owners: Owners,
-    /// The keycodes no key uses, for typing text, once found.
-    spares: Option<Vec<u8>>,
+    /// Cached keymap (direct keysym lookup + spare keycodes); refreshed on
+    /// `MappingNotify`.
+    keymap: Option<XKeymap>,
 }
 
 impl XInput {
@@ -1117,9 +1123,15 @@ impl XInput {
         pid.is_some_and(|p| self.owners.kyokai(p))
     }
 
-    /// The keycodes with no keysym, for typing text.
-    fn spares(&mut self) -> Vec<u8> {
-        if self.spares.is_none() {
+    /// Returns the cached keyboard mapping, refreshing it first if the X
+    /// server delivered any `MappingNotify` since the last lookup.
+    fn keymap(&mut self) -> &XKeymap {
+        while let Ok(Some(ev)) = self.x.conn.poll_for_event() {
+            if matches!(ev, x11rb::protocol::Event::MappingNotify(_)) {
+                self.keymap = None;
+            }
+        }
+        if self.keymap.is_none() {
             let x = &self.x;
             let setup = x.conn.setup();
             let (min, max) = (setup.min_keycode, setup.max_keycode);
@@ -1128,52 +1140,92 @@ impl XInput {
                 .get_keyboard_mapping(min, max - min + 1)
                 .ok()
                 .and_then(|c| c.reply().ok());
-            self.spares = map.map(|m| {
-                let per = m.keysyms_per_keycode.max(1) as usize;
-                m.keysyms
-                    .chunks(per)
-                    .enumerate()
-                    .filter(|(_, syms)| syms.iter().all(|&s| s == 0))
-                    .map(|(i, _)| min + i as u8)
-                    .collect()
+            self.keymap = Some(match map {
+                Some(m) => {
+                    XKeymap::from_mapping(min, m.keysyms_per_keycode.max(1) as usize, &m.keysyms)
+                }
+                None => XKeymap::default(),
             });
         }
-        self.spares.clone().unwrap_or_default()
+        self.keymap.as_ref().expect("keymap populated")
     }
 
-    /// Types `text` through the spare keycodes: each run of characters that
-    /// fits them is mapped at once, typed, and given TEXT_SETTLE before the
-    /// codes are mapped again.
-    /// Notes: X programs read a changed mapping only when they next look a
-    /// key up, maybe after it changed again; one code per character, never
-    /// remapped while its key may wait, keeps each key its character
-    /// (regression: through one code, "echo" came out "ccho" and the last
-    /// characters went missing).
-    fn type_text(&mut self, text: &str) {
-        let spares = self.spares();
-        let x = &self.x;
-        if spares.is_empty() {
+    /// Types `text` through XTest: characters present in the current keymap
+    /// go directly by keycode and level (Shift / AltGr) with no remapping or
+    /// sleep; absent characters are mapped onto contiguous runs of spare
+    /// keycodes in one `ChangeKeyboardMapping` per contiguous range and
+    /// settled once per batch. Stops between batches when `gone` is set.
+    fn type_text(&mut self, text: &str, gone: &AtomicBool) {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.is_empty() {
             return;
         }
-        let chars: Vec<char> = text.chars().collect();
-        for run in text_runs(&chars, spares.len()) {
-            let mut codes: Vec<char> = Vec::new();
-            for &c in run {
-                if !codes.contains(&c) {
-                    let code = spares[codes.len()];
-                    let sym = keysym(c);
-                    let _ = x.conn.change_keyboard_mapping(1, code, 2, &[sym, sym]);
-                    codes.push(c);
-                }
+        let caps_on = locks().0;
+        let map = self.keymap().clone();
+        let batches = plan_text_batches(&chars, &map, caps_on);
+        let x = &self.x;
+        let mut used_spares: BTreeSet<u8> = BTreeSet::new();
+        for batch in &batches {
+            if gone.load(Ordering::Acquire) {
+                break;
             }
-            round_trip(&x.conn);
-            std::thread::sleep(TEXT_SETTLE);
-            for c in run {
-                let code = spares[codes.iter().position(|d| d == c).unwrap_or(0)];
+            if !batch.remaps.is_empty() {
+                let mut by_code: HashMap<u8, u32> = HashMap::with_capacity(batch.remaps.len());
+                let mut codes: Vec<u8> = Vec::with_capacity(batch.remaps.len());
+                for &(code, sym) in &batch.remaps {
+                    by_code.insert(code, sym);
+                    codes.push(code);
+                    used_spares.insert(code);
+                }
+                codes.sort_unstable();
+                for (first, count) in contiguous_spare_ranges(&codes) {
+                    let mut syms = Vec::with_capacity(count * 2);
+                    for off in 0..count {
+                        let sym = by_code[&(first + off as u8)];
+                        syms.push(sym);
+                        syms.push(sym);
+                    }
+                    let _ = x.conn.change_keyboard_mapping(count as u8, first, 2, &syms);
+                }
+                round_trip(&x.conn);
+                std::thread::sleep(TEXT_SETTLE);
+            }
+            let (mut shift_down, mut altgr_down) = (false, false);
+            let set_mod = |code: Option<u8>, down: bool| {
+                if let Some(kc) = code {
+                    let kind = if down {
+                        xproto::KEY_PRESS_EVENT
+                    } else {
+                        xproto::KEY_RELEASE_EVENT
+                    };
+                    let _ = x.conn.xtest_fake_input(
+                        kind,
+                        kc,
+                        x11rb::CURRENT_TIME,
+                        x11rb::NONE,
+                        0,
+                        0,
+                        0,
+                    );
+                }
+            };
+            for &step in &batch.steps {
+                let (kc, want_shift, want_altgr) = match step {
+                    TextStep::Direct(c) => (c.keycode, c.shift, c.altgr),
+                    TextStep::Spare(kc) => (kc, false, false),
+                };
+                if want_shift != shift_down {
+                    set_mod(map.shift_code, want_shift);
+                    shift_down = want_shift;
+                }
+                if want_altgr != altgr_down {
+                    set_mod(map.altgr_code, want_altgr);
+                    altgr_down = want_altgr;
+                }
                 for kind in [xproto::KEY_PRESS_EVENT, xproto::KEY_RELEASE_EVENT] {
                     let _ = x.conn.xtest_fake_input(
                         kind,
-                        code,
+                        kc,
                         x11rb::CURRENT_TIME,
                         x11rb::NONE,
                         0,
@@ -1182,20 +1234,34 @@ impl XInput {
                     );
                 }
             }
+            if shift_down {
+                set_mod(map.shift_code, false);
+            }
+            if altgr_down {
+                set_mod(map.altgr_code, false);
+            }
             round_trip(&x.conn);
-            std::thread::sleep(TEXT_SETTLE);
+            if !batch.remaps.is_empty() {
+                std::thread::sleep(TEXT_SETTLE);
+            }
         }
-        for &code in spares.iter().take(chars.len()) {
-            let _ = x.conn.change_keyboard_mapping(1, code, 2, &[0, 0]);
+        if !used_spares.is_empty() {
+            let codes: Vec<u8> = used_spares.into_iter().collect();
+            for (first, count) in contiguous_spare_ranges(&codes) {
+                let zeros = vec![0u32; count * 2];
+                let _ = x
+                    .conn
+                    .change_keyboard_mapping(count as u8, first, 2, &zeros);
+            }
+            let _ = x.conn.flush();
         }
-        let _ = x.conn.flush();
     }
 
     /// Injects an event, unless it would reach a Kyokai window and
     /// `kyokai_ok` is false: a person's input while the host user lets it
     /// reach them (`input::kyokai_input`), never the AI's.
     /// Returns: whether it was injected.
-    fn inject(&mut self, e: &Event, kyokai_ok: bool) -> bool {
+    fn inject(&mut self, e: &Event, kyokai_ok: bool, gone: &AtomicBool) -> bool {
         if !e.valid() || (!kyokai_ok && self.blocked(e.guard())) {
             return false;
         }
@@ -1269,7 +1335,7 @@ impl XInput {
             }
             Event::Text { text } => {
                 self.sync_mods(&e.mods_held().unwrap_or_default());
-                self.type_text(text);
+                self.type_text(text, gone);
             }
             Event::Scan {
                 code,
@@ -1324,7 +1390,184 @@ fn round_trip(conn: &RustConnection) {
 /// and before it changes again.
 const TEXT_SETTLE: Duration = Duration::from_millis(50);
 
+/// Maximum characters typed in one X11 batch before checking whether the
+/// session ended and flushing to the X server.
+const X11_TEXT_SLICE: usize = 128;
+
+/// One keystroke in the current X11 keymap: its X11 keycode and the modifier
+/// levels needed to produce the character without remapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyCombo {
+    keycode: u8,
+    shift: bool,
+    altgr: bool,
+}
+
+/// Cached X11 keyboard mapping: direct keysym → keystroke lookup plus spare
+/// keycodes with no keysym for remapping absent characters.
+#[derive(Debug, Clone, Default)]
+struct XKeymap {
+    direct: HashMap<u32, KeyCombo>,
+    shift_code: Option<u8>,
+    altgr_code: Option<u8>,
+    spares: Vec<u8>,
+}
+
+impl XKeymap {
+    /// Builds an `XKeymap` from a `GetKeyboardMapping` reply.
+    /// Inputs: `min_keycode`, `per` (keysyms per keycode), and the flat
+    /// `keysyms` table.
+    /// Returns: direct lookup preferring lower modifier levels, plus sorted
+    /// spare keycodes.
+    fn from_mapping(min_keycode: u8, per: usize, keysyms: &[u32]) -> XKeymap {
+        let per = per.max(1);
+        let mut map = XKeymap::default();
+        let is_mod_sym = |s: u32| (0xFFE1..=0xFFEE).contains(&s) || s == 0xFE03 || s == 0xFF7E;
+        for (i, syms) in keysyms.chunks(per).enumerate() {
+            let Some(code) = min_keycode.checked_add(i as u8) else {
+                break;
+            };
+            if syms.iter().all(|&s| s == 0) {
+                map.spares.push(code);
+                continue;
+            }
+            let s0 = syms[0];
+            if map.shift_code.is_none() && (s0 == 0xFFE1 || s0 == 0xFFE2) {
+                map.shift_code = Some(code);
+            }
+            if map.altgr_code.is_none() && (s0 == 0xFE03 || s0 == 0xFF7E) {
+                map.altgr_code = Some(code);
+            }
+        }
+        // Prefer lower levels across all keycodes: plain, Shift, AltGr, Shift+AltGr.
+        for level in 0..per.min(4) {
+            let (shift, altgr) = match level {
+                0 => (false, false),
+                1 => (true, false),
+                2 => (false, true),
+                _ => (true, true),
+            };
+            if (shift && map.shift_code.is_none()) || (altgr && map.altgr_code.is_none()) {
+                continue;
+            }
+            for (i, syms) in keysyms.chunks(per).enumerate() {
+                let Some(code) = min_keycode.checked_add(i as u8) else {
+                    break;
+                };
+                if Some(code) == map.shift_code
+                    || Some(code) == map.altgr_code
+                    || is_mod_sym(syms[0])
+                {
+                    continue;
+                }
+                let mut sym = syms[level];
+                // X11's implicit case rule: a single lowercase Latin-1 letter
+                // in column 0 with 0 in column 1 produces its uppercase on Shift.
+                if level == 1 && sym == 0 && (0x61..=0x7A).contains(&syms[0]) {
+                    sym = syms[0] - 0x20;
+                }
+                if sym == 0 || is_mod_sym(sym) {
+                    continue;
+                }
+                map.direct.entry(sym).or_insert(KeyCombo {
+                    keycode: code,
+                    shift,
+                    altgr,
+                });
+            }
+        }
+        map
+    }
+}
+
+/// One typed character in a planned X11 batch: either a direct keystroke in
+/// the existing keymap or a remapped spare keycode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextStep {
+    Direct(KeyCombo),
+    Spare(u8),
+}
+
+/// One planned X11 text batch: spare keycodes to remap before typing, and the
+/// ordered steps to type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextBatch {
+    remaps: Vec<(u8, u32)>,
+    steps: Vec<TextStep>,
+}
+
+/// Groups sorted keycodes into contiguous `(first_keycode, count)` spans so
+/// each span is sent in a single `ChangeKeyboardMapping` request.
+fn contiguous_spare_ranges(sorted_codes: &[u8]) -> Vec<(u8, usize)> {
+    let mut ranges = Vec::new();
+    for &c in sorted_codes {
+        if let Some((first, count)) = ranges.last_mut()
+            && (*first as usize) + *count == c as usize
+        {
+            *count += 1;
+            continue;
+        }
+        ranges.push((c, 1));
+    }
+    ranges
+}
+
+/// Plans X11 text typing into ordered batches of at most `X11_TEXT_SLICE`
+/// characters and at most `map.spares.len()` distinct remapped characters.
+/// Characters present in `map.direct` never consume a spare keycode.
+fn plan_text_batches(chars: &[char], map: &XKeymap, caps_on: bool) -> Vec<TextBatch> {
+    let mut batches = Vec::new();
+    let mut remaps: Vec<(u8, u32)> = Vec::new();
+    let mut remap_for: HashMap<u32, u8> = HashMap::new();
+    let mut steps: Vec<TextStep> = Vec::new();
+
+    let flush = |batches: &mut Vec<TextBatch>,
+                 remaps: &mut Vec<(u8, u32)>,
+                 remap_for: &mut HashMap<u32, u8>,
+                 steps: &mut Vec<TextStep>| {
+        if !steps.is_empty() {
+            batches.push(TextBatch {
+                remaps: std::mem::take(remaps),
+                steps: std::mem::take(steps),
+            });
+            remap_for.clear();
+        }
+    };
+
+    for &c in chars {
+        if steps.len() >= X11_TEXT_SLICE {
+            flush(&mut batches, &mut remaps, &mut remap_for, &mut steps);
+        }
+        let sym = keysym(c);
+        if let Some(&combo) = map.direct.get(&sym) {
+            let mut combo = combo;
+            if caps_on && c.is_ascii_alphabetic() && map.shift_code.is_some() {
+                combo.shift = !combo.shift;
+            }
+            steps.push(TextStep::Direct(combo));
+            continue;
+        }
+        if map.spares.is_empty() {
+            continue;
+        }
+        if let Some(&kc) = remap_for.get(&sym) {
+            steps.push(TextStep::Spare(kc));
+            continue;
+        }
+        if remaps.len() == map.spares.len() {
+            flush(&mut batches, &mut remaps, &mut remap_for, &mut steps);
+        }
+        let kc = map.spares[remaps.len()];
+        remaps.push((kc, sym));
+        remap_for.insert(sym, kc);
+        steps.push(TextStep::Spare(kc));
+    }
+    flush(&mut batches, &mut remaps, &mut remap_for, &mut steps);
+    batches
+}
+
 /// Splits text into runs of at most `codes` distinct characters, in order.
+#[cfg_attr(not(test), allow(dead_code))]
 fn text_runs(chars: &[char], codes: usize) -> Vec<&[char]> {
     let mut runs = Vec::new();
     let mut start = 0;
@@ -1607,6 +1850,149 @@ mod tests {
             .collect();
         assert_eq!(runs, ["a", "b", "c", "a", "b", "d"]);
         assert!(text_runs(&[], 4).is_empty());
+    }
+
+    /// X11 keymap lookup types mapped characters directly (with Shift / AltGr
+    /// and CapsLock inversion), remaps only absent characters, and packs
+    /// contiguous spare keycodes into single mapping requests.
+    #[test]
+    fn x11_keymap_plans_direct_and_remapped_batches() {
+        // Keycodes 10..17, 4 keysyms per keycode:
+        // 10: Shift_L, 11: ISO_Level3_Shift (AltGr),
+        // 12: 'a'/'A' (implicit shift), 13: '1'/'!'/'€'/'¥',
+        // 14, 15: spares (contiguous), 16: 'b'/'B', 17: spare (separate).
+        let syms = [
+            0xFFE1,
+            0,
+            0,
+            0, // 10 Shift_L
+            0xFE03,
+            0,
+            0,
+            0, // 11 AltGr
+            b'a' as u32,
+            0,
+            0,
+            0, // 12 'a' (implicit 'A')
+            b'1' as u32,
+            b'!' as u32,
+            keysym('€'),
+            keysym('¥'), // 13
+            0,
+            0,
+            0,
+            0, // 14 spare
+            0,
+            0,
+            0,
+            0, // 15 spare
+            b'b' as u32,
+            b'B' as u32,
+            0,
+            0, // 16 'b'/'B'
+            0,
+            0,
+            0,
+            0, // 17 spare
+        ];
+        let map = XKeymap::from_mapping(10, 4, &syms);
+        assert_eq!(map.shift_code, Some(10));
+        assert_eq!(map.altgr_code, Some(11));
+        assert_eq!(map.spares, [14, 15, 17]);
+        assert_eq!(
+            map.direct.get(&keysym('a')),
+            Some(&KeyCombo {
+                keycode: 12,
+                shift: false,
+                altgr: false
+            })
+        );
+        assert_eq!(
+            map.direct.get(&keysym('A')),
+            Some(&KeyCombo {
+                keycode: 12,
+                shift: true,
+                altgr: false
+            })
+        );
+        assert_eq!(
+            map.direct.get(&keysym('€')),
+            Some(&KeyCombo {
+                keycode: 13,
+                shift: false,
+                altgr: true
+            })
+        );
+        assert_eq!(
+            map.direct.get(&keysym('¥')),
+            Some(&KeyCombo {
+                keycode: 13,
+                shift: true,
+                altgr: true
+            })
+        );
+
+        // Pure mapped text requires zero remaps.
+        let direct_chars: Vec<char> = "aA1!€¥bB".chars().collect();
+        let batches = plan_text_batches(&direct_chars, &map, false);
+        assert_eq!(batches.len(), 1);
+        assert!(batches[0].remaps.is_empty());
+        assert_eq!(batches[0].steps.len(), direct_chars.len());
+
+        // CapsLock on inverts shift for ASCII letters only, leaving '1'/'!' intact.
+        let caps_chars: Vec<char> = "aA1!".chars().collect();
+        let caps_batches = plan_text_batches(&caps_chars, &map, true);
+        assert_eq!(
+            caps_batches[0].steps,
+            vec![
+                TextStep::Direct(KeyCombo {
+                    keycode: 12,
+                    shift: true,
+                    altgr: false
+                }),
+                TextStep::Direct(KeyCombo {
+                    keycode: 12,
+                    shift: false,
+                    altgr: false
+                }),
+                TextStep::Direct(KeyCombo {
+                    keycode: 13,
+                    shift: false,
+                    altgr: false
+                }),
+                TextStep::Direct(KeyCombo {
+                    keycode: 13,
+                    shift: true,
+                    altgr: false
+                }),
+            ]
+        );
+
+        // Mixed ASCII + CJK: 4 distinct CJK chars split across 2 batches (3 spares + 1).
+        let mixed: Vec<char> = "a中b文a鏡界中".chars().collect();
+        let mb = plan_text_batches(&mixed, &map, false);
+        assert_eq!(mb.len(), 2);
+        assert_eq!(
+            mb[0].remaps.len(),
+            3,
+            "three distinct CJK chars fill the spares"
+        );
+        assert_eq!(
+            mb[1].remaps.len(),
+            2,
+            "'界' and repeated '中' in second batch"
+        );
+
+        // Contiguous spare keycode packing: [14, 15, 17] → 2 ChangeKeyboardMapping calls.
+        assert_eq!(
+            contiguous_spare_ranges(&[14, 15, 17]),
+            vec![(14, 2), (17, 1)]
+        );
+        assert_eq!(
+            contiguous_spare_ranges(&[200, 201, 202, 203]),
+            vec![(200, 4)]
+        );
+        assert!(contiguous_spare_ranges(&[]).is_empty());
     }
 
     #[test]

@@ -259,6 +259,8 @@ type viewer struct {
 	sums  []uint32
 	rate  decodeRate
 	conn  net.Conn
+	// typer tracks an active Type the clipboard job's progress and Stop channel.
+	typer clipTyper
 	// out queues control packets (input) for the media connection's writer.
 	out chan []byte
 	// moved wakes the writer for a pending pointer move (viewerinput.go).
@@ -442,16 +444,24 @@ type viewer struct {
 	// prefs pending host display list, and arrangement editor UI state.
 	watched          []int
 	layoutMode       string
+	layoutSize       string
+	allowGap         bool
 	layoutOffsets    map[int][2]float32
 	layoutSig        string
 	savedMulti       *MultiDisplayPrefs
+	profileChecked   bool
+	tileRefs         []DisplayRef
+	tileMismatch     string
 	streams          map[int]*displayStream
 	multiTiles       []DisplayRect
+	multiPicTiles    []DisplayRect
 	multiBounds      ui.Rect
 	arrangeOpen      bool
 	arrangeDragIdx   int
 	arrangeDragStart ui.Point
 	arrangeTileStart [2]float32
+	arrangeDragOrig  map[int][2]float32
+	arrangeDragScale float32
 }
 
 // sendControl queues a control message (a display choice, a key frame
@@ -658,13 +668,17 @@ func (a *App) newViewer(device string, about localapi.About, want []string, kvm 
 			v.volume = vp.Volume
 		}
 		v.original, v.clip.off, v.software, v.lockAfter = vp.Original, vp.NoClipboard, vp.Software, vp.LockAfter
-		if vp.MultiDisplay != nil && len(vp.MultiDisplay.Selected) >= 2 {
-			cp := *vp.MultiDisplay
-			cp.Selected = slices.Clone(vp.MultiDisplay.Selected)
-			if len(vp.MultiDisplay.Offsets) > 0 {
-				cp.Offsets = maps.Clone(vp.MultiDisplay.Offsets)
+		if vp.MultiDisplay != nil {
+			v.layoutSize = normalizeSizeMode(vp.MultiDisplay.SizeMode)
+			v.allowGap = vp.MultiDisplay.AllowGap
+			if len(vp.MultiDisplay.Selected) >= 2 {
+				cp := *vp.MultiDisplay
+				cp.Selected = slices.Clone(vp.MultiDisplay.Selected)
+				if len(vp.MultiDisplay.Offsets) > 0 {
+					cp.Offsets = maps.Clone(vp.MultiDisplay.Offsets)
+				}
+				v.savedMulti = &cp
 			}
-			v.savedMulti = &cp
 		}
 		if slices.Contains(customLevels, vp.Custom) {
 			v.custom = vp.Custom
@@ -894,6 +908,7 @@ func (a *App) syncViewers() {
 // close ends the viewer's stream as its tab closes: the keyboard grab, the
 // media connection and its place among the open viewers. The session goes on.
 func (v *viewer) close() {
+	v.stopTyping()
 	v.endGrab()
 	v.home.Store(nil)
 	v.app.mu.Lock()
@@ -1069,6 +1084,11 @@ func (v *viewer) pump() {
 	for _, p := range v.choicePackets() {
 		_ = localapi.WritePacket(conn, p)
 	}
+	// Drain any stale queued input packets from a previous connection so
+	// nothing is ever replayed after a reconnect, and stop any active
+	// clipboard typing job when this pump ends.
+	v.drainOut()
+	defer v.stopTyping()
 	// The writer stops with the pump; v.out stays open, so a late input
 	// event never sends on a closed channel.
 	done := make(chan struct{})
@@ -1188,6 +1208,10 @@ func (v *viewer) pump() {
 					v.displays = d
 					v.mu.Unlock()
 					if v.app == nil || v.kvm {
+						return
+					}
+					v.app.rememberDeviceDisplays(v.device, d)
+					if v.maybeApplyDefaultProfile(d) {
 						return
 					}
 					if v.applyDisplaysTopology(d) {
@@ -2253,6 +2277,7 @@ func (v *viewer) view() {
 					})
 				})
 				v.clipNote.view()
+				v.typer.view("viewer-typing", v.statsRev, v.stopTyping)
 				ui.Show(func() bool {
 					v.rev.Get()
 					v.mu.Lock()
@@ -3106,6 +3131,9 @@ func (v *viewer) barControls() {
 					v.bump()
 					v.app.menuClosed()
 				})
+				m.Submenu(L.ProfilesSwitch(), func(sm *ui.Menu) {
+					v.fillProfileSwitchMenu(sm, b.displays, back)
+				})
 			}
 			m.Separator()
 			if v.app != nil && !v.kvm {
@@ -3228,6 +3256,22 @@ func (v *viewer) barControls() {
 				})
 			}
 		}
+	})
+
+	ui.Show(func() bool {
+		v.rev.Get()
+		if v.kvm || !v.hostHas(featureMultiDisplay) {
+			return false
+		}
+		v.mu.Lock()
+		n := len(v.displays.List)
+		v.mu.Unlock()
+		return n > 1
+	}, func() {
+		barMenu(v.app, "bar-profile", paneSplitRight, L.ProfilesButton(), func(m *ui.Menu) {
+			b, _, _ := v.barState()
+			v.fillProfileSwitchMenu(m, b.displays, back)
+		})
 	})
 
 	barMenu(v.app, "bar-quality", barQuality, L.ViewerQuality(), func(m *ui.Menu) {

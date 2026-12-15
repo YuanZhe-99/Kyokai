@@ -122,6 +122,9 @@ type Prefs struct {
 	AskedPermissions string `json:"asked_permissions,omitempty"`
 	// Viewers are the viewer settings chosen for each device, by Device ID.
 	Viewers map[string]ViewerPrefs `json:"viewers,omitempty"`
+	// DisplayProfiles holds named multi-display window and split-pane layouts
+	// applied on connect or switched mid-session when display count matches.
+	DisplayProfiles []DisplayProfile `json:"display_profiles,omitempty"`
 	// ServiceViewers are the per-service remote desktop settings keyed by
 	// "<device_id>:<service>" ("rdp" or "vnc").
 	ServiceViewers map[string]ServiceViewerPrefs `json:"service_viewers,omitempty"`
@@ -254,6 +257,12 @@ type ViewerPrefs struct {
 	// MultiDisplay holds this device's saved multi-display selection and
 	// custom arrangement (multidisplay.go); nil for single-display mode.
 	MultiDisplay *MultiDisplayPrefs `json:"multi_display,omitempty"`
+	// Profile is the default DisplayProfile ID for this device (empty opens
+	// only the host's primary display).
+	Profile string `json:"profile,omitempty"`
+	// Displays remembers the host's last observed display resolutions (non-secret)
+	// for profile reference sizing and device menu display-count hints.
+	Displays []DisplayRef `json:"displays,omitempty"`
 }
 
 // MultiDisplayPrefs persists a viewer's multi-display selection and canvas
@@ -266,6 +275,12 @@ type MultiDisplayPrefs struct {
 	Selected []int `json:"selected,omitempty"`
 	// Mode is "host", "horizontal", "vertical", "grid", or "custom".
 	Mode string `json:"mode,omitempty"`
+	// SizeMode is "original" (default), "height" (same height), or "width"
+	// (same width), scaling displays proportionally in the canvas.
+	SizeMode string `json:"size_mode,omitempty"`
+	// AllowGap allows empty space between tiles; when false (default), host
+	// layouts close gaps and custom drags snap to touch.
+	AllowGap bool `json:"allow_gap,omitempty"`
 	// Offsets holds user-dragged virtual positions [x, y] per display index
 	// when Mode is "custom".
 	Offsets map[int][2]float32 `json:"offsets,omitempty"`
@@ -325,6 +340,9 @@ func loadPrefsWithStatus(stateDir string) (Prefs, bool) {
 	}
 	if raw, rerr := os.ReadFile(path); rerr == nil && hasLegacyAIPrefs(raw) {
 		p.LegacyAINotice = true
+	}
+	if len(p.DisplayProfiles) > 0 {
+		p.DisplayProfiles = sanitizeDisplayProfiles(p.DisplayProfiles)
 	}
 	if p.SchemaVersion < currentPrefsSchema {
 		bak := prefsBackupPath(stateDir)
@@ -456,6 +474,9 @@ func (a *App) cleanLegacyAI() {
 
 // savePrefs writes the preferences to gui.json.
 func savePrefs(stateDir string, p Prefs) error {
+	if len(p.DisplayProfiles) > 0 {
+		p.DisplayProfiles = sanitizeDisplayProfiles(p.DisplayProfiles)
+	}
 	if p.SchemaVersion < currentPrefsSchema {
 		p.SchemaVersion = currentPrefsSchema
 	}

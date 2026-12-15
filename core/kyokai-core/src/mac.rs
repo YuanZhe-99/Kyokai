@@ -1581,22 +1581,19 @@ impl Injector {
             }
             Event::Text { text } => {
                 self.sync_mods(&e.mods_held().unwrap_or_default());
-                let units: Vec<u16> = text.encode_utf16().collect();
-                for chunk in units.chunks(TEXT_CHUNK) {
-                    for down in [true, false] {
-                        let event = CGEvent::new_keyboard_event(None, 0, down);
-                        if let Some(e) = &event {
-                            // SAFETY: `chunk` holds `chunk.len()` UTF-16 units.
-                            unsafe {
-                                CGEvent::keyboard_set_unicode_string(
-                                    Some(e),
-                                    chunk.len() as _,
-                                    chunk.as_ptr(),
-                                )
-                            };
-                        }
-                        post(event);
+                for chunk in crate::input::utf16_slices(text, TEXT_CHUNK) {
+                    if let Some(down) = CGEvent::new_keyboard_event(None, 0, true) {
+                        // SAFETY: `chunk` holds `chunk.len()` UTF-16 units.
+                        unsafe {
+                            CGEvent::keyboard_set_unicode_string(
+                                Some(&down),
+                                chunk.len() as _,
+                                chunk.as_ptr(),
+                            )
+                        };
+                        post(Some(down));
                     }
+                    post(CGEvent::new_keyboard_event(None, 0, false));
                 }
             }
             Event::Scan {

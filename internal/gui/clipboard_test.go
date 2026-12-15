@@ -411,3 +411,86 @@ func TestClipboardBubbleAndPendingRemoteAndSecretGuard(t *testing.T) {
 		t.Fatalf("local->remote bubble = %q", msg)
 	}
 }
+
+// TestTypeClipboardBackpressureStopAndNoReplay verifies M2 controller contracts:
+//  1. Every piece is delivered with back-pressure even when v.out has tiny capacity.
+//  2. Clicking Stop or disconnecting ends typing immediately.
+//  3. Draining v.out on reconnect guarantees nothing from a prior paste replays.
+func TestTypeClipboardBackpressureStopAndNoReplay(t *testing.T) {
+	i18n.SetLocaleFunc(func() string { return "en" })
+	defer i18n.SetLocaleFunc(nil)
+
+	a := demoApp(t)
+	v := a.newViewer("657365333", localapi.About{Name: "Studio Mac"}, desktopWant, false, 0)
+	v.ensureSigs()
+	// Tiny queue (2 slots) to force back-pressure across 10 pieces.
+	v.out = make(chan []byte, 2)
+	want := strings.Repeat("abcdefghij", 10) // 100 bytes -> 10 pieces of 10 bytes
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v.typeText(want, 10)
+	}()
+
+	var got strings.Builder
+	for range 10 {
+		select {
+		case pkt := <-v.out:
+			var ev struct {
+				Event struct {
+					Text string `json:"text"`
+				} `json:"event"`
+			}
+			if err := json.Unmarshal(pkt[1:], &ev); err != nil {
+				t.Fatalf("unmarshal text packet: %v", err)
+			}
+			got.WriteString(ev.Event.Text)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out draining back-pressured text pieces")
+		}
+	}
+	<-done
+	if got.String() != want {
+		t.Fatalf("got %d bytes, want %d bytes (dropped pieces under full queue)", got.Len(), len(want))
+	}
+
+	// Stop button cancels a blocked paste immediately.
+	v.out = make(chan []byte, 1)
+	v.out <- []byte("block")
+	doneStop := make(chan struct{})
+	go func() {
+		defer close(doneStop)
+		v.typeText(strings.Repeat("x", 100), 10)
+	}()
+	// Wait until typer becomes active.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if active, _ := v.typer.state(); active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("typer did not enter active state")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tt := ui.NewTester(func() { v.typer.view("viewer-typing", v.statsRev, v.stopTyping) }, 600, 200)
+	tt.Frame()
+	if err := tt.Click(L.ViewerTypingStop()); err != nil {
+		t.Fatalf("click Stop: %v", err)
+	}
+	select {
+	case <-doneStop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("typeText did not stop after clicking Stop")
+	}
+	if active, _ := v.typer.state(); active {
+		t.Fatal("typer remained active after Stop")
+	}
+
+	// Reconnect drain clears queued packets so nothing replays after reconnect.
+	v.drainOut()
+	if len(v.out) != 0 {
+		t.Fatalf("drainOut left %d stale packets", len(v.out))
+	}
+}

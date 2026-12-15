@@ -802,18 +802,35 @@ impl Hold {
                 out.push(self.keyboard());
             }
             Event::Text { text } => {
-                let (mods, keys) = (self.mods, std::mem::take(&mut self.keys));
+                let (saved_mods, saved_keys) = (self.mods, std::mem::take(&mut self.keys));
+                let mut prev: Option<(u8, u8)> = None;
                 for c in text.chars() {
                     let Some((usage, mods)) = char_on(self.layout, c) else {
                         continue;
                     };
+                    // In USB HID boot keyboard reports, switching directly to a
+                    // different key with the same modifiers releases the prior
+                    // key and presses the next in one report. Emit a release
+                    // only when repeating the same key or changing modifiers
+                    // (so the key goes up before its modifier).
+                    if let Some((pu, pm)) = prev
+                        && (pu == usage || pm != mods)
+                    {
+                        self.mods = pm;
+                        self.keys.clear();
+                        out.push(self.keyboard());
+                    }
                     self.mods = mods;
                     self.keys = vec![usage];
                     out.push(self.keyboard());
+                    prev = Some((usage, mods));
+                }
+                if let Some((_, pm)) = prev {
+                    self.mods = pm;
                     self.keys.clear();
                     out.push(self.keyboard());
                 }
-                (self.mods, self.keys) = (mods, keys);
+                (self.mods, self.keys) = (saved_mods, saved_keys);
                 if !text.is_empty() {
                     out.push(self.keyboard());
                 }
@@ -1392,13 +1409,39 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                [0, 0, 0x04, 0, 0, 0, 0, 0],
-                [0; 8],
-                [LSHIFT, 0, 0x04, 0, 0, 0, 0, 0],
-                [LSHIFT, 0, 0, 0, 0, 0, 0, 0],
-                [LSHIFT, 0, 0x1E, 0, 0, 0, 0, 0],
-                [LSHIFT, 0, 0, 0, 0, 0, 0, 0],
-                [0; 8],
+                [0, 0, 0x04, 0, 0, 0, 0, 0],      // a
+                [0; 8],                           // release before A (same key + mod change)
+                [LSHIFT, 0, 0x04, 0, 0, 0, 0, 0], // A
+                [LSHIFT, 0, 0x1E, 0, 0, 0, 0, 0], // ! (different key, same LSHIFT: no gap)
+                [LSHIFT, 0, 0, 0, 0, 0, 0, 0],    // release key before modifier
+                [0; 8],                           // restore empty state
+            ]
+        );
+        // Repeated keys emit a release between them, distinct same-mod keys do not.
+        let (r2, _) = h.event(
+            &Event::Text {
+                text: "hello".into(),
+            },
+            None,
+        );
+        let keys2: Vec<[u8; 8]> = r2
+            .iter()
+            .map(|r| match r {
+                Report::Keyboard(d) => *d,
+                _ => panic!("a pointer report"),
+            })
+            .collect();
+        assert_eq!(
+            keys2,
+            vec![
+                [0, 0, 0x0B, 0, 0, 0, 0, 0], // h
+                [0, 0, 0x08, 0, 0, 0, 0, 0], // e (no release after h)
+                [0, 0, 0x0F, 0, 0, 0, 0, 0], // l
+                [0; 8],                      // release between l and l
+                [0, 0, 0x0F, 0, 0, 0, 0, 0], // l
+                [0, 0, 0x12, 0, 0, 0, 0, 0], // o
+                [0; 8],                      // release final key
+                [0; 8],                      // restore
             ]
         );
     }

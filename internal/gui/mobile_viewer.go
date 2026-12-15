@@ -209,12 +209,16 @@ func mobileLaptopGeometry(winH, topSafe, botSafe float32, posture androidhost.Po
 	return stageH, 0, deckH
 }
 
-func mobileGeomBucket(w, h float32) string {
+func mobileGeomBucket(w, h float32, picW, picH int) string {
 	orient := "P"
 	if w > h {
 		orient = "L"
 	}
-	return fmt.Sprintf("%s:%dx%d", orient, int(w/32), int(h/32))
+	aspect := 0
+	if picW > 0 && picH > 0 {
+		aspect = (picW*10 + picH/2) / picH
+	}
+	return fmt.Sprintf("%s:%dx%d:%d", orient, int(w/32), int(h/32), aspect)
 }
 
 // shouldAutoOpenKeyboard reports whether the letterbox blank area below a
@@ -237,12 +241,20 @@ func (a *App) evalMobileAutoKeyboard(u *mobileViewerUI, availW, availH float32, 
 	if laptopActive || picW <= 0 || picH <= 0 || availW <= 0 || availH <= 0 {
 		return
 	}
-	bucket := mobileGeomBucket(availW, availH)
+	if !autoPref {
+		u.autoKBGeom = ""
+		if u.kbOpen && u.kbAutoOpened {
+			u.kbOpen = false
+			u.kbAutoOpened = false
+		}
+		return
+	}
+	bucket := mobileGeomBucket(availW, availH, picW, picH)
 	if bucket == u.autoKBGeom {
 		return
 	}
 	u.autoKBGeom = bucket
-	want := autoPref && shouldAutoOpenKeyboard(availW, availH, picW, picH, splitPref)
+	want := shouldAutoOpenKeyboard(availW, availH, picW, picH, splitPref)
 	if want && !u.kbOpen {
 		u.kbOpen = true
 		u.kbAutoOpened = true
@@ -429,6 +441,27 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 			a.later(func() { u.setCur(fx, fy) })
 			return fx, fy, nil, true
 		}
+
+		// Watch coarse video resolution / multi-display union size changes so the
+		// root layout re-evaluates evalMobileAutoKeyboard once the first video
+		// frame arrives (v.start starts at 0x0) or when the host switches display
+		// aspect ratio, without rebuilding per video frame.
+		ui.Watch(func() [2]int {
+			v.rev.Get()
+			v.mu.Lock()
+			w, h := v.start.Width, v.start.Height
+			v.mu.Unlock()
+			if v.isMultiDisplay() {
+				_, _, _, mv := v.watchedLayout()
+				vw, vh := unionDisplayRects(mv)
+				w, h = int(vw), int(vh)
+			}
+			return [2]int{w, h}
+		}, func(cur, prev [2]int) {
+			if cur != prev && cur[0] > 0 && cur[1] > 0 {
+				u.bump()
+			}
+		})
 
 		// Root viewer layout rebuilds only on coarse structural changes (laptop mode,
 		// keyboard open/close, window size/insets, preferences), NEVER per video frame.
@@ -1272,6 +1305,23 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 		var fbW, fbH int
 		barRectSig := ui.NewSignal(ui.Rect{})
 		zoomRectSig := ui.NewSignal(ui.Rect{})
+
+		// Watch coarse framebuffer size changes so evalMobileAutoKeyboard runs
+		// when the first RDP/VNC frame arrives or the remote desktop resizes.
+		ui.Watch(func() [2]int {
+			sc.rev.Get()
+			sc.mu.Lock()
+			fb := sc.fb
+			sc.mu.Unlock()
+			if fb == nil {
+				return [2]int{}
+			}
+			return [2]int{fb.Width, fb.Height}
+		}, func(cur, prev [2]int) {
+			if cur != prev && cur[0] > 0 && cur[1] > 0 {
+				u.bump()
+			}
+		})
 
 		ui.Dynamic(func() {
 			u.rev.Get()
@@ -2210,6 +2260,7 @@ func (a *App) mobileSheets() {
 		ui.Dynamic(func() {
 			ms.rev.Get()
 			a.uiRev.Get()
+			a.prefsRev.Get()
 			mc := a.mobilePaletteFor()
 			a.mu.Lock()
 			v := a.viewers[ms.activeSession]
@@ -2293,6 +2344,41 @@ func (a *App) mobileSheets() {
 									v.resetToHostLayout()
 								})
 							})
+						}
+						if canMulti {
+							var matching []DisplayProfile
+							for _, p := range a.displayProfiles() {
+								if len(p.Displays) == len(displays.List) && profileIsSinglePane(p) {
+									matching = append(matching, p)
+								}
+							}
+							if len(matching) > 0 {
+								activeID := a.activeProfileID(v.device)
+								ui.Text(L.ProfilesSwitch()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+									var noneBtn ui.Element
+									if activeID == "" {
+										noneBtn = m3TonalButton(mc, "mob-prof-none", L.ProfilesNone()+" ✓", false)
+									} else {
+										noneBtn = m3OutlinedButton(mc, "mob-prof-none", L.ProfilesNone(), mc.OnSurfaceVariant, false)
+									}
+									noneBtn.OnClick(func() {
+										a.applyProfileToDevice(v.device, nil, displays)
+									})
+									for _, p := range matching {
+										p := p
+										var pBtn ui.Element
+										if activeID == p.ID {
+											pBtn = m3TonalButton(mc, "mob-prof-"+p.ID, p.Name+" ✓", false)
+										} else {
+											pBtn = m3OutlinedButton(mc, "mob-prof-"+p.ID, p.Name, mc.OnSurfaceVariant, false)
+										}
+										pBtn.OnClick(func() {
+											a.applyProfileToDevice(v.device, &p, displays)
+										})
+									}
+								})
+							}
 						}
 					}
 
@@ -2530,6 +2616,7 @@ func (a *App) mobileSheets() {
 		ui.Dynamic(func() {
 			ms.rev.Get()
 			a.uiRev.Get()
+			a.prefsRev.Get()
 			mc := a.mobilePaletteFor()
 			var entries []clipEntry
 			a.mu.Lock()

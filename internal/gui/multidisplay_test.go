@@ -15,6 +15,7 @@ import (
 	"image/png"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
 func solidBitmap(w, h int, c color.RGBA) *ui.Bitmap {
@@ -160,7 +161,9 @@ func TestMultiDisplayLayoutEngine(t *testing.T) {
 		t.Fatalf("pointerInDisplayLayout = (%v, %v, %v)", px, py, pok)
 	}
 
-	// 6. Topology signature change resets saved custom layout to host layout.
+	// 6. Connect default: without a matching profile, savedMulti is NOT
+	// auto-restored on connect (stays on primary display), while an already
+	// active multi-display session resets custom offsets when topology changes.
 	a := demoApp(t)
 	a.status.Recent = []localapi.RecentDevice{
 		{DeviceID: "482916735", Features: []string{featureMultiDisplay}},
@@ -171,6 +174,7 @@ func TestMultiDisplayLayoutEngine(t *testing.T) {
 		Sig:      "old-sig",
 		Selected: []int{0, 1},
 		Mode:     layoutCustom,
+		SizeMode: sizeSameHeight,
 		Offsets:  map[int][2]float32{0: {0, 0}, 1: {100, 200}},
 	}
 	v.mu.Unlock()
@@ -183,14 +187,125 @@ func TestMultiDisplayLayoutEngine(t *testing.T) {
 	v.mu.Lock()
 	v.displays = fresh
 	v.mu.Unlock()
+	if v.applyDisplaysTopology(fresh) {
+		t.Fatal("connect without a matching profile must not auto-restore multi-display")
+	}
+	v.mu.Lock()
+	stillSaved := v.savedMulti != nil
+	watchedLen := len(v.watched)
+	v.mu.Unlock()
+	if watchedLen != 0 || !stillSaved {
+		t.Fatalf("after connect: watched=%d savedMulti=%v, want 0 and preserved", watchedLen, stillSaved)
+	}
+
+	// Active multi-display session whose topology changes resets custom offsets to host layout.
+	v.setWatchedDisplays([]int{0, 1}, layoutCustom, map[int][2]float32{0: {0, 0}, 1: {1920, 100}})
+	<-v.out
+	v.mu.Lock()
+	v.layoutSig = "old-sig"
+	v.mu.Unlock()
 	if !v.applyDisplaysTopology(fresh) {
-		t.Fatal("expected applyDisplaysTopology to restore multi-display watch")
+		t.Fatal("expected active multi-display session to stay multi-display on topology change")
 	}
 	v.mu.Lock()
 	gotMode, gotSel := v.layoutMode, slices.Clone(v.watched)
 	v.mu.Unlock()
 	if gotMode != layoutHost || !slices.Equal(gotSel, []int{0, 1}) {
 		t.Fatalf("after topology change: mode=%q selected=%v, want host [0 1]", gotMode, gotSel)
+	}
+}
+
+// TestMultiDisplayCanvasRules verifies M4 canvas contracts: proportional Same
+// height / Same width sizing, must-touch custom dragging by default vs Allow
+// gaps, host/custom gap closing, and primary ★ + size/gap UI controls.
+func TestMultiDisplayCanvasRules(t *testing.T) {
+	displays := []DisplayInfo{
+		{Index: 0, X: 0, Y: 0, Width: 2560, Height: 1440, Primary: true},
+		{Index: 1, X: 2560, Y: 360, Width: 1920, Height: 1080},
+		{Index: 2, X: -1080, Y: 0, Width: 1080, Height: 1920},
+	}
+
+	// 1. Same height & Same width preserve exact aspect ratio and match target dimension.
+	for _, tc := range []struct {
+		name     string
+		mode     string
+		sizeMode string
+		wantSame string // "h" or "w"
+		wantDim  float32
+	}{
+		{"horizontal-same-height", layoutHorizontal, sizeSameHeight, "h", 1920},
+		{"vertical-same-width", layoutVertical, sizeSameWidth, "w", 2560},
+		{"host-same-height", layoutHost, sizeSameHeight, "h", 1920},
+		{"grid-same-width", layoutGrid, sizeSameWidth, "w", 2560},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rects := computeVirtualLayoutWith(displays, []int{0, 1, 2}, tc.mode, tc.sizeMode, nil, false)
+			if len(rects) != 3 {
+				t.Fatalf("len(rects) = %d, want 3", len(rects))
+			}
+			for _, r := range rects {
+				d := displays[r.Index]
+				wantRatio := float64(d.Width) / float64(d.Height)
+				gotRatio := float64(r.W) / float64(r.H)
+				if math.Abs(gotRatio-wantRatio) > 0.01 {
+					t.Errorf("display %d aspect %.3f != %.3f", r.Index, gotRatio, wantRatio)
+				}
+				if tc.wantSame == "h" && abs32(r.H-tc.wantDim) > 0.5 {
+					t.Errorf("display %d height %v != %v", r.Index, r.H, tc.wantDim)
+				}
+				if tc.wantSame == "w" && abs32(r.W-tc.wantDim) > 0.5 {
+					t.Errorf("display %d width %v != %v", r.Index, r.W, tc.wantDim)
+				}
+			}
+			for i := range rects {
+				for j := i + 1; j < len(rects); j++ {
+					if rectsOverlap(rects[i], rects[j]) {
+						t.Errorf("tiles %d and %d overlap: %+v vs %+v", i, j, rects[i], rects[j])
+					}
+				}
+			}
+		})
+	}
+
+	// 2. Touching by default vs Allow gaps on custom drag.
+	base := computeVirtualLayout(displays, []int{0, 1}, layoutHorizontal, nil)
+	tx, ty := snapCustomTileWith(base, 1, 5000, 100, 25, false)
+	if abs32(tx-2560) > 0.5 || abs32(ty-100) > 0.5 {
+		t.Fatalf("must-touch drag landed at (%v, %v), want (2560, 100)", tx, ty)
+	}
+	gx, gy := snapCustomTileWith(base, 1, 5000, 100, 25, true)
+	if abs32(gx-5000) > 0.5 || abs32(gy-100) > 0.5 {
+		t.Fatalf("allowGap drag landed at (%v, %v), want (5000, 100)", gx, gy)
+	}
+
+	// 3. Host layout with gap closes when allowGap=false and keeps gap when allowGap=true.
+	gapped := []DisplayInfo{
+		{Index: 0, X: 0, Y: 0, Width: 1920, Height: 1080, Primary: true},
+		{Index: 1, X: 2200, Y: 0, Width: 1920, Height: 1080},
+	}
+	closed := computeVirtualLayoutWith(gapped, []int{0, 1}, layoutHost, sizeOriginal, nil, false)
+	if abs32(closed[1].X-1920) > 0.5 {
+		t.Fatalf("closed host layout = %+v, want tile 1 at X=1920", closed)
+	}
+	kept := computeVirtualLayoutWith(gapped, []int{0, 1}, layoutHost, sizeOriginal, nil, true)
+	if abs32(kept[1].X-2200) > 0.5 {
+		t.Fatalf("allowGap host layout = %+v, want tile 1 at X=2200", kept)
+	}
+
+	// 4. Three-tile custom layout with middle removed closes remaining gap when allowGap=false.
+	row3 := []DisplayInfo{
+		{Index: 0, X: 0, Y: 0, Width: 1920, Height: 1080, Primary: true},
+		{Index: 1, X: 1920, Y: 0, Width: 1920, Height: 1080},
+		{Index: 2, X: 3840, Y: 0, Width: 1920, Height: 1080},
+	}
+	pulled := computeVirtualLayoutWith(row3, []int{0, 1, 2}, layoutCustom, sizeOriginal, map[int][2]float32{
+		0: {0, 0},
+		2: {3840, 0},
+		1: {5760, 0},
+	}, false)
+	w, _ := unionDisplayRects(pulled)
+	if abs32(w-5760) > 1 {
+		t.Fatalf("pulled 3-tile row width = %v, want 5760 (tiles=%+v)", w, pulled)
 	}
 }
 
@@ -389,13 +504,29 @@ func TestDesktopMultiDisplayViewAndInput(t *testing.T) {
 		t.Fatalf("tile 1 move/up = %+v / %+v, want display=1", evMove, evUp)
 	}
 
-	// Open inline arrangement overlay and verify layout switching & screenshot.
+	// Open inline arrangement overlay and verify layout switching, size/gap controls, ★ primary badge & screenshot.
 	v.mu.Lock()
 	v.arrangeOpen = true
 	v.mu.Unlock()
+	v.bump()
 	v.bumpArrange()
 	tt.Frame()
 	tt.Frame()
+	if _, ok := tt.Find(L.ViewerSizeHeight()); !ok {
+		t.Fatal("expected Same height size option in arrange card")
+	}
+	if _, ok := tt.Find(L.ViewerAllowGaps()); !ok {
+		t.Fatal("expected Allow gaps toggle in arrange card")
+	}
+	if _, ok := tt.Find("★"); !ok {
+		t.Fatal("expected primary ★ badge on tile 0")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if o := tt.OwnedWrites(); len(o) > 0 {
+		t.Fatalf("owned writes: %v", o)
+	}
 	saveTestShot(t, "multidisplay-desktop-arrange", tt.Image())
 
 	// Legacy-encryption warning chip screenshot (PQ=false on connected remote viewer).

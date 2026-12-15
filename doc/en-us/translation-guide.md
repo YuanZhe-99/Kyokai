@@ -191,6 +191,11 @@ and Latin words only where it helps readability.
 | Session transport (Auto / QUIC / KCP / TCP) | 会话传输（自动 / QUIC / KCP / TCP） |
 | Packet loss protection (Auto / On / Off) | 丢包保护（自动 / 开启 / 关闭） |
 | Tail Loss Probe | 尾包丢失探测 |
+| Multi-display profiles / Display profile | 多显示器 Profile |
+| quick panel (tray flyout) | 快捷面板 |
+| Allow gaps between displays | 允许显示器之间分开（留空隙） |
+| Beside the main window / Where they were last time | 在主窗口旁 / 上次用这个 Profile 时的位置 |
+| Scale the display's area / Keep the area, fit the picture | 按比例缩放显示器窗格 / 保持窗格大小，内容适应（Fit） |
 
 ## 6. Review checklist
 
