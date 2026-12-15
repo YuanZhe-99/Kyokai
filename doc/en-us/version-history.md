@@ -1,5 +1,33 @@
 # Version history
 
+## 1.4.1 (2026-12-15)
+
+- **Fix desktop Add profile freeze and harden Profile editor (`internal/gui`)**:
+  - Fixed a re-entrant `App.mu` deadlock when clicking **Add profile** in **Settings ›
+    Multi-display profiles** (computing remembered reference size sources before acquiring
+    `App.mu`).
+  - Keyed the Add profile card, Rename card, W×H inspector, and reference-display workspace so
+    typing never loses focus and reference-tile clicks, drags, and corner scale drags keep
+    pointer capture on the permanently mounted strip; applied the matched `readableTheme` and
+    `AutoHideMenuBar` to the standalone **Profile editor** window, decoupled `a.main.mu` and
+    `v.mu` in `buildProfileFromDevice`, and detached replaced window move/resize listeners in
+    `bindProfileWindowGroup` (`TestDisplayProfileAddButtonClickAndEditorDrag`).
+- **Android multi-display profiles and touch display arrangement (`internal/gui`)**:
+  - Added single-pane **Multi-display profiles** on Android: **Settings › Multi-display
+    profiles** (add, edit, duplicate, rename, remove), full-screen single-pane **Profile editor**
+    overlay with pinned touch preview canvas, **Device Detail** default profile card, and live
+    session menu (`⋮`) quick-switch, **Set as this device's default**, **Save current layout as
+    profile…**, and **Manage profiles…** (`TestMobileProfilesManagementDeviceDefaultAndQuickSwitch`).
+  - Permanently mounted the Android session menu `ScrollView` outside reactive rebuilds so live
+    frame/status updates never snap the scroll position back to the top, and moved **Select &
+    arrange displays** into a dedicated full-screen Material 3 overlay with the interactive touch
+    preview canvas pinned outside the scrollable controls so vertical finger drags move tiles
+    reliably without fighting scroll arbitration
+    (`TestMobileMenuAndArrangeScrollPreservedAndDrag`; [gui.md](gui.md)).
+- **Android** uses `versionCode = 10401`.
+- **Upstreams** checked, unchanged on 2026-12-15. MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0.
+
 ## 1.4.0 (2026-12-15)
 
 - **Multi-display profiles and canvas improvements (`internal/gui`)**:

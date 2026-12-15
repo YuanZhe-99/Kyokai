@@ -1,5 +1,16 @@
 # 版本历史
 
+## 1.4.1（2026-12-15）
+
+- **修复桌面端“添加 Profile”卡死并加固 Profile 编辑器（`internal/gui`）**：
+  - 修复在**设置 › 多显示器 Profile** 点击**添加 Profile** 时的 `App.mu` 重入死锁（改为在加锁前计算记忆中的参考设备尺寸来源）。
+  - 为添加 Profile 卡片、重命名卡片、宽高属性栏与参考显示器工作区设置稳定键，避免输入时丢失焦点，并将参考显示器块的点击、拖动与拖角缩放移至常驻挂载的参考条上保持指针捕获；为独立的 **Profile 编辑器** 窗口应用一致的 `readableTheme` 与 `AutoHideMenuBar`，在 `buildProfileFromDevice` 中解耦 `a.main.mu` 与 `v.mu`，并在 `bindProfileWindowGroup` 中注销被替换的窗口移动/缩放监听（`TestDisplayProfileAddButtonClickAndEditorDrag`）。
+- **Android 多显示器 Profile 与触控显示器排布（`internal/gui`）**：
+  - 在 Android 控制端新增单窗格**多显示器 Profile**：**设置 › 多显示器 Profile**（添加、编辑、复制、重命名、删除）、内置全屏单窗格 **Profile 编辑器** 浮层（带固定触控预览画布）、设备详情页默认 Profile 卡片，以及会话菜单（`⋮`）中的即时切换、**设为此设备的默认 Profile**、**将当前排布存为 Profile…** 与 **管理 Profile…**（`TestMobileProfilesManagementDeviceDefaultAndQuickSwitch`）。
+  - 将 Android 会话菜单的 `ScrollView` 固定挂载于响应式重建之外，修复实时画面/状态刷新导致向下滑动立刻回弹到顶部的问题，并将**选择与排布显示器**升级为独立的全屏 Material 3 浮层，把交互式触控预览画布固定在滚动控件区之外，使手指上下拖动显示器块不再被滚动手势抢占（`TestMobileMenuAndArrangeScrollPreservedAndDrag`；[gui.md](gui.md)）。
+- **Android** 使用 `versionCode = 10401`。
+- **上游**于 2026-12-15 检查，均未变更。MyGo v1.0.0-beta.13、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0。
+
 ## 1.4.0（2026-12-15）
 
 - **多显示器 Profile 与画布改进（`internal/gui`）**：
