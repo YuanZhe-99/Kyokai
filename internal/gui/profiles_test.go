@@ -767,3 +767,140 @@ func TestProfileWindowPlacementAndSnapshots(t *testing.T) {
 		t.Fatalf("beside placement = %+v, want cleanly to right of main within work area", beside)
 	}
 }
+
+// TestDisplayProfileAddButtonClickAndEditorDrag is a regression test for the
+// re-entrant mutex deadlock on clicking "Add profile" and verifies that
+// dragging/resizing reference tiles and pane tiles in profileEditor keeps
+// pointer capture across frame updates.
+func TestDisplayProfileAddButtonClickAndEditorDrag(t *testing.T) {
+	i18n.SetLocaleFunc(func() string { return "en" })
+	defer i18n.SetLocaleFunc(nil)
+
+	a := demoApp(t)
+	a.status.Recent = []localapi.RecentDevice{
+		{DeviceID: "dev-2", About: localapi.About{Name: "Studio Dual"}},
+	}
+	a.rememberDeviceDisplays("dev-2", hostDisplays{List: []hostDisplay{
+		{Width: 2560, Height: 1440, Primary: true},
+		{Width: 1920, Height: 1080},
+	}})
+
+	// 1. Actually click "Add profile" on Settings › Multi-display profiles (must never deadlock).
+	a.page = pageDisplayProfiles
+	a.settingsOpen = true
+	tt := ui.NewTester(a.View, 1040, 760)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click(L.ProfilesAdd()); err != nil {
+		t.Fatalf("click Add profile: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	a.mu.Lock()
+	add := a.profileAdd
+	a.mu.Unlock()
+	if !add.open || add.count != 2 || add.refSource != "dev:dev-2" {
+		t.Fatalf("after Add profile click: profileAdd = %+v, want open=true count=2 refSource=dev:dev-2", add)
+	}
+
+	// Step count to 3 via "+" button.
+	if err := tt.Click("+"); err != nil {
+		t.Fatalf("click + stepper: %v", err)
+	}
+	tt.Frame()
+	a.mu.Lock()
+	gotCount := a.profileAdd.count
+	a.mu.Unlock()
+	if gotCount != 3 {
+		t.Fatalf("after + click: count = %d, want 3", gotCount)
+	}
+
+	// Cancel closes the add card cleanly.
+	if err := tt.Click(L.ActionCancel()); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	tt.Frame()
+	a.mu.Lock()
+	stillOpen := a.profileAdd.open
+	a.mu.Unlock()
+	if stillOpen {
+		t.Fatal("Cancel did not close Add profile card")
+	}
+
+	// 2. Profile editor: corner-resize reference tile & drag display from strip into a split pane.
+	draft := DisplayProfile{
+		ID:       "prof-drag",
+		Name:     "Drag test",
+		Displays: defaultDisplayRefs(2),
+		Mismatch: mismatchScale,
+		Main: &ProfileNode{
+			Split: profileSplitRow, Ratio: 0.5,
+			A: &ProfileNode{Pane: &ProfilePane{Displays: []int{0, 1}, Arrange: profileArrangeRow, Size: sizeOriginal}},
+			B: &ProfileNode{Pane: &ProfilePane{Displays: nil, Arrange: profileArrangeRow, Size: sizeOriginal}},
+		},
+	}
+	ed := newProfileEditor(a, draft, true)
+	ttEd := ui.NewTester(ed.view, 960, 740)
+	defer ttEd.Close()
+	ttEd.Frame()
+	ttEd.Frame()
+
+	ed.mu.Lock()
+	sb := ed.stripBounds
+	rects := slices.Clone(ed.refTileRects)
+	paneB := ed.paneBounds[profilePaneLoc{inMain: true, path: "b"}]
+	ed.mu.Unlock()
+	if len(rects) != 2 || sb.W <= 0 || paneB.W <= 0 {
+		t.Fatalf("editor bounds not populated: strip=%+v tiles=%d paneB=%+v", sb, len(rects), paneB)
+	}
+
+	// Corner resize tile 0: press bottom-right corner and drag right 60 DIPs.
+	corner := ui.Point{X: sb.X + rects[0].X + rects[0].W - 4, Y: sb.Y + rects[0].Y + rects[0].H - 4}
+	ttEd.Press(corner, 0)
+	ttEd.Frame()
+	ttEd.MoveTo(ui.Point{X: corner.X + 60, Y: corner.Y})
+	ttEd.Frame()
+	ttEd.Release(ui.Point{X: corner.X + 60, Y: corner.Y})
+	ttEd.Frame()
+
+	ed.mu.Lock()
+	sc0 := ed.draft.Displays[0].Scale
+	rects = slices.Clone(ed.refTileRects)
+	paneB = ed.paneBounds[profilePaneLoc{inMain: true, path: "b"}]
+	ed.mu.Unlock()
+	if sc0 <= 1.2 {
+		t.Fatalf("corner resize did not persist scale change across moves: scale=%v", sc0)
+	}
+
+	// Drag display 2 (index 1) from strip center into Pane B center.
+	from := ui.Point{X: sb.X + rects[1].X + rects[1].W/2, Y: sb.Y + rects[1].Y + rects[1].H/2}
+	to := ui.Point{X: paneB.X + paneB.W/2, Y: paneB.Y + paneB.H/2}
+	ttEd.Press(from, 0)
+	ttEd.Frame()
+	ttEd.MoveTo(ui.Point{X: (from.X + to.X) / 2, Y: (from.Y + to.Y) / 2})
+	ttEd.Frame()
+	ttEd.MoveTo(to)
+	ttEd.Frame()
+	ttEd.Release(to)
+	ttEd.Frame()
+
+	ed.mu.Lock()
+	paneBDisplays := slices.Clone(ed.draft.Main.B.Pane.Displays)
+	ed.mu.Unlock()
+	if !slices.Equal(paneBDisplays, []int{1}) {
+		t.Fatalf("dragging display 2 into Pane B failed: Pane B displays = %v, want [1]", paneBDisplays)
+	}
+
+	if u := ttEd.Untracked(); len(u) > 0 {
+		t.Fatalf("editor untracked reads: %v", u)
+	}
+	if w := ttEd.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("editor owned writes: %v", w)
+	}
+	if se := ttEd.StaticEffects(); len(se) > 0 {
+		t.Fatalf("editor static effects: %v", se)
+	}
+}

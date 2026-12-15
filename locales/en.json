@@ -1247,6 +1247,7 @@
       }
     }
   },
+  "ProfilesDesktopOnly": "Desktop only (multiple panes)",
   "ProfilesDisplayCount": "Displays",
   "ProfilesEmpty": "No multi-display profiles yet. Add one to arrange displays into panes and windows automatically on connect.",
   "ProfilesFallbackPlaces": "Opened windows beside the main window because your displays changed or a saved place wouldn't fit.",
@@ -1314,6 +1315,14 @@
   "ProfilesRefSizes": "Reference sizes",
   "ProfilesSaveCurrent": "Save current layout as profile…",
   "ProfilesSaved": "Profile saved.",
+  "ProfilesSavedCount": "{count} saved",
+  "@ProfilesSavedCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
   "ProfilesSetDefault": "Set as this device's default",
   "ProfilesSummary": "{count} displays · {layout}",
   "@ProfilesSummary": {

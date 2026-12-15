@@ -355,15 +355,21 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 	ms := a.mobile
 	v.ensureSigs()
 
-	ui.DynamicOn(func() bool {
+	vCtx := ui.Current()
+	type mobConnKey struct {
+		connected bool
+		dark      bool
+	}
+	ui.DynamicOn(func() mobConnKey {
 		v.rev.Get()
 		a.uiRev.Get()
 		v.mu.Lock()
 		connected := v.phase.State == "connected"
 		v.mu.Unlock()
-		return connected
-	}, func(connected bool) {
-		mc := a.mobilePaletteFor()
+		return mobConnKey{connected: connected, dark: vCtx.Theme().Dark}
+	}, func(k mobConnKey) {
+		connected := k.connected
+		mc := a.mobilePaletteForDark(k.dark)
 		if !connected {
 			a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
 			ui.Column().Key("mob-vconn-"+v.tabKey()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mc.Surface)).Children(func() {
@@ -2256,308 +2262,336 @@ func (a *App) mobileSheets() {
 	})
 
 	// 1. Session options menu sheet (⋮).
+	// ScrollView stays permanently mounted across v.rev / v.arrangeRev / prefs
+	// updates so scrolling down never snaps back to the top during live sessions.
+	menuCtx := ui.Current()
 	mobile.Sheet(ms.menuSheetSig, mobile.SheetOptions{Detents: []float32{0.62, 0.9}, Label: L.MobileMore()}, func() {
-		ui.Dynamic(func() {
-			ms.rev.Get()
-			a.uiRev.Get()
-			a.prefsRev.Get()
-			mc := a.mobilePaletteFor()
-			a.mu.Lock()
-			v := a.viewers[ms.activeSession]
-			svc := a.services[ms.activeSession]
-			a.mu.Unlock()
-			if v != nil {
-				v.ensureSigs()
-				v.rev.Get()
-				v.arrangeRev.Get()
-			}
+		ui.DynamicOn(func() bool {
+			return menuCtx.Theme().Dark
+		}, func(dark bool) {
+			mc := a.mobilePaletteForDark(dark)
 			ui.ScrollView().Key("mob-menu-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(12)).Children(func() {
-				if v != nil {
-					v.mu.Lock()
-					displays := v.displays
-					preset := v.preset
-					fpsCap := v.fpsCap
-					size := v.size
-					codec := v.codec
-					offer := slices.Clone(v.offer)
-					mute := v.mute
-					shareClip := !v.clip.off
-					lockAfter := v.lockAfter
-					actions := v.actions
-					v.mu.Unlock()
+				ui.DynamicOn(func() string {
+					ms.rev.Get()
+					return ms.activeSession
+				}, func(sessionKey string) {
+					a.mu.Lock()
+					v := a.viewers[sessionKey]
+					svc := a.services[sessionKey]
+					a.mu.Unlock()
+					if v != nil {
+						v.ensureSigs()
+						ui.Text(v.title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(mc.OnSurface))
 
-					ui.Text(v.title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(mc.OnSurface))
+						// Displays & Multi-display profiles (updates in place without touching ScrollView).
+						ui.Dynamic(func() {
+							v.rev.Get()
+							v.arrangeRev.Get()
+							a.uiRev.Get()
+							a.prefsRev.Get()
+							v.mu.Lock()
+							displays := v.displays
+							watched := slices.Clone(v.watched)
+							v.mu.Unlock()
+							if len(displays.List) <= 1 {
+								return
+							}
+							multiOn := len(watched) >= 2
+							canMulti := !v.kvm && v.hostHas(featureMultiDisplay)
 
-					if len(displays.List) > 1 {
-						v.mu.Lock()
-						watched := slices.Clone(v.watched)
-						arrangeOpen := v.arrangeOpen
-						v.mu.Unlock()
-						multiOn := len(watched) >= 2
-						canMulti := !v.kvm && v.hostHas(featureMultiDisplay)
-
-						ui.Text(L.MobileDisplays()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
-						ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
-							for i := range displays.List {
-								idx := i
-								lbl := L.MobileDisplayN(i + 1)
-								var btn ui.Element
-								if !multiOn && i == displays.Current {
-									btn = m3TonalButton(mc, "mob-disp-"+strconv.Itoa(i), lbl+" ✓", false)
-								} else {
-									btn = m3OutlinedButton(mc, "mob-disp-"+strconv.Itoa(i), lbl, mc.OnSurfaceVariant, false)
-								}
-								btn.OnClick(func() {
-									v.setSingleDisplay(idx)
-								})
-							}
-							if canMulti {
-								allOn := multiOn && len(watched) == min(len(displays.List), maxWatchDisplays)
-								var allBtn ui.Element
-								if allOn {
-									allBtn = m3TonalButton(mc, "mob-disp-all", L.ViewerAllDisplays()+" ✓", false)
-								} else {
-									allBtn = m3OutlinedButton(mc, "mob-disp-all", L.ViewerAllDisplays(), mc.OnSurfaceVariant, false)
-								}
-								allBtn.OnClick(func() {
-									v.watchAllDisplays()
-								})
-								var arrBtn ui.Element
-								if arrangeOpen {
-									arrBtn = m3TonalButton(mc, "mob-disp-arrange", L.ViewerArrangeDisplays(), false)
-								} else {
-									arrBtn = m3OutlinedButton(mc, "mob-disp-arrange", L.ViewerArrangeDisplays(), mc.OnSurfaceVariant, false)
-								}
-								arrBtn.OnClick(func() {
-									v.mu.Lock()
-									v.arrangeOpen = !v.arrangeOpen
-									v.mu.Unlock()
-									v.bumpArrange()
-								})
-							}
-						})
-						if canMulti && arrangeOpen {
-							m3Card(mc, "mob-arrange-card").Children(func() {
-								ui.Text(L.ViewerArrangeHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-								v.arrangeControls(true)
-								m3OutlinedButton(mc, "mob-arrange-reset", L.ViewerLayoutReset(), mc.OnSurface, false).OnClick(func() {
-									v.resetToHostLayout()
-								})
-							})
-						}
-						if canMulti {
-							var matching []DisplayProfile
-							for _, p := range a.displayProfiles() {
-								if len(p.Displays) == len(displays.List) && profileIsSinglePane(p) {
-									matching = append(matching, p)
-								}
-							}
-							if len(matching) > 0 {
-								activeID := a.activeProfileID(v.device)
-								ui.Text(L.ProfilesSwitch()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+							ui.Column().Key("mob-menu-displays").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+								ui.Text(L.MobileDisplays()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
 								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
-									var noneBtn ui.Element
-									if activeID == "" {
-										noneBtn = m3TonalButton(mc, "mob-prof-none", L.ProfilesNone()+" ✓", false)
-									} else {
-										noneBtn = m3OutlinedButton(mc, "mob-prof-none", L.ProfilesNone(), mc.OnSurfaceVariant, false)
-									}
-									noneBtn.OnClick(func() {
-										a.applyProfileToDevice(v.device, nil, displays)
-									})
-									for _, p := range matching {
-										p := p
-										var pBtn ui.Element
-										if activeID == p.ID {
-											pBtn = m3TonalButton(mc, "mob-prof-"+p.ID, p.Name+" ✓", false)
+									for i := range displays.List {
+										idx := i
+										lbl := L.MobileDisplayN(i + 1)
+										var btn ui.Element
+										if !multiOn && i == displays.Current {
+											btn = m3TonalButton(mc, "mob-disp-"+strconv.Itoa(i), lbl+" ✓", false)
 										} else {
-											pBtn = m3OutlinedButton(mc, "mob-prof-"+p.ID, p.Name, mc.OnSurfaceVariant, false)
+											btn = m3OutlinedButton(mc, "mob-disp-"+strconv.Itoa(i), lbl, mc.OnSurfaceVariant, false)
 										}
-										pBtn.OnClick(func() {
-											a.applyProfileToDevice(v.device, &p, displays)
+										btn.OnClick(func() {
+											v.setSingleDisplay(idx)
+										})
+									}
+									if canMulti {
+										allOn := multiOn && len(watched) == min(len(displays.List), maxWatchDisplays)
+										var allBtn ui.Element
+										if allOn {
+											allBtn = m3TonalButton(mc, "mob-disp-all", L.ViewerAllDisplays()+" ✓", false)
+										} else {
+											allBtn = m3OutlinedButton(mc, "mob-disp-all", L.ViewerAllDisplays(), mc.OnSurfaceVariant, false)
+										}
+										allBtn.OnClick(func() {
+											v.watchAllDisplays()
+										})
+										m3OutlinedButton(mc, "mob-disp-arrange", L.ViewerArrangeDisplays(), mc.Primary, false).OnClick(func() {
+											ms.menuSheetOpen = false
+											ms.arrangeSheetOpen = true
+											ms.bump()
 										})
 									}
 								})
-							}
-						}
-					}
 
-					if !v.kvm && v.hostHas("dynamic-display") {
-						v.mu.Lock()
-						dyn, noHiDPI, noVirt, canCtrl, peerOS := v.dynamicResize, v.disableHiDPI, v.noVirtualDisplay, v.control, v.phase.Peer.OS
-						virtOn, hiDPIOn := retinaChecks(v.original, dyn, v.hostResolution, noVirt, noHiDPI)
-						v.mu.Unlock()
-						if canCtrl {
-							ui.Text(L.ViewerDisplay()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
-							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
-								var dynBtn ui.Element
-								if dyn {
-									dynBtn = m3TonalButton(mc, "mob-dyn-res", L.ViewerDynamicResize()+" ✓", false)
-								} else {
-									dynBtn = m3OutlinedButton(mc, "mob-dyn-res", L.ViewerDynamicResize(), mc.OnSurfaceVariant, false)
+								if canMulti {
+									var matching []DisplayProfile
+									for _, p := range a.displayProfiles() {
+										if len(p.Displays) == len(displays.List) && profileIsSinglePane(p) {
+											matching = append(matching, p)
+										}
+									}
+									activeID := a.activeProfileID(v.device)
+									ui.Text(L.ProfilesMenu()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+									ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+										var noneBtn ui.Element
+										if activeID == "" {
+											noneBtn = m3TonalButton(mc, "mob-prof-none", L.ProfilesNone()+" ✓", false)
+										} else {
+											noneBtn = m3OutlinedButton(mc, "mob-prof-none", L.ProfilesNone(), mc.OnSurfaceVariant, false)
+										}
+										noneBtn.OnClick(func() {
+											a.applyProfileToDeviceMode(v.device, nil, displays, true)
+										})
+										for _, p := range matching {
+											p := p
+											var pBtn ui.Element
+											if activeID == p.ID {
+												pBtn = m3TonalButton(mc, "mob-prof-"+p.ID, p.Name+" ✓", false)
+											} else {
+												pBtn = m3OutlinedButton(mc, "mob-prof-"+p.ID, p.Name, mc.OnSurfaceVariant, false)
+											}
+											pBtn.OnClick(func() {
+												a.applyProfileToDeviceMode(v.device, &p, displays, true)
+											})
+										}
+									})
+									ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+										if activeID != "" {
+											if prof, ok := a.profileByID(activeID); ok {
+												vp, _ := a.viewerPrefs(v.prefsKey())
+												var defBtn ui.Element
+												if vp.Profile == activeID {
+													defBtn = m3TonalButton(mc, "mob-prof-setdef", L.ProfilesSetDefault()+" ✓", false)
+												} else {
+													defBtn = m3OutlinedButton(mc, "mob-prof-setdef", L.ProfilesSetDefault(), mc.OnSurfaceVariant, false)
+												}
+												defBtn.Style(style.Height(40)).OnClick(func() {
+													if vp.Profile == activeID {
+														a.setDeviceProfile(v.prefsKey(), "")
+														a.update(func() { a.setToast(L.ProfilesDefaultCleared(), false) })
+													} else {
+														a.setDeviceProfile(v.prefsKey(), activeID)
+														a.update(func() { a.setToast(L.ProfilesDefaultSet(prof.Name), false) })
+													}
+												})
+											}
+										}
+										m3OutlinedButton(mc, "mob-prof-savecur", L.ProfilesSaveCurrent(), mc.Primary, false).Style(style.Height(40)).OnClick(func() {
+											draft := a.buildProfileFromDevice(v.device, displays)
+											a.openMobileProfileEditor(draft, true)
+										})
+										m3OutlinedButton(mc, "mob-prof-manage", L.ProfilesManage(), mc.OnSurfaceVariant, false).Style(style.Height(40)).OnClick(func() {
+											a.openMobileProfilesSettings()
+										})
+									})
 								}
-								dynBtn.OnClick(func() {
-									v.mu.Lock()
-									v.dynamicResize = !v.dynamicResize
-									v.hostResolution = ""
-									on := v.dynamicResize
-									if !on {
-										v.lastDispReq = [4]int{}
+							})
+						})
+
+						// Dynamic display, Quality, Options, and Actions.
+						ui.Dynamic(func() {
+							v.rev.Get()
+							a.uiRev.Get()
+							a.prefsRev.Get()
+							v.mu.Lock()
+							preset := v.preset
+							fpsCap := v.fpsCap
+							size := v.size
+							codec := v.codec
+							offer := slices.Clone(v.offer)
+							mute := v.mute
+							shareClip := !v.clip.off
+							lockAfter := v.lockAfter
+							actions := v.actions
+							dyn, noHiDPI, noVirt, canCtrl, peerOS := v.dynamicResize, v.disableHiDPI, v.noVirtualDisplay, v.control, v.phase.Peer.OS
+							virtOn, hiDPIOn := retinaChecks(v.original, dyn, v.hostResolution, noVirt, noHiDPI)
+							v.mu.Unlock()
+
+							ui.Column().Key("mob-menu-opts-wrap").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+								if !v.kvm && v.hostHas("dynamic-display") && canCtrl {
+									ui.Text(L.ViewerDisplay()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+									ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+										var dynBtn ui.Element
+										if dyn {
+											dynBtn = m3TonalButton(mc, "mob-dyn-res", L.ViewerDynamicResize()+" ✓", false)
+										} else {
+											dynBtn = m3OutlinedButton(mc, "mob-dyn-res", L.ViewerDynamicResize(), mc.OnSurfaceVariant, false)
+										}
+										dynBtn.OnClick(func() {
+											v.mu.Lock()
+											v.dynamicResize = !v.dynamicResize
+											v.hostResolution = ""
+											on := v.dynamicResize
+											if !on {
+												v.lastDispReq = [4]int{}
+											}
+											v.mu.Unlock()
+											v.keepSettings()
+											if on {
+												v.scheduleDisplayConfig(true)
+											} else {
+												v.sendControl(map[string]any{"type": "display-config", "restore": true})
+											}
+											v.bump()
+										})
+										if peerOS == "macos" {
+											var virtBtn ui.Element
+											if virtOn {
+												virtBtn = m3TonalButton(mc, "mob-virt-retina", L.ViewerVirtualRetina()+" ✓", false)
+											} else {
+												virtBtn = m3OutlinedButton(mc, "mob-virt-retina", L.ViewerVirtualRetina(), mc.OnSurfaceVariant, false)
+											}
+											virtBtn.OnClick(v.toggleVirtualRetina)
+										}
+										var hidpiBtn ui.Element
+										if hiDPIOn {
+											hidpiBtn = m3TonalButton(mc, "mob-hidpi", L.ViewerHiDPI()+" ✓", false)
+										} else {
+											hidpiBtn = m3OutlinedButton(mc, "mob-hidpi", L.ViewerHiDPI(), mc.OnSurfaceVariant, false)
+										}
+										hidpiBtn.OnClick(v.toggleHiDPI)
+									})
+								}
+
+								ui.Text(L.MobileQuality()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+								pIdx := min(max(preset, 0), 2)
+								m3Segmented(mc, "mob-q-preset", pIdx, func(idx int) {
+									v.setQuality(idx, fpsCap, false)
+								}, L.MobileQualitySpeed(), L.MobileQualityBalanced(), L.MobileQualityBest())
+
+								m3Card(mc, "mob-menu-opts").Children(func() {
+									resList := []string{"auto", "native", "2160", "1440", "1080", "720"}
+									resLabels := make([]string, len(resList))
+									for i, r := range resList {
+										resLabels[i] = resolutionLabel(r)
 									}
-									v.mu.Unlock()
-									v.keepSettings()
-									if on {
-										v.scheduleDisplayConfig(true)
-									} else {
-										v.sendControl(map[string]any{"type": "display-config", "restore": true})
+									resSig := ui.NewSignal(resolutionLabel(size))
+									ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
+										ui.Text(L.MobileQualityResolution()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
+										ui.Select(resSig, resLabels).Key("mob-q-res").Style(style.Width(150)).OnChange(func() {
+											if i := slices.Index(resLabels, resSig.Peek()); i >= 0 {
+												v.setSize(resList[i])
+											}
+										})
+									})
+
+									cNames, cLabels := codecChoices(offer)
+									codecSig := ui.NewSignal(codecLabel(codec))
+									ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
+										ui.Text(L.MobileQualityCodec()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
+										ui.Select(codecSig, cLabels).Key("mob-q-codec").Style(style.Width(150)).OnChange(func() {
+											if i := slices.Index(cLabels, codecSig.Peek()); i >= 0 {
+												v.setCodec(cNames[i])
+											}
+										})
+									})
+
+									ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
+										ui.Text(L.MobileSound()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
+										m3Switch("mob-q-snd", !mute, L.MobileSound(), func(on bool) {
+											v.setSound(on)
+										})
+									})
+
+									ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
+										ui.Text(L.MobileShareClipboard()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
+										m3Switch("mob-q-clip", shareClip, L.MobileShareClipboard(), func(on bool) {
+											v.setClipShare(on)
+										})
+									})
+
+									if v.hostHas(featureLockAfter) {
+										ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
+											ui.Text(L.ViewerLockAfter()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
+											m3Switch("mob-lock-after", lockAfter, L.ViewerLockAfter(), func(on bool) {
+												v.setLockAfter(on)
+											})
+										})
 									}
-									v.bump()
 								})
-								if peerOS == "macos" {
-									var virtBtn ui.Element
-									if virtOn {
-										virtBtn = m3TonalButton(mc, "mob-virt-retina", L.ViewerVirtualRetina()+" ✓", false)
-									} else {
-										virtBtn = m3OutlinedButton(mc, "mob-virt-retina", L.ViewerVirtualRetina(), mc.OnSurfaceVariant, false)
+
+								m3TonalButton(mc, "mob-open-cliphist", L.MobileClipHistory(), false).Style(style.Width(style.Fill)).OnClick(func() {
+									ms.menuSheetOpen = false
+									ms.clipSheetOpen = true
+									ms.bump()
+								})
+
+								// Host actions.
+								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+									m3OutlinedButton(mc, "mob-act-lock", L.MobileActionLock(), mc.OnSurface, false).OnClick(func() {
+										v.sendControl(map[string]any{"type": "action", "action": "lock"})
+										ms.menuSheetOpen = false
+										ms.bump()
+									})
+									if actions != nil && actions.CtrlAltDel {
+										m3OutlinedButton(mc, "mob-act-cad", "Ctrl+Alt+Del", mc.OnSurface, false).OnClick(func() {
+											v.sendControl(map[string]any{"type": "action", "action": "ctrl-alt-del"})
+											ms.menuSheetOpen = false
+											ms.bump()
+										})
 									}
-									virtBtn.OnClick(v.toggleVirtualRetina)
-								}
-								var hidpiBtn ui.Element
-								if hiDPIOn {
-									hidpiBtn = m3TonalButton(mc, "mob-hidpi", L.ViewerHiDPI()+" ✓", false)
-								} else {
-									hidpiBtn = m3OutlinedButton(mc, "mob-hidpi", L.ViewerHiDPI(), mc.OnSurfaceVariant, false)
-								}
-								hidpiBtn.OnClick(v.toggleHiDPI)
-							})
-						}
-					}
+									if actions != nil {
+										blk := "block"
+										if actions.Blocked {
+											blk = "unblock"
+										}
+										m3OutlinedButton(mc, "mob-act-blk", L.MobileActionBlockInput(), mc.OnSurface, false).OnClick(func() {
+											v.sendControl(map[string]any{"type": "action", "action": blk})
+										})
+										prv := "privacy-on"
+										if actions.Privacy {
+											prv = "privacy-off"
+										}
+										m3OutlinedButton(mc, "mob-act-prv", L.MobileActionPrivacy(), mc.OnSurface, false).OnClick(func() {
+											v.sendControl(map[string]any{"type": "action", "action": prv})
+										})
+									}
+								})
 
-					ui.Text(L.MobileQuality()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
-					pIdx := min(max(preset, 0), 2)
-					m3Segmented(mc, "mob-q-preset", pIdx, func(idx int) {
-						v.setQuality(idx, fpsCap, false)
-					}, L.MobileQualitySpeed(), L.MobileQualityBalanced(), L.MobileQualityBest())
-
-					m3Card(mc, "mob-menu-opts").Children(func() {
-						resList := []string{"auto", "native", "2160", "1440", "1080", "720"}
-						resLabels := make([]string, len(resList))
-						for i, r := range resList {
-							resLabels[i] = resolutionLabel(r)
-						}
-						resSig := ui.NewSignal(resolutionLabel(size))
-						ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
-							ui.Text(L.MobileQualityResolution()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
-							ui.Select(resSig, resLabels).Key("mob-q-res").Style(style.Width(150)).OnChange(func() {
-								if i := slices.Index(resLabels, resSig.Peek()); i >= 0 {
-									v.setSize(resList[i])
-								}
-							})
-						})
-
-						cNames, cLabels := codecChoices(offer)
-						codecSig := ui.NewSignal(codecLabel(codec))
-						ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
-							ui.Text(L.MobileQualityCodec()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
-							ui.Select(codecSig, cLabels).Key("mob-q-codec").Style(style.Width(150)).OnChange(func() {
-								if i := slices.Index(cLabels, codecSig.Peek()); i >= 0 {
-									v.setCodec(cNames[i])
-								}
-							})
-						})
-
-						ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
-							ui.Text(L.MobileSound()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
-							m3Switch("mob-q-snd", !mute, L.MobileSound(), func(on bool) {
-								v.setSound(on)
-							})
-						})
-
-						ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
-							ui.Text(L.MobileShareClipboard()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
-							m3Switch("mob-q-clip", shareClip, L.MobileShareClipboard(), func(on bool) {
-								v.setClipShare(on)
-							})
-						})
-
-						if v.hostHas(featureLockAfter) {
-							ui.Row().Style(style.Width(style.Fill), style.MinHeight(44), style.Align(style.Center)).Children(func() {
-								ui.Text(L.ViewerLockAfter()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
-								m3Switch("mob-lock-after", lockAfter, L.ViewerLockAfter(), func(on bool) {
-									v.setLockAfter(on)
+								ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
+								m3OutlinedButton(mc, "mob-v-disc", L.MobileDisconnect(), mc.Error, false).Style(style.Width(style.Fill)).OnClick(func() {
+									v.disconnect()
+									ms.menuSheetOpen = false
+									ms.activeSession = ""
+									ms.bump()
+									a.mobileSyncSessions()
 								})
 							})
-						}
-					})
-
-					m3TonalButton(mc, "mob-open-cliphist", L.MobileClipHistory(), false).Style(style.Width(style.Fill)).OnClick(func() {
-						ms.menuSheetOpen = false
-						ms.clipSheetOpen = true
-						ms.bump()
-					})
-
-					// Host actions.
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
-						m3OutlinedButton(mc, "mob-act-lock", L.MobileActionLock(), mc.OnSurface, false).OnClick(func() {
-							v.sendControl(map[string]any{"type": "action", "action": "lock"})
-							ms.menuSheetOpen = false
-							ms.bump()
 						})
-						if actions != nil && actions.CtrlAltDel {
-							m3OutlinedButton(mc, "mob-act-cad", "Ctrl+Alt+Del", mc.OnSurface, false).OnClick(func() {
-								v.sendControl(map[string]any{"type": "action", "action": "ctrl-alt-del"})
+					} else if svc != nil {
+						ui.Text(svc.title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(mc.OnSurface))
+						if sc, ok := svc.running().(*screenClient); ok && sc != nil {
+							m3TonalButton(mc, "mob-svc-typeclip", L.MobileSendClipboard(), false).Style(style.Width(style.Fill)).OnClick(func() {
+								go sc.typeClipboard(svc)
+								ms.menuSheetOpen = false
+								ms.bump()
+							})
+							m3OutlinedButton(mc, "mob-svc-cad", "Ctrl+Alt+Del", mc.OnSurface, false).Style(style.Width(style.Fill)).OnClick(func() {
+								sc.ctrlAltDel()
 								ms.menuSheetOpen = false
 								ms.bump()
 							})
 						}
-						if actions != nil {
-							blk := "block"
-							if actions.Blocked {
-								blk = "unblock"
-							}
-							m3OutlinedButton(mc, "mob-act-blk", L.MobileActionBlockInput(), mc.OnSurface, false).OnClick(func() {
-								v.sendControl(map[string]any{"type": "action", "action": blk})
-							})
-							prv := "privacy-on"
-							if actions.Privacy {
-								prv = "privacy-off"
-							}
-							m3OutlinedButton(mc, "mob-act-prv", L.MobileActionPrivacy(), mc.OnSurface, false).OnClick(func() {
-								v.sendControl(map[string]any{"type": "action", "action": prv})
-							})
-						}
-					})
-
-					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
-					m3OutlinedButton(mc, "mob-v-disc", L.MobileDisconnect(), mc.Error, false).Style(style.Width(style.Fill)).OnClick(func() {
-						v.disconnect()
-						ms.menuSheetOpen = false
-						ms.activeSession = ""
-						ms.bump()
-						a.mobileSyncSessions()
-					})
-				} else if svc != nil {
-					ui.Text(svc.title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(mc.OnSurface))
-					if sc, ok := svc.running().(*screenClient); ok && sc != nil {
-						m3TonalButton(mc, "mob-svc-typeclip", L.MobileSendClipboard(), false).Style(style.Width(style.Fill)).OnClick(func() {
-							go sc.typeClipboard(svc)
+						m3OutlinedButton(mc, "mob-svc-disc", L.MobileDisconnect(), mc.Error, false).Style(style.Width(style.Fill)).OnClick(func() {
+							svc.disconnect()
 							ms.menuSheetOpen = false
+							ms.activeSession = ""
 							ms.bump()
-						})
-						m3OutlinedButton(mc, "mob-svc-cad", "Ctrl+Alt+Del", mc.OnSurface, false).Style(style.Width(style.Fill)).OnClick(func() {
-							sc.ctrlAltDel()
-							ms.menuSheetOpen = false
-							ms.bump()
+							a.mobileSyncSessions()
 						})
 					}
-					m3OutlinedButton(mc, "mob-svc-disc", L.MobileDisconnect(), mc.Error, false).Style(style.Width(style.Fill)).OnClick(func() {
-						svc.disconnect()
-						ms.menuSheetOpen = false
-						ms.activeSession = ""
-						ms.bump()
-						a.mobileSyncSessions()
-					})
-				}
+				})
 			})
 		})
 	})
@@ -2727,4 +2761,10 @@ func (a *App) mobileSheets() {
 			})
 		})
 	})
+
+	// 4. Dedicated full-screen Arrange Displays overlay.
+	a.mobileArrangeOverlay()
+
+	// 5. Dedicated full-screen in-app single-pane Profile Editor overlay.
+	a.mobileProfileEditorOverlay()
 }

@@ -51,9 +51,9 @@ const (
 	profileThumbW        float32 = 58
 	profileThumbH        float32 = 34
 	profileEditorW               = 960
-	profileEditorH               = 810
+	profileEditorH               = 740
 	profileEditorMinW            = 760
-	profileEditorMinH            = 600
+	profileEditorMinH            = 580
 	profileEditorPad     float32 = 16
 	profileRefStripH     float32 = 108
 	profileWorkspaceMinH float32 = 240
@@ -170,6 +170,7 @@ type profileWindowGroup struct {
 	device    string
 	profileID string
 	windows   []*viewerWindow
+	offs      []func()
 }
 
 // referenceSizeSource describes one option for initial or reset reference sizes.
@@ -1123,12 +1124,12 @@ func (a *App) displayProfilesView() {
 		ui.Row().Key("profiles-toolbar").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(gap), s.Margin(0, 0, 8, 0)).Children(func() {
 			ui.Row().Style(s.Grow(1))
 			ui.PrimaryButton(L.ProfilesAdd()).Key("profiles-add-btn").OnClick(func() {
-				a.mu.Lock()
 				sources := a.referenceSizeSources(2)
 				defSrc := "1080p"
 				if len(sources) > 0 {
 					defSrc = sources[0].key
 				}
+				a.mu.Lock()
 				a.profileAdd = profileAddForm{open: true, count: 2, refSource: defSrc}
 				a.profileRename = profileRenameForm{}
 				a.mu.Unlock()
@@ -1136,22 +1137,46 @@ func (a *App) displayProfilesView() {
 			})
 		})
 
-		ui.Dynamic(func() {
-			a.uiRev.Get()
-			a.prefsRev.Get()
-			a.mu.Lock()
-			add := a.profileAdd
-			ren := a.profileRename
-			a.mu.Unlock()
-
-			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-				if add.open {
-					a.profileAddCard(add)
+		ui.Column().Key("profiles-body").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			// Key Add card only on open+count so typing the profile name never loses focus.
+			ui.DynamicOn(func() [2]int {
+				a.uiRev.Get()
+				a.mu.Lock()
+				add := a.profileAdd
+				a.mu.Unlock()
+				if !add.open {
+					return [2]int{0, 0}
 				}
-				if ren.id != "" {
-					a.profileRenameCard(ren)
+				return [2]int{1, add.count}
+			}, func(st [2]int) {
+				if st[0] == 0 {
+					return
 				}
+				a.mu.Lock()
+				add := a.profileAdd
+				a.mu.Unlock()
+				a.profileAddCard(add)
+			})
 
+			// Key Rename card only on target profile ID so typing never loses focus.
+			ui.DynamicOn(func() string {
+				a.uiRev.Get()
+				a.mu.Lock()
+				id := a.profileRename.id
+				a.mu.Unlock()
+				return id
+			}, func(id string) {
+				if id == "" {
+					return
+				}
+				a.mu.Lock()
+				ren := a.profileRename
+				a.mu.Unlock()
+				a.profileRenameCard(ren)
+			})
+
+			ui.Dynamic(func() {
+				a.prefsRev.Get()
 				profiles := a.displayProfiles()
 				if len(profiles) == 0 {
 					ui.Column().Key("profiles-empty").Style(
@@ -1446,6 +1471,7 @@ type profileEditor struct {
 	mu            sync.Mutex
 	draft         DisplayProfile
 	selDisp       int
+	refResetGen   uint64
 	selPane       profilePaneLoc
 	advOpen       bool
 	dragDisp      int // >= 0 while dragging display index from strip or pane
@@ -1463,6 +1489,7 @@ type profileEditor struct {
 	paneDragOrig  map[int][2]float32
 	paneDragScale float32
 	stripBounds   ui.Rect
+	refTileRects  []ui.Rect
 	paneBounds    map[profilePaneLoc]ui.Rect
 	paneCanvasBox map[profilePaneLoc]ui.Rect
 
@@ -1533,13 +1560,14 @@ func (a *App) openProfileEditor(draft DisplayProfile, isNew bool) {
 
 	ed := newProfileEditor(a, draft, isNew)
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     L.ProfileEditorTitle(draft.Name),
-		Width:     profileEditorW,
-		Height:    profileEditorH,
-		MinWidth:  profileEditorMinW,
-		MinHeight: profileEditorMinH,
-		Hidden:    true,
-		Content:   ui.View(ed.view),
+		Title:           L.ProfileEditorTitle(draft.Name),
+		Width:           profileEditorW,
+		Height:          profileEditorH,
+		MinWidth:        profileEditorMinW,
+		MinHeight:       profileEditorMinH,
+		AutoHideMenuBar: true,
+		Hidden:          true,
+		Content:         ui.View(ed.view),
 	})
 	ed.win = win
 	win.SetContentProtection(!showCapture)
@@ -1588,6 +1616,7 @@ func (ed *profileEditor) save() bool {
 func (ed *profileEditor) view() {
 	ed.ensureSigs()
 	c := ui.Current()
+	c.SetThemes(readableTheme(ui.LightTheme()), readableTheme(ui.DarkTheme()))
 	root := ui.Box().Key("pe-root").Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background),
 	)
@@ -1668,6 +1697,81 @@ func (ed *profileEditor) topBarView() {
 	})
 }
 
+// computeRefStripTiles lays out reference display tiles inside the strip's
+// inner width/height so both rendering and hit-testing on the permanently
+// mounted strip element agree on exact tile positions.
+func computeRefStripTiles(displays []DisplayRef, stripW, stripH float32) []ui.Rect {
+	if len(displays) == 0 {
+		return nil
+	}
+	const pad float32 = 10
+	const tileGap float32 = 12
+	var maxH float32 = 1080
+	for _, d := range displays {
+		if sh := float32(d.H) * normalizeRefScale(d.Scale); sh > maxH {
+			maxH = sh
+		}
+	}
+	availH := max(stripH-28, profileTileMinH)
+	if stripH <= 0 {
+		availH = profileRefStripH - 28
+	}
+	ws := make([]float32, len(displays))
+	hs := make([]float32, len(displays))
+	var totalW float32
+	for i, d := range displays {
+		sc := normalizeRefScale(d.Scale)
+		tw := min(max(float32(d.W)*sc/maxH*availH, profileTileMinW), 170)
+		th := min(max(float32(d.H)*sc/maxH*availH, profileTileMinH), availH)
+		ws[i], hs[i] = tw, th
+		totalW += tw
+		if i > 0 {
+			totalW += tileGap
+		}
+	}
+	innerW := max(stripW-2*pad, totalW)
+	innerH := max(stripH-2*pad, availH)
+	x := pad + (innerW-totalW)/2
+	rects := make([]ui.Rect, len(displays))
+	for i := range displays {
+		y := pad + (innerH-hs[i])/2
+		rects[i] = ui.Rect{X: x, Y: y, W: ws[i], H: hs[i]}
+		x += ws[i] + tileGap
+	}
+	return rects
+}
+
+// profileStructureKey encodes the structural topology of p (main split tree
+// shape and number of independent windows) so pe-workspace only rebuilds on
+// topology changes and keeps pane canvases mounted across drags and edits.
+func profileStructureKey(p *DisplayProfile) string {
+	var b strings.Builder
+	var walk func(n *ProfileNode)
+	walk = func(n *ProfileNode) {
+		if n == nil {
+			b.WriteByte('_')
+			return
+		}
+		if n.Pane != nil {
+			b.WriteByte('L')
+			return
+		}
+		if n.Split == profileSplitRow {
+			b.WriteByte('R')
+		} else {
+			b.WriteByte('C')
+		}
+		b.WriteByte('(')
+		walk(n.A)
+		b.WriteByte(',')
+		walk(n.B)
+		b.WriteByte(')')
+	}
+	walk(p.Main)
+	fmt.Fprintf(&b, "|w=%d", len(p.Windows))
+	return b.String()
+}
+
 // referenceSectionView renders the upper Reference displays area, selected
 // display W×H / Rotate / Scale inspector, and Mismatch policy radio group.
 func (ed *profileEditor) referenceSectionView(c *ui.Context) {
@@ -1695,6 +1799,7 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 							ed.mu.Lock()
 							if len(src.displays) == len(ed.draft.Displays) {
 								ed.draft.Displays = slices.Clone(src.displays)
+								ed.refResetGen++
 							}
 							ed.mu.Unlock()
 							ed.bump()
@@ -1704,7 +1809,9 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 			})
 		})
 
-		// Reference displays horizontal strip.
+		// Reference displays horizontal strip. Pointer handling lives on the
+		// permanently mounted strip element so drags and corner resizes never
+		// lose pointer capture when tile visuals update.
 		strip := ui.Box().Key("pe-ref-strip").Style(
 			s.Width(s.Fill), s.Height(profileRefStripH),
 			s.Radius(func() float32 { return c.Theme().Radius }),
@@ -1720,7 +1827,7 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 				}
 				return s.Palette.Border
 			}),
-			s.Padding(10),
+			s.Overflow(s.Clip),
 		)
 		stripSz := strip.Size()
 		ui.Watch(stripSz.Get, func(ui.Size, ui.Size) {
@@ -1729,121 +1836,132 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 			ed.stripBounds = b
 			ed.mu.Unlock()
 		})
+		strip.OnPointer(func(ev ui.PointerEvent) {
+			sb := strip.LayoutBounds()
+			gx, gy := sb.X+ev.X, sb.Y+ev.Y
+			switch ev.Kind {
+			case ui.PointerPress:
+				ed.mu.Lock()
+				ed.stripBounds = sb
+				rects := ed.refTileRects
+				if len(rects) != len(ed.draft.Displays) {
+					rects = computeRefStripTiles(ed.draft.Displays, sb.W, sb.H)
+					ed.refTileRects = rects
+				}
+				hitIdx := -1
+				var hitRect ui.Rect
+				for i, r := range rects {
+					if ev.X >= r.X && ev.X <= r.X+r.W && ev.Y >= r.Y && ev.Y <= r.Y+r.H {
+						hitIdx = i
+						hitRect = r
+						break
+					}
+				}
+				if hitIdx >= 0 {
+					ed.selDisp = hitIdx
+					// Bottom-right corner resizes the reference tile scale.
+					if ev.X >= hitRect.X+hitRect.W-profileResizeHit && ev.Y >= hitRect.Y+hitRect.H-profileResizeHit {
+						ed.resizeDisp = hitIdx
+						ed.resizeStartX = gx
+						ed.resizeStartSc = normalizeRefScale(ed.draft.Displays[hitIdx].Scale)
+					} else {
+						ed.dragDisp = hitIdx
+						ed.dragFromPane = nil
+						ed.dragPt = ui.Point{X: gx, Y: gy}
+					}
+				}
+				ed.mu.Unlock()
+				if hitIdx >= 0 {
+					ed.bump()
+					ed.bumpDrag()
+				}
+			case ui.PointerMove:
+				ed.handleRootPointer(ui.PointerEvent{Kind: ui.PointerMove, X: gx, Y: gy})
+			case ui.PointerRelease, ui.PointerCancel:
+				ed.handleRootPointer(ui.PointerEvent{Kind: ev.Kind, X: gx, Y: gy})
+			}
+		})
 		strip.Children(func() {
 			ui.Dynamic(func() {
 				ed.rev.Get()
-				ed.dragRev.Get()
-				_ = stripSz.Get()
+				sz := stripSz.Get()
 				b := strip.LayoutBounds()
 				ed.mu.Lock()
 				ed.stripBounds = b
 				draft := cloneProfile(ed.draft)
 				selDisp := ed.selDisp
+				rects := computeRefStripTiles(draft.Displays, sz.Width, sz.Height)
+				ed.refTileRects = rects
 				ed.mu.Unlock()
 
-				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					// Scale tiles proportionally to fit inside the strip height.
-					var maxH float32 = 1080
-					for _, d := range draft.Displays {
-						if sh := float32(d.H) * normalizeRefScale(d.Scale); sh > maxH {
-							maxH = sh
-						}
+				for i, d := range draft.Displays {
+					r := rects[i]
+					placed, isPlaced := profileDisplayPlacement(&draft, i)
+					isSel := i == selDisp
+
+					bg := s.Palette.Background
+					border := s.Palette.Border
+					var bw float32 = 1.5
+					if isSel {
+						border = s.Palette.Accent
+						bg = s.Palette.Accent.Alpha(0.10)
+						bw = 2
 					}
-					availH := profileRefStripH - 28
-					for i, d := range draft.Displays {
-						i, d := i, d
-						sc := normalizeRefScale(d.Scale)
-						tw := max(float32(d.W)*sc/maxH*availH, profileTileMinW)
-						th := max(float32(d.H)*sc/maxH*availH, profileTileMinH)
-						tw = min(tw, 170)
-						th = min(th, availH)
-						placed, isPlaced := profileDisplayPlacement(&draft, i)
-						isSel := i == selDisp
+					if isPlaced {
+						bg = s.Palette.SurfaceHover.Alpha(0.6)
+					}
 
-						bg := s.Palette.Background
-						border := s.Palette.Border
-						if isSel {
-							border = s.Palette.Accent
-							bg = s.Palette.Accent.Alpha(0.10)
-						}
-						if isPlaced {
-							bg = s.Palette.SurfaceHover.Alpha(0.6)
-						}
-
-						tile := ui.Box().Key("pe-ref-tile-"+strconv.Itoa(i)).Style(
-							s.Width(tw), s.Height(th), s.NoShrink(true),
-							s.Radius(6), s.Background(bg),
-							s.BorderWidth(func() float32 {
-								if isSel {
-									return 2
-								}
-								return 1.5
-							}),
-							s.BorderColor(border),
-						)
-						tile.OnPointer(func(ev ui.PointerEvent) {
-							tb := tile.LayoutBounds()
-							gx, gy := tb.X+ev.X, tb.Y+ev.Y
-							switch ev.Kind {
-							case ui.PointerPress:
-								ed.mu.Lock()
-								ed.selDisp = i
-								// Bottom-right corner resizes the reference tile scale.
-								if ev.X >= tb.W-profileResizeHit && ev.Y >= tb.H-profileResizeHit {
-									ed.resizeDisp = i
-									ed.resizeStartX = gx
-									ed.resizeStartSc = normalizeRefScale(ed.draft.Displays[i].Scale)
-								} else {
-									ed.dragDisp = i
-									ed.dragFromPane = nil
-									ed.dragPt = ui.Point{X: gx, Y: gy}
-								}
-								ed.mu.Unlock()
-								ed.bump()
-								ed.bumpDrag()
-							case ui.PointerMove:
-								ed.handleRootPointer(ui.PointerEvent{Kind: ui.PointerMove, X: gx, Y: gy})
-							case ui.PointerRelease, ui.PointerCancel:
-								ed.handleRootPointer(ui.PointerEvent{Kind: ev.Kind, X: gx, Y: gy})
+					ui.Box().Key("pe-ref-tile-"+strconv.Itoa(i)).Style(
+						s.Position(s.Absolute),
+						s.Left(r.X), s.Top(r.Y), s.Width(r.W), s.Height(r.H),
+						s.Radius(6), s.Background(bg),
+						s.BorderWidth(bw), s.BorderColor(border),
+					).PassThrough(true).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(1)).PassThrough(true).Children(func() {
+							ui.Text(strconv.Itoa(i+1)).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold))
+							if r.W >= 68 && r.H >= 42 {
+								ui.Textf("%d×%d", d.W, d.H).Style(s.FontSize(sizeSmall-1), s.TextColor(s.Palette.TextMuted))
 							}
-						})
-						tile.Children(func() {
-							ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(1)).PassThrough(true).Children(func() {
-								ui.Text(strconv.Itoa(i+1)).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold))
-								if tw >= 68 && th >= 42 {
-									ui.Textf("%d×%d", d.W, d.H).Style(s.FontSize(sizeSmall-1), s.TextColor(s.Palette.TextMuted))
-								}
-								if isPlaced && th >= 56 {
-									badge := L.ProfileEditorPlacedIn(placed.label)
-									if tw < 68 {
-										if placed.loc.inMain {
-											badge = string(rune('A' + max(slices.IndexFunc(profileMainLeaves(draft.Main), func(e profilePaneEntry) bool { return e.loc == placed.loc }), 0)))
-										} else {
-											badge = "W" + strconv.Itoa(placed.loc.winIdx+1)
-										}
+							if isPlaced && r.H >= 56 {
+								badge := L.ProfileEditorPlacedIn(placed.label)
+								if r.W < 68 {
+									if placed.loc.inMain {
+										badge = string(rune('A' + max(slices.IndexFunc(profileMainLeaves(draft.Main), func(e profilePaneEntry) bool { return e.loc == placed.loc }), 0)))
+									} else {
+										badge = "W" + strconv.Itoa(placed.loc.winIdx+1)
 									}
-									ui.Text(badge).Style(s.FontSize(sizeSmall-2), toneTextColor(s.Palette.Accent), s.SingleLine(true))
 								}
-							})
-							// Corner resize handle indicator on selected tile.
-							if isSel {
-								ui.Box().Style(
-									s.Position(s.Absolute), s.Right(2), s.Bottom(2),
-									s.Width(8), s.Height(8), s.Radius(2),
-									s.Background(s.Palette.Accent),
-								).PassThrough(true)
+								ui.Text(badge).Style(s.FontSize(sizeSmall-2), toneTextColor(s.Palette.Accent), s.SingleLine(true))
 							}
 						})
-					}
-				})
+						// Corner resize handle indicator on selected tile.
+						if isSel {
+							ui.Box().Style(
+								s.Position(s.Absolute), s.Right(2), s.Bottom(2),
+								s.Width(8), s.Height(8), s.Radius(2),
+								s.Background(s.Palette.Accent),
+							).PassThrough(true)
+						}
+					})
+				}
 			})
 		})
 
 		// Selected display inspector row (W × H, Rotate, Scale reset).
-		ui.Dynamic(func() {
+		// Keyed only on (selDisp, refResetGen) so typing W/H never rebuilds the TextInput.
+		ui.DynamicOn(func() [2]uint64 {
 			ed.rev.Get()
 			ed.mu.Lock()
 			idx := ed.selDisp
+			if idx < 0 || idx >= len(ed.draft.Displays) {
+				idx = 0
+			}
+			gen := ed.refResetGen
+			ed.mu.Unlock()
+			return [2]uint64{uint64(idx), gen}
+		}, func(key [2]uint64) {
+			idx := int(key[0])
+			ed.mu.Lock()
 			if idx < 0 || idx >= len(ed.draft.Displays) {
 				idx = 0
 			}
@@ -1852,7 +1970,6 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 
 			wSig := ui.NewSignal(strconv.Itoa(d.W))
 			hSig := ui.NewSignal(strconv.Itoa(d.H))
-			scPct := int(math.Round(float64(normalizeRefScale(d.Scale) * 100)))
 
 			ui.Row().Key("pe-ref-inspect-"+strconv.Itoa(idx)).Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(L.ProfileEditorSelected(strconv.Itoa(idx+1))+":").Style(s.FontSize(sizeSmall), s.FontWeight(s.Semibold))
@@ -1860,7 +1977,9 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 				ui.TextInput(wSig).Key("pe-disp-w").Style(s.Width(profileDimInputW)).OnChange(func() {
 					if v, err := strconv.Atoi(strings.TrimSpace(wSig.Peek())); err == nil && v >= profileRefMinW && v <= profileRefMaxW {
 						ed.mu.Lock()
-						ed.draft.Displays[idx].W = v
+						if idx < len(ed.draft.Displays) {
+							ed.draft.Displays[idx].W = v
+						}
 						ed.mu.Unlock()
 						ed.bump()
 					}
@@ -1870,26 +1989,44 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 				ui.TextInput(hSig).Key("pe-disp-h").Style(s.Width(profileDimInputW)).OnChange(func() {
 					if v, err := strconv.Atoi(strings.TrimSpace(hSig.Peek())); err == nil && v >= profileRefMinH && v <= profileRefMaxH {
 						ed.mu.Lock()
-						ed.draft.Displays[idx].H = v
+						if idx < len(ed.draft.Displays) {
+							ed.draft.Displays[idx].H = v
+						}
 						ed.mu.Unlock()
 						ed.bump()
 					}
 				})
 				ui.Button(L.ProfileEditorRotate()).Key("pe-disp-rotate").OnClick(func() {
 					ed.mu.Lock()
-					cur := ed.draft.Displays[idx]
-					ed.draft.Displays[idx].W, ed.draft.Displays[idx].H = cur.H, cur.W
+					if idx < len(ed.draft.Displays) {
+						cur := ed.draft.Displays[idx]
+						ed.draft.Displays[idx].W, ed.draft.Displays[idx].H = cur.H, cur.W
+						ed.refResetGen++
+					}
 					ed.mu.Unlock()
 					ed.bump()
 				})
-				if scPct != 100 {
-					ui.Button(fmt.Sprintf("%d%% → %s", scPct, L.ProfileEditorScaleReset())).Key("pe-disp-scale-reset").OnClick(func() {
-						ed.mu.Lock()
-						ed.draft.Displays[idx].Scale = 1
-						ed.mu.Unlock()
-						ed.bump()
-					})
-				}
+				ui.Dynamic(func() {
+					ed.rev.Get()
+					ed.mu.Lock()
+					var sc float32 = 1
+					if idx < len(ed.draft.Displays) {
+						sc = normalizeRefScale(ed.draft.Displays[idx].Scale)
+					}
+					ed.mu.Unlock()
+					scPct := int(math.Round(float64(sc * 100)))
+					if scPct != 100 {
+						ui.Button(fmt.Sprintf("%d%% → %s", scPct, L.ProfileEditorScaleReset())).Key("pe-disp-scale-reset").OnClick(func() {
+							ed.mu.Lock()
+							if idx < len(ed.draft.Displays) {
+								ed.draft.Displays[idx].Scale = 1
+								ed.refResetGen++
+							}
+							ed.mu.Unlock()
+							ed.bump()
+						})
+					}
+				})
 			})
 		})
 
@@ -1927,21 +2064,19 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 // placement radio, and Advanced allow-gaps switch.
 func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 	ui.Column().Key("pe-sess-sec").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		// Header + action buttons.
 		ui.Dynamic(func() {
 			ed.rev.Get()
 			ed.mu.Lock()
 			draft := cloneProfile(ed.draft)
 			selPane := ed.selPane
-			advOpen := ed.advOpen
 			ed.mu.Unlock()
 
 			total := profileTotalPanes(&draft)
 			maxTotal := len(draft.Displays)
 			canSplit := canSplitProfilePane(&draft, selPane)
 			canAddWin := total < maxTotal
-			st := profileDraftCheck(&draft)
 
-			// Header + action buttons.
 			ui.Row().Key("pe-sess-head").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(L.ProfileEditorSessions()).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold))
 				ui.Row().Style(s.Grow(1))
@@ -1989,8 +2124,22 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 					})
 				}
 			})
+		})
 
-			// Session windows area: Main window (if non-nil) + Independent windows.
+		// Session windows area: keyed ONLY on structural topology so pane
+		// canvases stay permanently mounted across drags, resizes, and clicks.
+		ui.DynamicOn(func() string {
+			ed.rev.Get()
+			ed.mu.Lock()
+			defer ed.mu.Unlock()
+			return profileStructureKey(&ed.draft)
+		}, func(string) {
+			ed.mu.Lock()
+			draft := cloneProfile(ed.draft)
+			ed.paneBounds = map[profilePaneLoc]ui.Rect{}
+			ed.paneCanvasBox = map[profilePaneLoc]ui.Rect{}
+			ed.mu.Unlock()
+
 			ui.Row().Key("pe-workspace").Style(
 				s.Width(s.Fill), s.MinHeight(profileWorkspaceMinH), s.Gap(12), s.Align(s.Stretch),
 			).Children(func() {
@@ -2034,8 +2183,20 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 					})
 				}
 			})
+		})
 
-			// Status bar: window counter + validation message.
+		// Status bar, small-window placement, and Advanced disclosure.
+		ui.Dynamic(func() {
+			ed.rev.Get()
+			ed.mu.Lock()
+			draft := cloneProfile(ed.draft)
+			advOpen := ed.advOpen
+			ed.mu.Unlock()
+
+			total := profileTotalPanes(&draft)
+			maxTotal := len(draft.Displays)
+			st := profileDraftCheck(&draft)
+
 			ui.Row().Key("pe-status").Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(L.ProfileEditorWindowLimit(strconv.Itoa(maxTotal), strconv.Itoa(total))).Style(
 					s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted),
@@ -2047,7 +2208,6 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 				}
 			})
 
-			// Small-window opening placement (always shown; disabled when 0 small windows).
 			hasSmallWins := len(draft.Windows) > 0
 			wp := draft.WindowPlaces
 			if wp == "" {
@@ -2080,7 +2240,6 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 				ui.Text(note).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 			})
 
-			// Advanced disclosure: Allow gaps between displays in the same pane.
 			ui.Column().Key("pe-advanced").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Start)).Children(func() {
 				arrow := "▸ "
 				if advOpen {
@@ -2157,10 +2316,7 @@ func (ed *profileEditor) splitNodeView(c *ui.Context, node *ProfileNode, path st
 // paneCardView renders one session pane card (main split leaf or independent
 // window) with its display canvas, drag-to-arrange / drag-between-panes, and
 // per-pane Arrange & Size controls.
-func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc profilePaneLoc, label string, pane ProfilePane) {
-	ed.mu.Lock()
-	selected := ed.selPane == loc
-	ed.mu.Unlock()
+func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc profilePaneLoc, label string, _ ProfilePane) {
 	total := profileTotalPanes(draft)
 	keySuffix := "m-" + loc.path
 	if !loc.inMain {
@@ -2171,8 +2327,10 @@ func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc 
 		s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Gap(6),
 		s.Radius(8), s.Background(s.Palette.Background),
 		s.BorderWidth(func() float32 {
+			ed.rev.Get()
 			ed.dragRev.Get()
 			ed.mu.Lock()
+			selected := ed.selPane == loc
 			hv := ed.hoverPane != nil && *ed.hoverPane == loc
 			ed.mu.Unlock()
 			if selected || hv {
@@ -2181,8 +2339,10 @@ func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc 
 			return 1
 		}),
 		s.BorderColor(func() s.Color {
+			ed.rev.Get()
 			ed.dragRev.Get()
 			ed.mu.Lock()
+			selected := ed.selPane == loc
 			hv := ed.hoverPane != nil && *ed.hoverPane == loc
 			ed.mu.Unlock()
 			if hv || selected {
@@ -2297,8 +2457,19 @@ func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc 
 			})
 		})
 
-		// Per-pane Arrange & Size controls when pane holds >= 2 displays.
-		if len(pane.Displays) >= 2 {
+		// Per-pane Arrange & Size controls reactively shown whenever pane holds >= 2 displays.
+		ui.Dynamic(func() {
+			ed.rev.Get()
+			ed.mu.Lock()
+			pPtr := profilePanePtr(&ed.draft, loc)
+			var curPane ProfilePane
+			if pPtr != nil {
+				curPane = cloneProfilePane(*pPtr)
+			}
+			ed.mu.Unlock()
+			if len(curPane.Displays) < 2 {
+				return
+			}
 			arrOpts := []string{profileArrangeRow, profileArrangeColumn, profileArrangeGrid, profileArrangeHost, profileArrangeCustom}
 			arrLabels := map[string]string{
 				profileArrangeRow:    L.ViewerLayoutHorizontal(),
@@ -2307,7 +2478,7 @@ func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc 
 				profileArrangeHost:   L.ViewerLayoutHost(),
 				profileArrangeCustom: L.ViewerLayoutCustom(),
 			}
-			curArr, _ := normalizeProfileArrange(pane.Arrange)
+			curArr, _ := normalizeProfileArrange(curPane.Arrange)
 			arrSig := ui.NewSignal(curArr)
 
 			szOpts := []string{sizeOriginal, sizeSameHeight, sizeSameWidth}
@@ -2316,7 +2487,7 @@ func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc 
 				sizeSameHeight: L.ViewerSizeHeight(),
 				sizeSameWidth:  L.ViewerSizeWidth(),
 			}
-			curSz := normalizeSizeMode(pane.Size)
+			curSz := normalizeSizeMode(curPane.Size)
 			szSig := ui.NewSignal(curSz)
 
 			ui.Row().Key("pe-pane-foot-"+keySuffix).Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
@@ -2340,7 +2511,7 @@ func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc 
 					ed.bump()
 				})
 			})
-		}
+		})
 	})
 }
 

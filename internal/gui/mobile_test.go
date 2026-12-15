@@ -2,6 +2,7 @@ package gui
 
 import (
 	"image"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1073,5 +1074,351 @@ func TestMobileFloatingIslandAndDeviceDetailActions(t *testing.T) {
 	}
 	if tt.HasText("AI task") {
 		t.Error("Device Detail still renders discontinued AI task button")
+	}
+}
+
+// TestMobileMenuAndArrangeScrollPreservedAndDrag verifies that scrolling down
+// inside Android's session menu sheet (⋮) and dedicated Arrange Displays
+// overlay never snaps back to the top when live viewer updates (v.rev /
+// v.arrangeRev / a.statusRev) fire, and that touch-dragging a display tile on
+// the arrange preview updates custom offsets smoothly.
+func TestMobileMenuAndArrangeScrollPreservedAndDrag(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.syncLater = true
+	a.initMobile()
+	a.status.Recent = []localapi.RecentDevice{{
+		DeviceID: "657365333",
+		Features: []string{featureMultiDisplay, "dynamic-display", featureLockAfter},
+		About:    localapi.About{Name: "Studio Host", OS: "macos"},
+	}}
+
+	v := a.newViewer("657365333", localapi.About{Name: "Studio Host", OS: "macos"}, desktopWant, false, 0)
+	v.mu.Lock()
+	v.pumping = true
+	v.control = true
+	v.phase.State = "connected"
+	v.phase.Peer = localapi.About{Name: "Studio Host", OS: "macos"}
+	v.displays = hostDisplays{
+		Current: 0,
+		List: []hostDisplay{
+			{X: 0, Y: 0, Width: 2560, Height: 1440, Primary: true},
+			{X: 2560, Y: 0, Width: 1920, Height: 1080},
+			{X: -1080, Y: 0, Width: 1080, Height: 1920},
+		},
+	}
+	v.watched = []int{0, 1}
+	v.layoutMode = layoutHorizontal
+	v.mu.Unlock()
+
+	a.mobile.activeSession = v.tabKey()
+	a.mobile.menuSheetOpen = true
+	a.mobile.bump()
+
+	tt := ui.NewTester(a.MobileView, 390, 640)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+
+	// Session menu must show the Multi-display profile section even with 0 saved profiles.
+	if !tt.HasText(L.ProfilesSaveCurrent()) || !tt.HasText(L.ProfilesManage()) {
+		t.Fatalf("session menu missing profile actions; texts=%q", tt.Texts())
+	}
+
+	discBefore, ok := tt.Find(L.MobileDisconnect())
+	if !ok {
+		t.Fatalf("Disconnect button not found in session menu: %q", tt.Texts())
+	}
+	// Scroll down inside mob-menu-scroll.
+	tt.Scroll(ui.Point{X: 195, Y: 420}, 0, 260)
+	tt.Frame()
+	tt.Frame()
+	discScrolled, ok := tt.Find(L.MobileDisconnect())
+	if !ok {
+		t.Fatal("Disconnect disappeared after scrolling menu sheet")
+	}
+	if discScrolled.Y >= discBefore.Y-50 {
+		t.Fatalf("session menu ScrollView did not scroll down: before.Y=%v scrolled.Y=%v", discBefore.Y, discScrolled.Y)
+	}
+
+	// Simulate live viewer frame/display/status bumps: scroll position must NOT snap back to top.
+	for range 4 {
+		v.bump()
+		v.bumpArrange()
+		a.bumpStatus()
+		tt.Frame()
+		tt.Frame()
+	}
+	discAfter, ok := tt.Find(L.MobileDisconnect())
+	if !ok {
+		t.Fatal("Disconnect disappeared after live updates")
+	}
+	if discAfter.Y > discScrolled.Y+10 {
+		t.Fatalf("session menu ScrollView snapped back toward top: before.Y=%v scrolled.Y=%v after.Y=%v", discBefore.Y, discScrolled.Y, discAfter.Y)
+	}
+
+	// Scroll back up to tap "Arrange displays" and open the dedicated full-screen Arrange overlay.
+	tt.Scroll(ui.Point{X: 195, Y: 420}, 0, -300)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click(L.ViewerArrangeDisplays()); err != nil {
+		t.Fatalf("click Arrange displays: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.mobile.arrangeSheetOpen {
+		t.Fatal("expected dedicated Arrange Displays overlay to open")
+	}
+	saveTestShot(t, "mobile-arrange-overlay", tt.Image())
+
+	// Scroll down inside the Arrange overlay and verify live updates do NOT snap scroll back to top.
+	resetBefore, ok := tt.Find(L.ViewerLayoutReset())
+	if !ok {
+		t.Fatalf("Reset layout button not found in Arrange overlay: %q", tt.Texts())
+	}
+	tt.Scroll(ui.Point{X: 195, Y: 460}, 0, 220)
+	tt.Frame()
+	tt.Frame()
+	resetScrolled, ok := tt.Find(L.ViewerLayoutReset())
+	if !ok {
+		t.Fatal("Reset layout disappeared after scrolling Arrange overlay")
+	}
+	if resetScrolled.Y >= resetBefore.Y-40 {
+		t.Fatalf("Arrange overlay ScrollView did not scroll down: before.Y=%v scrolled.Y=%v", resetBefore.Y, resetScrolled.Y)
+	}
+	for range 4 {
+		v.bump()
+		v.bumpArrange()
+		a.bumpStatus()
+		tt.Frame()
+		tt.Frame()
+	}
+	resetAfter, ok := tt.Find(L.ViewerLayoutReset())
+	if !ok {
+		t.Fatal("Reset layout disappeared after live bumps")
+	}
+	if resetAfter.Y > resetScrolled.Y+10 {
+		t.Fatalf("Arrange overlay ScrollView snapped back toward top: before.Y=%v scrolled.Y=%v after.Y=%v", resetBefore.Y, resetScrolled.Y, resetAfter.Y)
+	}
+
+	// Scroll back to top and finger-drag tile 1 vertically on the preview canvas to verify touch drag.
+	tt.Scroll(ui.Point{X: 195, Y: 460}, 0, -260)
+	tt.Frame()
+	tt.Frame()
+	tile1, ok := tt.Find("2560×1440")
+	if !ok {
+		t.Fatalf("display 1 tile not found in Arrange preview: %q", tt.Texts())
+	}
+	start := tile1.Center()
+	tt.FingerDown(start)
+	tt.Frame()
+	tt.FingerMove(ui.Point{X: start.X + 40, Y: start.Y + 60})
+	tt.Frame()
+	tt.FingerUp(ui.Point{X: start.X + 40, Y: start.Y + 60})
+	tt.Frame()
+
+	v.mu.Lock()
+	gotMode := v.layoutMode
+	v.mu.Unlock()
+	if gotMode != layoutCustom {
+		t.Fatalf("dragging tile in Android Arrange overlay left layoutMode=%q, want %q", gotMode, layoutCustom)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("arrange overlay untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("arrange overlay owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("arrange overlay static effects: %v", se)
+	}
+}
+
+// TestMobileProfilesManagementDeviceDefaultAndQuickSwitch exercises the full
+// Android multi-display profile workflow: Settings › Multi-display profiles,
+// Add profile -> in-app Mobile Profile Editor -> Save, Device Detail default
+// selection, and live session quick-switch + Save current layout as profile.
+func TestMobileProfilesManagementDeviceDefaultAndQuickSwitch(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.syncLater = true
+	a.initMobile()
+	a.status.Recent = []localapi.RecentDevice{{
+		DeviceID: "777888999",
+		Features: []string{featureMultiDisplay},
+		About:    localapi.About{Name: "Desk Rig", OS: "windows"},
+	}}
+	d3 := hostDisplays{
+		Current: 0,
+		List: []hostDisplay{
+			{X: 0, Y: 0, Width: 2560, Height: 1440, Primary: true},
+			{X: 2560, Y: 0, Width: 1920, Height: 1080},
+			{X: -1080, Y: 0, Width: 1080, Height: 1920},
+		},
+	}
+	a.rememberDeviceDisplays("777888999", d3)
+
+	// 1. Navigate to Settings › Multi-display profiles and click Add profile.
+	a.mobile.navTab = 2
+	a.mobile.settingsPage = mobSetProfiles
+	a.mobile.settingsOpen = true
+	a.mobile.bump()
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click(L.ProfilesAdd()); err != nil {
+		t.Fatalf("click Add profile on Android: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	// Step count to 3 so remembered 3-display device reference sizes are selected.
+	if err := tt.Click("+"); err != nil {
+		t.Fatalf("click + count stepper on Android: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	a.mu.Lock()
+	addCount := a.mobile.profAdd.count
+	a.mu.Unlock()
+	if addCount != 3 {
+		t.Fatalf("Android add profile count = %d, want 3", addCount)
+	}
+
+	// Open the in-app Mobile Profile Editor with a new 3-display draft.
+	draft := DisplayProfile{
+		ID:       newProfileID(),
+		Name:     "Desk 3",
+		Displays: a.referenceSizeSources(3)[0].displays,
+		Mismatch: mismatchScale,
+		Main:     &ProfileNode{Pane: &ProfilePane{Displays: []int{0, 1, 2}, Arrange: profileArrangeRow, Size: sizeOriginal}},
+	}
+	a.mu.Lock()
+	a.mobile.profAdd = profileAddForm{}
+	a.mu.Unlock()
+	a.openMobileProfileEditor(draft, true)
+	tt.Frame()
+	tt.Frame()
+	if !a.mobile.profEditOpen || a.mobile.profEdit == nil {
+		t.Fatal("mobile profile editor did not open")
+	}
+
+	// Rotate display 0, scroll down inside mob-pe-scroll to pick Keep & Fit,
+	// finger-drag tile 1 on the pinned editor canvas, and Save.
+	if err := tt.Click(L.ProfileEditorRotate()); err != nil {
+		t.Fatalf("click Rotate in mobile editor: %v", err)
+	}
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 195, Y: 560}, 0, 260)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click(L.ProfileEditorMismatchFit()); err != nil {
+		t.Fatalf("click Fit mismatch in mobile editor: %v", err)
+	}
+	tt.Frame()
+	if peTile, ok := tt.Find("1440×2560"); ok {
+		st := peTile.Center()
+		tt.FingerDown(st)
+		tt.Frame()
+		tt.FingerMove(ui.Point{X: st.X + 30, Y: st.Y + 45})
+		tt.Frame()
+		tt.FingerUp(ui.Point{X: st.X + 30, Y: st.Y + 45})
+		tt.Frame()
+	}
+	saveTestShot(t, "mobile-profile-editor", tt.Image())
+
+	if err := tt.Click(L.RoutesDone()); err != nil {
+		t.Fatalf("click Done in mobile editor: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	if a.mobile.profEditOpen {
+		t.Fatal("mobile profile editor did not close after Done")
+	}
+	profs := a.displayProfiles()
+	if len(profs) != 1 || profs[0].Name != "Desk 3" || profs[0].Mismatch != mismatchFit || profs[0].Displays[0].W != 1440 {
+		t.Fatalf("saved Android profile mismatch: %+v", profs)
+	}
+	saveTestShot(t, "mobile-profiles-settings", tt.Image())
+
+	// 2. Open Device Detail and pick "Desk 3" as default profile.
+	a.mobile.navTab = 0
+	a.mobile.selectedDev = "777888999"
+	a.mobile.bump()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText(L.ProfilesMenu()) || !tt.HasText("Desk 3") {
+		t.Fatalf("Device Detail missing Multi-display profile card or Desk 3: %q", tt.Texts())
+	}
+	if err := tt.Click("Desk 3"); err != nil {
+		t.Fatalf("select Desk 3 on Device Detail: %v", err)
+	}
+	tt.Frame()
+	vp, _ := a.viewerPrefs("777888999")
+	if vp.Profile != profs[0].ID {
+		t.Fatalf("Device Detail default profile = %q, want %q", vp.Profile, profs[0].ID)
+	}
+
+	// 3. Live 3-display viewer session: quick-switch to "Desk 3" from session menu.
+	v := a.newViewer("777888999", localapi.About{Name: "Desk Rig", OS: "windows"}, desktopWant, false, 0)
+	v.mu.Lock()
+	v.pumping = true
+	v.displays = d3
+	v.mu.Unlock()
+	a.mobile.activeSession = v.tabKey()
+	a.mobile.menuSheetOpen = true
+	a.mobile.bump()
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click("Desk 3"); err != nil {
+		t.Fatalf("quick-switch to Desk 3 in session menu: %v", err)
+	}
+	tt.Frame()
+	if a.activeProfileID("777888999") != profs[0].ID {
+		t.Fatalf("activeProfileID = %q, want %q", a.activeProfileID("777888999"), profs[0].ID)
+	}
+	v.mu.Lock()
+	gotWatched, gotMis := slices.Clone(v.watched), v.tileMismatch
+	v.mu.Unlock()
+	if !slices.Equal(gotWatched, []int{0, 1, 2}) || gotMis != mismatchFit {
+		t.Fatalf("applied Android profile state: watched=%v mismatch=%q", gotWatched, gotMis)
+	}
+
+	// 4. Tap "Save current layout as profile…" from session menu -> opens mobile editor with valid draft.
+	if err := tt.Click(L.ProfilesSaveCurrent()); err != nil {
+		t.Fatalf("click Save current layout as profile: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.mobile.profEditOpen || a.mobile.profEdit == nil {
+		t.Fatal("Save current layout did not open mobile profile editor")
+	}
+	if _, err := validateDisplayProfile(a.mobile.profEdit.draft); err != nil {
+		t.Fatalf("saved-from-session Android draft invalid: %v", err)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("mobile profiles untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("mobile profiles owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("mobile profiles static effects: %v", se)
 	}
 }

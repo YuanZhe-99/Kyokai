@@ -462,32 +462,42 @@ when `SCREENSHOT_DIR` is set.
 - From 0.8.4 the Display menu also offers **All displays** and **Select & arrange displays…**
   when the host announces `multi-display`: the pane then shows the chosen displays on one canvas
   ([remote-desktop.md](remote-desktop.md), "Video"). On the desktop the choice opens as a card over the
-  picture, on Android inside the session's menu sheet: a pill per display (number, ★ Primary, size),
-  the layouts Host layout, Side by side, Stacked and Grid, a Size picker (Original, Same height,
-  Same width — scaled proportionally), an **Allow gaps between displays** switch (off by default:
-  custom drags snap to the nearest touching, non-overlapping edge and host layouts close gaps), a
-  preview whose tiles mark the primary display (★) and can be dragged into an arrangement of the
-  person's own, and Reset to host layout. Connecting to a device without a matching multi-display
-  profile opens only the host's primary display (the saved multi-display arrangement stays the card's
-  starting setup rather than auto-restoring on connect). A drag can also leave one pane for another
-  of the same host on the desktop.
-- **Multi-display profiles** (`profiles.go`, `profile_apply.go`, `gui.json` `display_profiles`):
-  named arrangements for 2–8 displays created and managed under **Settings › Multi-display profiles**
-  (list with layout thumbnails, default device count, Edit / Rename / Duplicate / Remove, plus an
-  inline **Add profile** card seeded from a remembered device with that display count or 1080p).
-  Each profile opens in its own **Profile editor** window (`profileEditor`, isolated signals, excluded
-  from capture with Kyokai's other windows): an upper **Reference displays** strip (numbered tiles
-  with width × height editing, Rotate, corner scale drag, **Reset sizes to… ▾**, and mismatch policy
-  **Scale the display's area** vs **Keep the area, fit the picture** — no primary display stored,
-  since hosts differ) above a **Session windows** workspace (main window splits up to 4 panes,
-  independent **windows of their own**, **All in windows** / **Put a pane in the main window**,
-  total panes + windows ≤ display count, drag displays from strip into/between/out of panes, per-pane
-  Arrange and Size, **Windows of their own open**: **Beside the main window** or **Where they were
-  last time**, and Advanced **Allow gaps**). A device's default profile is chosen in its Home card
-  ⋯ › **Multi-display profile** menu; on connect it applies only when the host's display count matches
-  (otherwise primary display only, with a toast naming the profile and counts). While connected, the
-  toolbar **Profile** button and Display › **Switch profile** switch layouts live without reconnecting
-  kept sessions, and offer **Set as this device's default**, **Save current layout as profile…** and
+  picture; on Android it opens a dedicated full-screen touch overlay (`mobileArrangeOverlay`,
+  `mobile_profiles.go`) with the interactive drag preview pinned outside the permanently mounted
+  controls `ScrollView` (above on portrait screens, beside on landscape) so touch drags never fight
+  scrolling and live session updates never snap scroll back to the top (the session menu sheet's
+  `mob-menu-scroll` stays permanently mounted the same way). Both platforms offer a pill/chip per
+  display (number, ★ Primary, size), the layouts Host layout, Side by side, Stacked and Grid, a Size
+  picker (Original, Same height, Same width — scaled proportionally), an **Allow gaps between
+  displays** switch (off by default: custom drags snap to the nearest touching, non-overlapping edge
+  and host layouts close gaps), a preview whose tiles mark the primary display (★) and can be dragged
+  into an arrangement of the person's own, and Reset to host layout (plus **Save current layout as
+  profile…** on Android). Connecting to a device without a matching multi-display profile opens only
+  the host's primary display (the saved multi-display arrangement stays the card's starting setup
+  rather than auto-restoring on connect). A drag can also leave one pane for another of the same host
+  on the desktop.
+- **Multi-display profiles** (`profiles.go`, `profile_apply.go`, `mobile_profiles.go`, `gui.json`
+  `display_profiles`): named arrangements for 2–8 displays created and managed under **Settings ›
+  Multi-display profiles** on both desktop and Android (list with layout thumbnails, default device
+  count, Edit / Rename / Duplicate / Remove, plus an inline **Add profile** card seeded from a
+  remembered device with that display count or 1080p). On desktop each profile opens in its own
+  **Profile editor** window (`profileEditor`, isolated signals, excluded from capture with Kyokai's
+  other windows): an upper **Reference displays** strip (numbered tiles with width × height editing,
+  Rotate, corner scale drag, **Reset sizes to… ▾**, and mismatch policy **Scale the display's area**
+  vs **Keep the area, fit the picture** — no primary display stored, since hosts differ) above a
+  **Session windows** workspace (main window splits up to 4 panes, independent **windows of their
+  own**, **All in windows** / **Put a pane in the main window**, total panes + windows ≤ display
+  count, drag displays from strip into/between/out of panes, per-pane Arrange and Size, **Windows of
+  their own open**: **Beside the main window** or **Where they were last time**, and Advanced **Allow
+  gaps**). On Android, single-pane profiles open in an in-app full-screen **Profile editor** overlay
+  (`mobileProfileEditor`, pinned touch drag preview + reference display sizes/Rotate/Scale/Reset,
+  mismatch policy, Arrange, Size, and Advanced **Allow gaps**; multi-pane desktop profiles are marked
+  desktop-only). A device's default profile is chosen in its Home card ⋯ › **Multi-display profile**
+  menu on desktop or the **Multi-display profile** card on Android's Device Detail screen; on connect
+  it applies only when the host's display count matches (otherwise primary display only, with a toast
+  naming the profile and counts). While connected, the desktop toolbar **Profile** button, Display ›
+  **Switch profile**, and Android's session menu (`⋮`) switch layouts live without reconnecting kept
+  sessions, and offer **Set as this device's default**, **Save current layout as profile…** and
   **Manage profiles…**; Android lists and applies only single-pane profiles. Independent windows set
   to **Where they were last time** snapshot relative fractions of each controller display's logical
   work area (`screens` signature excluding resolution and DPI scale) only while every window of the

@@ -285,11 +285,17 @@ func (a *App) mobilePaletteFor() mobileColors {
 // mobilePaletteForCtx returns the Material 3 palette for c's theme; safe inside
 // reactive closures that captured c from their enclosing view.
 func (a *App) mobilePaletteForCtx(c *ui.Context) mobileColors {
+	return a.mobilePaletteForDark(c.Theme().Dark)
+}
+
+// mobilePaletteForDark returns the Material 3 palette for an explicit dark
+// flag without reading c.Theme() (safe inside untracked ui.DynamicOn builders).
+func (a *App) mobilePaletteForDark(dark bool) mobileColors {
 	var pal androidhost.MaterialPalette
 	if a != nil && a.mobile != nil {
 		pal = a.mobile.palette
 	}
-	return resolveMobileColors(c.Theme().Dark, pal)
+	return resolveMobileColors(dark, pal)
 }
 
 // m3TopBar renders a Material 3 TopAppBar with circular ripple action slots.

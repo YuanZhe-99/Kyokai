@@ -51,7 +51,7 @@ func (a *App) MobileView() {
 		ms.rev.Get()
 		a.uiRev.Get()
 		wide := c.Size().Get().Width >= mobileWideMinW
-		canPop := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen ||
+		canPop := ms.profEditOpen || ms.arrangeSheetOpen || ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen ||
 			ms.activeSession != "" || (ms.navTab == 0 && ms.selectedDev != "") ||
 			(ms.navTab == 2 && !wide && ms.settingsOpen)
 		if vUI := ms.views[ms.activeSession]; vUI != nil {
@@ -161,7 +161,7 @@ func (a *App) mobileShellLayout() {
 		}
 	}
 	ui.DynamicOn(modeFn, func(mode mobileShellMode) {
-		mc := a.mobilePaletteFor()
+		mc := a.mobilePaletteForDark(mode.dark)
 		if mode.useSide {
 			ui.Row().Key("mob-rail-layout").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 				if !mode.railRight {
@@ -213,6 +213,15 @@ func (a *App) mobileSessionCanvasDark(active string) bool {
 func (a *App) mobileBack() {
 	ms := a.mobile
 	if ms == nil {
+		return
+	}
+	if ms.profEditOpen {
+		a.closeMobileProfileEditor()
+		return
+	}
+	if ms.arrangeSheetOpen {
+		ms.arrangeSheetOpen = false
+		ms.bump()
 		return
 	}
 	if ms.menuSheetOpen {
@@ -1277,6 +1286,9 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				})
 			})
 
+			// 4b. Multi-display profile default selector card.
+			a.mobileDeviceProfileCard(mc, device)
+
 			// 5. Saved sign-ins & Remove device (alias TextInput stays mounted).
 			saveAlias := func() {
 				ms.aliasDirty = false
@@ -1594,29 +1606,45 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 
 // ---- Tab 2: Settings, Networks, Keys, Input, Appearance, Diagnostics --------
 
+type mobileSettingsKey struct {
+	wide bool
+	open bool
+	pg   mobileSettingsPage
+}
+
 func (a *App) mobileSettingsTab(mc mobileColors, wide bool) {
 	ms := a.mobile
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() mobileSettingsKey {
 		ms.rev.Get()
-		a.statusRev.Get()
-		a.prefsRev.Get()
-		a.uiRev.Get()
-		a.mobileSettingsTabBody(mc, wide)
+		return mobileSettingsKey{wide: wide, open: ms.settingsOpen, pg: ms.settingsPage}
+	}, func(k mobileSettingsKey) {
+		a.mobileSettingsTabBody(mc, k.wide, k.open, k.pg)
 	})
 }
 
-func (a *App) mobileSettingsTabBody(mc mobileColors, wide bool) {
-	ms := a.mobile
+type mobileSettingsCat struct {
+	p     mobileSettingsPage
+	label string
+	sub   string
+	icon  *ui.SVG
+}
+
+func (a *App) mobileSettingsCats() []mobileSettingsCat {
 	a.mu.Lock()
 	st := *a.status
 	p := a.prefs
 	keysCount := len(a.keys.mine)
+	profCount := len(p.DisplayProfiles)
 	a.mu.Unlock()
 
 	netWord, _ := a.networkState()
 	netSub := netWord
 	if n := len(st.Network.Networks); n > 0 {
 		netSub = netWord + " · " + L.MobileSettingsSummaryNetworks(n)
+	}
+	profSub := L.ProfilesNone()
+	if profCount > 0 {
+		profSub = L.ProfilesSavedCount(strconv.Itoa(profCount))
 	}
 	inSub := L.MobilePointerTrackpad()
 	if p.PointerMode == "touch" {
@@ -1639,13 +1667,9 @@ func (a *App) mobileSettingsTabBody(mc mobileColors, wide bool) {
 	}
 	appSub += " · " + navSub
 
-	cats := []struct {
-		p     mobileSettingsPage
-		label string
-		sub   string
-		icon  *ui.SVG
-	}{
+	return []mobileSettingsCat{
 		{mobSetDevice, L.MobileSectionThisDevice(), groupDigits(st.DeviceID), rowID},
+		{mobSetProfiles, L.SettingsDisplayProfiles(), profSub, barDisplay},
 		{mobSetNetworks, L.MobileNetworks(), netSub, navNetwork},
 		{mobSetKeys, L.MobileSignInKeys(), L.MobileSettingsSummaryKeys(keysCount), navSecurity},
 		{mobSetInput, L.MobileSectionInput(), inSub, rowMouse},
@@ -1653,84 +1677,113 @@ func (a *App) mobileSettingsTabBody(mc mobileColors, wide bool) {
 		{mobSetDiagnostics, L.MobileDiagnostics(), L.MobileDiagnosticsHint(), rowLog},
 		{mobSetAbout, L.MobileSectionAbout(), version.Version, navAbout},
 	}
+}
+
+func (a *App) mobileSettingsTabBody(mc mobileColors, wide, open bool, pg mobileSettingsPage) {
+	ms := a.mobile
+	renderContent := func(target mobileSettingsPage) {
+		if target == mobSetProfiles {
+			a.mobileProfilesSettingsPage(mc)
+			return
+		}
+		ui.Dynamic(func() {
+			ms.rev.Get()
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			a.mobileSettingsContent(mc, target)
+		})
+	}
 
 	if wide {
 		ui.Row().Key("mob-set-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Key("mob-set-left").Style(style.Width(296), style.Height(style.Fill)).Children(func() {
 				m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
 				ui.ScrollView().Key("mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 12), style.Gap(4)).Children(func() {
-					for _, cat := range cats {
-						cat := cat
-						on := ms.settingsPage == cat.p
-						attrs := []style.Attr{
-							style.Width(style.Fill), style.MinHeight(56), style.Padding(8, 14),
-							style.Radius(28), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip),
-						}
-						fg := mc.OnSurface
-						icCol := mc.OnSurfaceVariant
-						if on {
-							attrs = append(attrs, style.Background(mc.SecondaryContainer))
-							fg = mc.OnSecondaryContainer
-							icCol = mc.OnSecondaryContainer
-						}
-						row := ui.Row().Key("mob-cat-" + strconv.Itoa(int(cat.p))).Style(attrs...)
-						mobile.Ink(row)
-						row.Children(func() {
-							ui.Icon(cat.icon).Style(style.FontSize(20), style.TextColor(icCol))
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-								ui.Text(cat.label).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
-								ui.Text(cat.sub).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+					ui.Dynamic(func() {
+						ms.rev.Get()
+						a.statusRev.Get()
+						a.prefsRev.Get()
+						a.uiRev.Get()
+						for _, cat := range a.mobileSettingsCats() {
+							cat := cat
+							on := pg == cat.p
+							attrs := []style.Attr{
+								style.Width(style.Fill), style.MinHeight(56), style.Padding(8, 14),
+								style.Radius(28), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip),
+							}
+							fg := mc.OnSurface
+							icCol := mc.OnSurfaceVariant
+							if on {
+								attrs = append(attrs, style.Background(mc.SecondaryContainer))
+								fg = mc.OnSecondaryContainer
+								icCol = mc.OnSecondaryContainer
+							}
+							row := ui.Row().Key("mob-cat-" + strconv.Itoa(int(cat.p))).Style(attrs...)
+							mobile.Ink(row)
+							row.Children(func() {
+								ui.Icon(cat.icon).Style(style.FontSize(20), style.TextColor(icCol))
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+									ui.Text(cat.label).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+									ui.Text(cat.sub).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+								})
 							})
-						})
-						row.OnClick(func() {
-							ms.settingsPage = cat.p
-							ms.bump()
-						})
-					}
+							row.OnClick(func() {
+								ms.settingsPage = cat.p
+								ms.bump()
+							})
+						}
+					})
 				})
 			})
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
 			ui.Column().Key("mob-set-right").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-				a.mobileSettingsContent(mc, ms.settingsPage)
+				renderContent(pg)
 			})
 		})
 		return
 	}
 
-	if !ms.settingsOpen {
+	if !open {
 		m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
 		setCtx := ui.Current()
 		ui.ScrollView().Key("mob-set-menu").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 			return style.Edges{Top: 10, Right: 16, Bottom: a.mobileNavInset(setCtx), Left: 16}
 		}), style.Gap(8)).Children(func() {
-			for _, cat := range cats {
-				cat := cat
-				row := ui.Row().Key("mob-smenu-"+strconv.Itoa(int(cat.p))).Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(12, 16), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip))
-				mobile.Ink(row)
-				row.Children(func() {
-					badge := ui.Box().Style(style.Width(40), style.Height(40), style.Radius(20), style.Background(mc.PrimaryContainer), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
-					badge.Children(func() {
-						ui.Icon(cat.icon).Style(style.FontSize(19), style.TextColor(mc.OnPrimaryContainer))
+			ui.Dynamic(func() {
+				ms.rev.Get()
+				a.statusRev.Get()
+				a.prefsRev.Get()
+				a.uiRev.Get()
+				for _, cat := range a.mobileSettingsCats() {
+					cat := cat
+					row := ui.Row().Key("mob-smenu-"+strconv.Itoa(int(cat.p))).Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(12, 16), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip))
+					mobile.Ink(row)
+					row.Children(func() {
+						badge := ui.Box().Style(style.Width(40), style.Height(40), style.Radius(20), style.Background(mc.PrimaryContainer), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
+						badge.Children(func() {
+							ui.Icon(cat.icon).Style(style.FontSize(19), style.TextColor(mc.OnPrimaryContainer))
+						})
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(cat.label).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true))
+							ui.Text(cat.sub).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+						})
+						ui.Icon(aiChevronRight).Style(style.FontSize(16), style.TextColor(mc.OnSurfaceVariant))
 					})
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(cat.label).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true))
-						ui.Text(cat.sub).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+					row.OnClick(func() {
+						ms.settingsPage = cat.p
+						ms.settingsOpen = true
+						ms.bump()
 					})
-					ui.Icon(aiChevronRight).Style(style.FontSize(16), style.TextColor(mc.OnSurfaceVariant))
-				})
-				row.OnClick(func() {
-					ms.settingsPage = cat.p
-					ms.settingsOpen = true
-					ms.bump()
-				})
-			}
+				}
+			})
 		})
 		return
 	}
 
 	curTitle := L.MobileNavSettings()
-	for _, cat := range cats {
-		if cat.p == ms.settingsPage {
+	for _, cat := range a.mobileSettingsCats() {
+		if cat.p == pg {
 			curTitle = cat.label
 			break
 		}
@@ -1745,7 +1798,7 @@ func (a *App) mobileSettingsTabBody(mc mobileColors, wide bool) {
 		},
 	})
 	ui.Column().Key("mob-set-body").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
-		a.mobileSettingsContent(mc, ms.settingsPage)
+		renderContent(pg)
 	})
 }
 

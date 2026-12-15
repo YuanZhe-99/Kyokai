@@ -9145,6 +9145,18 @@ func (msgs Messages) ProfilesDefaultSet(name string) string {
 	return Catalog.Format(msgs.locale, "ProfilesDefaultSet", map[string]any{"name": name})
 }
 
+// ProfilesDesktopOnly says "Desktop only (multiple panes)"
+// in the language the app shows.
+func ProfilesDesktopOnly() string {
+	return i18n.Say(func(l string) string { return In(l).ProfilesDesktopOnly() })
+}
+
+// ProfilesDesktopOnly says "Desktop only (multiple panes)"
+// in the language of msgs.
+func (msgs Messages) ProfilesDesktopOnly() string {
+	return Catalog.Format(msgs.locale, "ProfilesDesktopOnly", nil)
+}
+
 // ProfilesDisplayCount says "Displays"
 // in the language the app shows.
 func ProfilesDisplayCount() string {
@@ -9371,6 +9383,18 @@ func ProfilesSaved() string {
 // in the language of msgs.
 func (msgs Messages) ProfilesSaved() string {
 	return Catalog.Format(msgs.locale, "ProfilesSaved", nil)
+}
+
+// ProfilesSavedCount says "{count} saved"
+// in the language the app shows.
+func ProfilesSavedCount(count string) string {
+	return i18n.Say(func(l string) string { return In(l).ProfilesSavedCount(count) })
+}
+
+// ProfilesSavedCount says "{count} saved"
+// in the language of msgs.
+func (msgs Messages) ProfilesSavedCount(count string) string {
+	return Catalog.Format(msgs.locale, "ProfilesSavedCount", map[string]any{"count": count})
 }
 
 // ProfilesSetDefault says "Set as this device's default"

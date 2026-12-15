@@ -655,7 +655,12 @@ func (v *viewer) configureForPaneSpec(spec profilePaneSpec, kept bool, d hostDis
 // sessions connected without reconnecting them.
 // Notes: call on the main thread.
 func (a *App) applyProfileToDevice(device string, prof *DisplayProfile, d hostDisplays) bool {
-	android := runtime.GOOS == "android"
+	return a.applyProfileToDeviceMode(device, prof, d, runtime.GOOS == "android")
+}
+
+// applyProfileToDeviceMode implements applyProfileToDevice with an explicit
+// android flag so single-pane Android behavior is testable on desktop hosts.
+func (a *App) applyProfileToDeviceMode(device string, prof *DisplayProfile, d hostDisplays, android bool) bool {
 	var plan profileApplyPlan
 	if prof == nil {
 		plan = planPrimaryOnly(d)
@@ -701,10 +706,16 @@ func (a *App) applyProfileToDevice(device string, prof *DisplayProfile, d hostDi
 		return true
 	}
 
-	// Clear any previous small-window group tracking before rearranging windows.
+	// Clear any previous small-window group tracking and detach its listeners.
 	a.mu.Lock()
+	oldGrp := a.profileWinGroups[device]
 	delete(a.profileWinGroups, device)
 	a.mu.Unlock()
+	if oldGrp != nil {
+		for _, off := range oldGrp.offs {
+			off()
+		}
+	}
 
 	// 1. Close excess sessions no longer needed.
 	for _, ci := range diff.CloseIdxs {
@@ -897,18 +908,33 @@ func (a *App) bindProfileWindowGroup(device, profileID string, windows []*viewer
 	if a.profileWinGroups == nil {
 		a.profileWinGroups = map[string]*profileWindowGroup{}
 	}
+	prev := a.profileWinGroups[device]
 	a.profileWinGroups[device] = grp
 	a.mu.Unlock()
+	if prev != nil {
+		for _, off := range prev.offs {
+			off()
+		}
+	}
 
 	record := func() {
 		a.captureProfileWindowPlaces(grp)
 	}
+	var offs []func()
 	for _, vw := range windows {
 		if vw != nil && vw.win != nil {
-			vw.win.OnMove(record)
-			vw.win.OnResize(record)
+			offs = append(offs, vw.win.OnMove(record), vw.win.OnResize(record))
 		}
 	}
+	a.mu.Lock()
+	if a.profileWinGroups[device] == grp {
+		grp.offs = offs
+	} else {
+		for _, off := range offs {
+			off()
+		}
+	}
+	a.mu.Unlock()
 }
 
 // captureProfileWindowPlaces updates grp's profile's LastPlaces snapshot when
@@ -1023,8 +1049,17 @@ func (a *App) buildProfileFromDevice(device string, d hostDisplays) DisplayProfi
 	var winSlots []ProfileWindowSlot
 	var allowGap bool
 
-	var convertPane func(p *pane) *ProfileNode
-	convertPane = func(p *pane) *ProfileNode {
+	// Snapshot main-window split tree pointers under a.main.mu before reading
+	// individual viewer locks so vw.mu and v.mu are never nested.
+	type paneSnap struct {
+		v      *viewer
+		across bool
+		ratio  float32
+		first  *paneSnap
+		second *paneSnap
+	}
+	var snapTree func(p *pane) *paneSnap
+	snapTree = func(p *pane) *paneSnap {
 		if p == nil {
 			return nil
 		}
@@ -1033,14 +1068,29 @@ func (a *App) buildProfileFromDevice(device string, d hostDisplays) DisplayProfi
 			if !ok || v.kvm || v.device != device {
 				return nil
 			}
-			v.mu.Lock()
-			allowGap = allowGap || v.allowGap
-			v.mu.Unlock()
-			pp := paneFromViewer(v, used)
+			return &paneSnap{v: v}
+		}
+		return &paneSnap{
+			across: p.across,
+			ratio:  p.ratio,
+			first:  snapTree(p.first),
+			second: snapTree(p.second),
+		}
+	}
+	var convertSnap func(p *paneSnap) *ProfileNode
+	convertSnap = func(p *paneSnap) *ProfileNode {
+		if p == nil {
+			return nil
+		}
+		if p.v != nil {
+			p.v.mu.Lock()
+			allowGap = allowGap || p.v.allowGap
+			p.v.mu.Unlock()
+			pp := paneFromViewer(p.v, used)
 			return &ProfileNode{Pane: &pp}
 		}
-		left := convertPane(p.first)
-		right := convertPane(p.second)
+		left := convertSnap(p.first)
+		right := convertSnap(p.second)
 		switch {
 		case left == nil:
 			return right
@@ -1058,14 +1108,20 @@ func (a *App) buildProfileFromDevice(device string, d hostDisplays) DisplayProfi
 
 	desktops := a.desktops(device)
 	if a.main != nil {
+		var snaps []*paneSnap
 		a.main.mu.Lock()
 		for _, g := range a.main.groups {
-			if node := convertPane(g.split.root); node != nil {
+			if s := snapTree(g.split.root); s != nil {
+				snaps = append(snaps, s)
+			}
+		}
+		a.main.mu.Unlock()
+		for _, s := range snaps {
+			if node := convertSnap(s); node != nil {
 				mainRoot = node
 				break
 			}
 		}
-		a.main.mu.Unlock()
 	}
 	for _, v := range desktops {
 		w := v.home.Load()
@@ -1076,13 +1132,31 @@ func (a *App) buildProfileFromDevice(device string, d hostDisplays) DisplayProfi
 			winSlots = append(winSlots, ProfileWindowSlot{Pane: paneFromViewer(v, used)})
 		}
 	}
-	// If no pane captured anything (e.g. headless test), create a default single main pane.
+	// If no desktop window tree captured anything (e.g. Android or headless test),
+	// preserve the primary viewer's layout/size/offsets/allowGap in one main pane.
 	if mainRoot == nil && len(winSlots) == 0 {
 		all := make([]int, n)
 		for i := range n {
 			all[i] = i
 		}
-		mainRoot = &ProfileNode{Pane: &ProfilePane{Displays: all, Arrange: profileArrangeRow, Size: sizeOriginal}}
+		pane := ProfilePane{Displays: all, Arrange: profileArrangeRow, Size: sizeOriginal}
+		if len(desktops) > 0 {
+			v := desktops[0]
+			v.mu.Lock()
+			allowGap = v.allowGap
+			pane.Arrange = layoutToProfileArrange(v.layoutMode)
+			pane.Size = normalizeSizeMode(v.layoutSize)
+			if pane.Arrange == profileArrangeCustom && len(v.layoutOffsets) > 0 {
+				pane.Offsets = make(map[int][2]float32, len(v.layoutOffsets))
+				for k, val := range v.layoutOffsets {
+					if k >= 0 && k < n {
+						pane.Offsets[k] = val
+					}
+				}
+			}
+			v.mu.Unlock()
+		}
+		mainRoot = &ProfileNode{Pane: &pane}
 	}
 
 	name := deviceTitle(a.recentAbout(device), device)

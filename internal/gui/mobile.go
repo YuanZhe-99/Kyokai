@@ -33,6 +33,7 @@ type mobileSettingsPage int
 
 const (
 	mobSetDevice mobileSettingsPage = iota
+	mobSetProfiles
 	mobSetNetworks
 	mobSetKeys
 	mobSetInput
@@ -73,16 +74,21 @@ type mobileState struct {
 	lastTouchCfg [17]float64
 
 	// Sheets and dialogs.
-	clipSheetOpen bool
-	typeTextOpen  bool
-	typeTextValue string
-	menuSheetOpen bool
-	routeAddAddr  string
-	devNameEdit   string
-	devNameDirty  bool
-	aliasDev      string
-	aliasEdit     string
-	aliasDirty    bool
+	clipSheetOpen    bool
+	typeTextOpen     bool
+	typeTextValue    string
+	menuSheetOpen    bool
+	arrangeSheetOpen bool
+	profEditOpen     bool
+	profEdit         *mobileProfileEditor
+	profAdd          profileAddForm
+	profRename       profileRenameForm
+	routeAddAddr     string
+	devNameEdit      string
+	devNameDirty     bool
+	aliasDev         string
+	aliasEdit        string
+	aliasDirty       bool
 
 	// clipboard sync deduplication & display wake lock.
 	clipMu       sync.Mutex
@@ -92,11 +98,13 @@ type mobileState struct {
 	lastSvcText  string
 	awakeRelease func()
 
-	sigOnce      sync.Once
-	rev          *ui.Signal[uint64]
-	clipSheetSig *ui.Signal[bool]
-	typeTextSig  *ui.Signal[bool]
-	menuSheetSig *ui.Signal[bool]
+	sigOnce         sync.Once
+	rev             *ui.Signal[uint64]
+	clipSheetSig    *ui.Signal[bool]
+	typeTextSig     *ui.Signal[bool]
+	menuSheetSig    *ui.Signal[bool]
+	arrangeSheetSig *ui.Signal[bool]
+	profEditSig     *ui.Signal[bool]
 }
 
 // ensureSigs initializes the reactive signals backing the mobile shell and
@@ -107,6 +115,8 @@ func (ms *mobileState) ensureSigs() {
 		ms.clipSheetSig = ui.NewSignal(ms.clipSheetOpen)
 		ms.typeTextSig = ui.NewSignal(ms.typeTextOpen)
 		ms.menuSheetSig = ui.NewSignal(ms.menuSheetOpen)
+		ms.arrangeSheetSig = ui.NewSignal(ms.arrangeSheetOpen)
+		ms.profEditSig = ui.NewSignal(ms.profEditOpen)
 	})
 }
 
@@ -122,6 +132,12 @@ func (ms *mobileState) syncSheetSigs() {
 	}
 	if ms.menuSheetSig.Peek() != ms.menuSheetOpen {
 		ms.menuSheetSig.Set(ms.menuSheetOpen)
+	}
+	if ms.arrangeSheetSig.Peek() != ms.arrangeSheetOpen {
+		ms.arrangeSheetSig.Set(ms.arrangeSheetOpen)
+	}
+	if ms.profEditSig.Peek() != ms.profEditOpen {
+		ms.profEditSig.Set(ms.profEditOpen)
 	}
 }
 
