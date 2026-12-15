@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
+	_ "github.com/YuanZhe-99/Kyokai/internal/gui/winpartial"
 	"github.com/YuanZhe-99/Kyokai/internal/helper"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 )
@@ -207,6 +208,7 @@ type App struct {
 	sigsOnce  sync.Once
 	uiRev     *ui.Signal[uint64]
 	statusRev *ui.Signal[uint64]
+	watchRev  *ui.Signal[uint64]
 	prefsRev  *ui.Signal[uint64]
 	toastRev  *ui.Signal[uint64]
 
@@ -324,6 +326,7 @@ func (a *App) ensureSigs() {
 	a.sigsOnce.Do(func() {
 		a.uiRev = ui.NewSignal(uint64(0))
 		a.statusRev = ui.NewSignal(uint64(0))
+		a.watchRev = ui.NewSignal(uint64(0))
 		a.prefsRev = ui.NewSignal(uint64(0))
 		a.toastRev = ui.NewSignal(uint64(0))
 	})
@@ -344,11 +347,21 @@ func (a *App) bumpUI() {
 	a.bumpTrayPanels()
 }
 
-// bumpStatus notifies views reading statusRev and mounted tray panels on the main thread.
+// bumpStatus notifies views reading statusRev, watchRev and mounted tray panels on the main thread.
 func (a *App) bumpStatus() {
 	a.ensureSigs()
 	bumpSignal(a.statusRev)
+	bumpSignal(a.watchRev)
 	a.bumpTrayPanels()
+}
+
+// bumpWatch notifies telemetry views (device card figures, host status panes,
+// Android device status) without churning statusRev or tray refreshes.
+func (a *App) bumpWatch() {
+	a.ensureSigs()
+	a.later(func() {
+		bumpSignal(a.watchRev)
+	})
 }
 
 // bumpPrefs notifies views reading prefsRev, uiRev and mounted tray panels on the main thread.
@@ -749,6 +762,7 @@ func (a *App) updateStatus(fn func()) {
 	a.mu.Unlock()
 	a.later(func() {
 		bumpSignal(a.statusRev)
+		bumpSignal(a.watchRev)
 		a.bumpTrayPanels()
 		if t != nil {
 			t.Refresh()

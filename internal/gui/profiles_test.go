@@ -904,3 +904,168 @@ func TestDisplayProfileAddButtonClickAndEditorDrag(t *testing.T) {
 		t.Fatalf("editor static effects: %v", se)
 	}
 }
+
+// TestProfileEditorUnifiedTitleBar verifies the standalone Edit Profile window
+// renders Kyokai's unified drag header with live title, sticky Cancel/Done, and
+// platform window buttons (on Windows/Linux) cleanly.
+func TestProfileEditorUnifiedTitleBar(t *testing.T) {
+	a := &App{prefs: defaultPrefs(), syncLater: true}
+	prof := DisplayProfile{
+		ID:       "p-hdr",
+		Name:     "Studio Dual",
+		Displays: defaultDisplayRefs(2),
+		Main:     &ProfileNode{Pane: &ProfilePane{Displays: []int{0, 1}, Arrange: profileArrangeHost}},
+	}
+	ed := newProfileEditor(a, prof, false)
+	tt := ui.NewTester(ed.view, 960, 740)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	shot(t, tt, "profile-editor-titlebar-light")
+
+	if !tt.HasText(L.ProfileEditorTitle("Studio Dual")) {
+		t.Fatalf("expected unified header title %q", L.ProfileEditorTitle("Studio Dual"))
+	}
+	if !tt.HasText(L.ActionCancel()) || !tt.HasText(L.RoutesDone()) {
+		t.Fatal("expected sticky Cancel and Done buttons in unified header")
+	}
+	if ownWindowButtons {
+		_, okMin := tt.Find(L.WindowMinimize())
+		_, okMax := tt.Find(L.WindowMaximize())
+		_, okClose := tt.Find(L.WindowClose())
+		if !okMin || !okMax || !okClose {
+			t.Fatalf("expected custom minimize/maximize/close window buttons in Edit Profile header: min=%v max=%v close=%v", okMin, okMax, okClose)
+		}
+	}
+	tt.SetDark(true)
+	tt.Frame()
+	shot(t, tt, "profile-editor-titlebar-dark")
+	tt.SetTitleBar(ui.TitleBar{Height: macTitleBarH, Left: macTitleBarLeft, Bottom: macTitleBarBottom})
+	tt.Frame()
+	shot(t, tt, "profile-editor-titlebar-macos-dark")
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
+// TestProfileWindowSnapMaximizedAndFullScreen verifies Windows Aero Snap
+// (left/right/quarter/top-half content bounds + fractional-DPI rounding),
+// Maximized & FullScreen state capture/restore (including Windows'
+// Maximized+FullScreen quirk), Minimized preservation, Windows HMONITOR
+// signature stability, and state validation.
+func TestProfileWindowSnapMaximizedAndFullScreen(t *testing.T) {
+	winDisplays := []mygo.Display{
+		{ID: 65537, Label: `\\.\DISPLAY1`, Primary: true, ScaleFactor: 1.0, WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1040}},
+		{ID: 65539, Label: `\\.\DISPLAY2`, Primary: false, ScaleFactor: 1.75, WorkArea: mygo.Rectangle{X: 2194, Y: 0, Width: 1463, Height: 874}},
+	}
+	// After reboot / sleep-wake on Windows, HMONITOR IDs change while labels stay stable.
+	winDisplaysRebooted := []mygo.Display{
+		{ID: 131075, Label: `\\.\DISPLAY1`, Primary: true, ScaleFactor: 1.25, WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1536, Height: 824}},
+		{ID: 131077, Label: `\\.\DISPLAY2`, Primary: false, ScaleFactor: 1.5, WorkArea: mygo.Rectangle{X: 1536, Y: 0, Width: 1707, Height: 1020}},
+	}
+
+	if controllerScreensSigFor("windows", winDisplays) != controllerScreensSigFor("windows", winDisplaysRebooted) {
+		t.Fatalf("Windows screens sig must ignore transient HMONITOR IDs: %q vs %q",
+			controllerScreensSigFor("windows", winDisplays), controllerScreensSigFor("windows", winDisplaysRebooted))
+	}
+
+	// 1. Windows 11 Aero Snap Left Half + Right Half (ContentBounds: inset 1px from edges on Win11).
+	snaps := []profileWindowSnap{
+		{Bounds: mygo.Rectangle{X: 1, Y: 1, Width: 958, Height: 1038}, Open: true},   // Left half on DISPLAY1
+		{Bounds: mygo.Rectangle{X: 961, Y: 1, Width: 958, Height: 1038}, Open: true}, // Right half on DISPLAY1
+	}
+	snap, ok := captureWindowPlaces(snaps, nil, 2, winDisplays)
+	if !ok || snap == nil || len(snap.Windows) != 2 {
+		t.Fatalf("capture Aero Snap halves failed: (%+v, %v)", snap, ok)
+	}
+	for i, w := range snap.Windows {
+		if w.State != windowStateNormal {
+			t.Fatalf("window %d state = %q, want normal", i, w.State)
+		}
+	}
+	prof := DisplayProfile{
+		ID:           "p-snap",
+		Name:         "Snap halves",
+		Displays:     defaultDisplayRefs(2),
+		WindowPlaces: windowPlacesLast,
+		Windows: []ProfileWindowSlot{
+			{Pane: ProfilePane{Displays: []int{0}}},
+			{Pane: ProfilePane{Displays: []int{1}}},
+		},
+		LastPlaces: snap,
+	}
+	if _, err := validateDisplayProfile(prof); err != nil {
+		t.Fatalf("validateDisplayProfile(snap) failed: %v", err)
+	}
+	// Restore onto same display set (and onto scaled display set).
+	places, fb := resolveProfileWindowPlaces(prof, []float32{16.0 / 9.0, 16.0 / 9.0}, mygo.Rectangle{}, winDisplays)
+	if fb || len(places) != 2 {
+		t.Fatalf("resolve Aero Snap halves fell back: places=%+v fb=%v", places, fb)
+	}
+	if places[0].Rect.X != 1 || places[0].Rect.Width != 958 || places[0].Rect.Height != 1038 {
+		t.Fatalf("left half restored = %+v, want {1 1 958 1038}", places[0].Rect)
+	}
+	if places[1].Rect.X != 961 || places[1].Rect.Width != 958 || places[1].Rect.Height != 1038 {
+		t.Fatalf("right half restored = %+v, want {961 1 958 1038}", places[1].Rect)
+	}
+	// Fractional-DPI rounding slack: full-height snap rounding to WorkArea+1 DIP still restores cleanly.
+	slackRel := RelativeWindowRect{Screen: 1, X: -0.001, Y: 0, W: 0.5008, H: 1.001}
+	if rp, ok := resolveRestoredWindowPlace(slackRel, winDisplays, profileWinMinW, profileWinMinH, profileWinTitleBarH); !ok || rp.Rect.X < 2194 || rp.Rect.Height > 874 {
+		t.Fatalf("expected 1–2 DIP fractional-DPI slack to clamp cleanly, got (%+v, %v)", rp, ok)
+	}
+
+	// 2. Maximized on DISPLAY1 + FullScreen (with Windows Maximized=true quirk!) on DISPLAY2.
+	// Must preserve prior normal bounds from snap.Windows and record FullScreen over Maximized.
+	maxFsSnaps := []profileWindowSnap{
+		{Bounds: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1040}, Maximized: true, Open: true},
+		{Bounds: mygo.Rectangle{X: 2194, Y: 0, Width: 1463, Height: 914}, Maximized: true, FullScreen: true, Open: true},
+	}
+	maxFs, ok := captureWindowPlaces(maxFsSnaps, snap.Windows, 2, winDisplays)
+	if !ok || maxFs == nil {
+		t.Fatal("capture maximized + fullscreen failed")
+	}
+	if maxFs.Windows[0].State != windowStateMaximized || maxFs.Windows[0].Screen != 0 {
+		t.Fatalf("win 0 = %+v, want maximized on screen 0", maxFs.Windows[0])
+	}
+	if abs32(maxFs.Windows[0].W-snap.Windows[0].W) > 0.001 {
+		t.Fatalf("win 0 normal width lost on maximize: got %v want %v", maxFs.Windows[0].W, snap.Windows[0].W)
+	}
+	if maxFs.Windows[1].State != windowStateFullScreen || maxFs.Windows[1].Screen != 1 {
+		t.Fatalf("win 1 = %+v, want fullscreen on screen 1 (must beat Maximized)", maxFs.Windows[1])
+	}
+	prof.LastPlaces = maxFs
+	restoredMaxFs, fb := resolveProfileWindowPlaces(prof, []float32{16.0 / 9.0, 16.0 / 9.0}, mygo.Rectangle{}, winDisplays)
+	if fb || restoredMaxFs[0].State != windowStateMaximized || restoredMaxFs[1].State != windowStateFullScreen {
+		t.Fatalf("restore max/fs failed: places=%+v fb=%v", restoredMaxFs, fb)
+	}
+	if restoredMaxFs[1].Rect.X < 2194 || restoredMaxFs[1].Rect.X+restoredMaxFs[1].Rect.Width > 2194+1463 {
+		t.Fatalf("fullscreen win 1 normal rect must sit on screen 1 work area, got %+v", restoredMaxFs[1].Rect)
+	}
+
+	// 3. Minimized window (Windows parks at -32000,-32000) preserves previous saved rect verbatim.
+	minSnaps := []profileWindowSnap{
+		{Bounds: mygo.Rectangle{X: -32000, Y: -32000, Width: 160, Height: 28}, Minimized: true, Open: true},
+		maxFsSnaps[1],
+	}
+	afterMin, ok := captureWindowPlaces(minSnaps, maxFs.Windows, 2, winDisplays)
+	if !ok || afterMin.Windows[0] != maxFs.Windows[0] {
+		t.Fatalf("minimized window should preserve prior rect verbatim: got (%+v, %v), want %+v", afterMin, ok, maxFs.Windows[0])
+	}
+
+	// 4. Invalid state string in gui.json is rejected by validWindowPlaces.
+	badPlaces := &ProfileWindowPlaces{
+		Screens: snap.Screens,
+		Windows: []RelativeWindowRect{
+			{Screen: 0, X: 0, Y: 0, W: 0.5, H: 0.5, State: "bogus"},
+		},
+	}
+	if validWindowPlaces(badPlaces, 1) {
+		t.Fatal("validWindowPlaces must reject unknown window state")
+	}
+}

@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"image"
 	"slices"
 	"sync"
@@ -1420,5 +1421,399 @@ func TestMobileProfilesManagementDeviceDefaultAndQuickSwitch(t *testing.T) {
 	}
 	if se := tt.StaticEffects(); len(se) > 0 {
 		t.Fatalf("mobile profiles static effects: %v", se)
+	}
+}
+
+// TestMobileStatusSingleColumnNoFlickerAndBottomScroll verifies that on narrow
+// phones (< 396 dp), Device Detail Status renders strictly 1-column on the
+// very first frame and on every single frame after watch/status ticks (never
+// flashing 2-col -> 1-col), and never clamps bottom-scrolled Device Detail up.
+func TestMobileStatusSingleColumnNoFlickerAndBottomScroll(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.syncLater = true
+	a.initMobile()
+	a.status.Network.State = "online"
+	now := time.Now().UnixMilli()
+	a.status.Recent = []localapi.RecentDevice{{
+		DeviceID: "657365333",
+		Last:     1797400000,
+		Features: []string{"wake", "tunnel"},
+		Saved:    localapi.Saved{Password: true, SSH: true},
+		About:    localapi.About{Name: "Studio Mini", Maker: "Apple", Model: "Mac16,10", OS: "macos"},
+	}}
+	a.status.Network.Devices = []localapi.NetworkDevice{{DeviceID: "657365333", Path: "direct", LatencyMS: 5}}
+	makeSample := func(cpu float64) *localapi.SystemSample {
+		return &localapi.SystemSample{
+			CPU:      localapi.CPUUse{Usage: cpu, User: cpu * 0.7, System: cpu * 0.3, Cores: 8},
+			Memory:   localapi.Usage{Used: 8_000_000_000, Total: 16_000_000_000},
+			Disk:     localapi.Usage{Used: 200_000_000_000, Total: 512_000_000_000},
+			Net:      localapi.NetRates{RxBps: 100_000, TxBps: 50_000},
+			GPU:      &localapi.GPUUse{Usage: 22},
+			Battery:  &localapi.Battery{Percent: 85, Charging: true},
+			UptimeS:  7200,
+			Services: []string{serviceSSH, serviceRDP},
+			Offers:   []string{localapi.PermViewScreen, localapi.PermSeeStatus, localapi.PermUseSSH},
+		}
+	}
+	a.status.Watching = []localapi.Watched{{DeviceID: "657365333", State: "watching", ReceivedAt: now, Sample: makeSample(15)}}
+	a.mobile.selectedDev = "657365333"
+
+	tt := ui.NewTester(a.MobileView, 360, 740)
+	defer tt.Close()
+
+	assertSingleColumn := func(step string) {
+		cpuR, ok1 := tt.Find(L.StatusCPU())
+		memR, ok2 := tt.Find(L.StatusMemory())
+		if !ok1 || !ok2 {
+			t.Fatalf("%s: CPU/Memory tiles not found", step)
+		}
+		if abs32(cpuR.X-memR.X) > 2 || memR.Y <= cpuR.Y+20 {
+			t.Fatalf("%s: expected 1-column stack on 360dp phone, got CPU=%+v Memory=%+v", step, cpuR, memR)
+		}
+	}
+
+	// Very first frame must already be 1-column (no 2-col flash).
+	tt.Frame()
+	assertSingleColumn("frame 1")
+	tt.Frame()
+	assertSingleColumn("frame 2")
+
+	// Fire watch ticks and full status pushes, asserting SINGLE-FRAME stability!
+	for i := range 3 {
+		a.bumpWatch()
+		tt.Frame()
+		assertSingleColumn(fmt.Sprintf("single frame after bumpWatch #%d", i))
+
+		st := *a.status
+		st.Watching = []localapi.Watched{{
+			DeviceID: "657365333", State: "watching", ReceivedAt: time.Now().UnixMilli(),
+			Sample: makeSample(20 + float64(i*7)),
+		}}
+		a.statusPushed(&st)
+		tt.Frame()
+		assertSingleColumn(fmt.Sprintf("single frame after statusPushed #%d", i))
+	}
+
+	// Scroll all the way to the bottom, then trigger ticks & verify zero upward clamp!
+	for range 8 {
+		tt.Scroll(ui.Point{X: 180, Y: 360}, 0, 400)
+		tt.Frame()
+	}
+	rmBefore, ok := tt.Find(L.MobileRemoveDevice())
+	if !ok {
+		t.Fatal("Remove device button not found at bottom")
+	}
+	for range 3 {
+		st := *a.status
+		st.Watching = []localapi.Watched{{
+			DeviceID: "657365333", State: "watching", ReceivedAt: time.Now().UnixMilli(),
+			Sample: makeSample(45),
+		}}
+		a.statusPushed(&st)
+		tt.Frame()
+		a.bumpWatch()
+		tt.Frame()
+	}
+	rmAfter, ok := tt.Find(L.MobileRemoveDevice())
+	if !ok {
+		t.Fatal("Remove device button disappeared")
+	}
+	if rmAfter.Y > rmBefore.Y+4 {
+		t.Fatalf("bottom-scrolled Device Detail snapped upward after status ticks: before.Y=%v after.Y=%v", rmBefore.Y, rmAfter.Y)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
+// mockTouchHost records SetTouchBounds calls so tests can verify Android
+// TouchBridge capture turns on for active sessions and turns off whenever an
+// overlay (Arrange Displays, Profile Editor, sheets) opens.
+type mockTouchHost struct {
+	androidhost.Host
+	mu       sync.Mutex
+	captured bool
+	calls    int
+}
+
+func (m *mockTouchHost) SetTouchBounds(capture bool, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ float64) {
+	m.mu.Lock()
+	m.captured = capture
+	m.calls++
+	m.mu.Unlock()
+}
+
+func (m *mockTouchHost) SetSessions(string) {}
+
+// TestMobileKeyboardMutualExclusionAndOverlayTouchBlock verifies that:
+//  1. A connected mobile viewer stage does not trigger Android's system IME
+//     while Kyokai's custom keyboard is open (no TextInputClient on mobile stage).
+//  2. Opening "Type Text" (system IME) closes Kyokai's custom keyboard so both
+//     keyboards never appear simultaneously.
+//  3. Opening Arrange Displays or Mobile Profile Editor suppresses native
+//     TouchBridge capture (SetTouchBounds(false)) and restores it when closed.
+func TestMobileKeyboardMutualExclusionAndOverlayTouchBlock(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.syncLater = true
+	a.initMobile()
+	th := &mockTouchHost{}
+	a.mobile.host = th
+	v := a.newViewer("657365333", localapi.About{Name: "Desk Rig", OS: "windows"}, desktopWant, false, 0)
+	v.mu.Lock()
+	v.phase = localapi.SessionInfo{ID: 1, State: "connected", Peer: localapi.About{Name: "Desk Rig", OS: "windows"}}
+	v.start = videoStart{Width: 1920, Height: 1080}
+	v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+	v.mu.Unlock()
+	a.mobile.activeSession = v.tabKey()
+
+	var viewCtx *ui.Context
+	tt := ui.NewTester(func() {
+		viewCtx = ui.Current()
+		a.MobileView()
+	}, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	u := a.mobile.views[v.tabKey()]
+	if u == nil || !u.kbOpen {
+		t.Fatalf("expected auto-open Kyokai keyboard on portrait 16:9 letterbox, got u=%v", u)
+	}
+	if viewCtx.FocusTakesText() {
+		t.Fatal("connected mobile viewer stage must not request system IME (FocusTakesText() == true)")
+	}
+	th.mu.Lock()
+	activeCap := th.captured
+	th.mu.Unlock()
+	if !activeCap {
+		t.Fatal("expected TouchBridge capture ON while connected session has no overlay open")
+	}
+
+	// Opening Type Text ("Aa") must close Kyokai's custom keyboard and pause TouchBridge.
+	if err := tt.Click("Aa"); err != nil {
+		t.Fatalf("click Aa (Type Text) button on custom keyboard: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.mobile.typeTextOpen {
+		t.Fatal("expected Type Text sheet to open")
+	}
+	if u.kbOpen {
+		t.Fatal("Kyokai custom keyboard must close when Type Text (system IME) opens")
+	}
+	th.mu.Lock()
+	ttCap := th.captured
+	th.mu.Unlock()
+	if ttCap {
+		t.Fatal("TouchBridge must not capture while Type Text sheet is open")
+	}
+
+	// Close Type Text -> TouchBridge resumes; open Arrange Displays -> TouchBridge turns OFF!
+	a.mobile.typeTextOpen = false
+	a.mobile.bump()
+	tt.Frame()
+	th.mu.Lock()
+	resumedCap := th.captured
+	th.mu.Unlock()
+	if !resumedCap {
+		t.Fatal("expected TouchBridge capture to resume after closing Type Text")
+	}
+
+	a.mobile.arrangeSheetOpen = true
+	a.mobile.bump()
+	tt.Frame()
+	th.mu.Lock()
+	arrCap := th.captured
+	th.mu.Unlock()
+	if arrCap {
+		t.Fatal("TouchBridge must turn OFF while Select & arrange displays overlay is open")
+	}
+
+	a.mobile.arrangeSheetOpen = false
+	a.openMobileProfileEditor(DisplayProfile{
+		ID:       "p-touch",
+		Name:     "Touch Guard",
+		Displays: defaultDisplayRefs(2),
+		Main:     &ProfileNode{Pane: &ProfilePane{Displays: []int{0, 1}, Arrange: profileArrangeHost}},
+	}, false)
+	tt.Frame()
+	th.mu.Lock()
+	peCap := th.captured
+	th.mu.Unlock()
+	if peCap {
+		t.Fatal("TouchBridge must turn OFF while Mobile Profile Editor overlay is open")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
+// TestMobileFloatingDockClearanceAndSettingsNoSnapBack verifies that:
+//  1. Settings sub-pages (Input, This Device, etc.) leave bottom clearance above
+//     the floating navigation island so bottom controls scroll above the dock.
+//  2. Periodic status ticks, watch ticks, and toggling prefs never snap Settings
+//     ScrollViews back to the top.
+//  3. Wide-mode Settings left category ScrollView stays mounted across page
+//     switches without snapping back to the top.
+//  4. Clipboard History sheet ScrollView stays mounted across toast / clipRev
+//     updates without snapping back to the top.
+func TestMobileFloatingDockClearanceAndSettingsNoSnapBack(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.syncLater = true
+	a.initMobile()
+	a.prefs.NavPlacement = "bottom"
+	a.mobile.navTab = 2
+	a.mobile.settingsPage = mobSetInput
+	a.mobile.settingsOpen = true
+
+	tt := ui.NewTester(a.MobileView, 390, 700)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	// Floating island top edge sits at H - mobileIslandBottom - mobileIslandH = 700 - 12 - 64 = 624.
+	dockTop := float32(700) - mobileIslandBottom - mobileIslandH
+
+	// Scroll Settings › Input all the way to the bottom.
+	for range 8 {
+		tt.Scroll(ui.Point{X: 195, Y: 320}, 0, 300)
+		tt.Frame()
+	}
+	bottomItem, ok := tt.Find(L.MobileLaptopSafeArea())
+	if !ok {
+		t.Fatalf("bottom Input toggle not found: %q", tt.Texts())
+	}
+	if bottomItem.Y+bottomItem.H > dockTop+2 {
+		t.Fatalf("bottom Settings › Input control overlaps floating dock: itemBottom=%v dockTop=%v", bottomItem.Y+bottomItem.H, dockTop)
+	}
+	shot(t, tt, "mobile-settings-input-bottom-clearance")
+
+	// Trigger status push, watch tick, and prefs toggle: scroll must NOT snap back to top!
+	beforeY := bottomItem.Y
+	st := *a.status
+	a.statusPushed(&st)
+	a.bumpWatch()
+	a.mu.Lock()
+	cur := a.prefs
+	cur.PictureTop = !cur.PictureTop
+	a.mu.Unlock()
+	a.setPrefs(cur)
+	tt.Frame()
+	tt.Frame()
+
+	afterItem, ok := tt.Find(L.MobileLaptopSafeArea())
+	if !ok {
+		t.Fatal("bottom Input toggle disappeared after status/prefs updates")
+	}
+	if afterItem.Y > beforeY+10 {
+		t.Fatalf("Settings › Input snapped back to top after updates: beforeY=%v afterY=%v", beforeY, afterItem.Y)
+	}
+
+	// Verify Clipboard History sheet ScrollView does not snap back on toast / ms.bump / clipRev.
+	v := a.newViewer("657365333", localapi.About{Name: "Desk Rig"}, desktopWant, false, 0)
+	v.mu.Lock()
+	for i := range 12 {
+		v.clip.history = append(v.clip.history, clipEntry{
+			at:   time.Now().Add(-time.Duration(i) * time.Second),
+			text: fmt.Sprintf("Clipboard entry #%02d with enough text to scroll cleanly", i),
+			host: i%2 == 0,
+		})
+	}
+	v.mu.Unlock()
+	a.mobile.clipSheetOpen = true
+	a.mobile.bump()
+	tt.Frame()
+	tt.Frame()
+
+	for range 6 {
+		tt.Scroll(ui.Point{X: 195, Y: 480}, 0, 250)
+		tt.Frame()
+	}
+	entry11Before, ok := tt.Find("Clipboard entry #11 with enough text to scroll cleanly")
+	if !ok {
+		t.Fatal("last clipboard entry not found after scrolling")
+	}
+	a.update(func() { a.setToast(L.MobileCopied(), false) })
+	a.mobile.bump()
+	v.bumpClip()
+	tt.Frame()
+	tt.Frame()
+	entry11After, ok := tt.Find("Clipboard entry #11 with enough text to scroll cleanly")
+	if !ok {
+		t.Fatal("last clipboard entry disappeared after toast/clipRev")
+	}
+	if entry11After.Y > entry11Before.Y+10 {
+		t.Fatalf("Clipboard sheet snapped back to top on toast/clipRev: beforeY=%v afterY=%v", entry11Before.Y, entry11After.Y)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+
+	// Verify wide-mode Settings left category ScrollView stays scrolled across page switches.
+	a.mobile.clipSheetOpen = false
+	a.mobile.navTab = 2
+	a.mobile.settingsPage = mobSetDevice
+	a.mobile.bump()
+	ttWide := ui.NewTester(a.MobileView, 960, 420)
+	defer ttWide.Close()
+	ttWide.Frame()
+	ttWide.Frame()
+	for range 5 {
+		ttWide.Scroll(ui.Point{X: 160, Y: 220}, 0, 180)
+		ttWide.Frame()
+	}
+	aboutBefore, ok := ttWide.Find(L.MobileSectionAbout())
+	if !ok {
+		t.Fatal("About category not found in wide Settings rail")
+	}
+	if err := ttWide.Click(L.MobileSectionAbout()); err != nil {
+		t.Fatalf("click About category: %v", err)
+	}
+	ttWide.Frame()
+	ttWide.Frame()
+	aboutAfter, ok := ttWide.Find(L.MobileSectionAbout())
+	if !ok {
+		t.Fatal("About category disappeared after switching Settings page")
+	}
+	if aboutAfter.Y > aboutBefore.Y+10 {
+		t.Fatalf("wide Settings left category ScrollView snapped back to top on page switch: beforeY=%v afterY=%v", aboutBefore.Y, aboutAfter.Y)
+	}
+	if u := ttWide.Untracked(); len(u) > 0 {
+		t.Fatalf("wide settings untracked reads: %v", u)
+	}
+	if w := ttWide.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("wide settings owned writes: %v", w)
+	}
+	if se := ttWide.StaticEffects(); len(se) > 0 {
+		t.Fatalf("wide settings static effects: %v", se)
 	}
 }

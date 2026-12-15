@@ -263,14 +263,12 @@ func (a *App) watchLoop() {
 		}
 		a.syncWatch()
 		a.probeRoutes(time.Now())
-		if !a.homeVisible() {
-			continue
-		}
 		a.mu.Lock()
 		watching := a.status != nil && len(a.status.Watching) > 0
+		statusOpen := len(a.statuses) > 0
 		a.mu.Unlock()
-		if watching {
-			a.updateStatus(func() {})
+		if watching && (a.homeVisible() || statusOpen) {
+			a.bumpWatch()
 		}
 	}
 }
@@ -748,7 +746,31 @@ func (a *App) deviceCard(r deviceRow, path localapi.NetworkDevice, online, onNet
 		Border)).Children(func() {
 		a.cardHeader(r, online, live, connected, menuServices(sample, r.features))
 		a.cardPath(r, path, online, onNetwork, live)
-		a.cardFigures(r, w, rings, fresh, now)
+		ui.Dynamic(func() {
+			a.watchRev.Get()
+			a.mu.Lock()
+			var cw *localapi.Watched
+			if a.status != nil {
+				for _, x := range a.status.Watching {
+					if x.DeviceID == r.id {
+						x := x
+						cw = &x
+						break
+					}
+				}
+			}
+			var cr hostRings
+			if hr := a.watch.rings[r.id]; hr != nil {
+				cr = *hr
+			}
+			a.mu.Unlock()
+			cNow := a.nowTime()
+			cFresh := statusNone
+			if cw != nil {
+				cFresh = statusFreshness(cw.ReceivedAt, cNow)
+			}
+			a.cardFigures(r, cw, &cr, cFresh, cNow)
+		})
 		ui.Box().Style(style.Grow(1))
 		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 			var main ui.Element

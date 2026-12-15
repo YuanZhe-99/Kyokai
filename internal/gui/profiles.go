@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -28,6 +29,11 @@ const (
 
 	windowPlacesBeside = "beside"
 	windowPlacesLast   = "last"
+
+	// Restorable window states for RelativeWindowRect.State.
+	windowStateNormal     = ""
+	windowStateMaximized  = "maximized"
+	windowStateFullScreen = "fullscreen"
 
 	profileArrangeHost   = "host"
 	profileArrangeRow    = "row"
@@ -97,14 +103,16 @@ type ProfileWindowSlot struct {
 	Pane ProfilePane `json:"pane"`
 }
 
-// RelativeWindowRect records an independent window's bounds as fractions of
-// its controller display's logical work area.
+// RelativeWindowRect records an independent window's normal (unmaximized)
+// content-area bounds as fractions of its controller display's logical work
+// area, plus its window state ("", "maximized", or "fullscreen").
 type RelativeWindowRect struct {
 	Screen int     `json:"screen"`
 	X      float32 `json:"x"`
 	Y      float32 `json:"y"`
 	W      float32 `json:"w"`
 	H      float32 `json:"h"`
+	State  string  `json:"state,omitempty"`
 }
 
 // ProfileWindowPlaces snapshots where a profile's independent windows last sat
@@ -167,10 +175,15 @@ type profileDraftStatus struct {
 // active DisplayProfile on one device so "Where they were last time" snapshots
 // are updated only while all of the profile's windows are open.
 type profileWindowGroup struct {
-	device    string
-	profileID string
-	windows   []*viewerWindow
-	offs      []func()
+	device      string
+	profileID   string
+	windows     []*viewerWindow
+	offs        []func()
+	mu          sync.Mutex
+	last        []RelativeWindowRect
+	timer       *time.Timer
+	settleUntil time.Time
+	detached    bool
 }
 
 // referenceSizeSource describes one option for initial or reset reference sizes.
@@ -483,6 +496,11 @@ func validWindowPlaces(lp *ProfileWindowPlaces, winCount int) bool {
 	}
 	for _, r := range lp.Windows {
 		if r.Screen < 0 || !finite32(r.X) || !finite32(r.Y) || !finite32(r.W) || !finite32(r.H) || r.W <= 0 || r.H <= 0 {
+			return false
+		}
+		switch r.State {
+		case windowStateNormal, windowStateMaximized, windowStateFullScreen:
+		default:
 			return false
 		}
 	}
@@ -1559,7 +1577,7 @@ func (a *App) openProfileEditor(draft DisplayProfile, isNew bool) {
 	}
 
 	ed := newProfileEditor(a, draft, isNew)
-	win := mygo.NewWindow(mygo.WindowOptions{
+	win := mygo.NewWindow(TitleBarOptions(mygo.WindowOptions{
 		Title:           L.ProfileEditorTitle(draft.Name),
 		Width:           profileEditorW,
 		Height:          profileEditorH,
@@ -1568,7 +1586,7 @@ func (a *App) openProfileEditor(draft DisplayProfile, isNew bool) {
 		AutoHideMenuBar: true,
 		Hidden:          true,
 		Content:         ui.View(ed.view),
-	})
+	}))
 	ed.win = win
 	win.SetContentProtection(!showCapture)
 	win.OnClosed(func() {
@@ -1610,13 +1628,20 @@ func (ed *profileEditor) save() bool {
 	return true
 }
 
-// view draws the complete Profile editor window: top name + Cancel/Done bar,
+// view draws the complete Profile editor window: Kyokai's unified drag header
+// (with Cancel/Done and platform window controls), the profile name field,
 // upper Reference displays strip + inspector + mismatch radio, and lower
 // Session windows workspace + small-window placement + Advanced allow gaps.
 func (ed *profileEditor) view() {
 	ed.ensureSigs()
 	c := ui.Current()
 	c.SetThemes(readableTheme(ui.LightTheme()), readableTheme(ui.DarkTheme()))
+	c.Root().Style(s.Background(func() s.Color {
+		if c.Vibrancy().Get() {
+			return s.Transparent
+		}
+		return s.Palette.Surface
+	}))
 	root := ui.Box().Key("pe-root").Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background),
 	)
@@ -1626,17 +1651,23 @@ func (ed *profileEditor) view() {
 	})
 
 	root.Children(func() {
-		ui.ScrollView().Key("pe-scroll").Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Padding(profileEditorPad), s.Gap(16),
+		ui.Column().Key("pe-frame").Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		).Children(func() {
-			// 1. Top bar: Name input + Cancel / Done.
-			ed.topBarView()
+			ed.windowHeaderView(c)
 			ui.Divider()
-			// 2. Upper section: Reference displays strip + selected inspector + mismatch policy.
-			ed.referenceSectionView(c)
-			ui.Divider()
-			// 3. Lower section: Session windows + split/window actions + small-window placement + Advanced.
-			ed.sessionWindowsSectionView(c)
+			ui.ScrollView().Key("pe-scroll").Style(
+				s.Grow(1), s.Basis(0), s.Width(s.Fill), s.MinHeight(0), s.Padding(profileEditorPad), s.Gap(16),
+			).Children(func() {
+				// 1. Profile name row.
+				ed.topBarView()
+				ui.Divider()
+				// 2. Upper section: Reference displays strip + selected inspector + mismatch policy.
+				ed.referenceSectionView(c)
+				ui.Divider()
+				// 3. Lower section: Session windows + split/window actions + small-window placement + Advanced.
+				ed.sessionWindowsSectionView(c)
+			})
 		})
 
 		// Floating drag ghost pill while dragging a display across strip/panes.
@@ -1661,27 +1692,42 @@ func (ed *profileEditor) view() {
 	})
 }
 
-// topBarView renders the profile name field and Cancel/Done buttons.
-func (ed *profileEditor) topBarView() {
-	ed.mu.Lock()
-	initName := ed.draft.Name
-	ed.mu.Unlock()
-	nameSig := ui.NewSignal(initName)
-
-	ui.Row().Key("pe-top").Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-		ui.Text(L.ProfilesName()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
-		ui.TextInput(nameSig).Placeholder(L.ProfilesNamePlaceholder()).Key("pe-name").Style(s.Width(280)).OnChange(func() {
-			next := nameSig.Peek()
-			ed.mu.Lock()
-			ed.draft.Name = next
-			win := ed.win
-			ed.mu.Unlock()
-			if win != nil {
-				win.SetTitle(L.ProfileEditorTitle(next))
+// windowHeaderView renders Kyokai's unified custom title bar for the standalone
+// Profile editor window: macOS traffic-light clearance, draggable title area,
+// Cancel/Done actions, and Windows/Linux window buttons.
+func (ed *profileEditor) windowHeaderView(c *ui.Context) {
+	head := ui.Row().Key("pe-header").Style(
+		s.Width(s.Fill),
+		s.Height(func() float32 {
+			h, _, _ := titleBarMetrics(c.TitleBar().Get(), paneHeaderH, paneButton)
+			return h
+		}),
+		s.NoShrink(true),
+		s.Padding(func() s.Edges {
+			bar := c.TitleBar().Get()
+			left := float32(14)
+			var topP, botP float32
+			if bar.Left > 0 {
+				left = bar.Left + 10
+				_, topP, botP = titleBarMetrics(bar, paneHeaderH, paneButton)
 			}
-			ed.bump()
+			return s.Edges{Top: topP, Right: 8, Bottom: botP, Left: left}
+		}),
+		s.Gap(8), s.Align(s.Center),
+		s.Background(s.Palette.Background),
+	).DragWindow()
+	head.Children(func() {
+		ui.Icon(barDisplay).Style(s.FontSize(navIconSize), s.TextColor(s.Palette.TextMuted))
+		ui.Box().Style(s.MinWidth(0), s.MaxWidth(360), s.Overflow(s.Clip)).Children(func() {
+			ui.Text(func() string {
+				ed.rev.Get()
+				ed.mu.Lock()
+				name := ed.draft.Name
+				ed.mu.Unlock()
+				return L.ProfileEditorTitle(name)
+			}).Key("pe-win-title").Style(s.FontSize(sizeBody), s.FontWeight(s.Bold), s.SingleLine(true))
 		})
-		ui.Row().Style(s.Grow(1))
+		ui.Box().Key("pe-header-drag").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill)).DragWindow()
 		ui.Button(L.ActionCancel()).Key("pe-cancel").OnClick(func() {
 			ed.close()
 		})
@@ -1693,6 +1739,30 @@ func (ed *profileEditor) topBarView() {
 			ui.PrimaryButton(L.RoutesDone()).Key("pe-done").Disabled(!st.valid).OnClick(func() {
 				ed.save()
 			})
+		})
+		windowButtons("pe-win", ed.win, false)
+	})
+}
+
+// topBarView renders the profile name field at the top of the editor body.
+func (ed *profileEditor) topBarView() {
+	ed.mu.Lock()
+	initName := ed.draft.Name
+	ed.mu.Unlock()
+	nameSig := ui.NewSignal(initName)
+
+	ui.Row().Key("pe-top").Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+		ui.Text(L.ProfilesName()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+		ui.TextInput(nameSig).Placeholder(L.ProfilesNamePlaceholder()).Key("pe-name").Style(s.Width(320)).OnChange(func() {
+			next := nameSig.Peek()
+			ed.mu.Lock()
+			ed.draft.Name = next
+			win := ed.win
+			ed.mu.Unlock()
+			if win != nil {
+				win.SetTitle(L.ProfileEditorTitle(next))
+			}
+			ed.bump()
 		})
 	})
 }

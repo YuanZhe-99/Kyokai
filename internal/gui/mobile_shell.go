@@ -113,8 +113,10 @@ type mobileShellMode struct {
 }
 
 // mobileNavInset returns the bottom scroll padding needed so content scrolls
-// cleanly above the floating navigation island (or system gesture bar when the
-// side rail is active).
+// cleanly above the floating navigation island (or clears comfortably when the
+// side rail is active or the system keyboard hides the island).
+// Notes: MyGo's root container and ScrollView extendUnderBottom already reserve
+// SafeArea().Bottom, so safeBottom must not be added a second time here.
 func (a *App) mobileNavInset(c *ui.Context) float32 {
 	a.prefsRev.Get()
 	if a.mobile != nil {
@@ -122,6 +124,9 @@ func (a *App) mobileNavInset(c *ui.Context) float32 {
 	}
 	winW := c.Size().Get().Width
 	safeBottom := c.SafeArea().Get().Bottom
+	if safeBottom > mobileKeyboardThreshold {
+		return 16
+	}
 	wide := winW >= mobileWideMinW
 	a.mu.Lock()
 	navPlacement := a.prefs.NavPlacement
@@ -131,9 +136,9 @@ func (a *App) mobileNavInset(c *ui.Context) float32 {
 	}
 	useSide := navPlacement == "side" || (navPlacement == "side_on_wide" && wide)
 	if useSide {
-		return max(safeBottom, 16) + 12
+		return 20
 	}
-	return mobileIslandH + mobileIslandBottom + safeBottom + 16
+	return mobileIslandH + mobileIslandBottom + 16
 }
 
 func (a *App) mobileShellLayout() {
@@ -302,7 +307,7 @@ func (a *App) mobileIsland(mc mobileColors) {
 	}, func() {
 		ui.Row().Key("mob-island-wrap").Style(
 			style.Position(style.Absolute), style.Left(16), style.Right(16),
-			style.Bottom(func() float32 { return mobileIslandBottom + c.SafeArea().Get().Bottom }),
+			style.Bottom(mobileIslandBottom),
 			style.Justify(style.Center),
 		).Children(func() {
 			ui.Row().Key("mob-nav-island").Style(
@@ -386,20 +391,39 @@ func (a *App) mobileRailView(mc mobileColors, onRight bool) {
 	c := ui.Current()
 	ms := a.mobile
 	items := mobileNavItems("")
-	insets := c.SafeArea().Peek()
-	top, right, bottom, left := insets.Top, insets.Right, insets.Bottom, insets.Left
-	railBot := bottom
-	if railBot > mobileKeyboardThreshold {
-		railBot = 0
+	safe := c.SafeArea()
+	railEdges := func() (top, right, railBot, left float32) {
+		insets := safe.Get()
+		top, right, railBot, left = insets.Top, insets.Right, insets.Bottom, insets.Left
+		if railBot > mobileKeyboardThreshold {
+			railBot = 0
+		}
+		return
 	}
 	attrs := []style.Attr{
 		style.Height(style.Fill), style.Gap(12), style.NoShrink(true),
 		style.Align(style.Center), style.Background(mc.SurfaceContainer),
-	}
-	if onRight {
-		attrs = append(attrs, style.Width(mobileRailW+right), style.Margin(-top, -right, -railBot, 0), style.Padding(14+top, 8+right, 14+railBot, 8))
-	} else {
-		attrs = append(attrs, style.Width(mobileRailW+left), style.Margin(-top, 0, -railBot, -left), style.Padding(14+top, 8, 14+railBot, 8+left))
+		style.Width(func() style.Length {
+			_, right, _, left := railEdges()
+			if onRight {
+				return style.Px(mobileRailW + right)
+			}
+			return style.Px(mobileRailW + left)
+		}),
+		style.Margin(func() style.Edges {
+			top, right, railBot, left := railEdges()
+			if onRight {
+				return style.Edges{Top: -top, Right: -right, Bottom: -railBot}
+			}
+			return style.Edges{Top: -top, Bottom: -railBot, Left: -left}
+		}),
+		style.Padding(func() style.Edges {
+			top, right, railBot, left := railEdges()
+			if onRight {
+				return style.Edges{Top: 14 + top, Right: 8 + right, Bottom: 14 + railBot, Left: 8}
+			}
+			return style.Edges{Top: 14 + top, Right: 8, Bottom: 14 + railBot, Left: 8 + left}
+		}),
 	}
 	rail := ui.Column().Key("mob-rail").Style(attrs...).Role(ui.RoleTabList)
 	rail.Children(func() {
@@ -433,8 +457,8 @@ func (a *App) mobileRailView(mc mobileColors, onRight bool) {
 						}
 						return style.Transparent
 					}),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
 				)
-				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})
 				pill.Children(func() {
 					ui.Icon(dest.icon).Style(style.FontSize(20), style.TextColor(fgFn))
 					if idx == 1 {
@@ -497,14 +521,19 @@ func (a *App) mobileDevicesTab(mc mobileColors, wide bool) {
 			})
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
 			ui.Column().Key("mob-dev-right").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+				rightCtx := ui.Current()
 				ui.DynamicOn(func() string {
 					ms.rev.Get()
 					return ms.selectedDev
 				}, func(sel string) {
 					if sel == "" {
-						emptyState("mob-pick-dev", func() {
-							ui.Icon(navHome).Style(style.FontSize(36), style.TextColor(mc.OnSurfaceVariant))
-						}, L.MobileNoDeviceSelected(), "", nil)
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(func() style.Edges {
+							return style.Edges{Bottom: a.mobileNavInset(rightCtx)}
+						})).Children(func() {
+							emptyState("mob-pick-dev", func() {
+								ui.Icon(navHome).Style(style.FontSize(36), style.TextColor(mc.OnSurfaceVariant))
+							}, L.MobileNoDeviceSelected(), "", nil)
+						})
 						return
 					}
 					a.mobileDeviceDetail(mc, sel, false)
@@ -552,7 +581,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 	})
 
 	devCtx := ui.Current()
-	ui.ScrollView().Key("mob-dev-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+	ui.ScrollView().Key("mob-dev-scroll").TrackScroll(ms.devListScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 		return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(devCtx), Left: 16}
 	}), style.Gap(12)).Children(func() {
 		// Legacy AI discontinued notice (only shown when leftover AI files/prefs remain).
@@ -652,10 +681,14 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 					m3FilledButton(mc, "mob-conn-btn", L.MobileConnect(), !ready).Style(style.Height(44)).OnClick(connectNow)
 				})
 			})
-			a.mu.Lock()
-			recentTargets := slices.Clone(a.prefs.MobileRecentTargets)
-			a.mu.Unlock()
-			if len(recentTargets) > 0 {
+			ui.Dynamic(func() {
+				a.prefsRev.Get()
+				a.mu.Lock()
+				recentTargets := slices.Clone(a.prefs.MobileRecentTargets)
+				a.mu.Unlock()
+				if len(recentTargets) == 0 {
+					return
+				}
 				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(6)).Key("mob-recent-targets").Children(func() {
 					for i, rt := range recentTargets {
 						rt := rt
@@ -672,7 +705,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 						})
 					}
 				})
-			}
+			})
 		})
 
 		// Filter control & live device list (reacts to statusRev and filterMode).
@@ -686,16 +719,6 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 			onlineMap := map[string]localapi.NetworkDevice{}
 			for _, d := range st.Network.Devices {
 				onlineMap[d.DeviceID] = d
-			}
-			watched := map[string]localapi.Watched{}
-			for _, w := range st.Watching {
-				watched[w.DeviceID] = w
-			}
-			ringsMap := make(map[string]hostRings, len(rows))
-			for _, r := range rows {
-				if rg := a.watch.rings[r.id]; rg != nil {
-					ringsMap[r.id] = *rg
-				}
 			}
 			a.mu.Unlock()
 
@@ -742,12 +765,9 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 				}, L.MobileNoDevices(), hint, nil)
 			}
 
-			now := time.Now()
 			for _, r := range filtered {
 				r := r
 				path, on := onlineMap[r.id]
-				w, hasW := watched[r.id]
-				rings := ringsMap[r.id]
 				selected := masterPane && ms.selectedDev == r.id
 				cardBg := mc.SurfaceContainerLow
 				borderCol := mc.OutlineVariant.Alpha(0.45)
@@ -796,9 +816,28 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 							a.mobileOpenDesktop(r.id, "")
 						})
 					})
-					if hasW {
-						a.mobileCompactStatusStrip(mc, r.id, &w, &rings, now)
-					}
+					ui.Dynamic(func() {
+						a.watchRev.Get()
+						a.mu.Lock()
+						var cw *localapi.Watched
+						if a.status != nil {
+							for _, x := range a.status.Watching {
+								if x.DeviceID == r.id {
+									x := x
+									cw = &x
+									break
+								}
+							}
+						}
+						var cr hostRings
+						if rg := a.watch.rings[r.id]; rg != nil {
+							cr = *rg
+						}
+						a.mu.Unlock()
+						if cw != nil {
+							a.mobileCompactStatusStrip(mc, r.id, cw, &cr, a.nowTime())
+						}
+					})
 				})
 				card.OnClick(func() {
 					ms.selectedDev = r.id
@@ -1176,19 +1215,29 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				})
 			})
 
-			// 3. Full Pulse-style Host Status Dashboard (only this section updates on telemetry).
-			ui.Dynamic(func() {
-				a.statusRev.Get()
-				snap := a.mobileDeviceSnapshot(device)
-				if snap.row == nil {
-					return
-				}
-				now := time.Now()
-				fresh := statusNone
-				if snap.watched != nil {
-					fresh = statusFreshness(snap.watched.ReceivedAt, now)
-				}
-				a.mobileDeviceStatusSection(mc, *snap.row, snap.online, snap.watched, &snap.rings, fresh, now)
+			// 3. Full Pulse-style Host Status Dashboard. The card and measurement
+			// container stay permanently mounted outside ui.Dynamic so Size() never
+			// resets to 0 on status/watch ticks (preventing 2-col <-> 1-col flicker
+			// and scroll clamp jumps on narrow phones).
+			m3Card(mc, "mob-det-status-"+device).Children(func() {
+				statusBox := ui.Column().Key("mob-stat-box-"+device).Style(style.Width(style.Fill), style.Gap(10))
+				statusBoxSize := statusBox.Size()
+				statusBox.Children(func() {
+					ui.Dynamic(func() {
+						a.statusRev.Get()
+						a.watchRev.Get()
+						snap := a.mobileDeviceSnapshot(device)
+						if snap.row == nil {
+							return
+						}
+						now := a.nowTime()
+						fresh := statusNone
+						if snap.watched != nil {
+							fresh = statusFreshness(snap.watched.ReceivedAt, now)
+						}
+						a.mobileDeviceStatusSection(mc, *snap.row, snap.online, snap.watched, &snap.rings, fresh, now, statusBoxSize, detCtx)
+					})
+				})
 			})
 
 			// 4. Routes section (TextInput stays permanently mounted across refreshes).
@@ -1370,93 +1419,97 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 // mobileDeviceStatusSection renders the full Pulse-style host status dashboard
 // on the Device Detail screen, showing live metrics, sub-readings, and 2-minute
 // dot histories when fresh samples exist, or clear freshness/credential wording.
-func (a *App) mobileDeviceStatusSection(mc mobileColors, r deviceRow, online bool, w *localapi.Watched, rings *hostRings, fresh freshness, now time.Time) {
-	m3Card(mc, "mob-det-status-"+r.id).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(L.MobileSectionStatus()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.Grow(1))
-			if w != nil && w.Sample != nil && fresh == statusShown {
-				ui.Text(L.StatusEvery()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-			} else if w != nil && w.Sample != nil && fresh == statusDim {
-				age := int(now.Sub(time.UnixMilli(w.ReceivedAt)).Seconds())
-				ui.Text(L.StatusUpdatedAgo(strconv.Itoa(age))).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-			}
-		})
-
-		if w == nil || w.Sample == nil || fresh == statusNone {
-			if w != nil {
-				a.statusWords(w)
-			} else if !r.saved.Password && !r.saved.Key {
-				ui.Text(L.MobileStatusNeedsSignIn()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
-			} else if !online {
-				ui.Text(L.MobileOfflineHint()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
-			} else {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					busyMark(L.StatusGetting(), busySize)
-					ui.Text(L.StatusGetting()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
-				})
-			}
-			return
+// Inputs: boxSize is the persistent container Size() signal hoisted outside
+// ui.Dynamic so periodic telemetry ticks keep stable column counts without
+// 1-frame 2-column flashes.
+func (a *App) mobileDeviceStatusSection(mc mobileColors, r deviceRow, online bool, w *localapi.Watched, rings *hostRings, fresh freshness, now time.Time, boxSize ui.Reader[ui.Size], detCtx *ui.Context) {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Text(L.MobileSectionStatus()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.Grow(1))
+		if w != nil && w.Sample != nil && fresh == statusShown {
+			ui.Text(L.StatusEvery()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+		} else if w != nil && w.Sample != nil && fresh == statusDim {
+			age := int(now.Sub(time.UnixMilli(w.ReceivedAt)).Seconds())
+			ui.Text(L.StatusUpdatedAgo(strconv.Itoa(age))).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
 		}
+	})
 
-		metrics := hostMetrics(w.Sample, rings)
-		box := ui.Column().Key("mob-stat-box-" + r.id).Style(style.Width(style.Fill))
-		boxSize := box.Size()
-		box.Children(func() {
-			gAttrs := []style.Attr{
-				style.Columns(func() style.TrackList {
-					boxW := boxSize.Get().Width
-					cols := 2
-					if boxW > 0 && boxW < 330 {
-						cols = 1
-					} else if boxW >= 760 {
-						cols = 3
-					}
-					tracks := make([]style.Track, cols)
-					if boxW > 0 {
-						tileW := max((boxW-10*float32(cols-1))/float32(cols), 120)
-						for i := range tracks {
-							tracks[i] = style.Fixed(tileW)
-						}
-					} else {
-						for i := range tracks {
-							tracks[i] = style.Fr(1)
-						}
-					}
-					return style.Tracks(tracks...)
-				}),
-				style.Gap(10), style.Width(style.Fill),
+	if w == nil || w.Sample == nil || fresh == statusNone {
+		if w != nil {
+			a.statusWords(w)
+		} else if !r.saved.Password && !r.saved.Key {
+			ui.Text(L.MobileStatusNeedsSignIn()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
+		} else if !online {
+			ui.Text(L.MobileOfflineHint()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
+		} else {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				busyMark(L.StatusGetting(), busySize)
+				ui.Text(L.StatusGetting()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
+			})
+		}
+		return
+	}
+
+	metrics := hostMetrics(w.Sample, rings)
+	gAttrs := []style.Attr{
+		style.Columns(func() style.TrackList {
+			boxW := boxSize.Get().Width
+			effW := boxW
+			if effW <= 0 && detCtx != nil {
+				// First-frame estimate before boxSize measures (ScrollView 32dp + m3Card 34dp).
+				if ww := detCtx.Size().Get().Width; ww > 66 {
+					effW = ww - 66
+				}
 			}
-			if fresh == statusDim {
-				gAttrs = append(gAttrs, style.Opacity(0.55))
+			cols := 2
+			if effW > 0 && effW < 330 {
+				cols = 1
+			} else if effW >= 760 {
+				cols = 3
 			}
-			g := ui.Box().Key("mob-stat-grid-" + r.id).Style(gAttrs...)
-			g.Children(func() {
-				for _, m := range metrics {
-					ui.Column().Key("mob-mt-"+r.id+"-"+m.key).Style(style.MinWidth(0), style.Padding(12), style.Gap(6), style.Radius(mobileTileRadius), style.Background(mc.SurfaceContainer)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Icon(m.icon).Style(style.Width(15), style.Height(15), style.TextColor(m.col))
-							ui.Text(m.name).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(m.col), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-						})
-						ui.Text(m.caption).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
-						ui.Row().Style(style.Gap(3), style.Align(style.End)).Children(func() {
-							ui.Text(m.value).Style(style.FontSize(22), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.SingleLine(true))
-							ui.Text(m.unit).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true), style.Padding(0, 0, 2, 0))
-						})
-						if len(m.subs) > 0 {
-							ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-								for _, sub := range m.subs {
-									ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(1)).Children(func() {
-										ui.Text(sub[0]).Style(style.FontSize(10), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
-										ui.Text(sub[1]).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.SingleLine(true))
-									})
-								}
+			tracks := make([]style.Track, cols)
+			if boxW > 0 {
+				tileW := max((boxW-10*float32(cols-1))/float32(cols), 120)
+				for i := range tracks {
+					tracks[i] = style.Fixed(tileW)
+				}
+			} else {
+				for i := range tracks {
+					tracks[i] = style.Fr(1)
+				}
+			}
+			return style.Tracks(tracks...)
+		}),
+		style.Gap(10), style.Width(style.Fill),
+	}
+	if fresh == statusDim {
+		gAttrs = append(gAttrs, style.Opacity(0.55))
+	}
+	g := ui.Box().Key("mob-stat-grid-" + r.id).Style(gAttrs...)
+	g.Children(func() {
+		for _, m := range metrics {
+			ui.Column().Key("mob-mt-"+r.id+"-"+m.key).Style(style.MinWidth(0), style.Padding(12), style.Gap(6), style.Radius(mobileTileRadius), style.Background(mc.SurfaceContainer)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Icon(m.icon).Style(style.Width(15), style.Height(15), style.TextColor(m.col))
+					ui.Text(m.name).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(m.col), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				})
+				ui.Text(m.caption).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+				ui.Row().Style(style.Gap(3), style.Align(style.End)).Children(func() {
+					ui.Text(m.value).Style(style.FontSize(22), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.SingleLine(true))
+					ui.Text(m.unit).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true), style.Padding(0, 0, 2, 0))
+				})
+				if len(m.subs) > 0 {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						for _, sub := range m.subs {
+							ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(1)).Children(func() {
+								ui.Text(sub[0]).Style(style.FontSize(10), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+								ui.Text(sub[1]).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.SingleLine(true))
 							})
 						}
-						dotHistory(m.series, m.top, 4, m.col)
 					})
 				}
+				dotHistory(m.series, m.top, 4, m.col)
 			})
-		})
+		}
 	})
 }
 
@@ -1607,18 +1660,77 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 // ---- Tab 2: Settings, Networks, Keys, Input, Appearance, Diagnostics --------
 
 type mobileSettingsKey struct {
-	wide bool
 	open bool
 	pg   mobileSettingsPage
 }
 
 func (a *App) mobileSettingsTab(mc mobileColors, wide bool) {
 	ms := a.mobile
+	if wide {
+		// Keep the wide split and left category ScrollView permanently mounted
+		// across page switches so tapping a lower category never snaps scroll to top.
+		catsCtx := ui.Current()
+		ui.Row().Key("mob-set-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("mob-set-left").Style(style.Width(296), style.Height(style.Fill)).Children(func() {
+				m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
+				ui.ScrollView().Key("mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+					return style.Edges{Top: 8, Right: 12, Bottom: a.mobileNavInset(catsCtx), Left: 12}
+				}), style.Gap(4)).Children(func() {
+					ui.Dynamic(func() {
+						ms.rev.Get()
+						a.statusRev.Get()
+						a.prefsRev.Get()
+						a.uiRev.Get()
+						curPg := ms.settingsPage
+						for _, cat := range a.mobileSettingsCats() {
+							cat := cat
+							on := curPg == cat.p
+							attrs := []style.Attr{
+								style.Width(style.Fill), style.MinHeight(56), style.Padding(8, 14),
+								style.Radius(28), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip),
+							}
+							fg := mc.OnSurface
+							icCol := mc.OnSurfaceVariant
+							if on {
+								attrs = append(attrs, style.Background(mc.SecondaryContainer))
+								fg = mc.OnSecondaryContainer
+								icCol = mc.OnSecondaryContainer
+							}
+							row := ui.Row().Key("mob-cat-" + strconv.Itoa(int(cat.p))).Style(attrs...)
+							mobile.Ink(row)
+							row.Children(func() {
+								ui.Icon(cat.icon).Style(style.FontSize(20), style.TextColor(icCol))
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+									ui.Text(cat.label).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+									ui.Text(cat.sub).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
+								})
+							})
+							row.OnClick(func() {
+								ms.settingsPage = cat.p
+								ms.bump()
+							})
+						}
+					})
+				})
+			})
+			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
+			ui.Column().Key("mob-set-right").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+				ui.DynamicOn(func() mobileSettingsPage {
+					ms.rev.Get()
+					return ms.settingsPage
+				}, func(pg mobileSettingsPage) {
+					a.mobileSettingsContent(mc, pg)
+				})
+			})
+		})
+		return
+	}
+
 	ui.DynamicOn(func() mobileSettingsKey {
 		ms.rev.Get()
-		return mobileSettingsKey{wide: wide, open: ms.settingsOpen, pg: ms.settingsPage}
+		return mobileSettingsKey{open: ms.settingsOpen, pg: ms.settingsPage}
 	}, func(k mobileSettingsKey) {
-		a.mobileSettingsTabBody(mc, k.wide, k.open, k.pg)
+		a.mobileSettingsCompactBody(mc, k.open, k.pg)
 	})
 }
 
@@ -1679,75 +1791,12 @@ func (a *App) mobileSettingsCats() []mobileSettingsCat {
 	}
 }
 
-func (a *App) mobileSettingsTabBody(mc mobileColors, wide, open bool, pg mobileSettingsPage) {
+func (a *App) mobileSettingsCompactBody(mc mobileColors, open bool, pg mobileSettingsPage) {
 	ms := a.mobile
-	renderContent := func(target mobileSettingsPage) {
-		if target == mobSetProfiles {
-			a.mobileProfilesSettingsPage(mc)
-			return
-		}
-		ui.Dynamic(func() {
-			ms.rev.Get()
-			a.statusRev.Get()
-			a.prefsRev.Get()
-			a.uiRev.Get()
-			a.mobileSettingsContent(mc, target)
-		})
-	}
-
-	if wide {
-		ui.Row().Key("mob-set-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			ui.Column().Key("mob-set-left").Style(style.Width(296), style.Height(style.Fill)).Children(func() {
-				m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
-				ui.ScrollView().Key("mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 12), style.Gap(4)).Children(func() {
-					ui.Dynamic(func() {
-						ms.rev.Get()
-						a.statusRev.Get()
-						a.prefsRev.Get()
-						a.uiRev.Get()
-						for _, cat := range a.mobileSettingsCats() {
-							cat := cat
-							on := pg == cat.p
-							attrs := []style.Attr{
-								style.Width(style.Fill), style.MinHeight(56), style.Padding(8, 14),
-								style.Radius(28), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip),
-							}
-							fg := mc.OnSurface
-							icCol := mc.OnSurfaceVariant
-							if on {
-								attrs = append(attrs, style.Background(mc.SecondaryContainer))
-								fg = mc.OnSecondaryContainer
-								icCol = mc.OnSecondaryContainer
-							}
-							row := ui.Row().Key("mob-cat-" + strconv.Itoa(int(cat.p))).Style(attrs...)
-							mobile.Ink(row)
-							row.Children(func() {
-								ui.Icon(cat.icon).Style(style.FontSize(20), style.TextColor(icCol))
-								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-									ui.Text(cat.label).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
-									ui.Text(cat.sub).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
-								})
-							})
-							row.OnClick(func() {
-								ms.settingsPage = cat.p
-								ms.bump()
-							})
-						}
-					})
-				})
-			})
-			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
-			ui.Column().Key("mob-set-right").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-				renderContent(pg)
-			})
-		})
-		return
-	}
-
 	if !open {
 		m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
 		setCtx := ui.Current()
-		ui.ScrollView().Key("mob-set-menu").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+		ui.ScrollView().Key("mob-set-menu").TrackScroll(ms.setMenuScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 			return style.Edges{Top: 10, Right: 16, Bottom: a.mobileNavInset(setCtx), Left: 16}
 		}), style.Gap(8)).Children(func() {
 			ui.Dynamic(func() {
@@ -1798,37 +1847,45 @@ func (a *App) mobileSettingsTabBody(mc mobileColors, wide, open bool, pg mobileS
 		},
 	})
 	ui.Column().Key("mob-set-body").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
-		renderContent(pg)
+		a.mobileSettingsContent(mc, pg)
 	})
 }
 
 func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
+	if pg == mobSetProfiles {
+		a.mobileProfilesSettingsPage(mc)
+		return
+	}
 	ms := a.mobile
+	pgCtx := ui.Current()
+	scrollPad := func() style.Edges {
+		return style.Edges{Top: 12, Right: 16, Bottom: a.mobileNavInset(pgCtx), Left: 16}
+	}
 	a.mu.Lock()
-	st := *a.status
-	p := a.prefs
+	stInit := *a.status
+	pInit := a.prefs
 	a.mu.Unlock()
 
 	switch pg {
 	case mobSetNetworks:
-		ui.ScrollView().Key("mob-pg-net").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(12)).Children(func() {
-			a.mu.Lock()
-			loaded, busy := a.net.loaded, a.busy["network"]
-			a.mu.Unlock()
-			if !loaded && !busy {
-				a.loadNetworks()
-			}
+		a.mu.Lock()
+		loaded, busy := a.net.loaded, a.busy["network"]
+		a.mu.Unlock()
+		if !loaded && !busy {
+			a.loadNetworks()
+		}
+		ui.ScrollView().Key("mob-pg-net").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
 			a.networkSummary()
 			a.networksSection()
 			a.advancedSection()
 		})
 	case mobSetKeys:
-		ui.ScrollView().Key("mob-pg-keys").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(12)).Children(func() {
+		ui.ScrollView().Key("mob-pg-keys").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
 			a.keysSettings()
 		})
 	case mobSetDevice:
 		if !ms.devNameDirty {
-			ms.devNameEdit = st.Name
+			ms.devNameEdit = stInit.Name
 		}
 		devNameSig := ui.NewSignal(ms.devNameEdit)
 		saveName := func() {
@@ -1839,14 +1896,23 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 				_, _ = a.requestWith(localapi.Request{Type: localapi.RequestNameSet, Name: &nm})
 			}()
 		}
-		ui.ScrollView().Key("mob-pg-dev").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(14)).Children(func() {
+		ui.ScrollView().Key("mob-pg-dev").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-id-box").Children(func() {
 				ui.Text(L.MobileDeviceId()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Text(groupDigits(st.DeviceID)).Style(style.FontSize(24), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.Grow(1))
-					m3TonalButton(mc, "mob-set-copyid", L.MobileCopy(), false).Style(style.Height(42)).OnClick(func() {
-						a.copyText(st.DeviceID)
-						a.update(func() { a.setToast(L.MobileCopied(), false) })
+				ui.Dynamic(func() {
+					a.statusRev.Get()
+					a.mu.Lock()
+					devID := ""
+					if a.status != nil {
+						devID = a.status.DeviceID
+					}
+					a.mu.Unlock()
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text(groupDigits(devID)).Style(style.FontSize(24), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.Grow(1))
+						m3TonalButton(mc, "mob-set-copyid", L.MobileCopy(), false).Style(style.Height(42)).OnClick(func() {
+							a.copyText(devID)
+							a.update(func() { a.setToast(L.MobileCopied(), false) })
+						})
 					})
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
@@ -1861,84 +1927,101 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 						Key("mob-devname-in").Style(style.Grow(1), style.MinWidth(0))
 					m3TonalButton(mc, "mob-devname-save", L.MobileSave(), false).Style(style.Height(42)).OnClick(saveName)
 				})
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center)).Children(func() {
-					ui.Text(L.SettingsNamePublish()).Style(style.TextColor(mc.OnSurface), style.Grow(1))
-					m3Switch("mob-pub-name", st.PublishName, L.SettingsNamePublish(), func(on bool) {
-						go func() {
-							_, _ = a.requestWith(localapi.Request{Type: localapi.RequestNameSet, PublishName: &on})
-						}()
+				ui.Dynamic(func() {
+					a.statusRev.Get()
+					a.prefsRev.Get()
+					a.mu.Lock()
+					st := localapi.Status{}
+					if a.status != nil {
+						st = *a.status
+					}
+					p := a.prefs
+					a.mu.Unlock()
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center)).Children(func() {
+						ui.Text(L.SettingsNamePublish()).Style(style.TextColor(mc.OnSurface), style.Grow(1))
+						m3Switch("mob-pub-name", st.PublishName, L.SettingsNamePublish(), func(on bool) {
+							go func() {
+								_, _ = a.requestWith(localapi.Request{Type: localapi.RequestNameSet, PublishName: &on})
+							}()
+						})
 					})
-				})
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center)).Children(func() {
-					ui.Text(L.NoLogsTitle()).Style(style.TextColor(mc.OnSurface), style.Grow(1))
-					m3Switch("mob-nologs", p.NoLogs, L.NoLogsTitle(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						a.setNoLogs(cur, on)
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center)).Children(func() {
+						ui.Text(L.NoLogsTitle()).Style(style.TextColor(mc.OnSurface), style.Grow(1))
+						m3Switch("mob-nologs", p.NoLogs, L.NoLogsTitle(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							a.setNoLogs(cur, on)
+						})
 					})
-				})
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.RequirePQTitle()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.RequirePQAbout()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.RequirePQTitle()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.RequirePQAbout()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-require-pq", st.RequirePQ, L.RequirePQTitle(), func(on bool) {
+							a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, RequirePQ: &on}, nil)
+						})
 					})
-					m3Switch("mob-require-pq", st.RequirePQ, L.RequirePQTitle(), func(on bool) {
-						a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, RequirePQ: &on}, nil)
-					})
-				})
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileKeepBackground()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobileKeepBackgroundHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-					})
-					m3Switch("mob-keep-bg", p.KeepBackgroundSessions, L.MobileKeepBackground(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						cur.KeepBackgroundSessions = on
-						a.setPrefs(cur)
-						a.bumpPrefs()
-						if a.mobile != nil {
-							a.mobile.bump()
-						}
-						a.mobileSyncSessions()
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobileKeepBackground()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobileKeepBackgroundHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-keep-bg", p.KeepBackgroundSessions, L.MobileKeepBackground(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.KeepBackgroundSessions = on
+							a.setPrefs(cur)
+							a.bumpPrefs()
+							if a.mobile != nil {
+								a.mobile.bump()
+							}
+							a.mobileSyncSessions()
+						})
 					})
 				})
 			})
-			a.mobileIdentityBackupCard(mc, st.DeviceID)
+			a.mobileIdentityBackupCard(mc, stInit.DeviceID)
 		})
 
 	case mobSetInput:
-		spd := float64(p.PointerSpeed)
+		spd := float64(pInit.PointerSpeed)
 		if spd <= 0 {
 			spd = 1.6
 		}
 		spdSig := ui.NewSignal(spd)
-		csz64 := float64(p.CursorSize)
+		csz64 := float64(pInit.CursorSize)
 		if csz64 <= 0 {
 			csz64 = 16
 		}
 		cszSig := ui.NewSignal(csz64)
 
-		ui.ScrollView().Key("mob-pg-input").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(14)).Children(func() {
+		ui.ScrollView().Key("mob-pg-input").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-in-card").Style(style.Gap(14)).Children(func() {
-				pmIdx := 0
-				if p.PointerMode == "touch" {
-					pmIdx = 1
-				}
 				ui.Text(L.ViewerPointer()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
-				m3Segmented(mc, "mob-pmode", pmIdx, func(idx int) {
+				ui.Dynamic(func() {
+					a.prefsRev.Get()
 					a.mu.Lock()
-					cur := a.prefs
+					pm := a.prefs.PointerMode
 					a.mu.Unlock()
-					if idx == 1 {
-						cur.PointerMode = "touch"
-					} else {
-						cur.PointerMode = "trackpad"
+					pmIdx := 0
+					if pm == "touch" {
+						pmIdx = 1
 					}
-					a.setPrefs(cur)
-				}, L.MobilePointerTrackpad(), L.MobilePointerTouch())
+					m3Segmented(mc, "mob-pmode", pmIdx, func(idx int) {
+						a.mu.Lock()
+						cur := a.prefs
+						a.mu.Unlock()
+						if idx == 1 {
+							cur.PointerMode = "touch"
+						} else {
+							cur.PointerMode = "trackpad"
+						}
+						a.setPrefs(cur)
+					}, L.MobilePointerTrackpad(), L.MobilePointerTouch())
+				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 					ui.Text(L.MobilePointerSpeed()).Style(style.TextColor(mc.OnSurface), style.Grow(1))
@@ -1978,198 +2061,226 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
 
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileAutoKeyboard()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobileAutoKeyboardHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+				ui.Dynamic(func() {
+					a.prefsRev.Get()
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobileAutoKeyboard()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobileAutoKeyboardHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-autokb", p.autoKeyboardOn(), L.MobileAutoKeyboard(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							v := on
+							cur.AutoKeyboard = &v
+							a.setPrefs(cur)
+						})
 					})
-					m3Switch("mob-autokb", p.autoKeyboardOn(), L.MobileAutoKeyboard(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						v := on
-						cur.AutoKeyboard = &v
-						a.setPrefs(cur)
-					})
-				})
 
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileSplitKeyboard()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobileSplitKeyboardHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobileSplitKeyboard()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobileSplitKeyboardHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-splitkb", p.SplitKeyboard, L.MobileSplitKeyboard(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.SplitKeyboard = on
+							a.setPrefs(cur)
+						})
 					})
-					m3Switch("mob-splitkb", p.SplitKeyboard, L.MobileSplitKeyboard(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						cur.SplitKeyboard = on
-						a.setPrefs(cur)
-					})
-				})
 
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobilePictureTop()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobilePictureTopHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobilePictureTop()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobilePictureTopHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-pictop", p.PictureTop, L.MobilePictureTop(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.PictureTop = on
+							a.setPrefs(cur)
+						})
 					})
-					m3Switch("mob-pictop", p.PictureTop, L.MobilePictureTop(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						cur.PictureTop = on
-						a.setPrefs(cur)
-					})
-				})
 
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileLaptopMode()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobileLaptopModeHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobileLaptopMode()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobileLaptopModeHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-laptop", p.LaptopMode, L.MobileLaptopMode(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.LaptopMode = on
+							a.setPrefs(cur)
+						})
 					})
-					m3Switch("mob-laptop", p.LaptopMode, L.MobileLaptopMode(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						cur.LaptopMode = on
-						a.setPrefs(cur)
-					})
-				})
 
-				safeArea := p.LaptopSafeArea == nil || *p.LaptopSafeArea
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileLaptopSafeArea()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobileLaptopSafeAreaHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-					})
-					m3Switch("mob-laptopsafe", safeArea, L.MobileLaptopSafeArea(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						v := on
-						cur.LaptopSafeArea = &v
-						a.setPrefs(cur)
+					safeArea := p.LaptopSafeArea == nil || *p.LaptopSafeArea
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobileLaptopSafeArea()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobileLaptopSafeAreaHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-laptopsafe", safeArea, L.MobileLaptopSafeArea(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							v := on
+							cur.LaptopSafeArea = &v
+							a.setPrefs(cur)
+						})
 					})
 				})
 			})
 		})
 
 	case mobSetAppearance:
-		ui.ScrollView().Key("mob-pg-app").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(14)).Children(func() {
+		ui.ScrollView().Key("mob-pg-app").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-app-card").Style(style.Gap(14)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.MinHeight(48), style.Align(style.Center)).Children(func() {
 					ui.Text(L.MobileLanguage()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface), style.Grow(1))
 					a.languageSelect("mob-lang-sel", 180)
 				})
-				themes := []string{"system", "light", "dark"}
-				tIdx := max(slices.Index(themes, p.Theme), 0)
-				ui.Text(L.MobileTheme()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
-				m3Segmented(mc, "mob-theme-seg", tIdx, func(idx int) {
+				ui.Dynamic(func() {
+					a.prefsRev.Get()
 					a.mu.Lock()
-					cur := a.prefs
+					p := a.prefs
 					a.mu.Unlock()
-					cur.Theme = themes[idx]
-					ApplyTheme(cur.Theme)
-					a.setPrefs(cur)
-					a.bumpPrefs()
-					if a.mobile != nil {
-						a.mobile.bump()
-					}
-				}, L.MobileThemeSystem(), L.MobileThemeLight(), L.MobileThemeDark())
-
-				navs := []string{"bottom", "side_on_wide", "side"}
-				curNav := p.NavPlacement
-				if curNav == "" {
-					curNav = "side_on_wide"
-				}
-				nIdx := slices.Index(navs, curNav)
-				if nIdx < 0 {
-					nIdx = 1
-				}
-				ui.Text(L.MobileSettingsNavPlacement()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
-				ui.Text(L.MobileSettingsNavPlacementDesc()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-				m3Segmented(mc, "mob-nav-place", nIdx, func(idx int) {
-					a.mu.Lock()
-					cur := a.prefs
-					a.mu.Unlock()
-					cur.NavPlacement = navs[idx]
-					a.setPrefs(cur)
-					a.bumpPrefs()
-					if a.mobile != nil {
-						a.mobile.bump()
-					}
-				}, L.MobileSettingsNavPlacementBottom(), L.MobileSettingsNavPlacementSideOnWide(), L.MobileSettingsNavPlacementSide())
-
-				if curNav != "bottom" {
-					rIdx := 0
-					if p.RailOnRight {
-						rIdx = 1
-					}
-					ui.Text(L.MobileSettingsRailSide()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
-					m3Segmented(mc, "mob-rail-side", rIdx, func(idx int) {
+					themes := []string{"system", "light", "dark"}
+					tIdx := max(slices.Index(themes, p.Theme), 0)
+					ui.Text(L.MobileTheme()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
+					m3Segmented(mc, "mob-theme-seg", tIdx, func(idx int) {
 						a.mu.Lock()
 						cur := a.prefs
 						a.mu.Unlock()
-						cur.RailOnRight = idx == 1
+						cur.Theme = themes[idx]
+						ApplyTheme(cur.Theme)
 						a.setPrefs(cur)
 						a.bumpPrefs()
 						if a.mobile != nil {
 							a.mobile.bump()
 						}
-					}, L.MobileSettingsRailSideLeft(), L.MobileSettingsRailSideRight())
-				}
+					}, L.MobileThemeSystem(), L.MobileThemeLight(), L.MobileThemeDark())
 
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center)).Children(func() {
-					ui.Text(L.MobileOthersInNetworks()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface), style.Grow(1))
-					m3Switch("mob-others-sw", p.OthersInNetworks, L.MobileOthersInNetworks(), func(on bool) {
+					navs := []string{"bottom", "side_on_wide", "side"}
+					curNav := p.NavPlacement
+					if curNav == "" {
+						curNav = "side_on_wide"
+					}
+					nIdx := slices.Index(navs, curNav)
+					if nIdx < 0 {
+						nIdx = 1
+					}
+					ui.Text(L.MobileSettingsNavPlacement()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
+					ui.Text(L.MobileSettingsNavPlacementDesc()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					m3Segmented(mc, "mob-nav-place", nIdx, func(idx int) {
 						a.mu.Lock()
 						cur := a.prefs
 						a.mu.Unlock()
-						cur.OthersInNetworks = on
+						cur.NavPlacement = navs[idx]
 						a.setPrefs(cur)
 						a.bumpPrefs()
 						if a.mobile != nil {
 							a.mobile.bump()
 						}
+					}, L.MobileSettingsNavPlacementBottom(), L.MobileSettingsNavPlacementSideOnWide(), L.MobileSettingsNavPlacementSide())
+
+					if curNav != "bottom" {
+						rIdx := 0
+						if p.RailOnRight {
+							rIdx = 1
+						}
+						ui.Text(L.MobileSettingsRailSide()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
+						m3Segmented(mc, "mob-rail-side", rIdx, func(idx int) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.RailOnRight = idx == 1
+							a.setPrefs(cur)
+							a.bumpPrefs()
+							if a.mobile != nil {
+								a.mobile.bump()
+							}
+						}, L.MobileSettingsRailSideLeft(), L.MobileSettingsRailSideRight())
+					}
+
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center)).Children(func() {
+						ui.Text(L.MobileOthersInNetworks()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface), style.Grow(1))
+						m3Switch("mob-others-sw", p.OthersInNetworks, L.MobileOthersInNetworks(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.OthersInNetworks = on
+							a.setPrefs(cur)
+							a.bumpPrefs()
+							if a.mobile != nil {
+								a.mobile.bump()
+							}
+						})
 					})
 				})
 			})
 		})
 
 	case mobSetDiagnostics:
-		ui.ScrollView().Key("mob-pg-diag").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(14)).Children(func() {
+		ui.ScrollView().Key("mob-pg-diag").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-diag-card").Style(style.Gap(10)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center), style.Gap(10)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileShowVideoDetails()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
-						ui.Text(L.MobileShowVideoDetailsHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-					})
-					m3Switch("mob-vid-ovl", p.VideoOverlay, L.MobileShowVideoDetails(), func(on bool) {
-						a.mu.Lock()
-						cur := a.prefs
-						a.mu.Unlock()
-						cur.VideoOverlay = on
-						a.setPrefs(cur)
+				ui.Dynamic(func() {
+					a.prefsRev.Get()
+					a.mu.Lock()
+					vidOvl := a.prefs.VideoOverlay
+					a.mu.Unlock()
+					ui.Row().Style(style.Width(style.Fill), style.MinHeight(50), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(L.MobileShowVideoDetails()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface))
+							ui.Text(L.MobileShowVideoDetailsHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						})
+						m3Switch("mob-vid-ovl", vidOvl, L.MobileShowVideoDetails(), func(on bool) {
+							a.mu.Lock()
+							cur := a.prefs
+							a.mu.Unlock()
+							cur.VideoOverlay = on
+							a.setPrefs(cur)
+						})
 					})
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
-				buildStr := version.Version
-				if b := version.Build(); len(b) >= 7 {
-					buildStr += " (" + b[:7] + ")"
-				}
-				ui.Textf("App: %s · Core ABI %d · Secrets: %s", buildStr, st.ABI, st.Persistence).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-				if ms.info.Model != "" {
-					ui.Textf("Android %s (API %d) · %s %s · %s", ms.info.AndroidVersion, ms.info.SDK, ms.info.Manufacturer, ms.info.Model, ms.info.ABIs).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-				}
-				if ms.posture.Angle >= 0 || ms.posture.Orientation != "" {
-					ui.Textf("Hinge: %.0f° · %s · half-open: %v (%d–%d px)", ms.posture.Angle, ms.posture.Orientation, ms.posture.HalfOpened, ms.posture.HingeTop, ms.posture.HingeBottom).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-				}
-				for _, d := range ms.decoders {
-					hw := "SW"
-					if d.Hardware {
-						hw = "HW"
+				ui.Dynamic(func() {
+					a.statusRev.Get()
+					ms.rev.Get()
+					a.mu.Lock()
+					st := localapi.Status{}
+					if a.status != nil {
+						st = *a.status
 					}
-					ui.Textf("Decoder %s: %s (%s, max %d×%d)", strings.ToUpper(d.Codec), d.Name, hw, d.MaxWidth, d.MaxHeight).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-				}
+					a.mu.Unlock()
+					buildStr := version.Version
+					if b := version.Build(); len(b) >= 7 {
+						buildStr += " (" + b[:7] + ")"
+					}
+					ui.Textf("App: %s · Core ABI %d · Secrets: %s", buildStr, st.ABI, st.Persistence).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					if ms.info.Model != "" {
+						ui.Textf("Android %s (API %d) · %s %s · %s", ms.info.AndroidVersion, ms.info.SDK, ms.info.Manufacturer, ms.info.Model, ms.info.ABIs).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					}
+					if ms.posture.Angle >= 0 || ms.posture.Orientation != "" {
+						ui.Textf("Hinge: %.0f° · %s · half-open: %v (%d–%d px)", ms.posture.Angle, ms.posture.Orientation, ms.posture.HalfOpened, ms.posture.HingeTop, ms.posture.HingeBottom).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					}
+					for _, d := range ms.decoders {
+						hw := "SW"
+						if d.Hardware {
+							hw = "HW"
+						}
+						ui.Textf("Decoder %s: %s (%s, max %d×%d)", strings.ToUpper(d.Codec), d.Name, hw, d.MaxWidth, d.MaxHeight).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					}
+				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
 				ui.Text(L.MobileLogsPrivacy()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
@@ -2177,6 +2288,12 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 						go a.mobileShareLogs()
 					})
 					m3TonalButton(mc, "mob-copy-report", L.MobileCopyReport(), false).Style(style.Grow(1)).OnClick(func() {
+						a.mu.Lock()
+						st := localapi.Status{}
+						if a.status != nil {
+							st = *a.status
+						}
+						a.mu.Unlock()
 						logs := engine.ReadLogs(a.stateDir)
 						if logs == "" {
 							logs = fmt.Sprintf("Kyokai %s (Core ABI %d, device %s)", version.Version, st.ABI, st.DeviceID)
@@ -2189,7 +2306,7 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		})
 
 	case mobSetAbout:
-		ui.ScrollView().Key("mob-pg-about").Style(style.Grow(1), style.Width(style.Fill), style.Padding(12, 16, 24, 16), style.Gap(14)).Children(func() {
+		ui.ScrollView().Key("mob-pg-about").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			a.aboutView()
 		})
 	}

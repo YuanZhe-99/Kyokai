@@ -3,7 +3,7 @@
 Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版本的源码或官方文档核实。Phase 0 可行性验证运行后，
 会把实测结果补充到对应小节；这里没有列出的内容一律不作假设。
 
-## MyGo v1.0.0-beta.11
+## MyGo v1.0.0-beta.13
 
 - **v1.0.0-beta.10（2026-12-09 升级）。** 保留式、基于信号（signal）的原生界面引擎（2026-12-08 自 v1.0.0-beta.7 迁移，新增 Windows DirectManipulation 平滑滚动与图像模糊修复；`TitleBarHiddenInset` 提供 macOS 26/27 原生统一工具栏红绿灯内边距与 26 点窗口圆角）：视图函数只执行一次来构建元素树，
   各属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度订阅 `*ui.Signal[T]`，
@@ -18,6 +18,18 @@ Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版�
   `*ui.Context` 参数，改用 `ui.Current()`。`ui.Current()` 在窗口之外调用会 panic：从窗口之外（测试、goroutine）设置信号时
   求值的样式或绑定，必须保留其视图捕获的 `*ui.Context`，Android 主题的绑定即是如此（`mobilePaletteForCtx`；否则
   `TestMobileViewsResponsiveAndLocales` 会 panic）。
+- **v1.0.0-beta.13（2026-12-15 核实）。** 源码核实并在 Kyokai 中规避了三处上游特性：（1）在 Windows ARM64
+  （Qualcomm Adreno 分块 GPU）上，`d3d11.NewComposed`（Mica 背后的 DirectComposition）将
+  `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL` 与 `ID3D11DeviceContext1::ClearView` 及 `Present1(0, 0, DirtyRects)`
+  组合使用却未跟踪各后缓冲的脏区帧龄，可能导致未触及区域丢失渲染直至鼠标悬停或调整窗口大小；`internal/gui/winpartial`
+  在 `d3d11` 的 `init()` 运行前于 `windows && arm64` 上默认设置 `MYGO_PARTIAL=0`（尊重用户显式设置的
+  `MYGO_PARTIAL`），在保留完整 GPU D3D11 渲染与 Mica 材质的同时避免局部重绘缺块。（另记录 `v1.0.0-beta.13`
+  中核实的上游保留树问题：`markPaintFast` 遇自身 `dirtyPaint` 提前终止、紧约束重排返回前未 `wake()`，以及 `damage.go`
+  未将 `Subpixel` 计入 `ColorAtlas` 脏区检查；将主页每秒过期刷新从 `statusRev` 解耦至 `App.watchRev` 可避免高频整卡重建。）
+  （2）Android 上 `SetTextInput` 忽略 `NoInputMethod()` 并在聚焦或重建时调用 `imm.showSoftInput(surface, 0)`，
+  因此移动端查看器画布不再挂载 `TextInputClient`，改用非文本 `Focusable()` 避免与 Kyokai 虚拟键盘同时弹出系统输入法。
+  （3）Windows 上 `Window.Bounds()`（`GetWindowRect`）在左/右/下包含约 7–8 DIP 的不可见 DWM 缩放边框，使贴靠窗口超出
+  `Display.WorkArea`，而 `ContentBounds()` / `SetContentBounds()` 在 Windows 10/11、macOS 与 Linux 上均准确对应可见内容区域。
 - **Windows 窗口外观与材质（验证，2026-10-23）。** 以 `Vibrancy` 创建的窗口，在界面不画背景的地方显示材质
   （Windows 11 上 `Context.Vibrancy` 为 true；根元素须为 `ui.Transparent`）；`PrintWindow` 截图不包含背景材质。
   隐藏标题栏时，系统的标题栏按钮每个 46 点，位于窗口右上角之上，高度等于 `TitleBarHeight`，所占位置见

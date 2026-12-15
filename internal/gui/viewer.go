@@ -537,6 +537,10 @@ func (a *App) connectNanokvm(device, address string) string {
 // Notes: call on the main thread; this is the device's first desktop pane,
 // further ones keep to other displays (openDisplay).
 func (a *App) connectDevice(device, address string, about localapi.About) {
+	if a.mobile != nil {
+		a.mobileOpenDesktop(device, address)
+		return
+	}
 	if v := a.viewerFor(device); v != nil {
 		if address != "" {
 			v.mu.Lock()
@@ -2448,7 +2452,7 @@ func (v *viewer) connectPanel() {
 		}
 		v.redial(pw, rem)
 	}
-	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, paneMargin*2)).Children(func() {
+	body := func() {
 		homeCard("connect-panel-"+v.tabKey()).Style(style.Width(style.Fill), style.MaxWidth(connectPanelW)).Children(func() {
 			ui.Dynamic(func() {
 				v.rev.Get()
@@ -2531,7 +2535,14 @@ func (v *viewer) connectPanel() {
 				}, L.ConnectRemember())
 			})
 		})
-	})
+	}
+	if v.app != nil && v.app.mobile != nil {
+		ui.ScrollView().Key("mob-conn-scroll-"+v.tabKey()).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Padding(20, paneMargin*2)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(body)
+		})
+		return
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, paneMargin*2)).Children(body)
 }
 
 // watchPictureGrab keeps the viewer's keyboard grab and picture focus in step

@@ -482,7 +482,9 @@ when `SCREENSHOT_DIR` is set.
   count, Edit / Rename / Duplicate / Remove, plus an inline **Add profile** card seeded from a
   remembered device with that display count or 1080p). On desktop each profile opens in its own
   **Profile editor** window (`profileEditor`, isolated signals, excluded from capture with Kyokai's
-  other windows): an upper **Reference displays** strip (numbered tiles with width × height editing,
+  other windows, styled with Kyokai's unified custom title bar via `TitleBarOptions`, `pe-header`,
+  sticky Cancel/Done, and `windowButtons` / macOS traffic lights): an upper **Reference displays**
+  strip (numbered tiles with width × height editing,
   Rotate, corner scale drag, **Reset sizes to… ▾**, and mismatch policy **Scale the display's area**
   vs **Keep the area, fit the picture** — no primary display stored, since hosts differ) above a
   **Session windows** workspace (main window splits up to 4 panes, independent **windows of their
@@ -499,10 +501,14 @@ when `SCREENSHOT_DIR` is set.
   **Switch profile**, and Android's session menu (`⋮`) switch layouts live without reconnecting kept
   sessions, and offer **Set as this device's default**, **Save current layout as profile…** and
   **Manage profiles…**; Android lists and applies only single-pane profiles. Independent windows set
-  to **Where they were last time** snapshot relative fractions of each controller display's logical
-  work area (`screens` signature excluding resolution and DPI scale) only while every window of the
-  profile is open, allowing partial overhang while the window fits its display and its entire title
-  bar remains on a display, and falling back to **Beside the main window** with a toast otherwise.
+  to **Where they were last time** snapshot each window's normal `ContentBounds()` fractions of its
+  controller display's logical work area plus window state (`""`, `"maximized"`, `"fullscreen"`) —
+  preserving Windows Aero Snap halves/quarters, maximized and fullscreen states across resolution
+  and DPI changes, ignoring minimized bounds, and keying Windows screens by stable display label
+  (`\\.\DISPLAY*`) instead of transient `HMONITOR` — only while every window of the profile is open
+  (updated on move, resize, maximize, fullscreen, close and profile switch), allowing partial
+  overhang (with 2-DIP rounding slack) while the window fits its display and its entire title bar
+  remains on a display, and falling back to **Beside the main window** with a toast otherwise.
   The control bar shows **Legacy encryption** (amber) for a session without post-quantum encryption;
   the connection's tooltip names the encryption in use. While **Type the clipboard** is typing long
   text, a floating progress pill ("Typing… 40%") with **Stop** shows over the stage and cancels cleanly
@@ -691,33 +697,53 @@ colors a shell uses most, and the cursor (`termPreview`).
   `DynamicPalette()` and falling back to Kyokai's jade-teal (`#04342C` seed) light/dark tonal surface
   ladder (`resolveMobileColors`), verified to meet WCAG AA 4.5:1 contrast (`TestMobileMaterialContrast`).
   Compact phones and wide screens set to `Bottom` navigation render a centered floating stadium
-  navigation island (`mobileIsland`, 64 dp tall, active item expanding into a tinted icon+label pill,
-  inactive items icon-only, with press-radius morphing via `m3Morph` and `mobile.Ink` ripples), paired
-  with a 64 dp top bar, 48×48 icon buttons, and an 88 dp navigation rail when `Side on wide` (default)
-  or `Side` is active in Settings › Appearance.
+  navigation island (`mobileIsland`, 64 dp tall, positioned `mobileIslandBottom` above MyGo's root
+  safe-area inset without double-counting `safeBottom`; active item expanding into a tinted
+  icon+label pill, inactive items icon-only, with press-radius morphing via `m3Morph` and
+  `mobile.Ink` ripples), paired with a 64 dp top bar, 48×48 icon buttons, and an 88 dp navigation
+  rail when `Side on wide` (default) or `Side` is active in Settings › Appearance. `mobileNavInset`
+  reserves contextual bottom clearance (92 dp when the floating dock is visible, collapsing to
+  16 dp when the system IME opens or 20 dp when the side rail is active) across all tabs, Settings
+  and Profiles `ScrollView`s, and non-scrolling screens; Android toasts (`toastView`) also lift
+  above `safeBottom` and the floating dock.
 - **Host telemetry and icon-backed actions**: Devices cards embed the 4-metric compact progress strip
   (`compactFigures`), and display a discontinued notice with a **Clean up** button at the top when
   leftover legacy AI data is detected. Device Detail renders an icon-backed actions card (full-width
   `Open desktop` primary button above a 2-column grid of `m3ActionTile` buttons for Wake, SSH, RDP,
   VNC, and NanoKVM) alongside the full Pulse telemetry tiles with `dotHistory`
   (`mobileDeviceStatusSection`), prioritizing the open detail device in `statusHosts()` and honouring
-  the same freshness and staleness rules as desktop Home. Steady `DynamicOn` boundaries keep outer
-  `ScrollView` containers mounted across periodic status updates so scroll position is never reset to
-  the top (`TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates`).
-- **Floating viewer toolbar**: the translucent pill bar (`mobileFloatingToolbar`) collapses into a
-  44×44 edge-snapping handle persisted across sessions (`barOffset`, `ToolbarHandle`). Window-dp
-  exclusion rectangles (`barRect` computed directly from `stageBounds + DragOffset`, plus
-  `zoomRect` on Kyokai/NanoKVM, RDP and VNC) are synced through `TouchBridge`
-  (`WatchTouch`/`SetTouchBounds`) so tapping or dragging the collapsed handle never leaks to the
-  remote cursor.
-- **Auto-open keyboard**: when `AutoKeyboard` (`auto_keyboard`, Settings › Input, on by default)
-  is enabled, Kyokai/NanoKVM and RDP/VNC viewers watch the remote picture's dimensions (so auto-open
-  re-evaluates as soon as the first video frame arrives rather than staying stuck on `0×0`),
-  evaluate `shouldAutoOpenKeyboard` per viewport + quantized picture aspect geometry bucket, and open
-  the keyboard automatically when vertical letterbox space is generous (at least 240 dp and 34% of
-  available height). Rotating to landscape or switching to a portrait remote picture closes an
-  auto-opened keyboard automatically while preserving manual show/hide choices within that bucket;
-  toggling `AutoKeyboard` off resets the bucket cache so re-enabling evaluates afresh.
+  the same freshness and staleness rules as desktop Home. `mobileDeviceStatusSection` measures width
+  on a persistent card container hoisted outside `ui.Dynamic` (seeding the first frame from viewport
+  width so narrow phones render 1-column immediately without 1↔2 column flicker or scroll clamp) and
+  subscribes to `statusRev` and `watchRev`. Permanently mounted `ScrollView` containers across
+  Device Detail, Settings (`mobileSettingsTabBody` and wide-mode `mob-set-cats`), SFTP
+  (`mob-sftp-list` isolated on `filesRev`), and Clipboard (`mob-clip-list`), plus persistent
+  `*ui.ScrollState` bindings (`.TrackScroll`) on `mob-dev-scroll`, `mob-set-menu` and `mob-ssh-out`,
+  prevent periodic updates from snapping pages back to the top
+  (`TestMobileDeviceDetailScrollPreservedAcrossStatusUpdates`,
+  `TestMobileStatusSingleColumnNoFlickerAndBottomScroll`,
+  `TestMobileFloatingDockClearanceAndSettingsNoSnapBack`).
+- **Floating viewer toolbar and overlay touch routing**: the translucent pill bar
+  (`mobileFloatingToolbar`) collapses into a 44×44 edge-snapping handle persisted across sessions
+  (`barOffset`, `ToolbarHandle`). Window-dp exclusion rectangles (`barRect` computed directly from
+  `stageBounds + DragOffset`, plus `zoomRect` on Kyokai/NanoKVM, RDP and VNC) are synced through
+  `TouchBridge` (`WatchTouch`/`SetTouchBounds`) so tapping or dragging the collapsed handle never
+  leaks to the remote cursor; full-screen sheets and modal overlays (including **Select & arrange
+  displays** `arrangeSheetOpen`, the in-app **Profile editor** `profEditOpen`, session menu,
+  clipboard, Type Text and display picker) suspend `TouchBridge` capture (`SetTouchBounds(false, …)`)
+  so touches never drive the touchpad underneath.
+- **Auto-open keyboard and IME mutual exclusion**: when `AutoKeyboard` (`auto_keyboard`, Settings ›
+  Input, on by default) is enabled, Kyokai/NanoKVM and RDP/VNC viewers watch the remote picture's
+  dimensions (so auto-open re-evaluates as soon as the first video frame arrives rather than staying
+  stuck on `0×0`), evaluate `shouldAutoOpenKeyboard` per viewport + quantized picture aspect geometry
+  bucket, and open the keyboard automatically when vertical letterbox space is generous (at least
+  240 dp and 34% of available height). Rotating to landscape or switching to a portrait remote
+  picture closes an auto-opened keyboard automatically while preserving manual show/hide choices
+  within that bucket; toggling `AutoKeyboard` off resets the bucket cache so re-enabling evaluates
+  afresh. Mobile viewer stages omit `TextInputClient` (because MyGo mobile ignores `NoInputMethod()`)
+  and take non-text focus when entering the stage or opening Kyokai's custom keyboard so Android's
+  system IME stays hidden, while opening **Type Text** closes Kyokai's custom keyboard first so the
+  two keyboards never appear together (`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`).
 - **Computer keyboard and Foldable Laptop Mode**: elevated M3 keycaps keep lighter character key
   faces above tonal function keys and the deeper tray in both light and dark appearances, with
   vector SVG glyphs, secondary Shift legend hints on wide layouts, immediate press-down highlights

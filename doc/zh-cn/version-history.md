@@ -1,5 +1,23 @@
 # 版本历史
 
+## 1.4.2（2026-12-15）
+
+- **Android 全面摸排与叠层触控修复（`internal/gui`）**：
+  - 修复**选择与排布显示器**及应用内 **Profile 编辑器** 浮层打开时未暂停 `TouchBridge` 捕获（`SetTouchBounds(false, …)`）导致手势穿透操作底层触控板的问题。
+  - 修复设备详情页主机状态在 1 列与 2 列间闪烁的问题：将宽度测量容器提升至 `ui.Dynamic` 外部常驻挂载、首帧以视口宽度预估初始宽度，并细粒度订阅 `statusRev` 与 `watchRev`（`TestMobileStatusSingleColumnNoFlickerAndBottomScroll`）。
+  - 修复 Android 系统输入法与 Kyokai 虚拟键盘同时弹出的问题：移除移动端查看器画布上的 `TextInputClient`（因 MyGo 移动端忽略 `NoInputMethod()`），在进入画布或展开虚拟键盘时聚焦非文本控件以收起系统键盘，并在点击**输入文本**前先收起 Kyokai 虚拟键盘（`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`）。
+  - 修复悬浮胶囊导航栏遮挡内容的问题（修正 `mobileIsland` 与 `mobileNavInset` 重复叠加 `safeBottom`，为 9 个未留白的设置/Profile 滚动页补齐自适应底部净空，并将 Android `toastView` 抬升至悬浮栏上方）；修复设置页（`mobileSettingsTabBody` 与宽屏左侧 `mob-set-cats`）、SFTP（`filesRev`）、剪贴板面板（`mob-clip-list`）、设备列表（`mob-dev-scroll`）、设置菜单（`mob-set-menu`）与 SSH 输出（`mob-ssh-out`）的滚动回弹到顶部问题（`TestMobileFloatingDockClearanceAndSettingsNoSnapBack`）。
+  - 补充修复 Android 端多项细节：`m3OutlinedButton` 禁用态置灰、设置 › 网络中的连接入口路由、捏合平移边界裁剪、排布与 Profile 编辑器浮层挖孔屏左右安全区、导航栏与最近目标响应性、移动端连接与服务登录表单滚动包装、SSH/输入文本/剪贴板面板主题响应性以及剪贴板图片缩略图宽度限制。
+- **多显示器 Profile 贴靠、最大化与全屏位置记忆（`internal/gui`）**：
+  - 扩展 `RelativeWindowRect` 增加经校验的 `state`（`""`、`"maximized"`、`"fullscreen"`），采集/恢复与 `mainBounds` 改用 `ContentBounds()`/`SetContentBounds()` 并加 2 DIP 舍入容差（规避 Windows 约 7–8 DIP 不可见 DWM 缩放边框），Windows 上改用稳定的显示器标签（`\\.\DISPLAY*`）代替易变的 `HMONITOR` 生成 `screens` 签名（Linux 使用索引加标签），接入移动/缩放/最大化/全屏/关闭/切换 Profile 监听并忽略最小化坐标，修正恢复顺序并在 `viewerWindow.fitWindow()` 中保护全屏状态（`TestProfileWindowSnapMaximizedAndFullScreen`）。
+- **Profile 编辑器统一标题栏（`internal/gui`）**：
+  - 独立 **Profile 编辑器** 窗口改用与其他 Kyokai 桌面窗口一致的 `TitleBarOptions`、44 点可拖动统一标题栏（`pe-header` 与 `titleBarMetrics`）、顶栏固定取消/完成按钮及 Windows/Linux `windowButtons` / macOS 红绿灯（`TestProfileEditorUnifiedTitleBar`）。
+- **Windows ARM64 局部重绘规避与主页 `watchRev` 解耦（`internal/gui/winpartial`、`internal/gui`）**：
+  - 新增 `internal/gui/winpartial`，在 MyGo `d3d11` 初始化前于 `windows && arm64` 默认设置 `MYGO_PARTIAL=0`（尊重显式设置的 `MYGO_PARTIAL`），避免 Qualcomm Adreno 上 DirectComposition `ClearView` + `Present1(DirtyRects)` 导致的元素缺失，同时保留完整 GPU D3D11 渲染与 Mica 材质（`TestDefaultDisablePartial`；[upstream.md](upstream.md)）。
+  - 将 `watchLoop` 每秒过期刷新从 `statusRev` 解耦至 `App.watchRev`，收窄主页设备卡片指标更新范围，避免每秒整卡重建。
+- **Android** 使用 `versionCode = 10402`。
+- **上游**于 2026-12-15 检查，均未变更。MyGo v1.0.0-beta.13、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0。
+
 ## 1.4.1（2026-12-15）
 
 - **修复桌面端“添加 Profile”卡死并加固 Profile 编辑器（`internal/gui`）**：

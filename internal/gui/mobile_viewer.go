@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,6 +22,26 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/remotedesk"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
+
+// mobileViewerLayoutKey captures only coarse structural properties of a mobile
+// desktop/RDP/VNC viewer so opening sheets or receiving unrelated ms.rev bumps
+// does not tear down the video stage, floating toolbar, or custom keyboard.
+type mobileViewerLayoutKey struct {
+	dark         bool
+	kbOpen       bool
+	laptopActive bool
+	useSafe      bool
+	split        bool
+	effOS        string
+	osPicked     bool
+	videoOverlay bool
+	pictureTop   bool
+	winW, winH   int
+	topS, rightS int
+	botS, leftS  int
+	hingeT       int
+	hingeB       int
+}
 
 func (ms *mobileState) autoSizeCap() string {
 	if len(ms.decoders) == 0 {
@@ -470,8 +491,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 		})
 
 		// Root viewer layout rebuilds only on coarse structural changes (laptop mode,
-		// keyboard open/close, window size/insets, preferences), NEVER per video frame.
-		ui.Dynamic(func() {
+		// keyboard open/close, window size/insets, preferences), NEVER per video frame
+		// or when opening/closing overlay sheets.
+		layoutKeyFn := func() mobileViewerLayoutKey {
 			u.rev.Get()
 			a.prefsRev.Get()
 			ms.rev.Get()
@@ -483,7 +505,6 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 			if nonIMESafeBot > mobileKeyboardThreshold {
 				nonIMESafeBot = 0
 			}
-			mc := a.mobilePaletteFor()
 			a.mu.Lock()
 			p := a.prefs
 			a.mu.Unlock()
@@ -514,7 +535,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 				vw, vh := unionDisplayRects(multiVirt)
 				autoW, autoH = int(vw), int(vh)
 			}
-			a.evalMobileAutoKeyboard(u, availW, availH, autoW, autoH, p.SplitKeyboard, p.autoKeyboardOn(), laptopActive)
+			if !ms.typeTextOpen {
+				a.evalMobileAutoKeyboard(u, availW, availH, autoW, autoH, p.SplitKeyboard, p.autoKeyboardOn(), laptopActive)
+			}
 
 			kbKey := v.device + ":kyokai"
 			if v.kvm {
@@ -522,10 +545,48 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 			}
 			osOverride := p.KeyboardOS[kbKey]
 			effOS := NormalizeHostOS(osOverride, phase.Peer.OS, v.kvm)
+			return mobileViewerLayoutKey{
+				dark:         c.Theme().Dark,
+				kbOpen:       u.kbOpen,
+				laptopActive: laptopActive,
+				useSafe:      useSafe,
+				split:        p.SplitKeyboard && !laptopActive,
+				effOS:        effOS,
+				osPicked:     osOverride != "",
+				videoOverlay: p.VideoOverlay,
+				pictureTop:   p.PictureTop,
+				winW:         int(math.Round(float64(winW))),
+				winH:         int(math.Round(float64(winH))),
+				topS:         int(math.Round(float64(topSafe))),
+				rightS:       int(math.Round(float64(rightSafe))),
+				botS:         int(math.Round(float64(nonIMESafeBot))),
+				leftS:        int(math.Round(float64(leftSafe))),
+				hingeT:       ms.posture.HingeTop,
+				hingeB:       ms.posture.HingeBottom,
+			}
+		}
+		ui.DynamicOn(layoutKeyFn, func(lk mobileViewerLayoutKey) {
+			winW, winH := float32(lk.winW), float32(lk.winH)
+			topSafe, rightSafe, nonIMESafeBot, leftSafe := float32(lk.topS), float32(lk.rightS), float32(lk.botS), float32(lk.leftS)
+			mc := a.mobilePaletteForDark(lk.dark)
+			laptopActive := lk.laptopActive
+			useSafe := lk.useSafe
+			effOS := lk.effOS
+			osOverride := ""
+			if lk.osPicked {
+				osOverride = effOS
+			}
+			kbKey := v.device + ":kyokai"
+			if v.kvm {
+				kbKey = v.device + ":nanokvm"
+			}
+			a.mu.Lock()
+			p := a.prefs
+			a.mu.Unlock()
 
 			var stageH, creaseH, deckH float32
 			if laptopActive {
-				stageH, creaseH, deckH = mobileLaptopGeometry(winH, topSafe, botSafe, ms.posture, u.dipScale, useSafe)
+				stageH, creaseH, deckH = mobileLaptopGeometry(winH, topSafe, nonIMESafeBot, ms.posture, u.dipScale, useSafe)
 			}
 
 			rootCol := ui.Column().Key("mob-viewer-"+v.tabKey()).Style(
@@ -541,6 +602,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 				} else {
 					stageAttrs = append(stageAttrs, style.Grow(1), style.Basis(0), style.MinHeight(0))
 				}
+				// Mobile stage stays Focusable (for hardware keyboard events and to clear
+				// any prior TextInput focus so Android's system IME hides) without attaching
+				// TextInputClient (MyGo mobile ignores NoInputMethod and forces showSoftInput).
 				stage := ui.Box().Key("mob-vstage-" + v.tabKey()).Style(stageAttrs...).
 					Role(ui.RoleImage).Label(L.MobileA11yRemoteScreen(v.title)).Focusable()
 				stage.Draw(func(pt *ui.Painter, _ ui.Rect) {
@@ -553,13 +617,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 				stage.OnKeyUp(func(ev ui.KeyEvent) bool {
 					return u.kb.HandleHardwareKey(ev, false, sendScan)
 				})
-				stage.TextInputClient(&remoteTextClient{handle: func(ev remoteEv) bool {
-					if ev.kind == evText && ev.text != "" {
-						v.queue(inputEvent{Kind: "text", Text: ev.text})
-						return true
-					}
-					return false
-				}})
+				if !ms.typeTextOpen {
+					stage.Focus()
+				}
 				stageSize := stage.Size()
 
 				stage.Children(func() {
@@ -834,6 +894,10 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					a.mobileFloatingToolbar(mc, v.tabKey(), u, stage, barRectSig, func() {
 						u.kbAutoOpened = false
 						u.kbOpen = !u.kbOpen
+						if u.kbOpen {
+							ms.typeTextOpen = false
+							stage.Focus()
+						}
 						u.bump()
 						ms.bump()
 					}, func() {
@@ -888,6 +952,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 							return false
 						},
 						OnTypeText: func() {
+							u.kbOpen = false
+							u.kbAutoOpened = false
+							u.bump()
 							ms.typeTextValue = ""
 							ms.typeTextOpen = true
 							ms.bump()
@@ -911,7 +978,7 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					stState := v.state
 					hasPic := (v.bm != nil && v.start.Placeholder == "") || (len(v.watched) >= 2 && (v.hasAnyStreamBitmapLocked() || len(multiTiles) > 0))
 					v.mu.Unlock()
-					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen
+					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen || ms.arrangeSheetOpen || ms.profEditOpen
 					canCapture := !sheetOpen && stState == "" && hasPic && sb.W > 0 && sb.H > 0
 					var padRect ui.Rect
 					if u.kbOpen || laptopActive {
@@ -1238,6 +1305,10 @@ func (s *deskTouchpadSink) Pinch(scale, focalX, focalY, panX, panY float32) {
 	z.X = cx - (cx-z.X)*k + panX
 	z.Y = cy - (cy-z.Y)*k + panY
 	z.Scale = next
+	mx := s.viewW * (z.Scale - 1) / 2
+	my := s.viewH * (z.Scale - 1) / 2
+	z.X = min(max(z.X, -mx), mx)
+	z.Y = min(max(z.Y, -my), my)
 	s.ui.zoom = z
 	if s.sc.s != nil && s.sc.s.app != nil {
 		s.sc.s.app.later(func() { s.ui.setZoom(z) })
@@ -1329,7 +1400,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 			}
 		})
 
-		ui.Dynamic(func() {
+		layoutKeyFn := func() mobileViewerLayoutKey {
 			u.rev.Get()
 			a.prefsRev.Get()
 			ms.rev.Get()
@@ -1341,7 +1412,6 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 			if nonIMESafeBot > mobileKeyboardThreshold {
 				nonIMESafeBot = 0
 			}
-			mc := a.mobilePaletteFor()
 			a.mu.Lock()
 			p := a.prefs
 			a.mu.Unlock()
@@ -1365,7 +1435,9 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 
 			availW := max(winW-leftSafe-rightSafe, 0)
 			availH := max(winH-topSafe-nonIMESafeBot, 0)
-			a.evalMobileAutoKeyboard(u, availW, availH, fbW, fbH, p.SplitKeyboard, p.autoKeyboardOn(), laptopActive)
+			if !ms.typeTextOpen {
+				a.evalMobileAutoKeyboard(u, availW, availH, fbW, fbH, p.SplitKeyboard, p.autoKeyboardOn(), laptopActive)
+			}
 
 			kbKey := s.device + ":" + s.service
 			osOverride := p.KeyboardOS[kbKey]
@@ -1374,10 +1446,45 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 				defaultOS = "windows"
 			}
 			effOS := NormalizeHostOS(osOverride, defaultOS, false)
+			return mobileViewerLayoutKey{
+				dark:         c.Theme().Dark,
+				kbOpen:       u.kbOpen,
+				laptopActive: laptopActive,
+				useSafe:      useSafe,
+				split:        p.SplitKeyboard && !laptopActive,
+				effOS:        effOS,
+				osPicked:     osOverride != "",
+				videoOverlay: p.VideoOverlay,
+				pictureTop:   p.PictureTop,
+				winW:         int(math.Round(float64(winW))),
+				winH:         int(math.Round(float64(winH))),
+				topS:         int(math.Round(float64(topSafe))),
+				rightS:       int(math.Round(float64(rightSafe))),
+				botS:         int(math.Round(float64(nonIMESafeBot))),
+				leftS:        int(math.Round(float64(leftSafe))),
+				hingeT:       ms.posture.HingeTop,
+				hingeB:       ms.posture.HingeBottom,
+			}
+		}
+		ui.DynamicOn(layoutKeyFn, func(lk mobileViewerLayoutKey) {
+			winW, winH := float32(lk.winW), float32(lk.winH)
+			topSafe, rightSafe, nonIMESafeBot, leftSafe := float32(lk.topS), float32(lk.rightS), float32(lk.botS), float32(lk.leftS)
+			mc := a.mobilePaletteForDark(lk.dark)
+			laptopActive := lk.laptopActive
+			useSafe := lk.useSafe
+			effOS := lk.effOS
+			osOverride := ""
+			if lk.osPicked {
+				osOverride = effOS
+			}
+			kbKey := s.device + ":" + s.service
+			a.mu.Lock()
+			p := a.prefs
+			a.mu.Unlock()
 
 			var stageH, creaseH, deckH float32
 			if laptopActive {
-				stageH, creaseH, deckH = mobileLaptopGeometry(winH, topSafe, botSafe, ms.posture, u.dipScale, useSafe)
+				stageH, creaseH, deckH = mobileLaptopGeometry(winH, topSafe, nonIMESafeBot, ms.posture, u.dipScale, useSafe)
 			}
 
 			rootCol := ui.Column().Key("mob-dsvc-"+s.tabKey()).Style(
@@ -1402,13 +1509,9 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 				stage.OnKeyUp(func(ev ui.KeyEvent) bool {
 					return u.kb.HandleHardwareKey(ev, false, sendScan)
 				})
-				stage.TextInputClient(&remoteTextClient{handle: func(ev remoteEv) bool {
-					if ev.kind == evText && ev.text != "" && sc.desk != nil {
-						_ = sc.desk.text(ev.text)
-						return true
-					}
-					return false
-				}})
+				if !ms.typeTextOpen {
+					stage.Focus()
+				}
 				stageSize := stage.Size()
 
 				stage.Children(func() {
@@ -1565,6 +1668,10 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 					a.mobileFloatingToolbar(mc, s.tabKey(), u, stage, barRectSig, func() {
 						u.kbAutoOpened = false
 						u.kbOpen = !u.kbOpen
+						if u.kbOpen {
+							ms.typeTextOpen = false
+							stage.Focus()
+						}
 						u.bump()
 						ms.bump()
 					}, func() {
@@ -1616,6 +1723,9 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 							return false
 						},
 						OnTypeText: func() {
+							u.kbOpen = false
+							u.kbAutoOpened = false
+							u.bump()
 							ms.typeTextValue = ""
 							ms.typeTextOpen = true
 							ms.bump()
@@ -1637,7 +1747,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 					sc.mu.Lock()
 					hasBM := sc.bm != nil
 					sc.mu.Unlock()
-					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen
+					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen || ms.arrangeSheetOpen || ms.profEditOpen
 					canCapture := !sheetOpen && hasBM && sb.W > 0 && sb.H > 0
 					var padRect ui.Rect
 					if u.kbOpen || laptopActive {
@@ -1842,241 +1952,263 @@ func (a *App) mobileDialSSH(ts *mobileTermSession, typed *credForm) {
 }
 
 func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
+	c := ui.Current()
 	ms := a.mobile
 	ts.ensureSigs()
 	a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
-	mc := a.mobilePaletteFor()
 
-	ui.Column().Key("mob-ssh-"+key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mc.Surface)).Children(func() {
-		ui.Dynamic(func() {
-			ts.rev.Get()
-			a.uiRev.Get()
-			ts.mu.Lock()
-			state := ts.state
-			filesOn := ts.filesOn
-			ts.mu.Unlock()
-			m3TopBar(mc, mobile.TopBarOptions{
-				Title: ts.name + " · SSH",
-				Leading: func() {
-					m3IconButton("mob-ssh-back-"+key, mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
-						ms.activeSession = ""
-						ms.bump()
-						a.mobileSyncSessions()
-					})
-				},
-				Trailing: func() {
-					if state == "connected" {
-						col := mc.OnSurfaceVariant
-						bg := style.Transparent
-						if filesOn {
-							col = mc.OnPrimaryContainer
-							bg = mc.PrimaryContainer
-						}
-						m3IconButton("mob-ssh-files-"+key, sshFiles, L.MobileFilesTitle(), col, bg).OnClick(func() {
-							ts.mu.Lock()
-							ts.filesOn = !ts.filesOn
-							needOpen := ts.filesOn && ts.files == nil && ts.conn != nil
-							conn := ts.conn
-							ts.mu.Unlock()
-							ts.bump()
-							if needOpen {
-								win := a.deviceOS(ts.device) == "windows"
-								go func() {
-									rf := openRemoteFiles(conn.client, win, func() { a.later(func() { ts.bump() }) })
-									a.update(func() {
-										ts.mu.Lock()
-										ts.files = rf
-										ts.mu.Unlock()
-									})
-									a.later(func() { ts.bump() })
-								}()
-							}
+	ui.DynamicOn(func() bool { return c.Theme().Dark }, func(dark bool) {
+		mc := a.mobilePaletteForDark(dark)
+		ui.Column().Key("mob-ssh-"+key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mc.Surface)).Children(func() {
+			ui.Dynamic(func() {
+				ts.rev.Get()
+				a.uiRev.Get()
+				ts.mu.Lock()
+				state := ts.state
+				filesOn := ts.filesOn
+				ts.mu.Unlock()
+				m3TopBar(mc, mobile.TopBarOptions{
+					Title: ts.name + " · SSH",
+					Leading: func() {
+						m3IconButton("mob-ssh-back-"+key, mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
+							ms.activeSession = ""
+							ms.bump()
+							a.mobileSyncSessions()
 						})
-						m3IconButton("mob-ssh-paste-"+key, barClipboard, L.MobilePaste(), mc.OnSurfaceVariant, style.Transparent).OnClick(func() {
-							if clip := clipboardRead(); clip != "" {
-								ts.sendText(clip)
+					},
+					Trailing: func() {
+						if state == "connected" {
+							col := mc.OnSurfaceVariant
+							bg := style.Transparent
+							if filesOn {
+								col = mc.OnPrimaryContainer
+								bg = mc.PrimaryContainer
 							}
-						})
-					}
-					m3IconButton("mob-ssh-disc-"+key, paneClose, L.MobileDisconnect(), mc.OnSurfaceVariant, style.Transparent).OnClick(func() {
-						a.mobileCloseSSH(key)
-						a.mobileSyncSessions()
-					})
-				},
-			})
-		})
-
-		type sshMode struct {
-			state   string
-			filesOn bool
-		}
-		ui.DynamicOn(func() sshMode {
-			ts.rev.Get()
-			a.uiRev.Get()
-			ts.mu.Lock()
-			m := sshMode{state: ts.state, filesOn: ts.filesOn}
-			ts.mu.Unlock()
-			return m
-		}, func(mode sshMode) {
-			ts.mu.Lock()
-			errNote := ts.errNote
-			changed := ts.changed
-			formInit := ts.form
-			ts.mu.Unlock()
-
-			switch mode.state {
-			case "connecting":
-				emptyState("mob-ssh-wait", func() { busyMark(L.MobileConnecting(), busySizeLarge) }, L.MobileConnecting(), "", nil)
-
-			case "hostkey":
-				ui.Column().Key("mob-ssh-hk").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
-					m3Card(mc, "mob-ssh-hk-card").Style(style.MaxWidth(420)).Children(func() {
-						ui.Text(L.MobileHostKeyChanged()).Style(style.FontSize(17), style.FontWeight(style.Bold), toneTextColor(mc.Warning))
-						ui.Text(L.MobileHostKeyChangedHint()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
-						ui.Text(changed).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(mc.OnSurface)).Selectable()
-						ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-							m3OutlinedButton(mc, "mob-hk-cancel", L.MobileCancel(), mc.OnSurfaceVariant, false).Style(style.Grow(1)).OnClick(func() {
-								a.mobileCloseSSH(key)
-							})
-							m3FilledButton(mc, "mob-hk-trust", L.MobileTrustKey(), false).Style(style.Grow(1)).OnClick(func() {
+							m3IconButton("mob-ssh-files-"+key, sshFiles, L.MobileFilesTitle(), col, bg).OnClick(func() {
 								ts.mu.Lock()
-								ts.trust = changed
+								ts.filesOn = !ts.filesOn
+								needOpen := ts.filesOn && ts.files == nil && ts.conn != nil
+								conn := ts.conn
 								ts.mu.Unlock()
-								a.mobileDialSSH(ts, nil)
+								ts.bump()
+								if needOpen {
+									win := a.deviceOS(ts.device) == "windows"
+									go func() {
+										rf := openRemoteFiles(conn.client, win, func() { a.later(func() { ts.bumpFiles() }) })
+										a.update(func() {
+											ts.mu.Lock()
+											ts.files = rf
+											ts.mu.Unlock()
+										})
+										a.later(func() {
+											ts.bump()
+											ts.bumpFiles()
+										})
+									}()
+								}
 							})
-						})
-					})
-				})
-
-			case "form":
-				methodSig := ui.NewSignal(formInit.method)
-				userSig := ui.NewSignal(formInit.user)
-				pwSig := ui.NewSignal(formInit.password)
-				remSig := ui.NewSignal(formInit.remember)
-				syncForm := func() credForm {
-					f := formInit
-					f.method = methodSig.Peek()
-					f.user = userSig.Peek()
-					f.password = pwSig.Peek()
-					f.remember = remSig.Peek()
-					ts.mu.Lock()
-					ts.form = f
-					ts.mu.Unlock()
-					return f
-				}
-				ui.ScrollView().Key("mob-ssh-form").Style(style.Grow(1), style.Width(style.Fill), style.Padding(20), style.Align(style.Center)).Children(func() {
-					m3Card(mc, "mob-ssh-form-card").Style(style.MaxWidth(420), style.Gap(12)).Children(func() {
-						if errNote != "" {
-							ui.Text(errNote).Style(style.FontSize(13), style.TextColor(mc.Error))
-						}
-						mIdx := 0
-						if methodSig.Peek() == methodPassword {
-							mIdx = 1
-						}
-						m3Segmented(mc, "mob-ssh-m", mIdx, func(idx int) {
-							if idx == 1 {
-								methodSig.Set(methodPassword)
-							} else {
-								methodSig.Set(methodKey)
-							}
-							syncForm()
-						}, L.MobileSignInKey(), L.MobilePassword())
-						ui.TextInput(userSig).Placeholder(L.MobileUserName()).Key("mob-ssh-user").Label(L.MobileUserName()).Style(style.Width(style.Fill)).OnChange(func() { syncForm() })
-						ui.Dynamic(func() {
-							if methodSig.Get() == methodPassword {
-								ui.TextInput(pwSig).Password(true).Placeholder(L.MobilePassword()).Key("mob-ssh-pw").Label(L.MobilePassword()).Style(style.Width(style.Fill)).OnChange(func() { syncForm() })
-							} else {
-								ui.Text(L.MobileSshKeyHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-							}
-						})
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-							ui.Text(L.MobileRememberSignIn()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
-							m3Switch("mob-ssh-rem", remSig.Peek(), L.MobileRememberSignIn(), func(on bool) {
-								remSig.Set(on)
-								syncForm()
+							m3IconButton("mob-ssh-paste-"+key, barClipboard, L.MobilePaste(), mc.OnSurfaceVariant, style.Transparent).OnClick(func() {
+								if clip := clipboardRead(); clip != "" {
+									ts.sendText(clip)
+								}
 							})
+						}
+						m3IconButton("mob-ssh-disc-"+key, paneClose, L.MobileDisconnect(), mc.OnSurfaceVariant, style.Transparent).OnClick(func() {
+							a.mobileCloseSSH(key)
+							a.mobileSyncSessions()
 						})
-						ui.Dynamic(func() {
-							empty := strings.TrimSpace(userSig.Get()) == ""
-							m3FilledButton(mc, "mob-ssh-go", L.MobileConnect(), empty).Style(style.Width(style.Fill)).OnClick(func() {
-								plan := syncForm()
-								a.mobileDialSSH(ts, &plan)
-							})
-						})
-					})
+					},
 				})
+			})
 
-			case "ended":
-				emptyState("mob-ssh-end", func() {
-					ui.Icon(kindSSH).Style(style.FontSize(36), style.TextColor(mc.Error))
-				}, errNote, "", func() {
-					m3FilledButton(mc, "mob-ssh-retry", L.MobileTryAgain(), false).OnClick(func() {
-						a.mobileDialSSH(ts, nil)
-					})
-				})
-
-			case "connected":
-				if mode.filesOn {
-					a.mobileSSHFilesView(key, ts)
-					return
-				}
-				termBox := ui.ScrollView().Key("mob-ssh-out-"+key).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0), style.Background(style.RGB(10, 12, 16)), style.Padding(8, 10))
-				tbSize := termBox.Size()
-				ui.Effect(func() {
-					sz := tbSize.Get()
-					if sz.Width > 120 && sz.Height > 80 {
-						cols := max(int((sz.Width-20)/7.8), 40)
-						rows := max(int((sz.Height-16)/17.0), 12)
-						if ts.term.Resize(cols, rows) && ts.conn != nil {
-							_ = ts.conn.Resize(cols, rows)
-						}
-					}
-				})
-				termBox.Children(func() {
-					ui.Dynamic(func() {
-						ts.rev.Get()
-						lines, _, _ := ts.term.Lines()
-						for i, line := range lines {
-							ui.Text(line).Key("tl-"+strconv.Itoa(i)).Style(style.Font("monospace"), style.FontSize(13), style.TextColor(style.RGB(232, 236, 242)), style.NoWrap(true))
-						}
-					})
-				})
-				// Shell input bar + mobile extra-key bar (input stays mounted while output streams).
-				submitCmd := func() {
-					cmd := ts.inputSig.Peek()
-					ts.input = ""
-					ts.inputSig.Set("")
-					ts.sendText(cmd + "\r")
-				}
-				ui.Row().Key("mob-ssh-inrow-"+key).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
-					ui.TextInput(ts.inputSig).Placeholder("Command…").
-						OnSubmit(submitCmd).OnChange(func() {
-						v := ts.inputSig.Peek()
-						ts.input = v
-						if (ts.ctrl || ts.alt) && len(v) == 1 {
-							ts.input = ""
-							ts.inputSig.Set("")
-							ts.sendText(v)
-						}
-					}).
-						Key("mob-ssh-in-"+key).Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"))
-					ui.PrimaryButton("⏎").Key("mob-ssh-enter-" + key).Style(style.Height(40)).OnClick(submitCmd)
-				})
-				ts.viewExtraBar(key)
+			type sshMode struct {
+				state   string
+				filesOn bool
 			}
+			ui.DynamicOn(func() sshMode {
+				ts.rev.Get()
+				a.uiRev.Get()
+				ts.mu.Lock()
+				m := sshMode{state: ts.state, filesOn: ts.filesOn}
+				ts.mu.Unlock()
+				return m
+			}, func(mode sshMode) {
+				ts.mu.Lock()
+				errNote := ts.errNote
+				changed := ts.changed
+				formInit := ts.form
+				ts.mu.Unlock()
+
+				switch mode.state {
+				case "connecting":
+					emptyState("mob-ssh-wait", func() { busyMark(L.MobileConnecting(), busySizeLarge) }, L.MobileConnecting(), "", nil)
+
+				case "hostkey":
+					ui.Column().Key("mob-ssh-hk").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+						m3Card(mc, "mob-ssh-hk-card").Style(style.MaxWidth(420)).Children(func() {
+							ui.Text(L.MobileHostKeyChanged()).Style(style.FontSize(17), style.FontWeight(style.Bold), toneTextColor(mc.Warning))
+							ui.Text(L.MobileHostKeyChangedHint()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
+							ui.Text(changed).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(mc.OnSurface)).Selectable()
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								m3OutlinedButton(mc, "mob-hk-cancel", L.MobileCancel(), mc.OnSurfaceVariant, false).Style(style.Grow(1)).OnClick(func() {
+									a.mobileCloseSSH(key)
+								})
+								m3FilledButton(mc, "mob-hk-trust", L.MobileTrustKey(), false).Style(style.Grow(1)).OnClick(func() {
+									ts.mu.Lock()
+									ts.trust = changed
+									ts.mu.Unlock()
+									a.mobileDialSSH(ts, nil)
+								})
+							})
+						})
+					})
+
+				case "form":
+					methodSig := ui.NewSignal(formInit.method)
+					userSig := ui.NewSignal(formInit.user)
+					pwSig := ui.NewSignal(formInit.password)
+					remSig := ui.NewSignal(formInit.remember)
+					syncForm := func() credForm {
+						f := formInit
+						f.method = methodSig.Peek()
+						f.user = userSig.Peek()
+						f.password = pwSig.Peek()
+						f.remember = remSig.Peek()
+						ts.mu.Lock()
+						ts.form = f
+						ts.mu.Unlock()
+						return f
+					}
+					ui.ScrollView().Key("mob-ssh-form").Style(style.Grow(1), style.Width(style.Fill), style.Padding(20), style.Align(style.Center)).Children(func() {
+						m3Card(mc, "mob-ssh-form-card").Style(style.MaxWidth(420), style.Gap(12)).Children(func() {
+							if errNote != "" {
+								ui.Text(errNote).Style(style.FontSize(13), style.TextColor(mc.Error))
+							}
+							mIdx := 0
+							if methodSig.Peek() == methodPassword {
+								mIdx = 1
+							}
+							m3Segmented(mc, "mob-ssh-m", mIdx, func(idx int) {
+								if idx == 1 {
+									methodSig.Set(methodPassword)
+								} else {
+									methodSig.Set(methodKey)
+								}
+								syncForm()
+							}, L.MobileSignInKey(), L.MobilePassword())
+							ui.TextInput(userSig).Placeholder(L.MobileUserName()).Key("mob-ssh-user").Label(L.MobileUserName()).Style(style.Width(style.Fill)).OnChange(func() { syncForm() })
+							ui.Dynamic(func() {
+								if methodSig.Get() == methodPassword {
+									ui.TextInput(pwSig).Password(true).Placeholder(L.MobilePassword()).Key("mob-ssh-pw").Label(L.MobilePassword()).Style(style.Width(style.Fill)).OnChange(func() { syncForm() })
+								} else {
+									ui.Text(L.MobileSshKeyHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+								}
+							})
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+								ui.Text(L.MobileRememberSignIn()).Style(style.Grow(1), style.TextColor(mc.OnSurface))
+								m3Switch("mob-ssh-rem", remSig.Peek(), L.MobileRememberSignIn(), func(on bool) {
+									remSig.Set(on)
+									syncForm()
+								})
+							})
+							ui.Dynamic(func() {
+								empty := strings.TrimSpace(userSig.Get()) == ""
+								m3FilledButton(mc, "mob-ssh-go", L.MobileConnect(), empty).Style(style.Width(style.Fill)).OnClick(func() {
+									plan := syncForm()
+									a.mobileDialSSH(ts, &plan)
+								})
+							})
+						})
+					})
+
+				case "ended":
+					emptyState("mob-ssh-end", func() {
+						ui.Icon(kindSSH).Style(style.FontSize(36), style.TextColor(mc.Error))
+					}, errNote, "", func() {
+						m3FilledButton(mc, "mob-ssh-retry", L.MobileTryAgain(), false).OnClick(func() {
+							a.mobileDialSSH(ts, nil)
+						})
+					})
+
+				case "connected":
+					if mode.filesOn {
+						a.mobileSSHFilesView(key, ts)
+						return
+					}
+					termBox := ui.ScrollView().Key("mob-ssh-out-"+key).TrackScroll(ts.outScroll).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0), style.Background(style.RGB(10, 12, 16)), style.Padding(8, 10))
+					tbSize := termBox.Size()
+					ui.Effect(func() {
+						sz := tbSize.Get()
+						if sz.Width > 120 && sz.Height > 80 {
+							cols := max(int((sz.Width-20)/7.8), 40)
+							rows := max(int((sz.Height-16)/17.0), 12)
+							if ts.term.Resize(cols, rows) && ts.conn != nil {
+								_ = ts.conn.Resize(cols, rows)
+							}
+						}
+					})
+					ui.Watch(ts.rev.Get, func(_, _ uint64) {
+						if ts.outScroll.MaxY()-ts.outScroll.Y() <= 48 {
+							ts.outScroll.ScrollTo(0, math.MaxFloat32)
+						}
+					})
+					termBox.Children(func() {
+						ui.Dynamic(func() {
+							ts.rev.Get()
+							lines, _, _ := ts.term.Lines()
+							for i, line := range lines {
+								ui.Text(line).Key("tl-"+strconv.Itoa(i)).Style(style.Font("monospace"), style.FontSize(13), style.TextColor(style.RGB(232, 236, 242)), style.NoWrap(true))
+							}
+						})
+					})
+					// Shell input bar + mobile extra-key bar (input stays mounted while output streams).
+					submitCmd := func() {
+						cmd := ts.inputSig.Peek()
+						ts.input = ""
+						ts.inputSig.Set("")
+						ts.sendText(cmd + "\r")
+					}
+					ui.Row().Key("mob-ssh-inrow-"+key).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
+						ui.TextInput(ts.inputSig).Placeholder("Command…").
+							OnSubmit(submitCmd).OnChange(func() {
+							v := ts.inputSig.Peek()
+							ts.input = v
+							if (ts.ctrl || ts.alt) && len(v) == 1 {
+								ts.input = ""
+								ts.inputSig.Set("")
+								ts.sendText(v)
+							}
+						}).
+							Key("mob-ssh-in-"+key).Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"))
+						ui.PrimaryButton("⏎").Key("mob-ssh-enter-" + key).Style(style.Height(40)).OnClick(submitCmd)
+					})
+					ts.viewExtraBar(key)
+				}
+			})
 		})
 	})
 }
 
 func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 	ts.ensureSigs()
-	ui.Dynamic(func() {
-		ts.rev.Get()
-		a.uiRev.Get()
+	modeFn := func() string {
+		ts.filesRev.Get()
 		ts.mu.Lock()
 		rf := ts.files
 		ts.mu.Unlock()
 		if rf == nil {
+			return "opening"
+		}
+		if rf.sftp == nil {
+			return "scp"
+		}
+		return "sftp"
+	}
+	ui.DynamicOn(modeFn, func(mode string) {
+		ts.mu.Lock()
+		rf := ts.files
+		ts.mu.Unlock()
+		if mode == "opening" || rf == nil {
 			emptyState("mob-files-open", func() { busyMark(L.FilesOpening(), busySizeLarge) }, L.FilesOpening(), "", nil)
 			return
 		}
@@ -2085,7 +2217,7 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 		if p.root == "" {
 			p.root = rf.home
 		}
-		if rf.sftp == nil {
+		if mode == "scp" {
 			ui.Column().Key("mob-scp-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
 				ui.Text(L.MobileFilesNoSftp()).Style(style.TextColor(style.Palette.TextMuted))
 				ui.TextInput(p.scpPathSig).Placeholder("/remote/path/file").Key("mob-scp-path").Style(style.Width(style.Fill)).OnChange(func() {
@@ -2114,93 +2246,101 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 			return
 		}
 
-		dir := rf.snapshot(p.root)
+		// SFTP ScrollView stays permanently mounted across background SSH terminal output.
 		ui.Column().Key("mob-sftp-"+key).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
-			ui.Row().Key("mob-sftp-bar").Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
-				upBtn := ui.ButtonBase().Key("mob-sftp-up").Style(style.Width(40), style.Height(40), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Disabled(p.root == "/").Label("Up")
-				upBtn.Children(func() { ui.Icon(filesUp).Style(style.FontSize(17), style.TextColor(style.Palette.Text)) })
-				upBtn.OnClick(func() {
-					p.root = path.Dir(p.root)
-					ts.bump()
-				})
-				ui.Text(p.root).Style(style.FontSize(13), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-				mkBtn := ui.ButtonBase().Key("mob-sftp-mkdir").Style(style.Width(40), style.Height(40), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label("New folder")
-				mkBtn.Children(func() { ui.Icon(filesNewDir).Style(style.FontSize(17), style.TextColor(style.Palette.Text)) })
-				mkBtn.OnClick(func() {
-					p.name = "new-folder"
-					if err := rf.sftp.Mkdir(path.Join(p.root, p.name)); err == nil {
+			ui.Dynamic(func() {
+				ts.filesRev.Get()
+				ui.Row().Key("mob-sftp-bar").Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
+					upBtn := ui.ButtonBase().Key("mob-sftp-up").Style(style.Width(40), style.Height(40), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Disabled(p.root == "/").Label("Up")
+					upBtn.Children(func() { ui.Icon(filesUp).Style(style.FontSize(17), style.TextColor(style.Palette.Text)) })
+					upBtn.OnClick(func() {
+						p.root = path.Dir(p.root)
 						rf.read(p.root)
-					}
-					ts.bump()
-				})
-				ui.PrimaryButton(L.MobileFilesUpload()).Key("mob-sftp-upload").Style(style.Height(40)).OnClick(func() {
-					targetDir := p.root
-					go func() {
-						picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Multiple: true})
-						if err == nil && len(picked) > 0 {
-							rf.upload(picked, targetDir)
+						ts.bumpFiles()
+					})
+					ui.Text(p.root).Style(style.FontSize(13), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+					mkBtn := ui.ButtonBase().Key("mob-sftp-mkdir").Style(style.Width(40), style.Height(40), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label("New folder")
+					mkBtn.Children(func() { ui.Icon(filesNewDir).Style(style.FontSize(17), style.TextColor(style.Palette.Text)) })
+					mkBtn.OnClick(func() {
+						p.name = "new-folder"
+						if err := rf.sftp.Mkdir(path.Join(p.root, p.name)); err == nil {
+							rf.read(p.root)
 						}
-					}()
+						ts.bumpFiles()
+					})
+					ui.PrimaryButton(L.MobileFilesUpload()).Key("mob-sftp-upload").Style(style.Height(40)).OnClick(func() {
+						targetDir := p.root
+						go func() {
+							picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Multiple: true})
+							if err == nil && len(picked) > 0 {
+								rf.upload(picked, targetDir)
+							}
+						}()
+					})
 				})
 			})
 
 			ui.ScrollView().Key("mob-sftp-list").Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 12), style.Gap(6)).Children(func() {
-				if dir.loading && dir.entries == nil {
-					ui.Text(L.FilesReading()).Style(style.TextColor(style.Palette.TextMuted))
-					return
-				}
-				if len(dir.entries) == 0 {
-					ui.Text(L.MobileFilesEmpty()).Style(style.TextColor(style.Palette.TextMuted))
-					return
-				}
-				for _, e := range dir.entries {
-					e := e
-					full := path.Join(p.root, e.name)
-					row := ui.Row().Key("mob-f-"+full).Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(8, 12), style.Radius(12), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Gap(10))
-					row.Children(func() {
-						ic := filesFile
-						col := style.Palette.TextMuted
-						if e.dir {
-							ic = rowFolder
-							col = style.Palette.Accent
-						}
-						ui.Icon(ic).Style(style.FontSize(20), style.TextColor(col))
-						ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-							ui.Text(e.name).Style(style.SingleLine(true))
-							if !e.dir {
-								ui.Text(sizeLabel(e.size)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+				ui.Dynamic(func() {
+					ts.filesRev.Get()
+					dir := rf.snapshot(p.root)
+					if dir.loading && dir.entries == nil {
+						ui.Text(L.FilesReading()).Style(style.TextColor(style.Palette.TextMuted))
+						return
+					}
+					if len(dir.entries) == 0 {
+						ui.Text(L.MobileFilesEmpty()).Style(style.TextColor(style.Palette.TextMuted))
+						return
+					}
+					for _, e := range dir.entries {
+						e := e
+						full := path.Join(p.root, e.name)
+						row := ui.Row().Key("mob-f-"+full).Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(8, 12), style.Radius(12), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Gap(10))
+						row.Children(func() {
+							ic := filesFile
+							col := style.Palette.TextMuted
+							if e.dir {
+								ic = rowFolder
+								col = style.Palette.Accent
 							}
+							ui.Icon(ic).Style(style.FontSize(20), style.TextColor(col))
+							ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+								ui.Text(e.name).Style(style.SingleLine(true))
+								if !e.dir {
+									ui.Text(sizeLabel(e.size)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+								}
+							})
+							if !e.dir {
+								dlBtn := ui.ButtonBase().Key("mob-fdl-"+full).Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDownload())
+								dlBtn.Children(func() { ui.Icon(filesDown).Style(style.FontSize(16), style.TextColor(style.Palette.Text)) })
+								dlBtn.OnClick(func() {
+									a.mobileDownloadAndShare(rf, full)
+								})
+							}
+							delBtn := ui.ButtonBase().Key("mob-fdel-"+full).Style(style.Width(38), style.Height(38), style.Radius(10), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDelete())
+							delBtn.Children(func() { ui.Icon(paneClose).Style(style.FontSize(16), style.TextColor(style.Palette.TextMuted)) })
+							delBtn.OnClick(func() {
+								if a.confirm(L.MobileFilesDeleteAsk(e.name), L.MobileFilesDelete()) {
+									go func() {
+										if e.dir {
+											_ = rf.sftp.RemoveDirectory(full)
+										} else {
+											_ = rf.sftp.Remove(full)
+										}
+										rf.read(p.root)
+									}()
+								}
+							})
 						})
-						if !e.dir {
-							dlBtn := ui.ButtonBase().Key("mob-fdl-"+full).Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDownload())
-							dlBtn.Children(func() { ui.Icon(filesDown).Style(style.FontSize(16), style.TextColor(style.Palette.Text)) })
-							dlBtn.OnClick(func() {
-								a.mobileDownloadAndShare(rf, full)
+						if e.dir {
+							row.OnClick(func() {
+								p.root = full
+								rf.read(full)
+								ts.bumpFiles()
 							})
 						}
-						delBtn := ui.ButtonBase().Key("mob-fdel-"+full).Style(style.Width(38), style.Height(38), style.Radius(10), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDelete())
-						delBtn.Children(func() { ui.Icon(paneClose).Style(style.FontSize(16), style.TextColor(style.Palette.TextMuted)) })
-						delBtn.OnClick(func() {
-							if a.confirm(L.MobileFilesDeleteAsk(e.name), L.MobileFilesDelete()) {
-								go func() {
-									if e.dir {
-										_ = rf.sftp.RemoveDirectory(full)
-									} else {
-										_ = rf.sftp.Remove(full)
-									}
-									rf.read(p.root)
-								}()
-							}
-						})
-					})
-					if e.dir {
-						row.OnClick(func() {
-							p.root = full
-							rf.read(full)
-							ts.bump()
-						})
 					}
-				}
+				})
 			})
 		})
 	})
@@ -2598,7 +2738,7 @@ func (a *App) mobileSheets() {
 
 	// 2. System-IME Type Text sheet.
 	mobile.Sheet(ms.typeTextSig, mobile.SheetOptions{Detents: []float32{0.72, 0.92}, Label: L.MobileTypeText()}, func() {
-		mc := a.mobilePaletteFor()
+		ttCtx := ui.Current()
 		txtSig := ui.NewSignal(ms.typeTextValue)
 		ui.Watch(ms.typeTextSig.Get, func(open, _ bool) {
 			if open {
@@ -2628,30 +2768,32 @@ func (a *App) mobileSheets() {
 			ms.typeTextOpen = false
 			ms.bump()
 		}
-		ui.Column().Key("mob-typetext-body").Style(style.Width(style.Fill), style.Padding(12, 16, 20, 16), style.Gap(12)).Children(func() {
-			ui.Text(L.MobileTypeText()).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mc.OnSurface))
-			ui.Text(L.MobileTypeTextHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-			ui.TextInput(txtSig).
-				OnSubmit(submitText).OnChange(func() { ms.typeTextValue = txtSig.Peek() }).
-				Key("mob-typetext-in").Style(style.Width(style.Fill)).AutoFocus()
-			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				m3TonalButton(mc, "mob-tt-clip", L.MobileSendClipboard(), false).Style(style.Grow(1)).OnClick(func() {
-					sendNow(clipboardRead())
-					ms.typeTextOpen = false
-					ms.bump()
+		ui.DynamicOn(func() bool { return ttCtx.Theme().Dark }, func(dark bool) {
+			mc := a.mobilePaletteForDark(dark)
+			ui.Column().Key("mob-typetext-body").Style(style.Width(style.Fill), style.Padding(12, 16, 20, 16), style.Gap(12)).Children(func() {
+				ui.Text(L.MobileTypeText()).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mc.OnSurface))
+				ui.Text(L.MobileTypeTextHint()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+				ui.TextInput(txtSig).
+					OnSubmit(submitText).OnChange(func() { ms.typeTextValue = txtSig.Peek() }).
+					Key("mob-typetext-in").Style(style.Width(style.Fill)).AutoFocus()
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					m3TonalButton(mc, "mob-tt-clip", L.MobileSendClipboard(), false).Style(style.Grow(1)).OnClick(func() {
+						sendNow(clipboardRead())
+						ms.typeTextOpen = false
+						ms.bump()
+					})
+					m3FilledButton(mc, "mob-tt-send", L.MobileSend(), false).Style(style.Grow(1)).OnClick(submitText)
 				})
-				m3FilledButton(mc, "mob-tt-send", L.MobileSend(), false).Style(style.Grow(1)).OnClick(submitText)
 			})
 		})
 	})
 
 	// 3. Clipboard History sheet (with Save & Share for received files/folders).
+	// The ScrollView stays permanently mounted across toast / ms.rev / clipRev
+	// updates so tapping Copy or receiving new entries never snaps scroll to top.
 	mobile.Sheet(ms.clipSheetSig, mobile.SheetOptions{Detents: []float32{0.6, 0.92}, Label: L.MobileClipHistory()}, func() {
-		ui.Dynamic(func() {
-			ms.rev.Get()
-			a.uiRev.Get()
-			a.prefsRev.Get()
-			mc := a.mobilePaletteFor()
+		clipCtx := ui.Current()
+		collectClipEntries := func() []clipEntry {
 			var entries []clipEntry
 			a.mu.Lock()
 			for _, v := range a.viewers {
@@ -2663,11 +2805,17 @@ func (a *App) mobileSheets() {
 			}
 			a.mu.Unlock()
 			slices.SortStableFunc(entries, func(a, b clipEntry) int { return b.at.Compare(a.at) })
-
+			return entries
+		}
+		ui.DynamicOn(func() bool { return clipCtx.Theme().Dark }, func(dark bool) {
+			mc := a.mobilePaletteForDark(dark)
 			ui.Column().Key("mob-clip-sheet").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8, 16, 20, 16), style.Gap(10)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 					ui.Text(L.MobileClipHistory()).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(mc.OnSurface), style.Grow(1))
-					if len(entries) > 0 {
+					ui.Dynamic(func() {
+						if len(collectClipEntries()) == 0 {
+							return
+						}
 						m3TonalButton(mc, "mob-clip-clear", L.MobileClipHistoryClear(), false).Style(style.Height(38)).OnClick(func() {
 							a.mu.Lock()
 							for _, v := range a.viewers {
@@ -2677,86 +2825,93 @@ func (a *App) mobileSheets() {
 								v.bumpClip()
 							}
 							a.mu.Unlock()
-							ms.bump()
 						})
-					}
+					})
 				})
-				if len(entries) == 0 {
-					ui.Text(L.MobileClipHistoryEmpty()).Style(style.TextColor(mc.OnSurfaceVariant))
-					return
-				}
 				ui.ScrollView().Key("mob-clip-list").Style(style.Grow(1), style.Width(style.Fill), style.Gap(8)).Children(func() {
-					for i, e := range entries {
-						e := e
-						id := "mob-ce-" + strconv.Itoa(i)
-						m3Card(mc, id).Style(style.Padding(14), style.Gap(6)).Children(func() {
-							who := L.MobileClipFromPhone()
-							if e.host {
-								who = "↓ Host"
-							}
-							ui.Row().Style(style.Width(style.Fill)).Children(func() {
-								ui.Text(who).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.Primary), style.Grow(1))
-								ui.Text(e.at.Local().Format("15:04:05")).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant))
-							})
-							switch {
-							case e.thumb != nil:
-								w, h := e.thumb.Size()
-								ui.Image(e.thumb).Style(style.Width(float32(w)), style.Height(float32(h)), style.Radius(8))
-								if len(e.pngData) > 0 {
-									pngBytes := e.pngData
-									m3TonalButton(mc, id+"-cpimg", L.MobileCopy(), false).Style(style.Height(38)).OnClick(func() {
-										a.mobileSetHostPNG(pngBytes)
+					ui.Dynamic(func() {
+						entries := collectClipEntries()
+						if len(entries) == 0 {
+							ui.Text(L.MobileClipHistoryEmpty()).Style(style.TextColor(mc.OnSurfaceVariant))
+							return
+						}
+						for i, e := range entries {
+							e := e
+							id := "mob-ce-" + strconv.Itoa(i)
+							m3Card(mc, id).Style(style.Padding(14), style.Gap(6)).Children(func() {
+								who := L.MobileClipFromPhone()
+								if e.host {
+									who = "↓ Host"
+								}
+								ui.Row().Style(style.Width(style.Fill)).Children(func() {
+									ui.Text(who).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.Primary), style.Grow(1))
+									ui.Text(e.at.Local().Format("15:04:05")).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant))
+								})
+								switch {
+								case e.thumb != nil:
+									w, h := e.thumb.Size()
+									dw, dh := float32(w), float32(h)
+									if dw > 280 && dh > 0 {
+										dh = dh * (280 / dw)
+										dw = 280
+									}
+									ui.Image(e.thumb).Style(style.Width(dw), style.Height(dh), style.MaxWidth(style.Fill), style.Radius(8))
+									if len(e.pngData) > 0 {
+										pngBytes := e.pngData
+										m3TonalButton(mc, id+"-cpimg", L.MobileCopy(), false).Style(style.Height(38)).OnClick(func() {
+											a.mobileSetHostPNG(pngBytes)
+											a.setToast(L.MobileCopied(), false)
+										})
+									}
+								case len(e.names) > 0 || e.files > 0:
+									ui.Text(strings.Join(e.names, ", ")).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
+									ui.Textf("%s · %s", L.MobileClipFiles(max(e.files, 1)), sizeLabel(e.size)).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+									files := collectShareFiles(e.paths)
+									if len(files) == 0 {
+										ui.Text(L.MobileClipFilesGone()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+									} else {
+										ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+											if len(files) == 1 {
+												f := files[0]
+												m3OutlinedButton(mc, id+"-save", L.MobileSave(), mc.OnSurface, false).Style(style.Grow(1)).OnClick(func() {
+													go func() {
+														saved, err := mygo.Dialog.SaveCopy(f, filepath.Base(f))
+														if err == nil && saved != "" {
+															a.update(func() { a.setToast(L.MobileFilesSaved(), false) })
+														}
+													}()
+												})
+											}
+											m3FilledButton(mc, id+"-share", L.MobileFilesShare(), false).Style(style.Grow(1)).OnClick(func() {
+												go func() { _ = mygo.Share(mygo.ShareOptions{Files: files}) }()
+											})
+										})
+									}
+								default:
+									preview := e.text
+									if len(preview) > 300 {
+										preview = strings.ToValidUTF8(preview[:300], "") + "…"
+									}
+									ui.Text(preview).Style(style.FontSize(13), style.TextColor(mc.OnSurface))
+									text := e.text
+									m3TonalButton(mc, id+"-cptxt", L.MobileCopy(), false).Style(style.Height(38)).OnClick(func() {
+										// Re-copying from clipboard history intentionally skips markMine
+										// so the text remains shareable back to the remote host.
+										n := copies.Add(1)
+										write := clipboardWrite
+										go func() {
+											copyMu.Lock()
+											defer copyMu.Unlock()
+											if copies.Load() == n {
+												write(text)
+											}
+										}()
 										a.setToast(L.MobileCopied(), false)
 									})
 								}
-							case len(e.names) > 0 || e.files > 0:
-								ui.Text(strings.Join(e.names, ", ")).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
-								ui.Textf("%s · %s", L.MobileClipFiles(max(e.files, 1)), sizeLabel(e.size)).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-								files := collectShareFiles(e.paths)
-								if len(files) == 0 {
-									ui.Text(L.MobileClipFilesGone()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-								} else {
-									ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-										if len(files) == 1 {
-											f := files[0]
-											m3OutlinedButton(mc, id+"-save", L.MobileSave(), mc.OnSurface, false).Style(style.Grow(1)).OnClick(func() {
-												go func() {
-													saved, err := mygo.Dialog.SaveCopy(f, filepath.Base(f))
-													if err == nil && saved != "" {
-														a.update(func() { a.setToast(L.MobileFilesSaved(), false) })
-													}
-												}()
-											})
-										}
-										m3FilledButton(mc, id+"-share", L.MobileFilesShare(), false).Style(style.Grow(1)).OnClick(func() {
-											go func() { _ = mygo.Share(mygo.ShareOptions{Files: files}) }()
-										})
-									})
-								}
-							default:
-								preview := e.text
-								if len(preview) > 300 {
-									preview = strings.ToValidUTF8(preview[:300], "") + "…"
-								}
-								ui.Text(preview).Style(style.FontSize(13), style.TextColor(mc.OnSurface))
-								text := e.text
-								m3TonalButton(mc, id+"-cptxt", L.MobileCopy(), false).Style(style.Height(38)).OnClick(func() {
-									// Re-copying from clipboard history intentionally skips markMine
-									// so the text remains shareable back to the remote host.
-									n := copies.Add(1)
-									write := clipboardWrite
-									go func() {
-										copyMu.Lock()
-										defer copyMu.Unlock()
-										if copies.Load() == n {
-											write(text)
-										}
-									}()
-									a.setToast(L.MobileCopied(), false)
-								})
-							}
-						})
-					}
+							})
+						}
+					})
 				})
 			})
 		})

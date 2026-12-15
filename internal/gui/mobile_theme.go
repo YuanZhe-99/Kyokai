@@ -416,7 +416,12 @@ func m3OutlinedButton(mc mobileColors, key, label string, fg s.Color, disabled b
 	if fg == (s.Color{}) {
 		fg = mc.Primary
 	}
-	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(mc.SurfaceContainerLow), s.BorderWidth(1), s.BorderColor(mc.OutlineVariant), m3Morph(mobileBtnRadius)).Disabled(disabled).Label(label)
+	border := mc.OutlineVariant
+	if disabled {
+		fg = mc.OnSurface.Alpha(0.38)
+		border = mc.OutlineVariant.Alpha(0.38)
+	}
+	b := ui.ButtonBase().Key(key).Style(s.Height(46), s.Padding(0, 16, 0, 16), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip), s.Background(mc.SurfaceContainerLow), s.BorderWidth(1), s.BorderColor(border), m3Morph(mobileBtnRadius)).Disabled(disabled).Label(label)
 	mobile.Ink(b)
 	b.Children(func() {
 		ui.Text(label).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))

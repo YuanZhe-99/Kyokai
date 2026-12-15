@@ -1,5 +1,54 @@
 # Version history
 
+## 1.4.2 (2026-12-15)
+
+- **Comprehensive Android UI & touch overlay fixes (`internal/gui`)**:
+  - Fixed **Select & arrange displays** and in-app **Profile editor** overlays leaking touches to
+    the remote touchpad underneath by suspending `TouchBridge` capture (`SetTouchBounds(false, …)`)
+    while `arrangeSheetOpen` or `profEditOpen` is active.
+  - Fixed Device Detail host status flickering between 1 and 2 columns by hoisting the persistent
+    width-measurement card outside `ui.Dynamic`, seeding Frame 1 from viewport width, and
+    subscribing to `statusRev` + `watchRev` (`TestMobileStatusSingleColumnNoFlickerAndBottomScroll`).
+  - Fixed Android's system IME and Kyokai's custom on-screen keyboard popping up simultaneously by
+    removing `TextInputClient` from mobile viewer stages (MyGo mobile ignores `NoInputMethod()`),
+    focusing the non-text stage to hide IME when Kyokai's keyboard opens, and closing Kyokai's
+    keyboard before opening **Type Text** (`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`).
+  - Fixed floating navigation dock overlap across all Settings and Profiles `ScrollView`s (fixing
+    double-counted `safeBottom` in `mobileIsland`/`mobileNavInset`, adding contextual bottom
+    padding to 9 uncovered pages, and lifting Android `toastView` above the dock), and eliminated
+    scroll snap-back across Settings (`mobileSettingsTabBody` and wide-mode `mob-set-cats`), SFTP
+    (`filesRev`), Clipboard (`mob-clip-list`), device list (`mob-dev-scroll`), Settings menu
+    (`mob-set-menu`), and SSH terminal output (`mob-ssh-out`)
+    (`TestMobileFloatingDockClearanceAndSettingsNoSnapBack`).
+  - Polished additional Android edge cases: disabled `m3OutlinedButton` dimming, Settings ›
+    Networks Connect routing, pinch pan clamping, cutout insets on Arrange/Profile Editor overlays,
+    reactive rail & recent targets, scroll-wrapped mobile connect/service forms, theme-reactive
+    SSH/Type Text/Clipboard sheets, and clamped clipboard thumbnail widths.
+- **Multi-display Profile Aero Snap, Maximized & Fullscreen memory (`internal/gui`)**:
+  - Extended `RelativeWindowRect` with validated `state` (`""`, `"maximized"`, `"fullscreen"`),
+    switched capture/restore/`mainBounds` to `ContentBounds()`/`SetContentBounds()` with 2-DIP
+    rounding slack (eliminating Windows ~7–8 DIP invisible DWM border overhang), keyed Windows
+    screen signatures by stable display label (`\\.\DISPLAY*`) instead of transient `HMONITOR`
+    (and Linux by index + label), hooked move/resize/maximize/fullscreen/close/switch capture while
+    ignoring minimized bounds, fixed restore sequencing, and guarded `viewerWindow.fitWindow()` on
+    `IsFullScreen()` (`TestProfileWindowSnapMaximizedAndFullScreen`).
+- **Unified Profile editor title bar (`internal/gui`)**:
+  - Aligned the standalone **Profile editor** window with Kyokai's desktop windows using
+    `TitleBarOptions`, a 44 pt draggable unified header (`pe-header` with `titleBarMetrics`),
+    sticky Cancel/Done buttons, and Windows/Linux `windowButtons` / macOS traffic lights
+    (`TestProfileEditorUnifiedTitleBar`).
+- **Windows ARM64 partial-redraw mitigation & Home `watchRev` decoupling (`internal/gui/winpartial`, `internal/gui`)**:
+  - Added `internal/gui/winpartial` to default `MYGO_PARTIAL=0` on `windows && arm64` before
+    MyGo's `d3d11` package initializes (respecting explicit `MYGO_PARTIAL`), avoiding Qualcomm
+    Adreno DirectComposition `ClearView` + `Present1(DirtyRects)` missing-element glitches while
+    keeping full GPU D3D11 rendering and Mica vibrancy (`TestDefaultDisablePartial`;
+    [upstream.md](upstream.md)).
+  - Decoupled `watchLoop`'s 1-second staleness tick from `statusRev` onto `App.watchRev`,
+    narrowing Home card telemetry rebuilds so device cards stop rebuilding every second.
+- **Android** uses `versionCode = 10402`.
+- **Upstreams** checked, unchanged on 2026-12-15. MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0.
+
 ## 1.4.1 (2026-12-15)
 
 - **Fix desktop Add profile freeze and harden Profile editor (`internal/gui`)**:

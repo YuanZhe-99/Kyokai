@@ -726,7 +726,7 @@ func (s *serviceTab) view() {
 		}
 		s.syncGrab(false)
 
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, paneMargin*2)).Children(func() {
+		body := func() {
 			homeCard("connect-panel-"+s.tabKey()).Style(style.Width(style.Fill), style.MaxWidth(connectPanelW)).Children(func() {
 				ui.Text(s.title).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
 				switch st.phase {
@@ -742,7 +742,14 @@ func (s *serviceTab) view() {
 					})
 				}
 			})
-		})
+		}
+		if s.app != nil && s.app.mobile != nil {
+			ui.ScrollView().Key("mob-svc-scroll-"+s.tabKey()).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Padding(20, paneMargin*2)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(body)
+			})
+			return
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, paneMargin*2)).Children(body)
 	})
 }
 

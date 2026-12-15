@@ -636,8 +636,33 @@ func (a *App) toastView() {
 		if isErr {
 			bg, fg = s.Palette.Danger, s.Hex("#ffffff")
 		}
+		toastCtx := ui.Current()
+		bottomFn := func() float32 {
+			if a.mobile == nil {
+				return toastBottom
+			}
+			a.prefsRev.Get()
+			a.mobile.rev.Get()
+			sa := toastCtx.SafeArea().Get().Bottom
+			if a.mobile.activeSession != "" || sa > mobileKeyboardThreshold {
+				return sa + 16
+			}
+			winW := toastCtx.Size().Get().Width
+			wide := winW >= mobileWideMinW
+			a.mu.Lock()
+			navPlacement := a.prefs.NavPlacement
+			a.mu.Unlock()
+			if navPlacement == "" {
+				navPlacement = "side_on_wide"
+			}
+			useSide := navPlacement == "side" || (navPlacement == "side_on_wide" && wide)
+			if useSide {
+				return sa + 20
+			}
+			return sa + mobileIslandH + mobileIslandBottom + 12
+		}
 		ui.Overlay(func() {
-			ui.Row().Key("toast").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(toastBottom), s.Justify(s.Center)).PassThrough(true).Children(func() {
+			ui.Row().Key("toast").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(bottomFn), s.Justify(s.Center)).PassThrough(true).Children(func() {
 				ui.Row().Key("toast-card").Style(s.MaxWidth(toastMaxW), s.Padding(10, 16), s.Radius(paneRadius), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 					s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow})).Children(func() {
 					ui.Text(msg).Style(s.TextColor(fg))

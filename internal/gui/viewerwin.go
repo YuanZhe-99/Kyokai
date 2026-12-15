@@ -874,7 +874,7 @@ func (vw *viewerWindow) fitWindow() {
 	w := int(min(need.w, room.w) + frame.w + 0.999)
 	h := int(min(need.h, room.h) + frame.h + 0.999)
 	vw.win.SetMinimumSize(w, h)
-	if f != fitGrow || vw.win.IsMaximized() {
+	if f != fitGrow || vw.win.IsMaximized() || vw.win.IsFullScreen() {
 		return
 	}
 	nb := b

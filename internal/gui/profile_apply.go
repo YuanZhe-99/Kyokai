@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -21,7 +22,29 @@ const (
 	profileWinTitleBarH = 36
 	profileWinGap       = 12
 	profileWinCascade   = 36
+	// profileRestoreSlack absorbs ±1–2 DIP fractional-DPI rounding when
+	// restoring snapped full-height or edge-aligned content rects.
+	profileRestoreSlack  = 2
+	profileCaptureDelay  = 250 * time.Millisecond
+	profileRestoreSettle = 600 * time.Millisecond
 )
+
+// resolvedWindowPlace is the resolved logical content rect and window state
+// for one independent profile window.
+type resolvedWindowPlace struct {
+	Rect  mygo.Rectangle
+	State string
+}
+
+// profileWindowSnap is the instantaneous live geometry and state of one
+// independent profile window, used by captureWindowPlaces.
+type profileWindowSnap struct {
+	Bounds     mygo.Rectangle
+	Maximized  bool
+	FullScreen bool
+	Minimized  bool
+	Open       bool
+}
 
 // profilePaneSpec is the resolved runtime plan for one session pane inside an
 // applied DisplayProfile (either a main-window split leaf or an independent
@@ -249,19 +272,41 @@ func diffProfileSwitch(currentSets [][]int, currentInMain []bool, targetSpecs []
 // ---- Small-window placement geometry ("Beside" vs "Where they were last time")
 
 // controllerScreensSig builds a deterministic signature of the controller's
-// connected display set (count, IDs/labels, primary flags) while intentionally
-// excluding resolution and DPI scale factor so resolution/DPI changes keep
-// relative window places valid while adding or removing a display invalidates
-// the snapshot.
+// connected display set (count, stable display labels/IDs, primary flags)
+// while intentionally excluding resolution and DPI scale factor so resolution
+// or DPI changes keep relative window places valid while adding or removing a
+// display invalidates the snapshot.
 func controllerScreensSig(displays []mygo.Display) string {
+	return controllerScreensSigFor(runtime.GOOS, displays)
+}
+
+// controllerScreensSigFor builds controllerScreensSig for a specific GOOS.
+// Notes: Windows sets Display.ID to a transient HMONITOR handle that changes
+// across reboots and sleep/wake, so Windows keys by stable device label
+// (\\.\DISPLAY1, ...). Linux sets Display.ID to the slice index, so Linux also
+// keys by label. macOS uses stable CGDirectDisplayID.
+func controllerScreensSigFor(goos string, displays []mygo.Display) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "n=%d", len(displays))
 	for i, d := range displays {
 		b.WriteByte('|')
-		if d.ID != 0 {
-			fmt.Fprintf(&b, "id=%d", d.ID)
-		} else {
+		switch goos {
+		case "windows":
+			if d.Label != "" {
+				fmt.Fprintf(&b, "i=%d:%s", i, d.Label)
+			} else if d.ID != 0 {
+				fmt.Fprintf(&b, "id=%d", d.ID)
+			} else {
+				fmt.Fprintf(&b, "i=%d:", i)
+			}
+		case "linux":
 			fmt.Fprintf(&b, "i=%d:%s", i, d.Label)
+		default:
+			if d.ID != 0 {
+				fmt.Fprintf(&b, "id=%d", d.ID)
+			} else {
+				fmt.Fprintf(&b, "i=%d:%s", i, d.Label)
+			}
 		}
 		if d.Primary {
 			b.WriteString(":P")
@@ -337,24 +382,42 @@ func relativeFromWindowBounds(r mygo.Rectangle, displays []mygo.Display) (Relati
 	}, true
 }
 
-// resolveRestoredWindowBounds converts a saved RelativeWindowRect back into
-// logical screen bounds on the current controller displays.
-// Notes: partial overhang off a display is allowed as long as the window is no
-// larger than its target display's work area and its entire title bar
-// ([x, x+w] × [y, y+titleBarH]) stays inside at least one display's work area;
-// otherwise ok is false so the caller falls back to Beside the main window.
-func resolveRestoredWindowBounds(rel RelativeWindowRect, displays []mygo.Display, minW, minH, titleBarH int) (mygo.Rectangle, bool) {
+// resolveRestoredWindowPlace converts a saved RelativeWindowRect back into
+// logical content-area bounds and target window state on the current
+// controller displays.
+// Notes: partial overhang off a display is allowed for normal windows as long
+// as the window fits its target display's work area (within fractional-DPI
+// rounding slack) and its entire title bar stays inside at least one display's
+// work area. Maximized and fullscreen states restore onto rel.Screen with their
+// normal restore rect clamped inside that display's work area.
+func resolveRestoredWindowPlace(rel RelativeWindowRect, displays []mygo.Display, minW, minH, titleBarH int) (resolvedWindowPlace, bool) {
 	if rel.Screen < 0 || rel.Screen >= len(displays) {
-		return mygo.Rectangle{}, false
+		return resolvedWindowPlace{}, false
 	}
 	wa := displayWorkArea(displays[rel.Screen])
 	if wa.Width <= 0 || wa.Height <= 0 {
-		return mygo.Rectangle{}, false
+		return resolvedWindowPlace{}, false
+	}
+	if rel.State == windowStateMaximized || rel.State == windowStateFullScreen {
+		w := min(max(int(math.Round(float64(rel.W)*float64(wa.Width))), minW), max(wa.Width, minW))
+		h := min(max(int(math.Round(float64(rel.H)*float64(wa.Height))), minH), max(wa.Height, minH))
+		x := min(max(wa.X+int(math.Round(float64(rel.X)*float64(wa.Width))), wa.X), max(wa.X, wa.X+wa.Width-w))
+		y := min(max(wa.Y+int(math.Round(float64(rel.Y)*float64(wa.Height))), wa.Y), max(wa.Y, wa.Y+wa.Height-h))
+		return resolvedWindowPlace{
+			Rect:  mygo.Rectangle{X: x, Y: y, Width: w, Height: h},
+			State: rel.State,
+		}, true
 	}
 	w := max(int(math.Round(float64(rel.W)*float64(wa.Width))), minW)
 	h := max(int(math.Round(float64(rel.H)*float64(wa.Height))), minH)
+	if w > wa.Width && w <= wa.Width+profileRestoreSlack {
+		w = wa.Width
+	}
+	if h > wa.Height && h <= wa.Height+profileRestoreSlack {
+		h = wa.Height
+	}
 	if w > wa.Width || h > wa.Height {
-		return mygo.Rectangle{}, false
+		return resolvedWindowPlace{}, false
 	}
 	x := wa.X + int(math.Round(float64(rel.X)*float64(wa.Width)))
 	y := wa.Y + int(math.Round(float64(rel.Y)*float64(wa.Height)))
@@ -364,15 +427,28 @@ func resolveRestoredWindowBounds(rel RelativeWindowRect, displays []mygo.Display
 		if dw.Width <= 0 || dw.Height <= 0 {
 			continue
 		}
-		if x >= dw.X && x+w <= dw.X+dw.Width && y >= dw.Y && y+titleBarH <= dw.Y+dw.Height {
+		if x >= dw.X-profileRestoreSlack && x+w <= dw.X+dw.Width+profileRestoreSlack &&
+			y >= dw.Y-profileRestoreSlack && y+titleBarH <= dw.Y+dw.Height+profileRestoreSlack {
+			x = min(max(x, dw.X), max(dw.X, dw.X+dw.Width-w))
+			y = min(max(y, dw.Y), max(dw.Y, dw.Y+dw.Height-titleBarH))
 			titleOK = true
 			break
 		}
 	}
 	if !titleOK {
-		return mygo.Rectangle{}, false
+		return resolvedWindowPlace{}, false
 	}
-	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, true
+	return resolvedWindowPlace{
+		Rect:  mygo.Rectangle{X: x, Y: y, Width: w, Height: h},
+		State: windowStateNormal,
+	}, true
+}
+
+// resolveRestoredWindowBounds converts a saved RelativeWindowRect back into
+// logical screen bounds on the current controller displays.
+func resolveRestoredWindowBounds(rel RelativeWindowRect, displays []mygo.Display, minW, minH, titleBarH int) (mygo.Rectangle, bool) {
+	p, ok := resolveRestoredWindowPlace(rel, displays, minW, minH, titleBarH)
+	return p.Rect, ok
 }
 
 // computeBesideMainBounds chooses a default position and aspect-matched size
@@ -444,20 +520,23 @@ func computeBesideMainBounds(mainRect mygo.Rectangle, displays []mygo.Display, w
 	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
 }
 
-// resolveProfileWindowBounds computes target bounds for every independent
-// window in prof. When WindowPlaces is "last" and LastPlaces is present, it
-// restores relative bounds if the controller screens signature matches and
-// every window fits with its title bar on a display; otherwise it falls back
-// to Beside the main window and reports fellBack=true.
-func resolveProfileWindowBounds(prof DisplayProfile, aspects []float32, mainRect mygo.Rectangle, displays []mygo.Display) (rects []mygo.Rectangle, fellBack bool) {
+// resolveProfileWindowPlaces computes target content bounds and window states
+// for every independent window in prof. When WindowPlaces is "last" and
+// LastPlaces is present, it restores relative bounds and maximized/fullscreen
+// states if the controller screens signature matches and every window is valid;
+// otherwise it falls back to Beside the main window and reports fellBack=true.
+func resolveProfileWindowPlaces(prof DisplayProfile, aspects []float32, mainRect mygo.Rectangle, displays []mygo.Display) (places []resolvedWindowPlace, fellBack bool) {
 	n := len(aspects)
 	if n == 0 {
 		return nil, false
 	}
-	besideAll := func() []mygo.Rectangle {
-		out := make([]mygo.Rectangle, n)
+	besideAll := func() []resolvedWindowPlace {
+		out := make([]resolvedWindowPlace, n)
 		for i, asp := range aspects {
-			out[i] = computeBesideMainBounds(mainRect, displays, i, asp, profileWinMinW, profileWinMinH)
+			out[i] = resolvedWindowPlace{
+				Rect:  computeBesideMainBounds(mainRect, displays, i, asp, profileWinMinW, profileWinMinH),
+				State: windowStateNormal,
+			}
 		}
 		return out
 	}
@@ -467,38 +546,106 @@ func resolveProfileWindowBounds(prof DisplayProfile, aspects []float32, mainRect
 	if len(displays) == 0 || prof.LastPlaces.Screens != controllerScreensSig(displays) || len(prof.LastPlaces.Windows) != n {
 		return besideAll(), true
 	}
-	out := make([]mygo.Rectangle, n)
+	out := make([]resolvedWindowPlace, n)
 	for i, rel := range prof.LastPlaces.Windows {
-		r, ok := resolveRestoredWindowBounds(rel, displays, profileWinMinW, profileWinMinH, profileWinTitleBarH)
+		p, ok := resolveRestoredWindowPlace(rel, displays, profileWinMinW, profileWinMinH, profileWinTitleBarH)
 		if !ok {
 			return besideAll(), true
 		}
-		out[i] = r
+		out[i] = p
 	}
 	return out, false
 }
 
-// captureWindowPlacesFromBounds snapshots relative window places ONLY when
-// every expected window is open (len(bounds) == expected and all valid).
-func captureWindowPlacesFromBounds(bounds []mygo.Rectangle, openFlags []bool, expected int, displays []mygo.Display) (*ProfileWindowPlaces, bool) {
-	if expected <= 0 || len(bounds) != expected || len(openFlags) != expected || len(displays) == 0 {
+// resolveProfileWindowBounds computes target bounds for every independent
+// window in prof.
+func resolveProfileWindowBounds(prof DisplayProfile, aspects []float32, mainRect mygo.Rectangle, displays []mygo.Display) (rects []mygo.Rectangle, fellBack bool) {
+	places, fb := resolveProfileWindowPlaces(prof, aspects, mainRect, displays)
+	if len(places) == 0 {
+		return nil, fb
+	}
+	out := make([]mygo.Rectangle, len(places))
+	for i, p := range places {
+		out[i] = p.Rect
+	}
+	return out, fb
+}
+
+// captureWindowPlaces snapshots relative window places and states ONLY when
+// every expected window is open.
+// Notes: FullScreen is checked before Maximized because Windows leaves
+// WS_MAXIMIZE set when fullscreening a maximized window. Minimized windows
+// preserve their prior entry rather than recording Windows' (-32000,-32000)
+// parked bounds. Maximized and fullscreen windows preserve their prior normal
+// bounds (or synthesize a centered default normal rect) on their current
+// display.
+func captureWindowPlaces(snaps []profileWindowSnap, prev []RelativeWindowRect, expected int, displays []mygo.Display) (*ProfileWindowPlaces, bool) {
+	if expected <= 0 || len(snaps) != expected || len(displays) == 0 {
 		return nil, false
 	}
 	rels := make([]RelativeWindowRect, expected)
 	for i := range expected {
-		if !openFlags[i] {
+		sn := snaps[i]
+		if !sn.Open {
 			return nil, false
 		}
-		rel, ok := relativeFromWindowBounds(bounds[i], displays)
+		var prevRel RelativeWindowRect
+		hasPrev := i < len(prev) && finite32(prev[i].X) && finite32(prev[i].Y) && finite32(prev[i].W) && finite32(prev[i].H) && prev[i].W > 0 && prev[i].H > 0
+		if hasPrev {
+			prevRel = prev[i]
+		}
+		if sn.Minimized {
+			if !hasPrev {
+				return nil, false
+			}
+			rels[i] = prevRel
+			continue
+		}
+		if sn.FullScreen || sn.Maximized {
+			curRel, ok := relativeFromWindowBounds(sn.Bounds, displays)
+			if !ok {
+				if !hasPrev {
+					return nil, false
+				}
+				curRel = prevRel
+			}
+			normal := RelativeWindowRect{X: 0.15, Y: 0.125, W: 0.70, H: 0.75}
+			if hasPrev && prevRel.W <= 1.0 && prevRel.H <= 1.0 {
+				normal = prevRel
+			}
+			normal.Screen = curRel.Screen
+			if sn.FullScreen {
+				normal.State = windowStateFullScreen
+			} else {
+				normal.State = windowStateMaximized
+			}
+			rels[i] = normal
+			continue
+		}
+		rel, ok := relativeFromWindowBounds(sn.Bounds, displays)
 		if !ok {
 			return nil, false
 		}
+		rel.State = windowStateNormal
 		rels[i] = rel
 	}
 	return &ProfileWindowPlaces{
 		Screens: controllerScreensSig(displays),
 		Windows: rels,
 	}, true
+}
+
+// captureWindowPlacesFromBounds snapshots relative window places ONLY when
+// every expected window is open (len(bounds) == expected and all valid).
+func captureWindowPlacesFromBounds(bounds []mygo.Rectangle, openFlags []bool, expected int, displays []mygo.Display) (*ProfileWindowPlaces, bool) {
+	if len(bounds) != expected || len(openFlags) != expected {
+		return nil, false
+	}
+	snaps := make([]profileWindowSnap, expected)
+	for i := range expected {
+		snaps[i] = profileWindowSnap{Bounds: bounds[i], Open: openFlags[i]}
+	}
+	return captureWindowPlaces(snaps, nil, expected, displays)
 }
 
 // ---- Runtime application, switching, and menu builders ----------------------
@@ -706,15 +853,14 @@ func (a *App) applyProfileToDeviceMode(device string, prof *DisplayProfile, d ho
 		return true
 	}
 
-	// Clear any previous small-window group tracking and detach its listeners.
+	// Flush and detach any previous small-window group tracking before modifying
+	// or closing windows so the outgoing profile keeps its final geometry.
 	a.mu.Lock()
 	oldGrp := a.profileWinGroups[device]
-	delete(a.profileWinGroups, device)
 	a.mu.Unlock()
 	if oldGrp != nil {
-		for _, off := range oldGrp.offs {
-			off()
-		}
+		a.captureProfileWindowPlaces(oldGrp, true)
+		a.detachProfileWindowGroup(device, oldGrp)
 	}
 
 	// 1. Close excess sessions no longer needed.
@@ -782,32 +928,42 @@ func (a *App) applyProfileToDeviceMode(device string, prof *DisplayProfile, d ho
 	if len(winViewers) > 0 {
 		var mainBounds mygo.Rectangle
 		if a.main != nil && a.main.win != nil {
-			mainBounds = a.main.win.Bounds()
+			mainBounds = a.main.win.ContentBounds()
 		}
 		var controllerDisplays []mygo.Display
-		if a.window != nil {
+		if !a.syncLater {
 			controllerDisplays = mygo.Screen.Displays()
 		}
 		aspects := make([]float32, len(plan.WinSpecs))
 		for i, sp := range plan.WinSpecs {
 			aspects[i] = sp.Aspect
 		}
-		var rects []mygo.Rectangle
+		var places []resolvedWindowPlace
 		var fellBack bool
 		if prof != nil {
-			rects, fellBack = resolveProfileWindowBounds(*prof, aspects, mainBounds, controllerDisplays)
+			places, fellBack = resolveProfileWindowPlaces(*prof, aspects, mainBounds, controllerDisplays)
 		}
 
 		winList := make([]*viewerWindow, len(winViewers))
+		restoringState := false
 		for i, v := range winViewers {
 			vw := v.home.Load()
-			if vw == nil || vw.main {
+			isNew := vw == nil || vw.main
+			if isNew {
 				vw = a.newViewerWindow()
-				vw.add(v)
 			}
 			winList[i] = vw
-			if i < len(rects) && vw.win != nil {
-				vw.win.SetBounds(rects[i])
+			if i < len(places) && vw.win != nil {
+				if places[i].State != windowStateNormal {
+					restoringState = true
+				}
+				if isNew {
+					applyNewWindowPlace(vw, v, places[i])
+				} else {
+					applyReusedWindowPlace(vw.win, places[i])
+				}
+			} else if isNew {
+				vw.add(v)
 			}
 		}
 		if fellBack {
@@ -816,7 +972,11 @@ func (a *App) applyProfileToDeviceMode(device string, prof *DisplayProfile, d ho
 			})
 		}
 		if prof != nil {
-			a.bindProfileWindowGroup(device, prof.ID, winList)
+			var seed []RelativeWindowRect
+			if !fellBack && prof.LastPlaces != nil && len(prof.LastPlaces.Windows) == len(winList) {
+				seed = slices.Clone(prof.LastPlaces.Windows)
+			}
+			a.bindProfileWindowGroup(device, prof.ID, winList, seed, restoringState)
 		}
 	}
 
@@ -892,10 +1052,95 @@ func (vw *viewerWindow) applyProfileMainGroup(root *ProfileNode, viewers []*view
 	vw.app.syncFront()
 }
 
+// applyNewWindowPlace configures a newly created hidden independent window's
+// content bounds and state around vw.add(v) (Show + Focus) with platform-safe
+// ordering: normal and maximized windows set content bounds (and Maximize)
+// before Show to avoid flashing; fullscreen sets normal bounds, Shows first,
+// then enters fullscreen (avoiding Windows saving SW_HIDE and macOS requiring
+// an ordered-on-screen window for toggleFullScreen:).
+func applyNewWindowPlace(vw *viewerWindow, v *viewer, p resolvedWindowPlace) {
+	win := vw.win
+	win.SetContentBounds(p.Rect)
+	if p.State == windowStateMaximized {
+		win.Maximize()
+	}
+	vw.add(v)
+	if p.State == windowStateFullScreen {
+		if runtime.GOOS == "darwin" {
+			win.Update(func() { win.SetFullScreen(true) })
+		} else {
+			win.SetFullScreen(true)
+		}
+	}
+}
+
+// applyReusedWindowPlace transitions an already-visible independent window to
+// target content bounds and state, cleanly leaving fullscreen or maximized
+// states before applying SetContentBounds.
+func applyReusedWindowPlace(win *mygo.Window, p resolvedWindowPlace) {
+	finish := func() {
+		if win.IsMaximized() {
+			win.Unmaximize()
+		}
+		win.SetContentBounds(p.Rect)
+		switch p.State {
+		case windowStateMaximized:
+			win.Maximize()
+		case windowStateFullScreen:
+			if runtime.GOOS == "darwin" {
+				win.Update(func() { win.SetFullScreen(true) })
+			} else {
+				win.SetFullScreen(true)
+			}
+		}
+	}
+	if win.IsFullScreen() {
+		if runtime.GOOS == "darwin" {
+			var off func()
+			off = win.OnLeaveFullScreen(func() {
+				if off != nil {
+					off()
+				}
+				win.Update(finish)
+			})
+			win.SetFullScreen(false)
+			return
+		}
+		win.SetFullScreen(false)
+	}
+	finish()
+}
+
+// detachProfileWindowGroup unsubscribes grp's listeners and stops any pending
+// debounce timer.
+func (a *App) detachProfileWindowGroup(device string, grp *profileWindowGroup) {
+	if grp == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.profileWinGroups[device] == grp {
+		delete(a.profileWinGroups, device)
+	}
+	a.mu.Unlock()
+	grp.mu.Lock()
+	grp.detached = true
+	if grp.timer != nil {
+		grp.timer.Stop()
+		grp.timer = nil
+	}
+	offs := grp.offs
+	grp.offs = nil
+	grp.mu.Unlock()
+	for _, off := range offs {
+		off()
+	}
+}
+
 // bindProfileWindowGroup registers independent windows belonging to profileID
-// on device and listens for moves/resizes so LastPlaces is saved ONLY while
-// every window of the profile remains open.
-func (a *App) bindProfileWindowGroup(device, profileID string, windows []*viewerWindow) {
+// on device and listens for moves, resizes, maximize/fullscreen transitions,
+// and close flushes so LastPlaces is saved ONLY while every window of the
+// profile remains open.
+func (a *App) bindProfileWindowGroup(device, profileID string, windows []*viewerWindow, seed []RelativeWindowRect, restoringState bool) {
 	if len(windows) == 0 || profileID == "" {
 		return
 	}
@@ -903,6 +1148,10 @@ func (a *App) bindProfileWindowGroup(device, profileID string, windows []*viewer
 		device:    device,
 		profileID: profileID,
 		windows:   slices.Clone(windows),
+		last:      slices.Clone(seed),
+	}
+	if restoringState {
+		grp.settleUntil = time.Now().Add(profileRestoreSettle)
 	}
 	a.mu.Lock()
 	if a.profileWinGroups == nil {
@@ -912,37 +1161,81 @@ func (a *App) bindProfileWindowGroup(device, profileID string, windows []*viewer
 	a.profileWinGroups[device] = grp
 	a.mu.Unlock()
 	if prev != nil {
-		for _, off := range prev.offs {
-			off()
-		}
+		a.detachProfileWindowGroup(device, prev)
 	}
 
-	record := func() {
-		a.captureProfileWindowPlaces(grp)
+	scheduleCapture := func() {
+		grp.mu.Lock()
+		if grp.detached {
+			grp.mu.Unlock()
+			return
+		}
+		if grp.timer != nil {
+			grp.timer.Stop()
+		}
+		grp.timer = time.AfterFunc(profileCaptureDelay, func() {
+			a.later(func() {
+				a.captureProfileWindowPlaces(grp, false)
+			})
+		})
+		grp.mu.Unlock()
+	}
+	recordNow := func() {
+		a.captureProfileWindowPlaces(grp, false)
+	}
+	flushOnClose := func(*mygo.CloseEvent) {
+		a.captureProfileWindowPlaces(grp, true)
 	}
 	var offs []func()
 	for _, vw := range windows {
 		if vw != nil && vw.win != nil {
-			offs = append(offs, vw.win.OnMove(record), vw.win.OnResize(record))
+			offs = append(offs,
+				vw.win.OnMove(scheduleCapture),
+				vw.win.OnResize(scheduleCapture),
+				vw.win.OnMaximize(recordNow),
+				vw.win.OnUnmaximize(recordNow),
+				vw.win.OnEnterFullScreen(recordNow),
+				vw.win.OnLeaveFullScreen(recordNow),
+				vw.win.OnClose(flushOnClose),
+			)
 		}
 	}
 	a.mu.Lock()
-	if a.profileWinGroups[device] == grp {
-		grp.offs = offs
-	} else {
-		for _, off := range offs {
-			off()
-		}
-	}
+	active := a.profileWinGroups[device] == grp
 	a.mu.Unlock()
+	grp.mu.Lock()
+	if active && !grp.detached {
+		grp.offs = offs
+		offs = nil
+	}
+	grp.mu.Unlock()
+	for _, off := range offs {
+		off()
+	}
 }
 
 // captureProfileWindowPlaces updates grp's profile's LastPlaces snapshot when
 // WindowPlaces is "last" AND all windows in grp are still open.
-func (a *App) captureProfileWindowPlaces(grp *profileWindowGroup) {
+func (a *App) captureProfileWindowPlaces(grp *profileWindowGroup, force bool) {
 	if grp == nil || len(grp.windows) == 0 {
 		return
 	}
+	grp.mu.Lock()
+	if grp.detached {
+		grp.mu.Unlock()
+		return
+	}
+	if !force && !grp.settleUntil.IsZero() && time.Now().Before(grp.settleUntil) {
+		grp.mu.Unlock()
+		return
+	}
+	if force && grp.timer != nil {
+		grp.timer.Stop()
+		grp.timer = nil
+	}
+	prev := slices.Clone(grp.last)
+	grp.mu.Unlock()
+
 	a.mu.Lock()
 	if a.profileWinGroups[grp.device] != grp {
 		a.mu.Unlock()
@@ -952,7 +1245,7 @@ func (a *App) captureProfileWindowPlaces(grp *profileWindowGroup) {
 	for _, w := range a.viewerWins {
 		openSet[w] = true
 	}
-	var profIdx = -1
+	profIdx := -1
 	for i, p := range a.prefs.DisplayProfiles {
 		if p.ID == grp.profileID {
 			profIdx = i
@@ -964,21 +1257,32 @@ func (a *App) captureProfileWindowPlaces(grp *profileWindowGroup) {
 		return
 	}
 	expected := len(a.prefs.DisplayProfiles[profIdx].Windows)
+	if len(prev) != expected && a.prefs.DisplayProfiles[profIdx].LastPlaces != nil && len(a.prefs.DisplayProfiles[profIdx].LastPlaces.Windows) == expected {
+		prev = slices.Clone(a.prefs.DisplayProfiles[profIdx].LastPlaces.Windows)
+	}
 	a.mu.Unlock()
 
-	bounds := make([]mygo.Rectangle, len(grp.windows))
-	openFlags := make([]bool, len(grp.windows))
+	snaps := make([]profileWindowSnap, len(grp.windows))
 	for i, vw := range grp.windows {
 		if vw != nil && vw.win != nil && openSet[vw] {
-			bounds[i] = vw.win.Bounds()
-			openFlags[i] = true
+			snaps[i] = profileWindowSnap{
+				Bounds:     vw.win.ContentBounds(),
+				Maximized:  vw.win.IsMaximized(),
+				FullScreen: vw.win.IsFullScreen(),
+				Minimized:  vw.win.IsMinimized(),
+				Open:       true,
+			}
 		}
 	}
 	displays := mygo.Screen.Displays()
-	snap, ok := captureWindowPlacesFromBounds(bounds, openFlags, expected, displays)
+	snap, ok := captureWindowPlaces(snaps, prev, expected, displays)
 	if !ok {
 		return
 	}
+	grp.mu.Lock()
+	grp.last = slices.Clone(snap.Windows)
+	grp.mu.Unlock()
+
 	a.mu.Lock()
 	p := a.prefs
 	list := make([]DisplayProfile, len(p.DisplayProfiles))

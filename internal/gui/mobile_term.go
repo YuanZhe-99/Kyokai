@@ -361,34 +361,38 @@ func (m *miniTerm) Lines() ([]string, int, int) {
 
 // mobileTermSession manages an SSH shell + SFTP/SCP session on Android.
 type mobileTermSession struct {
-	app      *App
-	device   string
-	name     string
-	address  string
-	conn     *sshTerm
-	term     *miniTerm
-	ctrl     bool
-	alt      bool
-	input    string
-	files    *remoteFiles
-	filesOn  bool
-	panel    filesPanel
-	state    string // "connecting", "form", "hostkey", "connected", "ended"
-	errNote  string
-	changed  string
-	trust    string
-	form     credForm
-	mu       sync.Mutex
-	sigOnce  sync.Once
-	rev      *ui.Signal[uint64]
-	inputSig *ui.Signal[string]
+	app       *App
+	device    string
+	name      string
+	address   string
+	conn      *sshTerm
+	term      *miniTerm
+	ctrl      bool
+	alt       bool
+	input     string
+	files     *remoteFiles
+	filesOn   bool
+	panel     filesPanel
+	state     string // "connecting", "form", "hostkey", "connected", "ended"
+	errNote   string
+	changed   string
+	trust     string
+	form      credForm
+	mu        sync.Mutex
+	sigOnce   sync.Once
+	rev       *ui.Signal[uint64]
+	filesRev  *ui.Signal[uint64]
+	inputSig  *ui.Signal[string]
+	outScroll *ui.ScrollState
 }
 
 // ensureSigs initializes the reactive signals for this mobile SSH session.
 func (s *mobileTermSession) ensureSigs() {
 	s.sigOnce.Do(func() {
 		s.rev = ui.NewSignal[uint64](0)
+		s.filesRev = ui.NewSignal[uint64](0)
 		s.inputSig = ui.NewSignal(s.input)
+		s.outScroll = ui.NewScrollState()
 	})
 }
 
@@ -399,6 +403,15 @@ func (s *mobileTermSession) bump() {
 	}
 	s.ensureSigs()
 	bumpSignal(s.rev)
+}
+
+// bumpFiles notifies the SFTP files view without tying it to raw terminal output.
+func (s *mobileTermSession) bumpFiles() {
+	if s == nil {
+		return
+	}
+	s.ensureSigs()
+	bumpSignal(s.filesRev)
 }
 
 func (s *mobileTermSession) writeBytes(b []byte) {

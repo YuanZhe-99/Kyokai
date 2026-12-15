@@ -105,6 +105,8 @@ type mobileState struct {
 	menuSheetSig    *ui.Signal[bool]
 	arrangeSheetSig *ui.Signal[bool]
 	profEditSig     *ui.Signal[bool]
+	devListScroll   *ui.ScrollState
+	setMenuScroll   *ui.ScrollState
 }
 
 // ensureSigs initializes the reactive signals backing the mobile shell and
@@ -117,6 +119,8 @@ func (ms *mobileState) ensureSigs() {
 		ms.menuSheetSig = ui.NewSignal(ms.menuSheetOpen)
 		ms.arrangeSheetSig = ui.NewSignal(ms.arrangeSheetOpen)
 		ms.profEditSig = ui.NewSignal(ms.profEditOpen)
+		ms.devListScroll = ui.NewScrollState()
+		ms.setMenuScroll = ui.NewScrollState()
 	})
 }
 

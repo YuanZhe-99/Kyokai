@@ -182,9 +182,12 @@ func (a *App) mobileProfilesSettingsPage(mc mobileColors) {
 	a.ensureSigs()
 	ms.ensureSigs()
 
+	profCtx := ui.Current()
 	ui.ScrollView().Key("mob-pg-profiles").Style(
 		style.Grow(1), style.Width(style.Fill),
-		style.Padding(12, 16, 28, 16), style.Gap(12),
+		style.Padding(func() style.Edges {
+			return style.Edges{Top: 12, Right: 16, Bottom: a.mobileNavInset(profCtx), Left: 16}
+		}), style.Gap(12),
 	).Children(func() {
 		ui.Text(L.ProfilesAbout()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
 
@@ -561,7 +564,7 @@ func (a *App) mobileArrangeOverlay() {
 					style.Background(mc.Surface),
 					style.Padding(func() style.Edges {
 						sa := safe.Get()
-						return style.Edges{Top: sa.Top, Bottom: sa.Bottom}
+						return style.Edges{Top: sa.Top, Right: sa.Right, Bottom: sa.Bottom, Left: sa.Left}
 					}),
 				).Modal().Role(ui.RoleDialog).Label(L.ViewerArrangeDisplays()).Children(func() {
 					// Sticky top app bar (never scrolls away).
@@ -993,7 +996,7 @@ func (a *App) mobileProfileEditorOverlay() {
 					style.Background(mc.Surface),
 					style.Padding(func() style.Edges {
 						sa := safe.Get()
-						return style.Edges{Top: sa.Top, Bottom: sa.Bottom}
+						return style.Edges{Top: sa.Top, Right: sa.Right, Bottom: sa.Bottom, Left: sa.Left}
 					}),
 				).Modal().Role(ui.RoleDialog).Label(L.SettingsDisplayProfiles()).Children(func() {
 					// Sticky top bar: Cancel · Title · Done.

@@ -335,6 +335,7 @@ func (a *App) hostStatusView(device string) {
 	box.Children(func() {
 		ui.Dynamic(func() {
 			a.statusRev.Get()
+			a.watchRev.Get()
 			a.prefsRev.Get()
 			a.uiRev.Get()
 			a.mu.Lock()

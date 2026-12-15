@@ -4,7 +4,7 @@ What Kyokai relies on from each upstream, verified by reading the pinned source 
 documentation on 2026-10-16. Measured results from the Phase 0 spikes are added to each section
 when they run; anything not listed here is not assumed.
 
-## MyGo v1.0.0-beta.11
+## MyGo v1.0.0-beta.13
 
 - **v1.0.0-beta.10 (updated 2026-12-09).** Retained, signal-driven native UI engine (migrated from
   v1.0.0-beta.7 on 2026-12-08; adds Windows DirectManipulation smooth scrolling and image-blur
@@ -27,6 +27,23 @@ when they run; anything not listed here is not assumed.
   a window: a style or binding evaluated when a signal is set from outside the window (a test, a
   goroutine) must keep the `*ui.Context` its view captured, as the Android theme's bindings do
   (`mobilePaletteForCtx`; `TestMobileViewsResponsiveAndLocales` panics otherwise).
+- **v1.0.0-beta.13 (verified 2026-12-15).** Three upstream quirks verified in source and guarded in
+  Kyokai: (1) on Windows ARM64 (Qualcomm Adreno tiled GPUs), `d3d11.NewComposed` (DirectComposition
+  behind Mica) combines `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL` with `ID3D11DeviceContext1::ClearView`
+  and `Present1(0, 0, DirtyRects)` without per-buffer damage age tracking, which can leave untouched
+  regions blank until hovered or resized; `internal/gui/winpartial` defaults `MYGO_PARTIAL=0` on
+  `windows && arm64` before `d3d11`'s `init()` runs (respecting any user-set `MYGO_PARTIAL`),
+  keeping full GPU D3D11 rendering and Mica vibrancy while eliminating partial-redraw blanks. (Also
+  noted upstream in `v1.0.0-beta.13`: `markPaintFast` stopping on self-`dirtyPaint`, tight-relayout
+  returning without `wake()`, and ClearType `Subpixel` omitted from the `ColorAtlas` damage check;
+  decoupling Home's 1-second staleness tick from `statusRev` onto `App.watchRev` avoids periodic
+  full-card churn that triggered them.) (2) Android's `SetTextInput` ignores `NoInputMethod()` and
+  invokes `imm.showSoftInput(surface, 0)` on focus and rebuild, so Android viewer stages omit
+  `TextInputClient` and use non-text `Focusable()` to keep the system IME hidden when Kyokai's
+  custom keyboard is active. (3) Windows `Window.Bounds()` (`GetWindowRect`) includes ~7–8 DIP
+  invisible DWM resize borders on left/right/bottom so Aero-snapped windows extend beyond
+  `Display.WorkArea`, whereas `ContentBounds()` / `SetContentBounds()` match the visible content
+  rect cleanly across Windows 10/11, macOS and Linux.
 - **Windows chrome and materials (spike, 2026-10-23).** A window created with `Vibrancy` shows the
   material where the view draws no background (`Context.Vibrancy` true on Windows 11; the root
   must be `ui.Transparent`); `PrintWindow` captures leave the backdrop out. With a hidden title bar,
