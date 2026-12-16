@@ -711,7 +711,7 @@ func (v *viewer) maybeApplyDefaultProfile(d hostDisplays) bool {
 		})
 		return false
 	}
-	android := runtime.GOOS == "android"
+	android := runtime.GOOS == "android" || v.app.mobile != nil
 	if android && !profileIsSinglePane(prof) {
 		return false
 	}
@@ -802,7 +802,7 @@ func (v *viewer) configureForPaneSpec(spec profilePaneSpec, kept bool, d hostDis
 // sessions connected without reconnecting them.
 // Notes: call on the main thread.
 func (a *App) applyProfileToDevice(device string, prof *DisplayProfile, d hostDisplays) bool {
-	return a.applyProfileToDeviceMode(device, prof, d, runtime.GOOS == "android")
+	return a.applyProfileToDeviceMode(device, prof, d, runtime.GOOS == "android" || a.mobile != nil)
 }
 
 // applyProfileToDeviceMode implements applyProfileToDevice with an explicit

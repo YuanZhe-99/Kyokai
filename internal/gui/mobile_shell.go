@@ -606,6 +606,10 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 		ui.Dynamic(func() {
 			a.statusRev.Get()
 			a.mu.Lock()
+			if a.status == nil {
+				a.mu.Unlock()
+				return
+			}
 			st := *a.status
 			a.mu.Unlock()
 
@@ -713,6 +717,10 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 			a.statusRev.Get()
 			ms.rev.Get()
 			a.mu.Lock()
+			if a.status == nil {
+				a.mu.Unlock()
+				return
+			}
 			st := *a.status
 			p := a.prefs
 			rows := deviceRows(a.status, a.prefs)
@@ -930,12 +938,6 @@ func (a *App) mobileConnectTarget(device, address string) {
 
 func (a *App) mobileOpenDesktop(device, address string) {
 	a.connectDevice(device, address, a.recentAbout(device))
-	if a.mobile != nil {
-		a.mobile.activeSession = device
-		a.mobile.bump()
-		a.mobileSyncSessions()
-		a.homeVisibilityChanged()
-	}
 }
 
 func (a *App) mobileOpenNanokvm(device, address string) {
@@ -1743,7 +1745,10 @@ type mobileSettingsCat struct {
 
 func (a *App) mobileSettingsCats() []mobileSettingsCat {
 	a.mu.Lock()
-	st := *a.status
+	var st localapi.Status
+	if a.status != nil {
+		st = *a.status
+	}
 	p := a.prefs
 	keysCount := len(a.keys.mine)
 	profCount := len(p.DisplayProfiles)
@@ -1862,7 +1867,10 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		return style.Edges{Top: 12, Right: 16, Bottom: a.mobileNavInset(pgCtx), Left: 16}
 	}
 	a.mu.Lock()
-	stInit := *a.status
+	var stInit localapi.Status
+	if a.status != nil {
+		stInit = *a.status
+	}
 	pInit := a.prefs
 	a.mu.Unlock()
 

@@ -713,7 +713,7 @@ func (vw *viewerWindow) add(v tab) { vw.addAt(v, nil, zoneMiddle) }
 // addAt puts a tab in this window, shown where it was dropped on target's
 // pane (placeLocked). Notes: call on the main thread.
 func (vw *viewerWindow) addAt(v, target tab, z dropZone) {
-	if vw.main {
+	if vw.main && !vw.app.syncLater {
 		vw.app.mainWindow()
 	}
 	vw.mu.Lock()

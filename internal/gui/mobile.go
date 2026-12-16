@@ -504,12 +504,7 @@ func (a *App) mobileForeground(front bool) {
 	a.mobile.clipMu.Unlock()
 
 	// Update front status on the active viewer.
-	a.mu.Lock()
-	active := a.mobile.activeSession
-	a.mu.Unlock()
-	for _, t := range a.allTabs() {
-		t.setFront(front && t.tabKey() == active)
-	}
+	a.syncFront()
 	if front {
 		go a.mobileSyncClipboardToCore()
 	}
@@ -665,6 +660,7 @@ func (a *App) mobileSyncSessions() {
 	if svcHost != nil {
 		svcHost.SetSessions(text)
 	}
+	a.syncFront()
 	if rel != nil {
 		rel()
 	}

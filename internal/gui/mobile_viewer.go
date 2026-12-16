@@ -360,14 +360,12 @@ func (a *App) mobileActiveSessionView(active string) {
 
 	switch {
 	case v != nil:
-		v.setFront(ms.inFront)
 		a.mobileKyokaiViewer(v)
 	case svc != nil:
-		svc.setFront(ms.inFront)
 		a.mobileDesktopServiceViewer(svc)
 	default:
-		ms.activeSession = ""
-		ms.bump()
+		a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
+		a.mobileShellLayout()
 	}
 }
 
@@ -1165,13 +1163,15 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 				u.barFolded = false
 				u.bump()
 			})
+			hbSize := hb.Size()
 			type handleTrack struct {
 				pos ui.Point
 				off ui.Point
 				sz  ui.Size
+				hb  ui.Size
 			}
 			ui.Watch(func() handleTrack {
-				return handleTrack{pos: shownSig.Get(), off: offSig.Get(), sz: stageSize.Get()}
+				return handleTrack{pos: shownSig.Get(), off: offSig.Get(), sz: stageSize.Get(), hb: hbSize.Get()}
 			}, func(tr, _ handleTrack) {
 				u.barOffset = tr.off
 				sbNow := stage.LayoutBounds()
@@ -1236,9 +1236,17 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 			H: 56,
 		}
 		u.lastBarRect = rect
+		barSize := bar.Size()
 		if barRectSig != nil {
-			ui.Watch(stageSize.Get, func(_, _ ui.Size) {
-				barRectSig.Set(rect)
+			ui.Watch(func() [2]ui.Size {
+				return [2]ui.Size{stageSize.Get(), barSize.Get()}
+			}, func(_, _ [2]ui.Size) {
+				r := rect
+				if bb := bar.LayoutBounds(); bb.W > 0 && bb.H > 0 {
+					r = ui.Rect{X: bb.X - 4, Y: bb.Y - 4, W: bb.W + 8, H: bb.H + 8}
+				}
+				u.lastBarRect = r
+				barRectSig.Set(r)
 			})
 		}
 	})

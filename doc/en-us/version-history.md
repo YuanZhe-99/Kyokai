@@ -1,5 +1,26 @@
 # Version history
 
+## 1.4.4 (2026-12-15)
+
+- **Fix Android Open Desktop crash and TouchBridge toolbar exclusion (`internal/gui`)**:
+  - Fixed an immediate stack-overflow crash when tapping **Open Desktop** (or connecting from the
+    device list, address bar, or Settings › Networks) on Android caused by mutual recursion between
+    `App.connectDevice` and `App.mobileOpenDesktop` introduced in `1.4.2`. `App.connectDevice` now
+    opens or re-shows the viewer directly and activates the mobile session when `a.mobile != nil`,
+    and `App.mobileOpenDesktop` delegates to it.
+  - Moved Android clipboard front synchronization out of `mobileActiveSessionView` into
+    `App.syncFront()` (called from `mobileSyncSessions()` and `mobileForeground()`), eliminating
+    owned-scope signal writes during viewer mount.
+  - Updated `mobileFloatingToolbar` to watch the mounted toolbar and collapsed handle `Size()` via
+    `ui.Watch`, ensuring Android `TouchBridge`'s floating-toolbar exclusion rect (`ex1`) is
+    populated immediately on first connect and updates immediately on fold/unfold
+    (`TestMobileOpenDesktopAndToolbarTouchExclusion`; [gui.md](gui.md)).
+  - Added defensive `a.status != nil` guards in `mobile_shell.go` and ensured Android single-pane
+    profile auto-apply respects `a.mobile != nil`.
+- **Android** uses `versionCode = 10404`.
+- **Upstreams** checked, unchanged on 2026-12-15. MyGo v1.0.0-beta.13, EasyTier v2.7.1 (`0d9c52b`),
+  RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0.
+
 ## 1.4.3 (2026-12-15)
 
 - **Fix viewer toolbar header and top-tab docking oscillation (`internal/gui`)**:

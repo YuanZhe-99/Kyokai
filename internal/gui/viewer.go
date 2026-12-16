@@ -533,15 +533,13 @@ func (a *App) connectNanokvm(device, address string) string {
 // as a tab of the main window, or shows its tab when it is open; a
 // connection that ended connects again. address, when set, is where to
 // dial the device instead of the network (an IP address or domain name).
-// Its AI has a link of its own (ailink.go).
+// On mobile (a.mobile != nil), it also activates the full-screen session view.
 // Notes: call on the main thread; this is the device's first desktop pane,
 // further ones keep to other displays (openDisplay).
 func (a *App) connectDevice(device, address string, about localapi.About) {
-	if a.mobile != nil {
-		a.mobileOpenDesktop(device, address)
-		return
-	}
+	var key string
 	if v := a.viewerFor(device); v != nil {
+		key = v.tabKey()
 		if address != "" {
 			v.mu.Lock()
 			v.address = address
@@ -553,12 +551,19 @@ func (a *App) connectDevice(device, address string, about localapi.About) {
 		if !v.live() {
 			v.redial("", false)
 		}
-		return
+	} else {
+		v := a.newViewer(device, about, desktopWant, false, 0)
+		key = v.tabKey()
+		v.address = address
+		a.main.add(v)
+		v.redial("", false)
 	}
-	v := a.newViewer(device, about, desktopWant, false, 0)
-	v.address = address
-	a.main.add(v)
-	v.redial("", false)
+	if a.mobile != nil {
+		a.mobile.activeSession = key
+		a.mobile.bump()
+		a.mobileSyncSessions()
+		a.homeVisibilityChanged()
+	}
 }
 
 // openDisplay opens another desktop pane of v's device that keeps to the

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -1542,12 +1543,14 @@ type mockTouchHost struct {
 	androidhost.Host
 	mu       sync.Mutex
 	captured bool
+	ex1      ui.Rect
 	calls    int
 }
 
-func (m *mockTouchHost) SetTouchBounds(capture bool, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ float64) {
+func (m *mockTouchHost) SetTouchBounds(capture bool, _, _, _, _, _, _, _, _, ex1L, ex1T, ex1R, ex1B, _, _, _, _ float64) {
 	m.mu.Lock()
 	m.captured = capture
+	m.ex1 = ui.Rect{X: float32(ex1L), Y: float32(ex1T), W: float32(ex1R - ex1L), H: float32(ex1B - ex1T)}
 	m.calls++
 	m.mu.Unlock()
 }
@@ -1815,5 +1818,190 @@ func TestMobileFloatingDockClearanceAndSettingsNoSnapBack(t *testing.T) {
 	}
 	if se := ttWide.StaticEffects(); len(se) > 0 {
 		t.Fatalf("wide settings static effects: %v", se)
+	}
+}
+
+// TestMobileOpenDesktopAndToolbarTouchExclusion is the regression test for:
+//  1. Clicking "Open Desktop" on Android (Device Detail, Devices list quick
+//     button, and Settings › Networks › Connect calling connectDevice directly)
+//     must not enter mutual recursion between connectDevice and mobileOpenDesktop.
+//  2. The connected mobile viewer must populate TouchBridge's floating-toolbar
+//     exclusion rect (ex1) immediately on first connect and update it immediately
+//     whenever the toolbar folds into the 44dp handle or unfolds back to the pill.
+//  3. Auto-applying a saved single-pane DisplayProfile on mobile stays single-pane.
+func TestMobileOpenDesktopAndToolbarTouchExclusion(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	i18n.SetLocaleFunc(func() string { return "en" })
+
+	a := demoApp(t)
+	a.window = &mygo.Window{}
+	a.initMobile()
+	th := &mockTouchHost{}
+	a.mobile.host = th
+
+	const dev1 = "657365333"
+	const dev2 = "777888999"
+	a.status.Network.State = "online"
+	a.status.Network.Networks = []localapi.NetworkState{{
+		ID:     "net-1",
+		Label:  "Home Mesh",
+		Joined: true,
+		NetworkNode: localapi.NetworkNode{
+			State: "online",
+			Devices: []localapi.NetworkDevice{
+				{DeviceID: dev1, Name: "Studio Rig", Path: "direct", LatencyMS: 4},
+				{DeviceID: dev2, Name: "Lab Box", Path: "relay", LatencyMS: 22},
+			},
+		},
+	}}
+	a.status.Network.Devices = []localapi.NetworkDevice{
+		{DeviceID: dev1, Name: "Studio Rig", Path: "direct", LatencyMS: 4},
+		{DeviceID: dev2, Name: "Lab Box", Path: "relay", LatencyMS: 22},
+	}
+	a.status.Recent = []localapi.RecentDevice{
+		{
+			DeviceID: dev1,
+			Last:     1797400000,
+			Features: []string{featureMultiDisplay},
+			About:    localapi.About{Name: "Studio Rig", OS: "windows"},
+		},
+		{
+			DeviceID: dev2,
+			Last:     1797399900,
+			About:    localapi.About{Name: "Lab Box", OS: "linux"},
+		},
+	}
+	a.mobile.selectedDev = dev1
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Click "Open Desktop" from Device Detail (must not stack-overflow!).
+	if err := tt.Click(L.MobileOpenDesktop()); err != nil {
+		t.Fatalf("click Open Desktop in Device Detail: %v", err)
+	}
+	v1 := a.viewerFor(dev1)
+	if v1 == nil {
+		t.Fatal("Open Desktop did not create viewer for dev1")
+	}
+	if a.mobile.activeSession != dev1 {
+		t.Fatalf("activeSession = %q, want %q", a.mobile.activeSession, dev1)
+	}
+	if v1.home.Load() != a.main {
+		t.Fatal("viewer home window not bound to a.main (redial would immediately close session)")
+	}
+	tt.Frame()
+	tt.Frame()
+
+	// 2. Transition dev1 to connected + live bitmap and verify TouchBridge ex1 (floating toolbar).
+	v1.mu.Lock()
+	v1.phase = localapi.SessionInfo{ID: 101, State: "connected", Peer: localapi.About{Name: "Studio Rig", OS: "windows"}}
+	v1.pumping = true
+	v1.control = true
+	v1.state = ""
+	v1.start = videoStart{Width: 1920, Height: 1080}
+	v1.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+	v1.mu.Unlock()
+	v1.bump()
+	a.mobile.bump()
+	tt.Frame()
+	tt.Frame()
+
+	th.mu.Lock()
+	cap1, ex1 := th.captured, th.ex1
+	th.mu.Unlock()
+	if !cap1 {
+		t.Fatal("expected TouchBridge capture ON once desktop video is live")
+	}
+	if ex1.W < 180 || ex1.H < 48 {
+		t.Fatalf("expanded floating toolbar exclusion rect ex1 not populated on connect: got %+v", ex1)
+	}
+
+	// 3. Fold floating toolbar -> ex1 must immediately shrink to the 56x56 handle rect.
+	if err := tt.Click(L.MobileA11yHideToolbar()); err != nil {
+		t.Fatalf("click Fold toolbar: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	th.mu.Lock()
+	exFold := th.ex1
+	th.mu.Unlock()
+	if exFold.W < 50 || exFold.W > 62 || exFold.H < 50 || exFold.H > 62 {
+		t.Fatalf("folded handle exclusion rect ex1 unexpected: got %+v, want ~56x56", exFold)
+	}
+
+	// 4. Unfold floating toolbar -> ex1 must immediately expand back to the full pill rect.
+	if err := tt.Click(L.MobileA11yShowToolbar()); err != nil {
+		t.Fatalf("click Unfold toolbar: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	th.mu.Lock()
+	exUnfold := th.ex1
+	th.mu.Unlock()
+	if exUnfold.W < 180 || exUnfold.H < 48 {
+		t.Fatalf("unfolded toolbar exclusion rect ex1 not updated: got %+v", exUnfold)
+	}
+
+	// 5. Go Back to Device Detail and tap Open Desktop again (existing connected viewer).
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from viewer: %v", err)
+	}
+	tt.Frame()
+	if a.mobile.activeSession != "" {
+		t.Fatalf("activeSession after Back = %q, want empty", a.mobile.activeSession)
+	}
+	if err := tt.Click(L.MobileOpenDesktop()); err != nil {
+		t.Fatalf("second click Open Desktop: %v", err)
+	}
+	tt.Frame()
+	if a.mobile.activeSession != dev1 {
+		t.Fatalf("activeSession after re-opening = %q, want %q", a.mobile.activeSession, dev1)
+	}
+
+	// 6. Calling connectDevice directly (as Settings › Networks › Connect does) opens dev2 on mobile.
+	a.connectDevice(dev2, "", localapi.About{Name: "Lab Box", OS: "linux"})
+	v2 := a.viewerFor(dev2)
+	if v2 == nil {
+		t.Fatal("connectDevice on mobile did not create viewer for dev2")
+	}
+	if a.mobile.activeSession != dev2 {
+		t.Fatalf("activeSession after connectDevice(dev2) = %q, want %q", a.mobile.activeSession, dev2)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	// 7. Single-pane DisplayProfile auto-apply on mobile stays single-pane (never creates extra viewers).
+	prof := DisplayProfile{
+		ID:       "p-mob-auto",
+		Name:     "Mob Dual",
+		Displays: defaultDisplayRefs(2),
+		Main:     &ProfileNode{Pane: &ProfilePane{Displays: []int{0, 1}, Arrange: profileArrangeRow}},
+	}
+	if err := a.saveDisplayProfile(prof); err != nil {
+		t.Fatalf("saveDisplayProfile: %v", err)
+	}
+	a.setDeviceProfile(v1.prefsKey(), prof.ID)
+	d2 := hostDisplays{List: []hostDisplay{
+		{Width: 1920, Height: 1080, Primary: true},
+		{X: 1920, Width: 1920, Height: 1080},
+	}}
+	if !v1.maybeApplyDefaultProfile(d2) {
+		t.Fatal("expected single-pane DisplayProfile to auto-apply on mobile")
+	}
+	if n := len(a.desktops(dev1)); n != 1 {
+		t.Fatalf("mobile profile auto-apply opened %d viewers, want 1", n)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
 	}
 }

@@ -728,13 +728,14 @@ colors a shell uses most, and the cursor (`termPreview`).
   `TestMobileFloatingDockClearanceAndSettingsNoSnapBack`).
 - **Floating viewer toolbar and overlay touch routing**: the translucent pill bar
   (`mobileFloatingToolbar`) collapses into a 44×44 edge-snapping handle persisted across sessions
-  (`barOffset`, `ToolbarHandle`). Window-dp exclusion rectangles (`barRect` computed directly from
-  `stageBounds + DragOffset`, plus `zoomRect` on Kyokai/NanoKVM, RDP and VNC) are synced through
-  `TouchBridge` (`WatchTouch`/`SetTouchBounds`) so tapping or dragging the collapsed handle never
-  leaks to the remote cursor; full-screen sheets and modal overlays (including **Select & arrange
-  displays** `arrangeSheetOpen`, the in-app **Profile editor** `profEditOpen`, session menu,
-  clipboard, Type Text and display picker) suspend `TouchBridge` capture (`SetTouchBounds(false, …)`)
-  so touches never drive the touchpad underneath.
+  (`barOffset`, `ToolbarHandle`). Window-dp exclusion rectangles (`barRect` watched on the mounted
+  bar/handle `Size()` and drag position so it stays current on initial connect as well as fold/unfold,
+  plus `zoomRect` on Kyokai/NanoKVM, RDP and VNC) are synced through `TouchBridge`
+  (`WatchTouch`/`SetTouchBounds`) so tapping or dragging the toolbar or collapsed handle never leaks
+  to the remote cursor (`TestMobileOpenDesktopAndToolbarTouchExclusion`); full-screen sheets and
+  modal overlays (including **Select & arrange displays** `arrangeSheetOpen`, the in-app **Profile
+  editor** `profEditOpen`, session menu, clipboard, Type Text and display picker) suspend
+  `TouchBridge` capture (`SetTouchBounds(false, …)`) so touches never drive the touchpad underneath.
 - **Auto-open keyboard and IME mutual exclusion**: when `AutoKeyboard` (`auto_keyboard`, Settings ›
   Input, on by default) is enabled, Kyokai/NanoKVM and RDP/VNC viewers watch the remote picture's
   dimensions (so auto-open re-evaluates as soon as the first video frame arrives rather than staying

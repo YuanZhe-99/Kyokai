@@ -371,6 +371,18 @@ func (v *viewer) setClipShare(on bool) {
 // the Kyokai tab). Notes: runs whenever a window gets the focus, a tab is
 // chosen, added, moved or closed.
 func (a *App) syncFront() {
+	if a.mobile != nil {
+		a.mobile.clipMu.Lock()
+		front := a.mobile.inFront
+		a.mobile.clipMu.Unlock()
+		a.mu.Lock()
+		active := a.mobile.activeSession
+		a.mu.Unlock()
+		for _, v := range a.allTabs() {
+			v.setFront(front && v.tabKey() == active)
+		}
+		return
+	}
 	a.mu.Lock()
 	w := a.lastWin
 	a.mu.Unlock()

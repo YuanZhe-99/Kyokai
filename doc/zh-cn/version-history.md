@@ -1,5 +1,15 @@
 # 版本历史
 
+## 1.4.4（2026-12-15）
+
+- **修复 Android 打开桌面立即闪退与悬浮工具栏触控排除区问题（`internal/gui`）**：
+  - 修复 `1.4.2` 引入的 `App.connectDevice` 与 `App.mobileOpenDesktop` 相互递归导致的栈溢出闪退（在 Android 上点击**打开桌面**、设备列表快捷入口、地址栏连接或设置 › 网络中的连接时立即崩溃）。`App.connectDevice` 现直接打开或切回桌面查看器并在 `a.mobile != nil` 时激活移动端全屏会话，`App.mobileOpenDesktop` 直接委托给它。
+  - 将 Android 剪贴板前台状态同步移出 `mobileActiveSessionView` 视图构建期，统一由 `App.syncFront()`（在 `mobileSyncSessions()` 与 `mobileForeground()` 中调用）维护，消除挂载查看器时的构建期信号写入。
+  - 调整 `mobileFloatingToolbar` 改为通过 `ui.Watch` 监听已挂载工具栏与收起手柄的 `Size()`，确保 Android `TouchBridge` 的悬浮工具栏排除矩形（`ex1`）在首次连接以及收起/展开时立即更新（`TestMobileOpenDesktopAndToolbarTouchExclusion`；[gui.md](gui.md)）。
+  - 在 `mobile_shell.go` 补充 `a.status != nil` 防护，并让 Android 单窗格 Profile 自动套用同时识别 `a.mobile != nil`。
+- **Android** 使用 `versionCode = 10404`。
+- **上游**于 2026-12-15 检查，均未变更。MyGo v1.0.0-beta.13、EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0。
+
 ## 1.4.3（2026-12-15）
 
 - **修复查看器控制栏在标题栏与顶栏选项卡边界持续闪烁（`internal/gui`）**：
