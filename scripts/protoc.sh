@@ -19,7 +19,7 @@ dir="$root/build/tools/protoc-$version-$asset"
 if [ ! -x "$dir/bin/$exe" ]; then
   zip="$root/build/tools/protoc-$version-$asset.zip"
   mkdir -p "$root/build/tools"
-  curl -fsSL -o "$zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-$asset.zip"
+  curl -fsSL --retry 5 --retry-all-errors -o "$zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-$asset.zip"
   got=$( (sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip") | cut -d' ' -f1)
   if [ "$got" != "$sha" ]; then
     rm -f "$zip"

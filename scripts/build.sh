@@ -138,4 +138,21 @@ sign=()
 if [ -n "${MYGO_SIGN:-}" ]; then
 	sign=(-sign "$MYGO_SIGN")
 fi
-go tool mygo build ${sign[@]+"${sign[@]}"} -platform "$(IFS=,; echo "${targets[*]}")"
+platforms=$(IFS=,; echo "${targets[*]}")
+# Under CI, retry mygo build on transient failures (for example fetching
+# libghostty-vt from GitHub); already-cached libraries keep their SHA-256.
+attempts=1
+if [ -n "${CI:-}" ]; then
+	attempts=3
+fi
+for ((attempt = 1; attempt <= attempts; attempt++)); do
+	if go tool mygo build ${sign[@]+"${sign[@]}"} -platform "$platforms"; then
+		exit 0
+	else
+		rc=$?
+	fi
+	[ "$attempt" -eq "$attempts" ] && exit "$rc"
+	wait=$((attempt * 15))
+	echo "mygo build failed (attempt $attempt/$attempts); retrying in ${wait}s..." >&2
+	sleep "$wait"
+done

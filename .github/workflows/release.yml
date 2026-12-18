@@ -14,6 +14,7 @@ jobs:
   core-windows:
     name: Core (${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, arch: amd64, target: x86_64-pc-windows-msvc }
@@ -193,6 +194,7 @@ jobs:
   linux:
     name: Linux packages (${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: ubuntu-24.04, arch: amd64 }

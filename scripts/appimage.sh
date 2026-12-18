@@ -28,7 +28,7 @@ test -x "$src/kyokai" || { echo "appimage.sh: build $src first (scripts/build.sh
 tool="build/tools/appimagetool-$tool_version-$tarch.AppImage"
 if [ ! -x "$tool" ]; then
 	mkdir -p build/tools
-	curl -fsSL -o "$tool.part" "https://github.com/AppImage/appimagetool/releases/download/$tool_version/appimagetool-$tarch.AppImage"
+	curl -fsSL --retry 5 --retry-all-errors -o "$tool.part" "https://github.com/AppImage/appimagetool/releases/download/$tool_version/appimagetool-$tarch.AppImage"
 	got=$(sha256sum "$tool.part" | cut -d' ' -f1)
 	if [ "$got" != "$sha" ]; then
 		rm -f "$tool.part"
