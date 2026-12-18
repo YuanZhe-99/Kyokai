@@ -20,7 +20,7 @@ Kyokai 沿用 Easytier-MyGo 的做法：管理员授权只在安装特权助手�
 已保存的密码与登录信息、密钥、AI 密钥）以及状态文件 `device.json`、`ai.json` 与 `ai-tasks.json`，外加“不留日志”时只在内存中保留的连接记录
 （`store.export`，文档版本 2）；助手一次写入，用它替换自己的整个存储（`store.import`）；只有在助手报告相同的设备 ID 之后，用户引擎才忘记全部内容，
 在状态文件夹中留下记录身份去向的 `moved.json` 并停止（`store.clear`）。因此同一身份既不会被两个引擎同时服务，也不会丢失，另一种运行方式也不会留下任何内容。
-两个引擎必须是同一构建：0.4.0 的引擎会拒绝版本 2 的文档，且不写入任何内容。
+两个引擎必须是同一构建：0.4.0 的引擎会拒绝版本 2 的文档，且不写入任何内容。`MoveStore` 还会拒绝迁移处于 `denied` 或 `unreadable` 状态的源存储（避免把已锁定的真实存储困在 `moved.json` 之后），并拒绝持久化状态不是 `os-store` 的目标引擎（避免把已保存的身份迁入无法封存的助手）。
 
 迁移从不在未经询问的情况下替换另一个带有历史记录的身份（受信任设备、已知被控端、网络、固定密码、AI 密钥、已保存的登录信息或密钥）：界面会询问本人，
 本人也可以选择让两种运行方式各自保留自己的身份。在状态文件夹中发现 `moved.json` 的引擎处于**驻留**状态：它不启动核心，也不生成自己的身份，只提供自身状态（`moved`）、
@@ -36,7 +36,7 @@ Kyokai 沿用 Easytier-MyGo 的做法：管理员授权只在安装特权助手�
 连接助手时，界面删除用户引擎的 `secrets.bin`、`master.key`、`device.json`、`ai.json` 与 `ai-tasks.json` 并留下标记（在 macOS 上钥匙串条目保留，它打不开任何东西）；
 连接自身引擎且已安装助手时，先用签名更新把助手带到同一构建（从不弹出提示；未签名的构建会在下次启动时再试），再请求它自行移除。助手中有设备、网络或固定密码而当前运行方式没有时
 （运行方式的选择丢失了），由本人决定保留哪一套。
-助手属于已安装的应用：开发配置（`KYOKAI_PROFILE`）从不移除它。
+助手属于已安装的应用：开发配置（`KYOKAI_PROFILE`）从不移除它。当所连接引擎的持久化状态为 `denied` 或 `unreadable` 时清理也会跳过等待，因此暂时锁定的存储绝不会被视为空存储。
 
 ## 助手（Windows）
 
@@ -61,7 +61,7 @@ Kyokai 沿用 Easytier-MyGo 的做法：管理员授权只在安装特权助手�
 
 `kyokai-svc helper install --from BIN --operator-uid N`（root 身份，经 `pkexec`，由桌面的 polkit 代理询问：唯一一次管理员提示）把应用的 `kyokai-svc` 与 `libkyokai_core.so` 复制到只有 root 可写的 `/usr/local/lib/kyokai/helper`，把操作者的 uid 与应用的文件夹记录在 `/var/lib/kyokai/helper.json`（仅 root），并写入两个 systemd 单元：系统服务 `kyokai-helper.service`（以 root 运行 `run --host helper`，开机即运行，结束后重新启动；systemd 为它的套接字创建所有本地用户都能进入的 `/run/kyokai`，以及仅 root 可用的 `/var/lib/kyokai`），以及 `/etc/systemd/user` 中的用户服务 `kyokai-agent.service`（`agent --socket /run/kyokai/agent.sock`，属于 `graphical-session.target`，以 `systemctl --global` 为所有用户启用，并立即在每个运行中的用户管理器里启动），它像 macOS 的代理一样在用户的图形会话中采集与注入。代理的链路与 macOS 相同：助手只接受由第一个座席上活动会话的用户（logind 的 `/run/systemd/seats/seat0`）运行的自己的 `kyokai-svc`（`SO_PEERCRED`、`/proc/<pid>/exe`）的连接，代理只连接由 root 持有的套接字。登录界面上没有代理：GDM 与 SDDM 不允许任何程序采集它。`helper uninstall` 停止并停用两个单元，删除文件与套接字（`--purge`：还删除状态）。
 
-助手把身份保存在 `/var/lib/kyokai` 中，存储的密钥由 `systemd-creds` 封存（`master.cred`：主机的凭据密钥，电脑没有时由第一次封存创建，有 TPM 时同时使用 TPM），因为 root 没有 Secret Service。它的套接字 `/run/kyokai/ctl.sock` 所有本地用户都能打开；助手只为 root、操作者与本地 `kyokai` 组的成员服务，按 uid 与 gid 判断（[security.md](security.md)）。更新使用与 Windows 相同的签名包（应用的 `kyokai-svc` 旁边的 `bundle.json` 与 `bundle.sig`），自我停用会停止单元并删除一切，服务最后。AppImage 的文件夹是退出时就消失的挂载点，因此从它安装的助手不记录应用文件夹（`--app-dir=`），永远不会自行移除：切回“无特权”时移除它。
+助手把身份保存在 `/var/lib/kyokai` 中，存储的密钥由 `systemd-creds` 封存（`master.cred`：主机的凭据密钥，电脑没有时由第一次封存创建，有 TPM 时同时使用 TPM），因为 root 没有 Secret Service。由于 `master.cred` 不依赖用户的登录密钥环，后台服务在无人值守重启后、任何人解锁桌面之前即可让已保存的身份与网络上线（包括启用了自动登录并立即锁屏的主机）。它的套接字 `/run/kyokai/ctl.sock` 所有本地用户都能打开；助手只为 root、操作者与本地 `kyokai` 组的成员服务，按 uid 与 gid 判断（[security.md](security.md)）。更新使用与 Windows 相同的签名包（应用的 `kyokai-svc` 旁边的 `bundle.json` 与 `bundle.sig`），自我停用会停止单元并删除一切，服务最后。AppImage 的文件夹是退出时就消失的挂载点，因此从它安装的助手不记录应用文件夹（`--app-dir=`），永远不会自行移除：切回“无特权”时移除它。
 
 ## 会话代理
 

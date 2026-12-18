@@ -1,5 +1,17 @@
 # 版本历史
 
+## 1.4.5（2026-12-18）
+
+- **Linux 锁定密钥环自动恢复与无人值守加固（`core/kyokai-core`、`internal/gui`、`internal/localapi`、`locales`）**：
+  - 启动时若 Linux 桌面会话处于锁屏状态（logind `seat0` 的 `LockedHint` 或 `org.gnome.ScreenSaver.GetActive`），跳过阻塞的 Secret Service 解锁提示并立即以 `denied` 启动，避免卡在锁屏之后。
+  - 在 Linux 上处于 `denied` 状态时监听 `org.freedesktop.secrets`（`Locked` 属性的 `PropertiesChanged` 信号，辅以 15 秒轮询兜底），密钥环解锁后无需弹窗即自动原地重新打开存储；遇到瞬时 `memory-only` 时保持 `denied` 以免监听器提前退出。
+  - 让 `engineChild.ensure` 在引擎子进程仍存活时继续等待，不再每 10 秒关闭 `lifeline` 并重复拉起；界面发起 `keychain` 解锁请求的超时延长至 70 秒。
+  - 当持久化状态为 `denied` 时，在主页**本机**卡片与**设置 › 安全与隐私 › 机密**行添加**解锁**按钮，更新四种语言的 `SecretsDenied` 文案，并在 `App.statusPushed` 中于 `DeviceID` 或 `Persistence` 原地变化时清空已缓存的网络与密钥。
+  - `localapi.MoveStore` 拒绝迁移处于 `denied`/`unreadable` 状态的源存储或迁入非 `os-store` 的目标引擎；`storesChanged` 清理在 `denied` 或 `unreadable` 期间跳过等待。
+  - 在文档中明确 Linux **后台服务**（`kyokai-helper.service` + `systemd-creds`）为无人值守重启的受支持模式（[security.md](security.md)、[run-modes.md](run-modes.md)）。
+- **Android** 使用 `versionCode = 10405`。
+- **上游**于 2026-12-18 更新：MyGo v1.0.0-beta.13 → v1.0.0-beta.14；EasyTier v2.7.1（`0d9c52b`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16、smoltcp 0.14.0（已检查，未变更）。
+
 ## 1.4.4（2026-12-15）
 
 - **修复 Android 打开桌面立即闪退与悬浮工具栏触控排除区问题（`internal/gui`）**：

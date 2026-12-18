@@ -30,7 +30,10 @@ only once the helper reports the same Device ID does the user engine forget ever
 `moved.json` in its state folder saying where its identity went, and stop (`store.clear`). So one
 identity is never served twice and never lost, and nothing of the other run mode is left behind.
 Both engines must be the same build: a 0.4.0 engine refuses the version 2 document without
-writing anything.
+writing anything. `MoveStore` also refuses to move a `denied` or `unreadable` source store (so a
+locked store is never stranded behind `moved.json`) and refuses a destination engine whose
+persistence is not `os-store` (so a saved identity is never moved into a helper that cannot seal
+it).
 
 A move never replaces, unasked, another identity that has history (trusted devices, known hosts,
 networks, a permanent password, AI keys, saved sign-ins or keys): the GUI asks the person, who may
@@ -60,7 +63,8 @@ helper to its build with the signed update (never a prompt; an unsigned build tr
 next start) and asks it to remove itself. When the helper holds devices, networks or a permanent
 password and this run mode none (a lost choice of run mode), the person chooses which set stays.
 The helper belongs to the installed app: a development profile (`KYOKAI_PROFILE`) never removes
-it.
+it. Cleanup also waits while the attached engine's persistence is `denied` or `unreadable`, so a
+temporarily locked store is never treated as empty.
 
 ## The helper (Windows)
 
@@ -125,7 +129,10 @@ stops and disables both units and deletes the files and sockets (`--purge`: also
 
 The helper keeps its identity in `/var/lib/kyokai` with the store's key sealed by `systemd-creds`
 (`master.cred`: the host's credential key, made by the first seal when the computer has none, and
-the TPM where there is one), since root has no Secret Service. Its socket `/run/kyokai/ctl.sock`
+the TPM where there is one), since root has no Secret Service. Because `master.cred` does not
+depend on a user's login keyring, Background service brings the saved identity and networks online
+after an unattended reboot before anyone unlocks the desktop (including hosts with automatic login
+and immediate screen lock). Its socket `/run/kyokai/ctl.sock`
 can be opened by every local user; the helper serves only root, the operator and members of a
 local `kyokai` group, by uid and gid ([security.md](security.md)). Updates use the signed bundle
 Windows uses (`bundle.json` and `bundle.sig` beside the app's `kyokai-svc`), and self-disable

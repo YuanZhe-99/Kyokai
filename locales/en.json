@@ -32,6 +32,7 @@
   "ActionSaveLogs": "Save logs…",
   "ActionShow": "Show",
   "ActionStartOver": "Start over",
+  "ActionUnlock": "Unlock",
   "AppUpToDate": "Kyokai is up to date.",
   "AppUpdateAvailable": "Version {version} is available.",
   "@AppUpdateAvailable": {
@@ -1489,7 +1490,7 @@
   "SavedKey": "Key",
   "SavedPassword": "Kyokai password",
   "SavedTitle": "Saved passwords and keys",
-  "SecretsDenied": "Access to the Keychain was denied: secrets are kept only until Kyokai quits. Allow it under Privacy permissions.",
+  "SecretsDenied": "Access to the credential store is locked or denied: secrets are kept only until Kyokai quits. Unlock it to load your saved identity and settings.",
   "SecretsMemoryOnly": "In memory only: this computer's credential store is not available, so the Device ID changes on the next start.",
   "SecretsOSStore": "Encrypted with this computer's credential store",
   "SecretsUnreadable": "The saved identity cannot be unlocked. Kyokai uses a temporary one this time and leaves the saved one untouched.",

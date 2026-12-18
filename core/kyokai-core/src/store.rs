@@ -40,6 +40,30 @@ pub enum Persistence {
     Denied,
 }
 
+impl Persistence {
+    /// Returns the wire and log name of this persistence state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OsStore => "os-store",
+            Self::MemoryOnly => "memory-only",
+            Self::Unreadable => "unreadable",
+            Self::Denied => "denied",
+        }
+    }
+}
+
+/// Whether opening a locked OS credential store may ask the user to unlock it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum UnlockMode {
+    /// Ask the OS to unlock when the store is locked (interactive retry).
+    Prompt,
+    /// Ask unless the Linux desktop session is currently locked (startup).
+    PromptIfUnlocked,
+    /// Never show an unlock prompt; return `Denied` when locked (background watch).
+    Never,
+}
+
 /// Every secret by name.
 pub type Map = BTreeMap<String, Zeroizing<String>>;
 
@@ -55,11 +79,33 @@ pub struct Secrets {
     written: Mutex<u64>,
 }
 
-/// Opens the store in state_dir, keyed in the OS store by profile.
+/// Opens the store in state_dir, keyed in the OS store by profile, allowing
+/// the OS to prompt when the store is locked.
 pub fn open(state_dir: &Path, profile: &str) -> (Secrets, Persistence) {
+    open_with(state_dir, profile, UnlockMode::Prompt)
+}
+
+/// Opens the store at startup: on Linux, skips the blocking unlock prompt
+/// (returning `Denied`) while the desktop session is locked so unattended
+/// starts never hang behind a lock screen; identical to `open` elsewhere.
+pub fn open_startup(state_dir: &Path, profile: &str) -> (Secrets, Persistence) {
+    open_with(state_dir, profile, UnlockMode::PromptIfUnlocked)
+}
+
+/// Opens the store on Linux without showing an interactive unlock prompt,
+/// returning `Denied` if the Secret Service collection is still locked.
+#[cfg(target_os = "linux")]
+pub fn open_unlocked(state_dir: &Path, profile: &str) -> (Secrets, Persistence) {
+    open_with(state_dir, profile, UnlockMode::Never)
+}
+
+#[cfg(target_os = "linux")]
+pub use os::{UnlockWatch, watch_unlock};
+
+fn open_with(state_dir: &Path, profile: &str, mode: UnlockMode) -> (Secrets, Persistence) {
     let path = state_dir.join(FILE);
     let memory = |p| (Secrets::memory(), p);
-    let key = match os::master_key(state_dir, profile) {
+    let key = match os::master_key(state_dir, profile, mode) {
         Ok(key) => key,
         Err(p) => return memory(p),
     };
@@ -251,7 +297,7 @@ fn new_key() -> Option<Zeroizing<[u8; 32]>> {
 #[cfg(windows)]
 mod os {
     //! The master key as a DPAPI blob (user scope) next to the store.
-    use super::{Persistence, new_key};
+    use super::{Persistence, UnlockMode, new_key};
     use std::path::Path;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
@@ -266,6 +312,7 @@ mod os {
     pub fn master_key(
         state_dir: &Path,
         _profile: &str,
+        _mode: UnlockMode,
     ) -> Result<Zeroizing<[u8; 32]>, Persistence> {
         stored(state_dir).ok_or(Persistence::MemoryOnly)
     }
@@ -332,7 +379,7 @@ mod os {
 #[cfg(target_os = "macos")]
 mod os {
     //! The master key as a generic password in the login Keychain.
-    use super::{Persistence, new_key};
+    use super::{Persistence, UnlockMode, new_key};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     #[cfg(test)]
@@ -355,6 +402,7 @@ mod os {
     pub fn master_key(
         _state_dir: &Path,
         profile: &str,
+        _mode: UnlockMode,
     ) -> Result<Zeroizing<[u8; 32]>, Persistence> {
         let account = account(profile);
         match get_generic_password(SERVICE, &account) {
@@ -406,26 +454,61 @@ mod os {
     //! for root (the helper), which has no Secret Service, sealed by
     //! `systemd-creds` (the host's key, and the TPM where there is one) in
     //! the state folder.
-    use super::{Persistence, new_key};
+    use super::{Persistence, UnlockMode, new_key};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+    use futures_util::StreamExt;
     use secret_service::{Collection, EncryptionType, Error, SecretService};
     use std::collections::HashMap;
     use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use zbus::{ObjectPath, OwnedVariant, Structure};
     use zeroize::Zeroizing;
 
     const SERVICE: &str = "com.yuanzhe.kyokai";
+    const SS_BUS: &str = "org.freedesktop.secrets";
+    const SS_DEFAULT_ALIAS: &str = "/org/freedesktop/secrets/aliases/default";
+    const SS_COLLECTION_IFACE: &str = "org.freedesktop.Secret.Collection";
+    const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
+    /// Timeout for checking whether the desktop session is locked at startup.
+    const LOCK_CHECK_WAIT: Duration = Duration::from_secs(2);
+    /// Fallback interval for checking whether the default collection unlocked
+    /// (in addition to D-Bus `PropertiesChanged` signals).
+    const WATCH_POLL: Duration = Duration::from_secs(15);
+
+    /// Reports whether opening a locked Secret Service collection should invoke
+    /// an interactive unlock prompt under `mode` and `session_locked`.
+    pub(super) fn should_prompt_unlock(mode: UnlockMode, session_locked: bool) -> bool {
+        match mode {
+            UnlockMode::Prompt => true,
+            UnlockMode::PromptIfUnlocked => !session_locked,
+            UnlockMode::Never => false,
+        }
+    }
+
+    /// Reports whether a `PropertiesChanged` signal reports that a Secret
+    /// Service collection became unlocked.
+    pub(super) fn is_unlock_event(iface: &str, locked: Option<bool>) -> bool {
+        iface == SS_COLLECTION_IFACE && locked == Some(false)
+    }
 
     /// Reads the master key, or creates and stores a new one when there is
     /// none.
-    /// Returns: the key; `Denied` when the user dismissed the collection's
-    /// unlock prompt or nothing answered within WAIT, `MemoryOnly` when no
-    /// Secret Service is there or it
-    /// cannot keep one, `Unreadable` when the item holds no key. An existing
+    /// Inputs: `mode` controls whether a locked default collection may trigger
+    /// an interactive unlock prompt.
+    /// Returns: the key; `Denied` when the collection is locked and prompting
+    /// is skipped, the user dismissed the unlock prompt, or nothing answered
+    /// within WAIT; `MemoryOnly` when no Secret Service is there or it
+    /// cannot keep one; `Unreadable` when the item holds no key. An existing
     /// item is never replaced.
-    /// Side effects: the desktop may ask the user to unlock the keyring
-    /// (WAIT at most; no answer in time is `Denied`).
-    pub fn master_key(state_dir: &Path, profile: &str) -> Result<Zeroizing<[u8; 32]>, Persistence> {
+    /// Side effects: when prompting is allowed, the desktop may ask the user
+    /// to unlock the keyring (WAIT at most; no answer in time is `Denied`).
+    pub fn master_key(
+        state_dir: &Path,
+        profile: &str,
+        mode: UnlockMode,
+    ) -> Result<Zeroizing<[u8; 32]>, Persistence> {
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
             return sealed_key(state_dir);
@@ -435,7 +518,7 @@ mod os {
             let ss = SecretService::connect(EncryptionType::Dh)
                 .await
                 .map_err(|_| Persistence::MemoryOnly)?;
-            let collection = default_collection(&ss).await?;
+            let collection = default_collection(&ss, mode).await?;
             let attrs = attributes(&account);
             let found = collection
                 .search_items(attrs.clone())
@@ -524,11 +607,12 @@ mod os {
         Ok(key)
     }
 
-    /// The default collection, unlocked.
-    /// Returns: `Denied` when the user dismissed the unlock prompt,
+    /// The default collection, unlocked when `mode` permits prompting.
+    /// Returns: `Denied` when locked and prompting is skipped or refused,
     /// `MemoryOnly` when there is no default collection.
     async fn default_collection<'a>(
         ss: &'a SecretService<'a>,
+        mode: UnlockMode,
     ) -> Result<Collection<'a>, Persistence> {
         let collection = ss
             .get_default_collection()
@@ -539,9 +623,242 @@ mod os {
             .await
             .map_err(|_| Persistence::MemoryOnly)?
         {
+            let locked = matches!(mode, UnlockMode::PromptIfUnlocked) && session_locked().await;
+            if !should_prompt_unlock(mode, locked) {
+                return Err(Persistence::Denied);
+            }
             collection.unlock().await.map_err(denied)?;
         }
         Ok(collection)
+    }
+
+    /// Reads one D-Bus property via `org.freedesktop.DBus.Properties.Get`.
+    async fn dbus_prop(
+        conn: &zbus::Connection,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        prop: &str,
+    ) -> Option<OwnedVariant> {
+        let reply = conn
+            .call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop))
+            .await
+            .ok()?;
+        reply.body().deserialize::<OwnedVariant>().ok()
+    }
+
+    /// Reports whether the default Secret Service collection is currently
+    /// locked, returning `None` when the service cannot be queried.
+    async fn default_collection_is_locked(conn: &zbus::Connection) -> Option<bool> {
+        let val = dbus_prop(
+            conn,
+            SS_BUS,
+            SS_DEFAULT_ALIAS,
+            SS_COLLECTION_IFACE,
+            "Locked",
+        )
+        .await?;
+        val.downcast_ref::<bool>().ok()
+    }
+
+    /// Reports whether the active desktop session for the current user is
+    /// currently locked (checked via logind's `seat0` `ActiveSession`
+    /// `LockedHint` and `org.gnome.ScreenSaver.GetActive`).
+    /// Notes: bounded by `LOCK_CHECK_WAIT`; returns `false` on error so
+    /// systems without logind/GNOME still prompt normally.
+    async fn session_locked() -> bool {
+        tokio::time::timeout(LOCK_CHECK_WAIT, async {
+            // SAFETY: geteuid has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            if logind_session_locked(uid).await == Some(true) {
+                return true;
+            }
+            gnome_screensaver_active().await == Some(true)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn logind_session_locked(uid: u32) -> Option<bool> {
+        const LOGIN1: &str = "org.freedesktop.login1";
+        let conn = zbus::Connection::system().await.ok()?;
+        let active = dbus_prop(
+            &conn,
+            LOGIN1,
+            "/org/freedesktop/login1/seat/seat0",
+            "org.freedesktop.login1.Seat",
+            "ActiveSession",
+        )
+        .await?;
+        let s = Structure::try_from(active).ok()?;
+        let fields = s.fields();
+        let id = fields.first()?.downcast_ref::<&str>().ok()?;
+        let path = fields.get(1)?.downcast_ref::<ObjectPath<'_>>().ok()?;
+        if id.is_empty() || path.as_str() == "/" {
+            return None;
+        }
+        let user = dbus_prop(
+            &conn,
+            LOGIN1,
+            path.as_str(),
+            "org.freedesktop.login1.Session",
+            "User",
+        )
+        .await?;
+        let us = Structure::try_from(user).ok()?;
+        let session_uid = us.fields().first()?.downcast_ref::<u32>().ok()?;
+        if session_uid != uid {
+            return None;
+        }
+        let locked = dbus_prop(
+            &conn,
+            LOGIN1,
+            path.as_str(),
+            "org.freedesktop.login1.Session",
+            "LockedHint",
+        )
+        .await?;
+        locked.downcast_ref::<bool>().ok()
+    }
+
+    async fn gnome_screensaver_active() -> Option<bool> {
+        let conn = zbus::Connection::session().await.ok()?;
+        let reply = conn
+            .call_method(
+                Some("org.gnome.ScreenSaver"),
+                "/org/gnome/ScreenSaver",
+                Some("org.gnome.ScreenSaver"),
+                "GetActive",
+                &(),
+            )
+            .await
+            .ok()?;
+        reply.body().deserialize::<bool>().ok()
+    }
+
+    /// Guard for the background Secret Service unlock watcher; dropping it
+    /// signals the watcher thread to exit without blocking (safe to drop while
+    /// holding core locks).
+    pub struct UnlockWatch {
+        _stop: tokio::sync::oneshot::Sender<()>,
+    }
+
+    /// Starts a background watcher for the Secret Service's default collection
+    /// unlocking and invokes `on_unlock` (without prompting) when `Locked`
+    /// transitions to `false` or is observed `false`.
+    /// Returns: a guard whose drop stops the watcher, or `None` for root (the
+    /// helper uses `systemd-creds`) or if the watcher thread cannot start.
+    /// Notes: `on_unlock` returns `true` once watching can stop (the store
+    /// reopened or the core stopped).
+    pub fn watch_unlock(
+        on_unlock: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Option<UnlockWatch> {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return None;
+        }
+        let (stop, rx) = tokio::sync::oneshot::channel();
+        let on_unlock = Arc::new(on_unlock);
+        let spawned = std::thread::Builder::new()
+            .name("kyokai-store-watch".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                rt.block_on(watch_loop(rx, on_unlock));
+            });
+        spawned.ok().map(|_| UnlockWatch { _stop: stop })
+    }
+
+    async fn try_reopen(on_unlock: &Arc<dyn Fn() -> bool + Send + Sync>) -> bool {
+        let f = Arc::clone(on_unlock);
+        tokio::task::spawn_blocking(move || f())
+            .await
+            .unwrap_or(true)
+    }
+
+    async fn watch_loop(
+        mut stop: tokio::sync::oneshot::Receiver<()>,
+        on_unlock: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) {
+        let Ok(rule) = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(SS_BUS)
+            .interface(PROPS_IFACE)
+            .member("PropertiesChanged")
+            .build()
+        else {
+            return;
+        };
+        loop {
+            let conn = tokio::select! {
+                _ = &mut stop => return,
+                c = zbus::Connection::session() => c,
+            };
+            let Ok(conn) = conn else {
+                tokio::select! {
+                    _ = &mut stop => return,
+                    _ = tokio::time::sleep(WATCH_POLL) => continue,
+                }
+            };
+            // Subscribe before querying `Locked` so an unlock right after the
+            // check cannot be missed.
+            let stream = tokio::select! {
+                _ = &mut stop => return,
+                s = zbus::MessageStream::for_match_rule(rule.clone(), &conn, None) => s,
+            };
+            let Ok(mut stream) = stream else {
+                tokio::select! {
+                    _ = &mut stop => return,
+                    _ = tokio::time::sleep(WATCH_POLL) => continue,
+                }
+            };
+            if default_collection_is_locked(&conn).await == Some(false)
+                && try_reopen(&on_unlock).await
+            {
+                return;
+            }
+            let mut poll = tokio::time::interval(WATCH_POLL);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            poll.tick().await; // skip immediate tick; just checked above
+            loop {
+                tokio::select! {
+                    _ = &mut stop => return,
+                    msg = stream.next() => match msg {
+                        Some(Ok(m)) => {
+                            let body = m.body();
+                            let unlocked = body
+                                .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
+                                .ok()
+                                .is_some_and(|(iface, changed, _)| {
+                                    let locked = changed
+                                        .get("Locked")
+                                        .and_then(|v| v.downcast_ref::<bool>().ok());
+                                    is_unlock_event(&iface, locked)
+                                });
+                            if unlocked && try_reopen(&on_unlock).await {
+                                return;
+                            }
+                        }
+                        Some(Err(_)) | None => break,
+                    },
+                    _ = poll.tick() => {
+                        if default_collection_is_locked(&conn).await == Some(false)
+                            && try_reopen(&on_unlock).await
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            tokio::select! {
+                _ = &mut stop => return,
+                _ = tokio::time::sleep(WATCH_POLL) => {}
+            }
+        }
     }
 
     /// Maps a refused unlock to `Denied`, anything else to `MemoryOnly`.
@@ -619,13 +936,14 @@ mod os {
 mod os {
     //! The key the app keeps under the Android Keystore and passes as the
     //! core starts (`crate::android`); without one, memory only.
-    use super::Persistence;
+    use super::{Persistence, UnlockMode};
     use std::path::Path;
     use zeroize::Zeroizing;
 
     pub fn master_key(
         _state_dir: &Path,
         _profile: &str,
+        _mode: UnlockMode,
     ) -> Result<Zeroizing<[u8; 32]>, Persistence> {
         crate::android::master_key().ok_or(Persistence::MemoryOnly)
     }
@@ -639,13 +957,14 @@ mod os {
 )))]
 mod os {
     //! No supported OS credential store.
-    use super::Persistence;
+    use super::{Persistence, UnlockMode};
     use std::path::Path;
     use zeroize::Zeroizing;
 
     pub fn master_key(
         _state_dir: &Path,
         _profile: &str,
+        _mode: UnlockMode,
     ) -> Result<Zeroizing<[u8; 32]>, Persistence> {
         Err(Persistence::MemoryOnly)
     }
@@ -746,5 +1065,28 @@ mod tests {
         assert_eq!(std::fs::read(&aside).unwrap(), b"sealed");
         assert!(set_aside(&dir).is_err(), "nothing left to set aside");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unlock_prompt_and_signal_rules() {
+        for (mode, locked, want) in [
+            (UnlockMode::Prompt, false, true),
+            (UnlockMode::Prompt, true, true),
+            (UnlockMode::PromptIfUnlocked, false, true),
+            (UnlockMode::PromptIfUnlocked, true, false),
+            (UnlockMode::Never, false, false),
+            (UnlockMode::Never, true, false),
+        ] {
+            assert_eq!(os::should_prompt_unlock(mode, locked), want);
+        }
+        for (iface, locked, want) in [
+            ("org.freedesktop.Secret.Collection", Some(false), true),
+            ("org.freedesktop.Secret.Collection", Some(true), false),
+            ("org.freedesktop.Secret.Collection", None, false),
+            ("org.freedesktop.Secret.Item", Some(false), false),
+        ] {
+            assert_eq!(os::is_unlock_event(iface, locked), want);
+        }
     }
 }

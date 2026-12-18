@@ -29,6 +29,7 @@ const EngineEnv = "KYOKAI_SVC"
 type engineChild struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
+	done     chan struct{}
 	lifeline *os.File // write end, held for the GUI's lifetime
 	starts   []time.Time
 }
@@ -65,14 +66,27 @@ func fileExists(p string) bool {
 
 // ensure starts the engine unless one already answers on the socket, and
 // waits until it does.
-// Notes: three starts within a minute are reported instead of retried.
+// Notes: a child that is still running (for example, waiting on a Linux Secret
+// Service unlock prompt) is waited on instead of killed and respawned; three
+// fresh starts within a minute are reported instead of retried.
 func (e *engineChild) ensure(ctx context.Context, socket string) error {
 	client := localapi.NewClient(socket)
-	if _, err := client.Do(ctx, localapi.Request{Type: localapi.RequestStatus}); err == nil {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err := client.Do(probeCtx, localapi.Request{Type: localapi.RequestStatus})
+	cancel()
+	if err == nil {
 		return nil
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	if e.cmd != nil && e.done != nil {
+		select {
+		case <-e.done:
+		default:
+			done := e.done
+			e.mu.Unlock()
+			return waitEngineReady(ctx, client, done, 10*time.Second)
+		}
+	}
 	now := time.Now()
 	recent := e.starts[:0]
 	for _, t := range e.starts {
@@ -82,10 +96,12 @@ func (e *engineChild) ensure(ctx context.Context, socket string) error {
 	}
 	e.starts = recent
 	if len(e.starts) >= 3 {
+		e.mu.Unlock()
 		return errors.New("the engine keeps stopping")
 	}
 	bin, err := engineBinary()
 	if err != nil {
+		e.mu.Unlock()
 		return err
 	}
 	var cmd *exec.Cmd
@@ -95,6 +111,7 @@ func (e *engineChild) ensure(ctx context.Context, socket string) error {
 		hideWindow(cmd)
 	} else {
 		if r, w, err = os.Pipe(); err != nil {
+			e.mu.Unlock()
 			return err
 		}
 		cmd = exec.Command(bin, "run", "--host", "user", "--socket", socket, "--lifeline-fd", "3")
@@ -105,6 +122,7 @@ func (e *engineChild) ensure(ctx context.Context, socket string) error {
 			r.Close()
 			w.Close()
 		}
+		e.mu.Unlock()
 		return fmt.Errorf("start the engine: %w", err)
 	}
 	if r != nil {
@@ -113,23 +131,67 @@ func (e *engineChild) ensure(ctx context.Context, socket string) error {
 	if e.lifeline != nil {
 		e.lifeline.Close()
 	}
-	e.cmd, e.lifeline = cmd, w
+	done := make(chan struct{})
+	e.cmd, e.done, e.lifeline = cmd, done, w
 	e.starts = append(e.starts, now)
+	e.mu.Unlock()
 	// An engine that ends with an error (a crash among them) is noted in
 	// the GUI's crash log, where its standard logger writes.
 	go func() {
 		if err := cmd.Wait(); err != nil {
 			log.Printf("the engine ended: %v", err)
 		}
+		e.mu.Lock()
+		if e.cmd == cmd {
+			e.cmd, e.done = nil, nil
+		}
+		e.mu.Unlock()
+		close(done)
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := client.Do(ctx, localapi.Request{Type: localapi.RequestStatus}); err == nil {
+	return waitEngineReady(ctx, client, done, 10*time.Second)
+}
+
+// waitEngineReady polls client until RequestStatus answers, done closes (the
+// child exited), ctx ends, or timeout expires. Each probe is capped at 2 s so
+// a socket bound while store::open waits on an unlock prompt cannot overrun
+// timeout or block past child exit.
+func waitEngineReady(ctx context.Context, client *localapi.Client, done <-chan struct{}, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if done != nil {
+		go func() {
+			select {
+			case <-done:
+				cancel()
+			case <-waitCtx.Done():
+			}
+		}()
+	}
+	for {
+		pctx, pcancel := context.WithTimeout(waitCtx, 2*time.Second)
+		_, err := client.Do(pctx, localapi.Request{Type: localapi.RequestStatus})
+		pcancel()
+		if err == nil {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		if done != nil {
+			select {
+			case <-done:
+				return errors.New("the engine stopped while starting")
+			default:
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if waitCtx.Err() != nil {
+			return errors.New("the engine did not start")
+		}
+		select {
+		case <-waitCtx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	return errors.New("the engine did not start")
 }
 
 // stop ends the engine and waits briefly for its socket to go: the engine is
@@ -242,14 +304,20 @@ func (a *App) statusPushed(st *localapi.Status) {
 		if fresh := newRequests(a.status, st); len(fresh) > 0 {
 			asking = fresh[0].DeviceID
 		}
-		// If the engine restarted or an earlier network.profiles fetch failed
-		// while the engine was restarting, clear the stale failure/empty state
-		// so the Network page immediately re-fetches saved profiles instead of
-		// showing "No network yet".
-		reconnected := !a.connected || (a.status != nil && !st.Started.IsZero() && !a.status.Started.Equal(st.Started))
+		// If the engine restarted, rebuilt its core in place (for example when
+		// a locked credential store unlocked), or an earlier network.profiles
+		// fetch failed, clear stale caches so Networks and Keys re-fetch.
+		identityChanged := a.status != nil && (a.status.DeviceID != st.DeviceID || a.status.Persistence != st.Persistence)
+		reconnected := !a.connected || (a.status != nil && !st.Started.IsZero() && !a.status.Started.Equal(st.Started)) || identityChanged
 		if !a.busy["network"] && (reconnected || a.net.loadErr || (a.net.loaded && len(a.net.profiles) == 0 && len(st.Network.Networks) > 0)) {
 			a.net.loaded = false
 			a.net.loadErr = false
+			reloadNets = true
+		}
+		if identityChanged {
+			a.keys.loaded = false
+			a.keys.mine = nil
+			a.keys.authorized = nil
 			reloadNets = true
 		}
 		a.permissionsChanged(st)

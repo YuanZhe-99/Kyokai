@@ -339,6 +339,7 @@ func (a *App) thisDeviceCard() {
 			}
 			st := *a.status
 			startingOver := a.busy["start-over"]
+			unlocking := a.busy["unlock"]
 			a.mu.Unlock()
 			word, col := a.networkState()
 			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -375,7 +376,14 @@ func (a *App) thisDeviceCard() {
 					})
 				})
 			}
-			if note := secretsNote(st.Persistence); note != "" && st.Persistence != "os-store" {
+			if st.Persistence == "denied" {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Center)).Children(func() {
+					ui.Text(L.SecretsDenied()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning), style.Grow(1))
+					ui.Button(L.ActionUnlock()).Key("unlock-secrets").Disabled(unlocking).OnClick(func() {
+						a.unlockSecrets()
+					})
+				})
+			} else if note := secretsNote(st.Persistence); note != "" && st.Persistence != "os-store" {
 				ui.Text(note).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Warning))
 			}
 			if st.Persistence == "unreadable" {

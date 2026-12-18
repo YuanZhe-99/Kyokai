@@ -7,10 +7,9 @@
 - 32 字节主密钥来自操作系统：Windows 上为当前用户的 DPAPI 数据块（`master.key`），macOS 上为登录钥匙串中的通用密码
   （服务 `com.yuanzhe.kyokai`，账户 `master-key` 或 `master-key.<profile>`；macOS 的助手以 root 身份放在系统钥匙串中，随其状态一同删除），Linux 上为 Secret Service
   默认集合中的一个项目（GNOME Keyring、KWallet；属性 `service` 为 `com.yuanzhe.kyokai`，`account` 与 macOS 相同），经会话
-  D-Bus 以加密会话访问；关闭密钥环的解锁提示视为拒绝，与钥匙串拒绝访问相同；Linux 的助手以 root 运行，没有 Secret Service，用 `systemd-creds` 把密钥封存在其状态文件夹中（`master.cred`）。
+  D-Bus 以加密会话访问；关闭密钥环的解锁提示视为拒绝，与钥匙串拒绝访问相同。若启动时 Linux 桌面会话处于锁屏状态（例如自动登录后立即锁屏），Kyokai 会跳过阻塞的解锁提示，直接以 `denied` 持久化状态启动，避免卡在锁屏之后。Linux 的助手以 root 运行，没有 Secret Service，用 `systemd-creds` 把密钥封存在其状态文件夹中（`master.cred`）。
 - 系统凭据存储不可用时不持久化任何内容：机密只在本次运行的内存中，界面会说明设备 ID 将改变。已存在但无法解密的存储
-  从不被覆盖；本次运行使用临时身份并说明这一点，“重新开始”会把它移到一旁（`secrets.bin.unreadable-<time>`，保留），换成一个此后一直保存的新存储与新身份。在 macOS 上只在钥匙串项目不存在时才新建：用户拒绝访问已有项目时不替换任何内容，
-  本次运行把机密保存在内存中（持久化状态 `denied`），权限卡片上钥匙串一行的“允许”会再次打开存储——macOS 会再次询问——并在其上重建核心。
+  从不被覆盖；本次运行使用临时身份并说明这一点，“重新开始”会把它移到一旁（`secrets.bin.unreadable-<time>`，保留），换成一个此后一直保存的新存储与新身份。在 macOS 与 Linux 上只在主密钥不存在时才新建：当已有密钥的访问被拒绝或密钥环处于锁定时，不会替换任何内容，本次运行把机密保存在内存中（持久化状态 `denied`）。在 Linux 上，处于 `denied` 时核心会监听 Secret Service 的默认集合，一旦解锁便在**不弹窗**的情况下自动重新打开存储（并辅以低频轮询兜底）。主页的“本机”卡片与“设置 › 安全与隐私 › 机密”也提供**解锁**按钮以交互式重试（在 macOS 上，权限卡片钥匙串一行的“允许”同样会再次询问），并在已保存的存储上重建核心。若无人值守的 Linux 主机需要在重启后、任何人解锁桌面之前就上线，请改用**后台服务**助手模式（[run-modes.md](run-modes.md)）。
 - 机密在释放时清零；`kyokai_stop` 会全部丢弃。
 - 存储中保存设备密钥、保存的各个网络及其网络密钥（[networking.md](networking.md)）、OPAQUE 服务器密钥与固定密码的记录、受信任设备、
   已知被控端、为被控端保存的密码及为它们保存的其他内容（其服务的登录信息，[remote-services.md](remote-services.md)）以及登录密钥（本机的密钥，包括私钥部分，以及可连接本机的密钥）（[identity-and-access.md](identity-and-access.md)）。本地 API 只把网络密钥从界面（或

@@ -1,5 +1,17 @@
 # Version history
 
+## 1.4.5 (2026-12-18)
+
+- **Linux locked-keyring recovery and unattended hardening (`core/kyokai-core`, `internal/gui`, `internal/localapi`, `locales`)**:
+  - Skip the blocking Secret Service unlock prompt at startup when the Linux desktop session is locked (logind `seat0` `LockedHint` or `org.gnome.ScreenSaver.GetActive`), returning `denied` immediately instead of hanging or failing behind the lock screen.
+  - While `denied` on Linux, watch `org.freedesktop.secrets` (`PropertiesChanged` on `Locked`, with a 15-second fallback poll) and automatically reopen the store in place without prompting once unlocked; keep `denied` on transient `memory-only` results so the watcher stays active.
+  - Keep `engineChild.ensure` waiting on a still-running engine child instead of closing its lifeline and respawning it every 10 seconds; extend the GUI's `keychain` unlock request timeout to 70 seconds.
+  - Add an **Unlock** button to Home's **This device** card and **Settings › Security & privacy › Secrets** when persistence is `denied`, update `SecretsDenied` across all four locales, and clear cached networks/keys in `App.statusPushed` when `DeviceID` or `Persistence` changes in place.
+  - Guard `localapi.MoveStore` against moving a `denied`/`unreadable` source store or moving into a non-`os-store` destination, and skip `storesChanged` cleanup while `denied` or `unreadable`.
+  - Document Linux **Background service** (`kyokai-helper.service` + `systemd-creds`) as the supported unattended reboot mode ([security.md](security.md), [run-modes.md](run-modes.md)).
+- **Android** uses `versionCode = 10405`.
+- **Upstreams** updated on 2026-12-18: MyGo v1.0.0-beta.13 → v1.0.0-beta.14; EasyTier v2.7.1 (`0d9c52b`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16, smoltcp 0.14.0 (checked, unchanged).
+
 ## 1.4.4 (2026-12-15)
 
 - **Fix Android Open Desktop crash and TouchBridge toolbar exclusion (`internal/gui`)**:

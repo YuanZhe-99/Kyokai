@@ -40,7 +40,7 @@ var userSetFiles = []string{"secrets.bin", "master.key", "device.json", "ai.json
 // userSet — whether this profile's state folder still holds a store.
 func cleanupAction(st *localapi.Status, installed, userSet bool) cleanup {
 	switch {
-	case st == nil || st.Moved != "":
+	case st == nil || st.Moved != "" || st.Persistence == "denied" || st.Persistence == "unreadable":
 		return cleanupNone
 	case st.RunMode == "helper" && st.DeviceID != "" && userSet:
 		return cleanupUserSet
@@ -59,7 +59,7 @@ func hasHistory(st *localapi.Status) bool {
 // storesChanged runs the cleanup once, the first time this version attaches
 // to an engine. Notes: the caller holds a.mu.
 func (a *App) storesChanged(st *localapi.Status) {
-	if a.cleaning || a.prefs.StoresUnified == version.Version || st == nil || st.Moved != "" || helperBehind(st, version.Build()) {
+	if a.cleaning || a.prefs.StoresUnified == version.Version || st == nil || st.Moved != "" || st.Persistence == "denied" || st.Persistence == "unreadable" || helperBehind(st, version.Build()) {
 		return
 	}
 	_, err := os.Stat(filepath.Join(a.stateDir, "secrets.bin"))

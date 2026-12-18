@@ -476,7 +476,18 @@ func (a *App) privacySettings() {
 			if persistence != "os-store" {
 				secrets.col = s.Palette.Warning
 			}
-			r.row("secrets", tile(rowLock), secrets, nil)
+			var action func()
+			if persistence == "denied" {
+				action = func() {
+					ui.Button(L.ActionUnlock()).Key("secrets-unlock").Disabled(func() bool {
+						a.uiRev.Get()
+						return a.isBusy("unlock")
+					}).OnClick(func() {
+						a.unlockSecrets()
+					})
+				}
+			}
+			r.row("secrets", tile(rowLock), secrets, action)
 		})
 		a.protectedSetting(r)
 	})

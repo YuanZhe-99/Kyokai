@@ -52,6 +52,9 @@ func MoveStore(ctx context.Context, from, to *Client, o MoveOptions) (string, er
 	if src.Status == nil || before.Status == nil || src.Status.Version != before.Status.Version || src.Status.Build != before.Status.Build {
 		return "", fmt.Errorf("the two engines run different builds: update Kyokai Helper first")
 	}
+	if err := checkMovePersistence(src.Status.Persistence, before.Status.Persistence); err != nil {
+		return "", err
+	}
 	sealed, err := from.Do(ctx, Request{Type: RequestStoreExport, Backup: &IdentityBackup{Passphrase: pass}})
 	if err != nil {
 		return "", err
@@ -75,4 +78,17 @@ func MoveStore(ctx context.Context, from, to *Client, o MoveOptions) (string, er
 		return "", err
 	}
 	return dst.Status.DeviceID, nil
+}
+
+// checkMovePersistence refuses to move a locked/unreadable source store (which
+// would strand the real secrets.bin behind moved.json) or move into a
+// destination engine that cannot persist to its OS store.
+func checkMovePersistence(src, dst string) error {
+	if src == "denied" || src == "unreadable" {
+		return errors.New("unlock the saved credential store before switching run modes")
+	}
+	if dst != "" && dst != "os-store" {
+		return fmt.Errorf("the other engine cannot save its store (%s)", dst)
+	}
+	return nil
 }

@@ -99,6 +99,10 @@ struct Core {
     /// Whether legacy AI files or API keys from an earlier 1.x version remain
     /// on this device, until the user chooses to clean them up.
     legacy_ai: AtomicBool,
+    /// Watches the Linux Secret Service while secrets are `Denied` and reopens
+    /// the store without prompting once the keyring unlocks.
+    #[cfg(target_os = "linux")]
+    _unlock_watch: Option<store::UnlockWatch>,
 }
 
 /// Names of legacy AI state files and directories created by Kyokai 1.1.x and
@@ -1036,8 +1040,9 @@ fn start(input: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the secrets store, loads the identity and access state, starts the
-/// network and generates a temporary password.
+/// Opens the secrets store (skipping the blocking unlock prompt on a locked
+/// Linux session), loads the identity and access state, starts the network and
+/// generates a temporary password.
 fn build(cfg: StartConfig) -> Result<Core, String> {
     std::fs::create_dir_all(&cfg.state_dir).map_err(|e| format!("state directory: {e}"))?;
     #[cfg(target_os = "linux")]
@@ -1050,7 +1055,7 @@ fn build(cfg: StartConfig) -> Result<Core, String> {
     if let Some(dir) = &cfg.cache_dir {
         android::set_cache_dir(dir.clone());
     }
-    let (secrets, persistence) = store::open(&cfg.state_dir, &cfg.profile);
+    let (secrets, persistence) = store::open_startup(&cfg.state_dir, &cfg.profile);
     build_on(cfg, secrets, persistence)
 }
 
@@ -1076,6 +1081,12 @@ fn build_on(
     }
     let network = net::Network::start(&secrets, ctx.clone(), cfg.agent.is_some(), &cfg.state_dir)?;
     let legacy_ai = AtomicBool::new(detect_legacy_ai(&cfg.state_dir, &secrets));
+    #[cfg(target_os = "linux")]
+    let _unlock_watch = if matches!(persistence, store::Persistence::Denied) {
+        store::watch_unlock(watch_reopen)
+    } else {
+        None
+    };
     let mut core = Core {
         state_dir: cfg.state_dir.clone(),
         cfg,
@@ -1084,6 +1095,8 @@ fn build_on(
         password: password::Temporary::generate(),
         network,
         legacy_ai,
+        #[cfg(target_os = "linux")]
+        _unlock_watch,
     };
     core.new_password()?;
     Ok(core)
@@ -1116,15 +1129,50 @@ fn replace_identity(
     Ok(json!({"device_id": id}))
 }
 
+/// Reports whether a newly opened store may replace a `Denied` one.
+/// Keeping `Denied` on a transient `MemoryOnly` or repeated `Denied` leaves the
+/// unlock watcher active instead of dropping into a permanent in-memory state.
+fn should_rebuild_from_denied(next: store::Persistence) -> bool {
+    matches!(
+        next,
+        store::Persistence::OsStore | store::Persistence::Unreadable
+    )
+}
+
+/// Reopens a `Denied` store without prompting after the Linux Secret Service
+/// unlocks. Returns `true` when watching can stop (reopened, no longer
+/// `Denied`, or the core stopped).
+#[cfg(target_os = "linux")]
+fn watch_reopen() -> bool {
+    reopen_store(false).unwrap_or(true)
+}
+
 /// Opens the secrets store again after the OS store refused it, and
 /// rebuilds the core on it when it opens: the stored identity, passwords
 /// and settings come back, and what this run kept in memory is dropped.
-/// Returns: whether the store is open now.
+/// Inputs: `interactive` allows the OS to prompt when the store is locked
+/// (used on explicit retry; the Linux unlock watcher passes `false`).
+/// Returns: whether the store is open now (or no longer `Denied`).
 /// Side effects: ends every session and reconnects the network when the
 /// store opened.
-fn reopen_store() -> Result<bool, String> {
+fn reopen_store(interactive: bool) -> Result<bool, String> {
     let _rebuilding = rebuilding();
-    rebuild_on_store(|p| matches!(p, store::Persistence::Denied))
+    #[cfg(target_os = "linux")]
+    let opener = if interactive {
+        store::open
+    } else {
+        store::open_unlocked
+    };
+    #[cfg(not(target_os = "linux"))]
+    let opener = {
+        let _ = interactive;
+        store::open
+    };
+    rebuild_on_store(
+        |p| matches!(p, store::Persistence::Denied),
+        opener,
+        should_rebuild_from_denied,
+    )
 }
 
 /// Starts over when the saved store cannot be unlocked (its key is gone):
@@ -1146,17 +1194,25 @@ fn start_over() -> Result<bool, String> {
         }
         store::set_aside(&core.cfg.state_dir)?;
     }
-    rebuild_on_store(|p| matches!(p, store::Persistence::Unreadable))
+    rebuild_on_store(
+        |p| matches!(p, store::Persistence::Unreadable),
+        store::open,
+        |p| !matches!(p, store::Persistence::Denied),
+    )
 }
 
-/// Opens the store again and rebuilds the core on it, unless the OS store
-/// refuses again, while the core's store still stands as `stands` says
-/// (another call may have rebuilt it meanwhile).
-/// Returns: whether the store is open now.
+/// Opens the store again with `opener` and rebuilds the core on it when
+/// `accept` allows the resulting persistence, while the core's store still
+/// stands as `stands` says (another call may have rebuilt it meanwhile).
+/// Returns: whether the store was rebuilt (or no longer matches `stands`).
 /// Notes: opening the store (which may wait for the Keychain's prompt)
 /// runs without the core's lock; only the rebuild holds it. The caller
 /// holds REBUILD.
-fn rebuild_on_store(stands: fn(&store::Persistence) -> bool) -> Result<bool, String> {
+fn rebuild_on_store(
+    stands: fn(&store::Persistence) -> bool,
+    opener: fn(&Path, &str) -> (store::Secrets, store::Persistence),
+    accept: fn(store::Persistence) -> bool,
+) -> Result<bool, String> {
     let cfg = {
         let guard = CORE.lock().map_err(|_| "core state poisoned")?;
         let core = guard.as_ref().ok_or("the core is not started")?;
@@ -1165,9 +1221,9 @@ fn rebuild_on_store(stands: fn(&store::Persistence) -> bool) -> Result<bool, Str
         }
         core.cfg.clone()
     };
-    // Refused again: this run goes on with what it keeps in memory.
-    let (secrets, persistence) = store::open(&cfg.state_dir, &cfg.profile);
-    if matches!(persistence, store::Persistence::Denied) {
+    // Still locked/unavailable: this run goes on with what it keeps in memory.
+    let (secrets, persistence) = opener(&cfg.state_dir, &cfg.profile);
+    if !accept(persistence) {
         return Ok(false);
     }
     let mut guard = CORE.lock().map_err(|_| "core state poisoned")?;
@@ -1180,8 +1236,11 @@ fn rebuild_on_store(stands: fn(&store::Persistence) -> bool) -> Result<bool, Str
     *guard = None; // stops the network and drops the in-memory identity
     let core = build_on(cfg, secrets, persistence)?;
     core.ctx.access.set_serve(serve);
+    let id = core.ctx.identity.device_id();
+    let kept = core.persistence.as_str();
     set_media(Some(&core));
     *guard = Some(core);
+    log::info!("secrets store reopened: device {id}, secrets {kept}");
     Ok(true)
 }
 
@@ -2212,13 +2271,13 @@ fn permissions(persistence: store::Persistence) -> Value {
 }
 
 /// Asks the system for a permission (macOS: `screen`, `accessibility`,
-/// `keychain`).
+/// `keychain`; Linux: `keychain` reopens the Secret Service store).
 /// Returns: whether it is granted now.
-/// Side effects: macOS may show its prompt; `keychain` opens the secrets
-/// store again and, when it opens, rebuilds the core on it.
+/// Side effects: the OS may show its prompt; `keychain` opens the secrets
+/// store again interactively and, when it opens, rebuilds the core on it.
 fn request_permission(name: &str) -> Result<bool, String> {
     if name == "keychain" {
-        return reopen_store();
+        return reopen_store(true);
     }
     #[cfg(target_os = "macos")]
     {
@@ -2451,5 +2510,17 @@ mod tests {
         assert!(!dir.join("ai-tasks.json").exists());
         assert!(!dir.join("ai-conversations").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn denied_store_rebuild_rules() {
+        for (next, want) in [
+            (store::Persistence::OsStore, true),
+            (store::Persistence::Unreadable, true),
+            (store::Persistence::Denied, false),
+            (store::Persistence::MemoryOnly, false),
+        ] {
+            assert_eq!(should_rebuild_from_denied(next), want);
+        }
     }
 }

@@ -10,15 +10,24 @@
   in the System keychain, deleted with its state), on Linux an item in the Secret Service's default
   collection (GNOME Keyring, KWallet; attributes `service` `com.yuanzhe.kyokai` and `account` as
   on macOS), reached over the session D-Bus with an encrypted session; dismissing the keyring's
-  unlock prompt counts as refused, as a denied Keychain does; the Linux helper, as root, which has
+  unlock prompt counts as refused, as a denied Keychain does. When the Linux desktop session is
+  locked at startup (such as automatic login followed by an immediate lock), Kyokai skips the
+  blocking unlock prompt and starts with persistence `denied` so it never hangs behind the lock
+  screen. The Linux helper, as root, which has
   no Secret Service, seals the key with `systemd-creds` in its state folder (`master.cred`).
 - Without a working OS store nothing is persisted: secrets live in memory for that run and the
   interface says the Device ID will change. A store that exists but cannot be decrypted is never
   overwritten; that run uses a temporary identity and says so, and Start over moves it aside
-  (`secrets.bin.unreadable-<time>`, kept) for a new store and identity kept from then on. On macOS a new Keychain item is
-  created only when there is none: when the user denies access to the existing one, nothing is
-  replaced, the run keeps secrets in memory (persistence `denied`), and Allow on the Keychain row of
-  the permissions card opens the store again — macOS asks again — and rebuilds the core on it.
+  (`secrets.bin.unreadable-<time>`, kept) for a new store and identity kept from then on. On macOS
+  and Linux a new master key is created only when there is none: when access to the existing one is
+  denied or the keyring is locked, nothing is replaced and the run keeps secrets in memory
+  (persistence `denied`). On Linux the core watches the Secret Service's default collection while
+  `denied` and automatically reopens the store without prompting once it unlocks (also polling
+  periodically as a fallback). Home's This device card and Settings › Security & privacy › Secrets
+  also offer **Unlock** to retry interactively (and on macOS, Allow on the Keychain row of the
+  permissions card asks again) and rebuild the core on the saved store. For an unattended Linux host
+  that must come online after a reboot before anyone unlocks the desktop, use the **Background
+  service** helper mode instead ([run-modes.md](run-modes.md)).
 - Secrets are zeroized when dropped; `kyokai_stop` drops them all.
 - The store holds the device key, the networks kept with their network secrets
   ([networking.md](networking.md)), the OPAQUE server key and the permanent password's record, the

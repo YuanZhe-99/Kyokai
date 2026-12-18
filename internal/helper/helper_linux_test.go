@@ -1,6 +1,9 @@
 package helper
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestGroupGID: the kyokai group is read from /etc/group's text, by its
 // exact name.
@@ -14,5 +17,37 @@ func TestGroupGID(t *testing.T) {
 	}
 	if _, ok := groupGID("kyokai:x:bad:\n", "kyokai"); ok {
 		t.Error("a malformed id was taken")
+	}
+}
+
+// TestLinuxUnitsUnattended verifies the generated systemd units start the
+// helper from boot with dedicated runtime/state folders and attach the agent
+// to graphical sessions.
+func TestLinuxUnitsUnattended(t *testing.T) {
+	svc := serviceUnit()
+	for _, want := range []string{
+		"After=network-online.target",
+		"run --host helper",
+		"Restart=always",
+		"RuntimeDirectory=kyokai",
+		"StateDirectory=kyokai",
+		"StateDirectoryMode=0700",
+		"WantedBy=multi-user.target",
+	} {
+		if !strings.Contains(svc, want) {
+			t.Errorf("serviceUnit missing %q:\n%s", want, svc)
+		}
+	}
+	agent := agentUnit()
+	for _, want := range []string{
+		"PartOf=graphical-session.target",
+		"After=graphical-session.target",
+		"agent --socket " + AgentSocket,
+		"Restart=always",
+		"WantedBy=graphical-session.target",
+	} {
+		if !strings.Contains(agent, want) {
+			t.Errorf("agentUnit missing %q:\n%s", want, agent)
+		}
 	}
 }

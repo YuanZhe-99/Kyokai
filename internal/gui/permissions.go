@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -49,14 +51,52 @@ func (a *App) permissionsCard() {
 	})
 }
 
+// keychainUnlockTimeout covers Linux's 60-second Secret Service unlock prompt
+// wait (store::WAIT) plus margin for macOS's Keychain prompt and core rebuild.
+const keychainUnlockTimeout = 70 * time.Second
+
+// unlockSecrets asks the engine to reopen a denied or locked credential store
+// interactively (allowing the OS to show its unlock prompt) and rebuild the
+// core on the saved store.
+// Side effects: disables Unlock controls while the request runs; shows a toast
+// if the request fails.
+func (a *App) unlockSecrets() {
+	a.mu.Lock()
+	if a.busy == nil {
+		a.busy = map[string]bool{}
+	}
+	if a.busy["unlock"] {
+		a.mu.Unlock()
+		return
+	}
+	a.busy["unlock"] = true
+	a.mu.Unlock()
+	a.bumpUI()
+	go func() {
+		client := localapi.NewClient(a.sock())
+		client.Timeout = keychainUnlockTimeout
+		_, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestPermission, Permission: "keychain"})
+		a.update(func() {
+			delete(a.busy, "unlock")
+			if err != nil {
+				a.setToast(err.Error(), true)
+			}
+		})
+	}()
+}
+
 // askPermission asks the system for a permission. In No privileges the app
 // asks for a privacy permission itself, so that a prompt is the app's own;
 // the grant covers the engine, which macOS counts as part of the app. In
 // the helper modes the engine asks its session agent, Kyokai Helper, whose
 // own grants count. For the Keychain, the engine opens its store again and
-// macOS asks. With open it also shows a privacy permission's pane in System
+// the OS may ask. With open it also shows a privacy permission's pane in System
 // Settings, where a permission asked for before is granted.
 func (a *App) askPermission(name string, open bool) {
+	if name == "keychain" {
+		a.unlockSecrets()
+		return
+	}
 	go func() {
 		a.mu.Lock()
 		helperMode := a.status != nil && a.status.RunMode == "helper"
