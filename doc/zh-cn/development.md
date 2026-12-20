@@ -15,7 +15,7 @@
 - macOS：Xcode 命令行工具；Go 与 rustup（可用 Homebrew）；vcpkg 构建 aom 需要的 `pkg-config`
   （`brew install pkgconf`），以及在 Apple 芯片的 Mac 上构建 aom 的 x64 版本需要的 `nasm`（`brew install nasm`）。
 - EasyTier 协议文件需要的 `protoc`：`scripts/protoc.sh` 把固定版本（36.2）下载到 `build/tools`（只下载一次），校验
-  其 SHA-256 并输出路径。Windows 没有 `unzip` 时使用运行器自带的 `tar`。`scripts/build.sh` 与 `scripts/smoke.sh` 会自行使用它；直接运行 cargo 命令前先执行
+  其 SHA-256 并输出路径。Windows 没有 `unzip` 时使用 PowerShell 的 `Expand-Archive`。`scripts/build.sh` 与 `scripts/smoke.sh` 会自行使用它；直接运行 cargo 命令前先执行
   `export PROTOC=$(scripts/protoc.sh)`。没有 `PROTOC` 时，EasyTier 的构建会在 Windows 上下载未经校验的候选版本。
 - 依赖检查用 `cargo-deny`（`cargo install cargo-deny --locked`）；在 Windows ARM64 上要装好 clang 才能构建。
 - `scripts/build.sh` 放入每个安装包的许可证文件需要 `cargo-about`（`cargo install cargo-about --locked --features cli`）。

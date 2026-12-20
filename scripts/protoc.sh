@@ -29,8 +29,12 @@ if [ ! -x "$dir/bin/$exe" ]; then
   rm -rf "$dir" && mkdir -p "$dir"
   if command -v unzip >/dev/null 2>&1; then
     unzip -q "$zip" -d "$dir"
+  elif [ "$asset" = win64 ] && command -v powershell.exe >/dev/null 2>&1; then
+    # GitHub's Windows runners provide PowerShell but do not provide unzip.
+    zip_win=$(cygpath -aw "$zip")
+    dir_win=$(cygpath -aw "$dir")
+    powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath '$zip_win' -DestinationPath '$dir_win' -Force"
   elif [ "$asset" = win64 ] && command -v tar >/dev/null 2>&1; then
-    # GitHub's Windows runners provide tar but do not provide unzip.
     tar -xf "$zip" -C "$dir"
   else
     echo "protoc.sh: unzip is required to extract protoc-$version-$asset.zip" >&2

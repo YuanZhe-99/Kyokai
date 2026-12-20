@@ -27,8 +27,8 @@
   (`brew install pkgconf`), which vcpkg needs for aom, and `nasm` (`brew install nasm`), which
   aom's x64 build needs on an Apple silicon Mac.
 - `protoc` for EasyTier's protocol files: `scripts/protoc.sh` downloads the pinned release
-  (36.2) into `build/tools` once, checks its SHA-256 and prints its path. Windows uses the
-  runner's `tar` when `unzip` is unavailable. `scripts/build.sh` and
+  (36.2) into `build/tools` once, checks its SHA-256 and prints its path. Windows uses
+  PowerShell's `Expand-Archive` when `unzip` is unavailable. `scripts/build.sh` and
   `scripts/smoke.sh` use it on their own; for plain cargo commands run
   `export PROTOC=$(scripts/protoc.sh)` first. Without `PROTOC`, EasyTier's build would download
   an unverified release candidate on Windows.
