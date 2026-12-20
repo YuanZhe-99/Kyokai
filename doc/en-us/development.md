@@ -87,10 +87,35 @@ cargo deny --manifest-path core/Cargo.toml check
 Run cargo from the repository root: `rust-toolchain.toml` and `.cargo/config.toml` are read from
 the current directory, not from `--manifest-path`.
 
+Go package discovery skips `build/`, `core/target/` and `core/vcpkg_installed/` through
+the `ignore` block in `go.mod`. This keeps `go test ./...` and `go mod tidy` out of the
+temporary directories that Cargo and vcpkg create and remove during a concurrent build.
+
 Go's race detector (`go test -race ./...`) does not run on Windows on ARM: run it under WSL, or on
 Linux or macOS, after a change to what goroutines hand the main thread. CI runs it on Linux.
 
 ## Dev loop
+
+`bash scripts/core-cargo.sh` runs Cargo for the core. On Windows it uses the pinned EasyTier
+protocol sources in a separate build directory with the fallback downloader disabled.
+It needs the external `protoc` and its includes. Cargo's source cache and `core/Cargo.lock`
+remain untouched. Direct Cargo commands with `PROTOC` set still work with the upstream graph.
+
+Desktop development builds can reuse a matching unsigned core from `build/core-cache`.
+`scripts/build.sh` and `scripts/smoke.sh` check the build inputs and library digest before use.
+Removing that cache forces the normal build path. Use the original `CORE_PREBUILT` path only
+for libraries staged by a trusted build, such as the release workflow.
+
+On Windows `TestCoreUpgrade` opens a fresh DPAPI profile with `KYOKAI_PREVIOUS_CORE` if
+supplied, opens it with `KYOKAI_CORE_LIB`, changes the global network preferences and checks
+the older build can still read the identity, policy and preferences. It also restores an identity
+backup in a separate directory. Use absolute paths to trusted ABI 11 builds for the same CPU.
+Setting just `KYOKAI_CORE_LIB` tests restart and restore with the same library.
+
+```bash
+bash scripts/core-cargo.sh build --locked --manifest-path core/Cargo.toml -p kyokai-core
+KYOKAI_PREVIOUS_CORE="$previous" KYOKAI_CORE_LIB="$current" go test -count=1 -run '^TestCoreUpgrade$' ./internal/engine
+```
 
 ```bash
 scripts/build.sh windows/arm64           # or no target: this machine's platform

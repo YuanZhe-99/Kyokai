@@ -41,7 +41,7 @@ jobs:
             if ! echo "$changed" | grep -qvE '^doc/|\.md$|^\.github/(dependabot\.yml|workflows/(release|upstream)\.yml)$'; then
               code=false
             fi
-            if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|rust-toolchain\.toml$|\.github/(workflows/ci\.yml|actions/codecs/))'; then
+            if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|\.cargo/|rust-toolchain\.toml$|scripts/(core-cargo|protoc|codecs)\.sh$|\.github/(workflows/ci\.yml|actions/codecs/))'; then
               rust=false
             fi
             if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|go\.(mod|sum)$|mygo\.json$|locales/|scripts/|\.github/workflows/ci\.yml$|internal/(androidhost|gui|engine|core|version)/)'; then
@@ -163,9 +163,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Clippy
-        run: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+        shell: bash
+        run: bash scripts/core-cargo.sh clippy --locked --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
       - name: Rust tests
-        run: cargo test --manifest-path core/Cargo.toml --workspace
+        shell: bash
+        run: bash scripts/core-cargo.sh test --locked --manifest-path core/Cargo.toml --workspace
 
   test:
     name: Test (${{ matrix.os }})
@@ -212,13 +214,6 @@ jobs:
           for t in $(rustup toolchain list | cut -d' ' -f1); do
             [ "$t" = "$keep" ] || rustup toolchain uninstall "$t"
           done
-      # Only main saves the cache; other refs restore it. Its own key: this
-      # job's cache holds the release build only.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: core
-          key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       # EasyTier compiles its protocol files at build time; the pinned,
       # checksum-verified protoc replaces its unverified download.
       - name: Pinned protoc
@@ -241,14 +236,40 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # Built for the runner's own target triple, where scripts/build.sh
-      # looks too: the package reuses this build instead of a second one.
-      - name: Core library
+      # Keep final test libraries separate from Cargo's incremental cache. Only
+      # main publishes, and a restored library must pass a second, local check.
+      - name: Identify native inputs
+        id: native
         shell: bash
         run: |
           rt=$(rustc -vV | sed -n 's/^host: //p')
-          cargo build --release --manifest-path core/Cargo.toml --target "$rt"
-          echo "CORE_RELEASE=core/target/$rt/release" >> "$GITHUB_ENV"
+          key=$(go run ./tools/corecache key "$rt") || key=
+          echo "target=$rt" >> "$GITHUB_OUTPUT"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore unsigned test core
+        if: steps.native.outputs.key != ''
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/core-cache/${{ steps.native.outputs.target }}
+          key: test-core-${{ matrix.os }}-${{ steps.native.outputs.key }}
+      # Avoid downloading the much larger Cargo cache on a native hit. If the
+      # library is damaged the staging script can still rebuild from scratch.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: core
+          key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Core library
+        shell: bash
+        run: |
+          rt='${{ steps.native.outputs.target }}'
+          lib=kyokai_core.dll
+          [ "$RUNNER_OS" = macOS ] && lib=libkyokai_core.dylib
+          [ "$RUNNER_OS" = Linux ] && lib=libkyokai_core.so
+          bash scripts/core-library.sh "$rt" "build/test-core/$rt/$lib"
+          echo "CORE_RELEASE=build/test-core/$rt" >> "$GITHUB_ENV"
       # The core keeps its master key in the default keychain. A runner's
       # login keychain can block a write on an access prompt nobody answers,
       # so the macOS jobs use their own unlocked default keychain.
@@ -272,8 +293,8 @@ jobs:
           [ "$RUNNER_OS" = Linux ] && lib=$CORE_RELEASE/libkyokai_core.so
           path="$PWD/$lib"
           [ "$RUNNER_OS" = Windows ] && path=$(cygpath -w "$path")
-          KYOKAI_CORE_LIB="$path" go test -timeout 3m ./...
-          CGO_ENABLED=0 KYOKAI_CORE_LIB="$path" go test -timeout 3m ./...
+          KYOKAI_CORE_LIB="$path" go test -count=1 -timeout 3m ./...
+          CGO_ENABLED=0 KYOKAI_CORE_LIB="$path" go test -count=1 -timeout 3m ./...
       # Data races between the goroutines and what they hand the main thread
       # (regression: the files panel read a transfer's state as its worker
       # changed it). The detector needs cgo; one runner is enough.
@@ -328,6 +349,13 @@ jobs:
             build/*/*.dmg
             build/*/*.deb
           if-no-files-found: error
+
+      - name: Save tested unsigned core
+        if: github.ref == 'refs/heads/main' && steps.native.outputs.key != '' && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/core-cache/${{ steps.native.outputs.target }}
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
   android:
     name: Android (arm64-v8a)

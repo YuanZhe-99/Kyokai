@@ -32,8 +32,11 @@ linux) lib=libkyokai_core.so ext="" ;;
 esac
 # For the host's own target triple, like scripts/build.sh: CI builds it once.
 rt=$(rustc -vV | sed -n 's/^host: //p')
-PROTOC=${PROTOC:-$(scripts/protoc.sh)} cargo build --release --manifest-path core/Cargo.toml --target "$rt"
-cp "core/target/$rt/release/$lib" "$work/"
+if [[ -n ${CORE_RELEASE:-} ]]; then
+	cp "$CORE_RELEASE/$lib" "$work/"
+else
+	bash scripts/core-library.sh "$rt" "$work/$lib"
+fi
 CGO_ENABLED=0 go build -o "$work/kyokai-svc$ext" ./cmd/kyokai-svc
 
 native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }

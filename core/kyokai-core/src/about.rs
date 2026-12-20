@@ -92,8 +92,8 @@ struct Saved {
 
 impl Local {
     /// Reads the chosen name and whether it shows before a login from
-    /// `state_dir`, and the hardware from the system (once).
-    pub fn load(state_dir: &Path) -> Local {
+    /// `state_dir`. Only callers without hardware metadata need a native probe.
+    pub fn load(state_dir: &Path, supplied: Option<(String, String)>) -> Local {
         let path = state_dir.join("device.json");
         let saved = std::fs::read(&path)
             .ok()
@@ -103,7 +103,7 @@ impl Local {
             path,
             chosen: tidy(&saved.name, MAX_NAME),
             publish: saved.publish,
-            hardware: hardware(),
+            hardware: supplied.unwrap_or_else(hardware),
         }
     }
 
@@ -276,6 +276,18 @@ fn command(program: &str, args: &[&str]) -> String {
 mod tests {
     use super::*;
 
+    /// Supplied metadata obeys the same cleanup and pre-login disclosure rules.
+    #[test]
+    fn supplied_hardware_is_private_until_login() {
+        let dir = std::env::temp_dir().join(format!("kyokai-hardware-{}", std::process::id()));
+        let local = Local::load(&dir, Some(("  Maker\u{202e}".into(), "M".repeat(80))));
+        let about = local.about();
+        assert_eq!(about.maker, "Maker");
+        assert_eq!(about.model, "M".repeat(MAX_FIELD));
+        assert!(about.name_only().maker.is_empty() && about.name_only().model.is_empty());
+        assert_eq!(local.published(), None);
+    }
+
     #[test]
     fn peer_descriptions_are_cleaned() {
         let long = "x".repeat(200);
@@ -299,14 +311,14 @@ mod tests {
     fn the_chosen_name_is_kept_and_empty_follows_the_computer() {
         let dir = std::env::temp_dir().join(format!("kyokai-about-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut l = Local::load(&dir);
+        let mut l = Local::load(&dir, None);
         assert_eq!(l.chosen(), "");
         l.set(Some("  Living room  "), None).unwrap();
-        assert_eq!(Local::load(&dir).about().name, "Living room");
+        assert_eq!(Local::load(&dir, None).about().name, "Living room");
         l.set(Some(""), None).unwrap();
-        assert_eq!(Local::load(&dir).chosen(), "");
+        assert_eq!(Local::load(&dir, None).chosen(), "");
         assert_eq!(
-            Local::load(&dir).about().name,
+            Local::load(&dir, None).about().name,
             tidy(&computer_name(), MAX_NAME)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -316,21 +328,21 @@ mod tests {
     fn the_name_shows_before_a_login_only_while_published() {
         let dir = std::env::temp_dir().join(format!("kyokai-publish-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut l = Local::load(&dir);
+        let mut l = Local::load(&dir, None);
         l.set(Some("Living room"), None).unwrap();
         assert_eq!(l.published(), None, "off by default");
         l.set(None, Some(true)).unwrap();
-        let again = Local::load(&dir);
+        let again = Local::load(&dir, None);
         assert_eq!(again.chosen(), "Living room", "the name stays");
         assert_eq!(again.published().as_deref(), Some("Living room"));
         l.set(Some("Den"), None).unwrap();
         assert_eq!(
-            Local::load(&dir).published().as_deref(),
+            Local::load(&dir, None).published().as_deref(),
             Some("Den"),
             "the choice stays"
         );
         l.set(None, Some(false)).unwrap();
-        assert_eq!(Local::load(&dir).published(), None);
+        assert_eq!(Local::load(&dir, None).published(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

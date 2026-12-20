@@ -256,8 +256,12 @@ controller started again.
 
 ## Status
 
-The engine reads the nodes' status when asked, never from a cache. `network` is all of them
-together, as older GUIs, Home and the viewer read it; its `networks` lists each:
+The core reads node snapshots every two seconds. A snapshot older than ten seconds shows as
+connecting. The Go engine combines the public snapshots in profile order, retaining the first
+device on an exact tie. This summary affects display only. The core still selects session routes.
+For local `network.get`, Go projects the first profile from `network.profiles`, including the
+effective direct setting and secret flags. Empty profiles yield an empty server list. Writes
+still use one core operation. `network` contains the combined view and `networks` lists each node.
 
 | Field | Meaning |
 |---|---|

@@ -50,6 +50,7 @@
 | parked engine / session agent | 驻留引擎 / 会话代理 |
 | active seat / restricted token | 活动座席 / 受限令牌 |
 | public key fingerprint | 公钥指纹 |
+| build key | 构建键 |
 | No privileges | 免授权 |
 | Follow GUI | 随界面 |
 | Background service | 后台服务 |

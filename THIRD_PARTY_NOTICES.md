@@ -56,7 +56,7 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 
 | Crate | License | Source |
 |---|---|---|
-| EasyTier (`easytier`, `easytier-core`, `easytier-proto`), v2.7.1 at commit `0d9c52b` | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
+| EasyTier (`easytier`, `easytier-core`, `easytier-proto`), v2.7.1 at commit `0d9c52b`. Windows builds omit the protoc downloader via `scripts/core-cargo.sh` (Kyokai, 2026-12-20). | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
 | tokio | MIT | https://github.com/tokio-rs/tokio |
 | uuid | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid |
 | anyhow | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |

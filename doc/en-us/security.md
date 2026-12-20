@@ -102,6 +102,10 @@ stay in memory, and only for the hosts its GUI shows while its main window is op
 
 ## Post-quantum cryptography
 
+The engine reports `pq_fingerprint` and `require_pq` from the same core snapshot for both
+the identity page and CLI status. A session's `pq` and `pq_identity` describe the negotiated
+connection independently of this local policy.
+
 Kyokai follows the migration to post-quantum algorithms (NIST FIPS 203 and 204, CNSA 2.0), so that
 traffic recorded today cannot be decrypted by a future quantum computer and signatures cannot be
 forged by one. Each part is hybrid: it stays as strong as the classical algorithm even if the new

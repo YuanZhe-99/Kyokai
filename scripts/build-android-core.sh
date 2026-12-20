@@ -46,9 +46,9 @@ for abi in "${abis[@]}"; do
 	export "CARGO_TARGET_${upper}_LINKER=$bin/$target$api-clang$ext"
 	export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
 	if [ -n "${CHECK:-}" ]; then
-		cargo check --manifest-path "$root/core/Cargo.toml" -p kyokai-core --target "$target"
+		bash scripts/core-cargo.sh check --locked --manifest-path "$root/core/Cargo.toml" -p kyokai-core --target "$target"
 	else
-		cargo build --manifest-path "$root/core/Cargo.toml" -p kyokai-core --release --target "$target"
+		bash scripts/core-cargo.sh build --locked --manifest-path "$root/core/Cargo.toml" -p kyokai-core --release --target "$target"
 		out="$root/internal/androidhost/kotlin/src/main/jniLibs/$abi"
 		mkdir -p "$out"
 		cp "$root/core/target/$target/release/libkyokai_core.so" "$out/libkyokai_core.so"

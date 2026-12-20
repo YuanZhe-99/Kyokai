@@ -7,11 +7,39 @@
 | `ci.yml` → changes | 推送到 `main`、拉取请求、手动 | 自推送的上一个提交或拉取请求的基准以来，`doc/`、Markdown 文件、`dependabot.yml` 与非 CI 工作流以外是否有改动（`code`），并分别判断是否涉及 Rust（`rust`）或会影响 Android 的文件（`android`）（手动运行时总是全部视为有）；只改文档或配置时运行检查，但不运行构建作业 |
 | `ci.yml` → checks | 推送到 `main`、拉取请求、手动 | gofmt、Windows、macOS 与 Linux 的 `go vet`、界面目录、文档镜像、`cargo fmt`、`cargo deny`、Go 安全公告（govulncheck，针对 Windows、macOS 与 Linux：只报代码实际调用到的）、机密扫描（gitleaks）、上游版本（仅提示） |
 | `ci.yml` → rust | 同上，当 `rust` 有改动时 | `windows-11-arm`、`macos-latest` 与 `ubuntu-24.04`（带 `libpipewire-0.3-dev`、`libva-dev`、`libgbm-dev`、`libclang-dev` 与 NASM）：clippy 与 Rust 测试，与测试任务并行，而不是排在它们前面 |
-| `ci.yml` → test | 同上，当 `code` 有改动时 | `windows-11-arm` 与 `macos-latest`：使用真实核心的 Go 测试（ABI 冒烟测试）、`mygo vet`、`scripts/smoke.sh user`，在 `main`/手动运行时上传未签名安装包作为产物（拉取请求跳过打包）；`windows-latest` 与 `macos-15-intel`：构建核心与 Go 测试，`windows-latest` 在 `main`/手动运行时还会上传未签名的 x64 安装包（安装在远程测试虚拟机上）。所有任务（包括 rust 任务）都使用固定版本的 `protoc`（`scripts/protoc.sh`），并通过 `.github/actions/codecs` 取得 libvpx 与 libaom：按运行器的系统与架构、目标以及 `core/vcpkg*.json` 与三元组从 `main` 的缓存取得安装树 `core/vcpkg_installed`，未命中时才运行 vcpkg（在固定提交克隆并引导 vcpkg，其二进制缓存按运行器的系统与架构以及同样的文件恢复最新保存的一份（发布标签也恢复 main 的），只在本次运行构建了新内容时再保存，因为 vcpkg 自己的键包含编译器，编译器较新的运行器镜像会错过已有的二进制；macOS 上从 Homebrew 安装 NASM；然后运行 `scripts/codecs.sh`），之后由 `main` 保存安装树；`windows-11-arm` 把 LLVM 的 clang 加入 `PATH` 供 `ring` 使用；macOS 任务使用各自已解锁的默认钥匙串。核心只按运行器自身的目标三元组以 release 构建一次，`scripts/smoke.sh` 在那里找到它，安装包直接使用构建好的核心（`CORE_PREBUILT`）；关闭 LTO 并使用 16 个代码生成单元（`CARGO_PROFILE_RELEASE_*`），不打包的 `macos-15-intel` 使用优化级别 1：这些安装包用于测试，正式发布仍使用 `core/Cargo.toml` 的配置。每个任务在 Rust 缓存之前卸载固定版本以外的所有工具链，使运行器镜像自带的 Rust 不改变缓存的键；只有 `main` 保存 Rust 缓存（测试任务使用自己的键：它们只保存 release 构建），其他引用只恢复它；`ubuntu-24.04`：完整检查，再在竞态检测器下运行一遍 Go 测试（它需要 cgo；一个运行器就够了），冒烟测试在自己的会话总线上配合 gnome-keyring 与未加密的默认钥匙环运行（运行器没有 Secret Service，以空密码解锁也不会创建默认集合），并在 `main`/手动运行时生成未签名的 `.deb`；`ubuntu-24.04-arm`：构建核心、Go 测试，并在 `main`/手动运行时生成 `.deb` |
+| `ci.yml` → test | 同上，当 `code` 有改动时 | 六个桌面运行器使用[经校验的核心](#桌面核心复用)运行 Go 测试。`windows-11-arm`、`macos-latest` 和 `ubuntu-24.04` 还运行 `mygo vet` 和 `scripts/smoke.sh user`。Ubuntu x64 另跑 Go 竞态检测。在 `main` 上或手动运行时，这三个运行器及 `windows-latest` 和 `ubuntu-24.04-arm` 上传未签名安装包。`macos-15-intel` 仅做测试。 |
 | `ci.yml` → android | 同上，当 `android` 有改动时 | `ubuntu-24.04` 用 NDK clang 构建 `libkyokai_core.so`，缓存 Gradle，以 Temurin 17 运行 `mygo build -platform android/arm64`，最多尝试三次。仅 `main` 可使用已配置的签名密钥库。其他分支、标签或未配置密钥时使用 `-debug`。CI 用 `zipalign -c -P 16 4` 校验 16 KB 对齐，并上传 `Kyokai-<version>-android-arm64.apk`（产物 `android-arm64`）。 |
 | `release.yml` | 标签 `v*`、手动 | Windows 核心在 `windows-latest`（x64）与 `windows-11-arm` 上构建，各自带上编解码库（`.github/actions/codecs`），在 Ubuntu 上用 NSIS 打包；macOS 在 `macos-latest` 上构建打包：两种架构的编解码库（x64 交叉构建），两个核心在同一次 cargo 运行中构建，打包时直接使用（`CORE_PREBUILT`）；在 `main` 上手动运行会保存编解码安装树，供之后的标签恢复；并检查每个磁盘映像（`hdiutil verify`、对其中应用的严格 `codesign --verify`，并打印 Gatekeeper 的判定）；Linux 在 `ubuntu-24.04`（x64）与 `ubuntu-24.04-arm` 上构建与打包：`.deb`、带 `install.sh` 的归档（只发布一份）与 AppImage（`scripts/appimage.sh`）；Android 在 `ubuntu-24.04` 上启用 Gradle 缓存与构建重试并构建打包（`Kyokai-<version>-android-arm64.apk`，设置 `KYOKAI_ANDROID_KEYSTORE` 时签名并校验 16 KB 对齐）；矩阵作业（`core-windows`、`linux`）设置 `fail-fast: false`，`scripts/appimage.sh` 与 `scripts/protoc.sh` 会在下载失败时重试，`scripts/build.sh` 在设置 `CI` 时最多重试 `mygo build` 3 次；标签会在核对与 `internal/version` 一致后附带 `SHA256SUMS.txt` 发布；文件名中的空格先改为点，与 GitHub 保存的名称一致 |
 | `upstream.yml` | 每周、手动 | `go run ./tools/deps check -strict`；MyGo、EasyTier、RustDesk、vcpkg 或 Rust 有更新时开 issue |
 | `dependabot.yml` | 每周 | Actions、Go 模块（分组，不含 MyGo）与 Cargo（分组，不含 `windows` ≥ 0.63） |
+
+## 桌面核心复用
+
+Rust 和桌面测试任务使用 `scripts/protoc.sh` 与 `.github/actions/codecs`。编解码库操作按运行器系统、
+架构、目标、`core/vcpkg*.json` 和三元组恢复 `core/vcpkg_installed`。未命中时引导固定版本的 vcpkg，
+恢复最近匹配的二进制缓存，再运行 `scripts/codecs.sh` 构建 libvpx、libaom 和 Opus。编译器变化可能需要
+重建二进制文件。仅 `main` 保存安装树。构建新增文件时会更新二进制缓存。发布标签可复用这些编解码库缓存。
+macOS 从 Homebrew 安装 NASM。Windows ARM64 将 LLVM 的 clang 加入 `PATH` 供 `ring` 使用。
+
+桌面测试仅按精确的构建键恢复未签名原生库及其摘要。只有 `main` 上成功的任务可以保存该缓存。
+缓存缺失、键不符或文件损坏都会触发构建。ABI 测试、引擎冒烟测试和打包使用同一份经过核对的库。
+正式发布独立构建，单凭 ABI 相同无法判定构建一致。
+
+构建键覆盖原生目标、Rust 与平台工具、编译参数、运行器镜像、核心源码与本地补丁、Cargo 输入、
+上游固定版本、构建工具、实际编解码静态库及 `protoc` 和它导入的文件。修改 Go 应用可以复用同一构建键。
+`tools/corecache` 仅读取大小受限的普通文件，校验 SHA-256 摘要后原子替换暂存库。命中后跳过下载 Cargo
+构建缓存。摘要用于检测损坏，缓存应由可信的构建环境管理。签名构建与正式发布工作流跳过该开发缓存。
+
+`CORE_RELEASE` 将测试和冒烟检查指向 `build/test-core/<target>`。打包时把该库复制到资源目录，
+使用 `CORE_PREBUILT=1`。桌面测试关闭 LTO，使用 16 个代码生成单元，Intel macOS 的优化级别为 1，
+其他平台为 3。正式发布采用 `core/Cargo.toml` 的配置。每个运行器仅保留固定版本的 Rust 工具链，
+避免其他工具链影响 Cargo 缓存键。仅 `main` 保存此缓存。测试任务单独使用一个键保存 release 构建产物。
+macOS 使用独立且已解锁的钥匙串。Ubuntu 冒烟测试使用独立会话总线和未加密的默认钥匙环，
+因为仅用 gnome-keyring 解锁空钥匙环不会创建默认集合。
+
+Windows 通过 `scripts/core-cargo.sh` 使用固定版本的 `easytier-proto` 源码和外部 `protoc`。
+构建时只在独立源码副本中移除未使用的下载器。更新 EasyTier 时先检查构建脚本，
+用相同编译器对照普通构建生成的 Rust 文件和描述符，再更新适配逻辑。
 
 ## Secrets
 

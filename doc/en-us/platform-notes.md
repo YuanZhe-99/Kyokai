@@ -7,6 +7,43 @@
 | Linux (x64, ARM64) | Since 0.6.7; in progress (`PLAN.md`). On Debian 13 x86_64 (below): the gate, capture and input on X11 (Xvfb), capture on Wayland (headless sway), the helper, the packages built, VA-API and the keyboard grab (Xephyr). Not yet run: GNOME and KDE Wayland desktops, a session between two real Linux desktops. |
 | Android (`arm64-v8a`, Android 8.0+) | Since 0.8.0 (controller only). `arm64-v8a` and `x86_64` APKs built and 16 KB page-size verified (`zipalign -c -P 16 4`); `0.8.0` run on the Android 17 (API 37) `x86_64` emulator and Galaxy Z Fold 8 (including in-place upgrade over `Kyokai-Mobile` `0.1.3`, below). `0.8.1` UI/laptop-deck overhaul and remaining service/battery runs still to record on device (`PLAN.md`). |
 
+## 1.5.1 compatibility and build checks (2026-12-20)
+
+On Windows 11 ARM64, the 1.4.5, 1.5.0 and 1.5.1 DLLs exported the same 22 symbols under ABI 11.
+For each earlier version, both combinations of old and new engines and cores ran in user mode.
+The other version's CLI read the identity, status and first unjoined network over local API 2.
+`TestCoreUpgrade` used separate DPAPI stores to check the identity, permanent password, grants,
+protection, hardware metadata, four network preferences, old-version readback and backup recovery.
+The 1.5.1 CLI confirmed that changing `require_pq` in either direction survived a restart and
+kept the same post-quantum fingerprint. The live `session.attach` stream agreed with `status`
+before and after each change. All 1,024 synthetic network summaries matched the Rust view.
+
+In two TCP loopback sessions, 1.5.0 and 1.5.1 each took a turn as the controller. Both peers
+confirmed protocol 10 password sign-in, hybrid encryption, post-quantum identity, only the
+`see-status` grant and an orderly close. These runs used one computer and no privileged helper.
+
+The Windows build script reduced the distinct package versions in `cargo tree -p kyokai-core
+--edges normal,build` from 518 to 478. With `protoc` 36.2, all 30 generated Rust files and both
+binary descriptors matched the upstream build by SHA-256. The four changed Rust files have
+12 fewer lines in total, including tests. Older callers still have the native status and hardware paths.
+
+Two local cache hits staged identical DLLs in 7.04 s and 5.57 s with LTO off, 16 code generation
+units and optimization level 1. Corrupting one byte triggered Cargo and repaired the entry.
+Changing the optimization level invalidated it. The release and signing branches skipped reuse.
+The timings cover local lookup, verification and staging under concurrent load. They exclude
+remote cache downloads and signing. The cached DLL passed the user-mode smoke test. The unsigned
+Windows ARM64 package contained the same DLL and the 1.5.1 engine. The packaged library passed
+the ABI test and a 1.4.5 profile upgrade. No installer was run.
+
+The full Go suite passed with the DLL on Windows ARM64. Go discovered the same 41 packages
+before and after excluding native build output. Direct Cargo and the Windows script each passed
+484 workspace tests with 15 ignored using two test threads. Android ARM64 passed the Rust check,
+Go engine and binding build, `go vet` and MyGo native module check. The [12 successful GitHub jobs](https://github.com/YuanZhe-99/Kyokai/actions/runs/50643822893)
+covered the three merged dependency updates at `3a9f8d3`. The 1.5.1 changes were tested locally.
+The full Go suite with the race detector also passed under Debian WSL on ARM64, including the GUI,
+engine, local API and cache tool. This was one development machine and did not exercise a physical
+Linux desktop or a signed helper.
+
 ## Desktop pane widths (2026-12-19)
 
 On Windows ARM64 the native MyGo tester rendered Home and host status in panes from 520 to 2560 points wide. At 1440, 1920 and 2560 the content previously started 24 points from the left. Both sides now measure 160, 400 and 720 points respectively. The two top cards still stack at 687 points and sit side by side at 688. These are offscreen layouts using synthetic devices.

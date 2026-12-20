@@ -269,6 +269,9 @@ struct StartConfig {
     /// entry so a second instance on one machine stays apart.
     #[serde(default)]
     profile: String,
+    /// Local hardware maker and model from the engine. Legacy callers omit them.
+    #[serde(default)]
+    hardware: Option<(String, String)>,
     /// When the engine is the privileged helper: the kyokai-svc it starts
     /// as the session agent in the console session (Windows), or the socket
     /// its LaunchAgent connects to (macOS).
@@ -337,7 +340,7 @@ pub unsafe extern "C" fn kyokai_start(
     // SAFETY: forwarded from this function's contract.
     unsafe {
         exchange(cfg, cfg_len, out, out_len, |input| {
-            start(input).map(|()| status())
+            start(input).map(|()| status(false))
         })
     }
 }
@@ -1090,7 +1093,7 @@ fn build_on(
         sessions: Arc::default(),
         watching: Arc::default(),
         version: cfg.version.clone(),
-        about: std::sync::Mutex::new(about::Local::load(&cfg.state_dir)),
+        about: std::sync::Mutex::new(about::Local::load(&cfg.state_dir, cfg.hardware.clone())),
     });
     if let Some(agent) = &cfg.agent {
         agent::start_helper(agent.clone());
@@ -1314,7 +1317,7 @@ fn rebuild_on_store(
 fn call(input: &[u8]) -> Result<Value, String> {
     let mut req: Call = serde_json::from_slice(input).map_err(|e| format!("bad call: {e}"))?;
     match req.method.as_str() {
-        "status" => Ok(status()),
+        "status" => Ok(status(req.params["separate_networks"] == true)),
         // The session agent's whole life: serves the helper until it goes.
         #[cfg(windows)]
         "agent.serve" => {
@@ -1501,74 +1504,41 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "network.profile.set" => {
             let update: net::ProfileUpdate = serde_json::from_value(req.params)
                 .map_err(|e| format!("bad network settings: {e}"))?;
-            try_core(|c| {
-                c.network.set_profile(c.ctx.access.secrets(), update)?;
-                Ok(c.network.profiles())
-            })
+            edit_network(|network, secrets| network.set_profile(secrets, update))
         }
         "network.profile.remove" => {
-            let id = req.params["id"].as_str().ok_or("bad network")?.to_owned();
-            try_core(|c| {
-                c.network.remove_profile(c.ctx.access.secrets(), &id)?;
-                Ok(c.network.profiles())
-            })
+            let id = req.params["id"].as_str().ok_or("bad network")?;
+            edit_network(|network, secrets| network.remove_profile(secrets, id))
         }
-        "network.latency_first" => {
-            let on = req.params["latency_first"]
+        "network.direct" => set_preference(net::Preference::Direct(
+            req.params["direct"].as_bool().ok_or("bad direct choice")?,
+        )),
+        "network.latency_first" => set_preference(net::Preference::LatencyFirst(
+            req.params["latency_first"]
                 .as_bool()
-                .ok_or("bad latency choice")?;
-            try_core(|c| {
-                c.network.set_latency_first(c.ctx.access.secrets(), on)?;
-                Ok(c.network.profiles())
-            })
-        }
+                .ok_or("bad latency choice")?,
+        )),
         "network.transport" => {
-            let mode = req.params["transport"]
-                .as_str()
-                .ok_or("bad transport choice")?
-                .to_owned();
-            try_core(|c| {
-                c.network.set_transport(c.ctx.access.secrets(), &mode)?;
-                Ok(c.network.profiles())
-            })
+            set_preference(net::Preference::Transport(transport::TransportMode::parse(
+                req.params["transport"]
+                    .as_str()
+                    .ok_or("bad transport choice")?,
+            )?))
         }
-        "network.udp_fec" => {
-            let mode = req.params["udp_fec"]
-                .as_str()
-                .ok_or("bad udp_fec choice")?
-                .to_owned();
-            try_core(|c| {
-                c.network.set_udp_fec(c.ctx.access.secrets(), &mode)?;
-                Ok(c.network.profiles())
-            })
-        }
+        "network.udp_fec" => set_preference(net::Preference::UdpFec(transport::UdpFecMode::parse(
+            req.params["udp_fec"].as_str().ok_or("bad udp_fec choice")?,
+        )?)),
         "network.backend" => {
             let easytier = match &req.params["easytier"] {
                 Value::Null => None,
                 Value::String(tag) => Some(tag.clone()),
                 _ => return Err("bad network backend".into()),
             };
-            try_core(|c| {
-                c.network.set_backend(c.ctx.access.secrets(), easytier)?;
-                Ok(c.network.profiles())
-            })
-        }
-        "network.direct" => {
-            let direct = req.params["direct"].as_bool().ok_or("bad direct choice")?;
-            try_core(|c| {
-                c.network.set_direct(c.ctx.access.secrets(), direct)?;
-                Ok(c.network.profiles())
-            })
+            edit_network(|network, secrets| network.set_backend(secrets, easytier))
         }
         "network.restart" => {
-            let id = req.params["id"]
-                .as_str()
-                .ok_or("network missing")?
-                .to_owned();
-            try_core(|c| {
-                c.network.restart_node(&id)?;
-                Ok(c.network.profiles())
-            })
+            let id = req.params["id"].as_str().ok_or("network missing")?;
+            edit_network(|network, _| network.restart_node(id))
         }
         "session.connect" => {
             let r: Connect = serde_json::from_value(req.params)
@@ -2194,6 +2164,22 @@ fn device_service(params: &Value) -> Result<(String, tunnel::Service), String> {
     Ok((device.to_owned(), service))
 }
 
+/// Applies a network edit and reads the resulting public profiles under one core lock.
+fn edit_network(
+    edit: impl FnOnce(&mut net::Network, &store::Secrets) -> Result<(), String>,
+) -> Result<Value, String> {
+    try_core(|c| {
+        edit(&mut c.network, c.ctx.access.secrets())?;
+        Ok(c.network.profiles())
+    })
+}
+
+/// Persists one validated network preference and returns the updated profiles.
+fn set_preference(choice: net::Preference) -> Result<Value, String> {
+    edit_network(|network, secrets| network.set_preference(secrets, choice))
+}
+
+/// Runs an infallible read or update on the active core.
 fn with_core(f: impl FnOnce(&mut Core) -> Value) -> Result<Value, String> {
     try_core(|c| Ok(f(c)))
 }
@@ -2237,10 +2223,10 @@ fn nanokvm_status(access: &access::Access) -> Value {
     }
 }
 
-/// The status a host shows: never a secret.
+/// Builds the public status. The Go engine can request only per-network snapshots.
 /// Notes: the system's permissions (in the macOS helper, a question to its
 /// agent) are read after the core's lock is released.
-fn status() -> Value {
+fn status(separate_networks: bool) -> Value {
     let mut persistence = None;
     let mut status = with_core(|c| {
         persistence = Some(c.persistence);
@@ -2253,7 +2239,7 @@ fn status() -> Value {
             "state_dir": c.state_dir,
             "persistence": c.persistence,
             "password_serial": c.password.serial(),
-            "network": c.network.status(),
+            "network": c.network.status(separate_networks),
             "permanent_password": c.ctx.access.slots.lock().is_ok_and(|s| s.has_permanent()),
             "password_grants": c.ctx.access.password_grants(),
             "password_mode": c.ctx.access.password_mode(),

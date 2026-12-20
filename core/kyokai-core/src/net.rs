@@ -270,6 +270,14 @@ pub struct ProfileUpdate {
     toml: Option<String>,
 }
 
+/// A validated, single-field change to the settings shared by every network.
+pub enum Preference {
+    Direct(bool),
+    LatencyFirst(bool),
+    Transport(crate::transport::TransportMode),
+    UdpFec(crate::transport::UdpFecMode),
+}
+
 /// A joined network's node, or why it could not start.
 struct Node {
     /// The profile it is for.
@@ -849,39 +857,15 @@ impl Network {
         self.apply(secrets, stored)
     }
 
-    /// Tries direct paths in every network, or not (`network.direct`).
-    /// Side effects: rewrites the secrets store; restarts every node.
-    pub fn set_direct(&mut self, secrets: &Secrets, direct: bool) -> Result<(), String> {
+    /// Persists one preference. Only routing and effective FEC changes restart nodes.
+    pub fn set_preference(&mut self, secrets: &Secrets, choice: Preference) -> Result<(), String> {
         let mut stored = self.stored.clone();
-        stored.direct = direct;
-        self.apply(secrets, stored)
-    }
-
-    /// Prefers the lowest-latency route in every network, or the fewest
-    /// hops (EasyTier's default).
-    /// Side effects: rewrites the secrets store; restarts every node.
-    pub fn set_latency_first(&mut self, secrets: &Secrets, on: bool) -> Result<(), String> {
-        let mut stored = self.stored.clone();
-        stored.latency_first = on;
-        self.apply(secrets, stored)
-    }
-
-    /// Sets the preferred session transport (`auto`, `quic`, `kcp`, `tcp`).
-    /// Side effects: rewrites the secrets store; restarts EasyTier nodes only
-    /// if the resolved EasyTier UDP FEC flag changed.
-    pub fn set_transport(&mut self, secrets: &Secrets, mode: &str) -> Result<(), String> {
-        let mode = crate::transport::TransportMode::parse(mode)?;
-        let mut stored = self.stored.clone();
-        stored.transport = mode;
-        self.apply(secrets, stored)
-    }
-
-    /// Sets EasyTier underlay UDP forward error correction (`auto`, `on`, `off`).
-    /// Side effects: rewrites the secrets store; restarts nodes if effective FEC changed.
-    pub fn set_udp_fec(&mut self, secrets: &Secrets, mode: &str) -> Result<(), String> {
-        let mode = crate::transport::UdpFecMode::parse(mode)?;
-        let mut stored = self.stored.clone();
-        stored.udp_fec = mode;
+        match choice {
+            Preference::Direct(on) => stored.direct = on,
+            Preference::LatencyFirst(on) => stored.latency_first = on,
+            Preference::Transport(mode) => stored.transport = mode,
+            Preference::UdpFec(mode) => stored.udp_fec = mode,
+        }
         self.apply(secrets, stored)
     }
 
@@ -971,12 +955,12 @@ impl Network {
             .is_ok_and(|n| n.iter().any(|n| n.id == id))
     }
 
-    /// Every network's status, then all of them together (never a secret).
+    /// Returns public snapshots and, for legacy ABI callers, the combined view.
     /// Notes: a node's view of its network is the latest that
     /// `refresh_seen` read (every SEEN_EVERY), never one older than
     /// SEEN_STALE: such a network shows as connecting, as one whose node
     /// does not answer. Waits for no node.
-    pub fn status(&self) -> Value {
+    pub fn status(&self, separate: bool) -> Value {
         let now = Instant::now();
         let nodes: Vec<NodeView> = self
             .nodes
@@ -1074,7 +1058,13 @@ impl Network {
                 names.found(&id, seen);
             });
         }
-        aggregate(networks)
+        if separate {
+            let mut result = json!({});
+            result["networks"] = Value::Array(networks);
+            result
+        } else {
+            aggregate(networks)
+        }
     }
 
     /// Starts the node of a joined network, listening on a port no other

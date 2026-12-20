@@ -66,10 +66,31 @@ cargo deny --manifest-path core/Cargo.toml check
 请在仓库根目录运行 cargo：`rust-toolchain.toml` 与 `.cargo/config.toml` 是从当前目录读取的，而不是从
 `--manifest-path` 所在目录。
 
+`go.mod` 的 `ignore` 块让 Go 扫描软件包时跳过 `build/`、`core/target/` 和 `core/vcpkg_installed/`。
+这样并行构建时，`go test ./...` 与 `go mod tidy` 不会进入 Cargo 和 vcpkg 正在创建和删除的临时目录。
+
 Go 的竞态检测器（`go test -race ./...`）不能在 ARM 上的 Windows 运行：改动了 goroutine 交给主线程的内容后，请在 WSL
 中运行，或在 Linux、macOS 上运行。CI 在 Linux 上运行它。
 
 ## 开发流程
+
+`bash scripts/core-cargo.sh` 调用 Cargo 构建核心。在 Windows 上，它在单独的构建目录中使用固定版本的
+EasyTier 协议源码，禁用备用下载器，要求提供外部 `protoc` 和配套头文件。脚本不改动 Cargo 源码缓存和
+`core/Cargo.lock`。设置 `PROTOC` 后仍可直接用 Cargo 按上游依赖图构建。
+
+桌面开发构建可复用 `build/core-cache` 中匹配的未签名核心。`scripts/build.sh` 和 `scripts/smoke.sh`
+使用前核对构建输入和库文件摘要。删除该缓存后会按正常路径构建。原有的 `CORE_PREBUILT` 路径只用于
+可信构建已放到指定位置的库，例如发布工作流提供的库。
+
+在 Windows 上，`TestCoreUpgrade` 会用指定的 `KYOKAI_PREVIOUS_CORE` 创建独立的 DPAPI 测试配置，
+用 `KYOKAI_CORE_LIB` 读取并修改全局网络偏好，然后确认旧构建仍能读取原身份、策略和新偏好。
+测试还会把身份备份恢复到另一个目录。两个路径都应指向架构相同、来源可信的 ABI 11 核心，使用绝对路径。
+只设置 `KYOKAI_CORE_LIB` 时，用同一个库验证重启和恢复。
+
+```bash
+bash scripts/core-cargo.sh build --locked --manifest-path core/Cargo.toml -p kyokai-core
+KYOKAI_PREVIOUS_CORE="$previous" KYOKAI_CORE_LIB="$current" go test -count=1 -run '^TestCoreUpgrade$' ./internal/engine
+```
 
 ```bash
 scripts/build.sh windows/arm64           # or no target: this machine's platform

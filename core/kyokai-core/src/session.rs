@@ -8008,7 +8008,7 @@ pub(crate) mod tests {
             sessions: Arc::new(Sessions::default()),
             watching: Arc::default(),
             version: version.into(),
-            about: Mutex::new(crate::about::Local::load(&test_dir())),
+            about: Mutex::new(crate::about::Local::load(&test_dir(), None)),
         })
     }
 
@@ -10835,7 +10835,7 @@ pub(crate) mod tests {
             .unwrap()
             .to_owned();
         net.restart_node(&id).unwrap();
-        let networks = net.status()["networks"].clone();
+        let networks = net.status(true)["networks"].clone();
         assert_eq!(networks.as_array().unwrap().len(), 1);
         assert_ne!(networks[0]["state"], "off", "{networks}");
         assert!(net.restart_node("0000000000000000").is_err());

@@ -11,6 +11,10 @@ macOS targets need a Mac; Linux targets need a Linux host of that architecture w
 the Linux build with the pinned `appimagetool` (1.9.1, checked against its SHA-256). `CORE_PREBUILT=1` uses core libraries already placed in the resources
 (the release workflow), and `MYGO_SIGN` passes a signing identity to `mygo build -sign`.
 
+Unsigned desktop development builds verify the native library against the current inputs
+before staging it. [CI/CD](ci-cd.md#desktop-core-reuse) describes the separate test cache.
+The release workflow retains its native builds and signs the final files as before.
+
 ## Artifacts
 
 | Platform | Files |

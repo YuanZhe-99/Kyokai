@@ -138,7 +138,7 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 	}
 	cfg := core.Config{
 		Version: opts.Version, StateDir: opts.StateDir, Profile: opts.Profile,
-		MasterKey: opts.MasterKey, CacheDir: opts.CacheDir,
+		MasterKey: opts.MasterKey, CacheDir: opts.CacheDir, Hardware: hardware(),
 	}
 	if opts.Helper != nil {
 		// The helper starts its own copy of kyokai-svc as the session agent
@@ -329,12 +329,6 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		}
 		h.changed()
 		return localapi.Response{OK: true}
-	case localapi.RequestNetworkGet:
-		var ns localapi.NetworkSettings
-		if err := h.lib.Call("network.get", nil, &ns); err != nil {
-			return localapi.Fail(localapi.CodeInternal, "%v", err)
-		}
-		return localapi.Response{OK: true, Network: &ns}
 	case localapi.RequestNetworkSet:
 		if req.Network == nil {
 			return localapi.Fail(localapi.CodeInvalid, "network settings missing")
@@ -345,10 +339,13 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		}
 		h.changed()
 		return localapi.Response{OK: true, Network: &ns}
-	case localapi.RequestNetworkProfiles:
+	case localapi.RequestNetworkGet, localapi.RequestNetworkProfiles:
 		var nets localapi.NetworkProfiles
 		if err := h.lib.Call("network.profiles", nil, &nets); err != nil {
 			return localapi.Fail(localapi.CodeInternal, "%v", err)
+		}
+		if req.Type == localapi.RequestNetworkGet {
+			return localapi.Response{OK: true, Network: firstNetwork(nets)}
 		}
 		return localapi.Response{OK: true, Networks: &nets}
 	case localapi.RequestNetworkProfileSet:
@@ -1003,18 +1000,30 @@ type coreStatus struct {
 // Side effects: notes whether protected mode is on.
 func (h *handler) status() (*localapi.Status, error) {
 	var st coreStatus
-	if err := h.lib.Call("status", nil, &st); err != nil {
+	if err := h.lib.Call("status", struct {
+		Separate bool `json:"separate_networks"`
+	}{true}, &st); err != nil {
 		return nil, fmt.Errorf("status: %w", err)
 	}
 	h.protected.Store(st.Protected)
+	return h.localStatus(st), nil
+}
+
+// localStatus projects one public core snapshot for both direct and attached clients.
+// Older ABI 11 cores already supply a complete network summary.
+func (h *handler) localStatus(st coreStatus) *localapi.Status {
+	if st.Network.State == "" && st.Network.Networks != nil {
+		st.Network.NetworkNode = networkSummary(st.Network.Networks)
+	}
 	return &localapi.Status{
 		Version: st.Version, Build: version.Build(), ABI: st.ABI, DeviceID: st.DeviceID, Fingerprint: st.Fingerprint,
+		PQFingerprint: st.PQFingerprint, RequirePQ: st.RequirePQ,
 		StateDir: st.StateDir, RunMode: h.runMode, Background: h.isBackground(), Persistence: st.Persistence,
 		PasswordSerial: st.PasswordSerial, Network: st.Network, PermanentPassword: st.PermanentPassword,
 		PasswordGrants: st.PasswordGrants, PasswordMode: st.PasswordMode, WithoutAsking: st.WithoutAsking, ByAddress: st.ByAddress, ServicePorts: localapi.ServicePorts(st.ServicePorts), Nanokvm: (*localapi.Nanokvm)(st.Nanokvm), LogsOff: LogsOff(h.stateDir) || !st.KeepsHistory, Protected: st.Protected, LegacyAI: st.LegacyAI, Permissions: st.Permissions,
 		Requests: st.Requests, Sessions: st.Sessions, Recent: st.Recent, Started: h.started,
 		Name: st.Name, PublishName: st.PublishName, About: st.About, Watching: st.Watching, Watchers: st.Watchers,
-	}, nil
+	}
 }
 
 // isDigest reports whether s is a SHA-256 in lowercase hex.

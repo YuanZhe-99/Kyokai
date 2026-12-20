@@ -112,8 +112,7 @@ for t in "${targets[@]}"; do
 		fi
 		# libvpx and libaom, linked statically into the core.
 		scripts/codecs.sh "$t"
-		PROTOC=${PROTOC:-$(scripts/protoc.sh)} cargo build --release --manifest-path core/Cargo.toml --target "$rt"
-		cp "core/target/$rt/release/$lib" "$libdir/$lib"
+		bash scripts/core-library.sh "$rt" "$libdir/$lib"
 	fi
 	test -f "$libdir/$lib" || { echo "missing $libdir/$lib" >&2; exit 1; }
 	engine_flags="-s -w"

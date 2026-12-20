@@ -8,11 +8,48 @@ push there is checked only by the local gate.
 | `ci.yml` → changes | push to `main`, pull requests, manual | whether anything outside `doc/`, Markdown files, `dependabot.yml` or non-CI workflows changed since the push's previous commit or the pull request's base (`code`), and separately whether Rust (`rust`) or Android-affecting files (`android`) changed (always yes when run by hand); docs-only or config-only changes run the checks without the build jobs |
 | `ci.yml` → checks | push to `main`, pull requests, manual | gofmt, `go vet` for Windows, macOS and Linux, interface catalogs, doc mirror, `cargo fmt`, `cargo deny`, Go advisories (govulncheck for Windows, macOS and Linux: only what the code reaches), secret scan (gitleaks), upstream pins (informational) |
 | `ci.yml` → rust | same, when `rust` changed | `windows-11-arm`, `macos-latest` and `ubuntu-24.04` (with `libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev`, `libclang-dev` and NASM): clippy and the Rust tests, beside the test jobs instead of before them |
-| `ci.yml` → test | same, when `code` changed | `windows-11-arm` and `macos-latest`: the Go tests with the real core (ABI smoke test), `mygo vet`, `scripts/smoke.sh user`, unsigned packages as artifacts (on `main`/manual runs; pull requests skip packaging); `windows-latest` and `macos-15-intel`: core build and Go tests, and `windows-latest` also uploads the unsigned x64 package on `main`/manual runs (installed on the remote test VM). Every job, the rust jobs too, uses the pinned `protoc` (`scripts/protoc.sh`) and gets libvpx and libaom through `.github/actions/codecs`: the install tree `core/vcpkg_installed` for the runner's system and architecture, the targets and `core/vcpkg*.json` and the triplets comes from `main`'s cache, and only a miss runs vcpkg (cloned at the pinned commit and bootstrapped, its binary cache restored from the newest saved for the runner's system and architecture and the same files — main's too for a release tag — and saved again only when the run built something, since vcpkg's own key includes the compiler and a runner image with a newer one misses the binaries; NASM from Homebrew on macOS; then `scripts/codecs.sh`), after which `main` saves the tree; `windows-11-arm` puts LLVM's clang on `PATH` for `ring`; the macOS jobs run with their own unlocked default keychain. The core is built once in release for the runner's own target triple, where `scripts/smoke.sh` finds it and the package takes it as built (`CORE_PREBUILT`), with LTO off and 16 code-generation units (`CARGO_PROFILE_RELEASE_*`), at optimization level 1 on `macos-15-intel`, which packages nothing: these packages are for testing, and releases keep `core/Cargo.toml`'s profile. Before the Rust cache each job uninstalls every toolchain but the pinned one, so a runner image's own Rust does not change the cache's key; only `main` saves the Rust cache (the test jobs under a key of their own: they hold the release build only), other refs restore it; `ubuntu-24.04`: the full gate, the Go tests again under the race detector (which needs cgo; one runner is enough), with the smoke test on a session bus of its own with gnome-keyring and an unencrypted default keyring (a runner has no Secret Service, and an empty-password unlock makes no default collection) and the unsigned `.deb` on `main`/manual runs; `ubuntu-24.04-arm`: core build, Go tests and the `.deb` on `main`/manual runs |
+| `ci.yml` → test | same, when `code` changed | Six desktop runners test Go against a [verified core](#desktop-core-reuse). `windows-11-arm`, `macos-latest` and `ubuntu-24.04` also run `mygo vet` and `scripts/smoke.sh user`. Ubuntu x64 runs Go with the race detector. On `main` or manual runs, those three runners plus `windows-latest` and `ubuntu-24.04-arm` upload unsigned packages. `macos-15-intel` runs tests only. |
 | `ci.yml` → android | same, when `android` changed | `ubuntu-24.04` builds `libkyokai_core.so` with NDK clang, caches Gradle and runs `mygo build -platform android/arm64` with Temurin 17 and up to three attempts. Only `main` can use the configured keystore. Other refs and builds without that key use `-debug`. CI verifies 16 KB alignment with `zipalign -c -P 16 4` and uploads `Kyokai-<version>-android-arm64.apk` as `android-arm64`. |
 | `release.yml` | tag `v*`, manual | Windows cores on `windows-latest` (x64) and `windows-11-arm`, each with its codec libraries (`.github/actions/codecs`), packaged on Ubuntu with NSIS; macOS built and packaged on `macos-latest`: the codec libraries for both slices (x64 cross-built), both cores in one cargo run, packaged as built (`CORE_PREBUILT`); a run by hand on `main` saves the codec trees a tag then restores; each disk image verified (`hdiutil verify`, a strict `codesign --verify` of the app in it, Gatekeeper's verdict printed); Linux built and packaged on `ubuntu-24.04` (x64) and `ubuntu-24.04-arm`: the `.deb`, the archive with `install.sh` (published once) and the AppImage (`scripts/appimage.sh`); Android built and packaged on `ubuntu-24.04` with Gradle caching and transient build retries (`Kyokai-<version>-android-arm64.apk`, signed when `KYOKAI_ANDROID_KEYSTORE` is set and 16 KB checked); matrix jobs (`core-windows`, `linux`) set `fail-fast: false`, `scripts/appimage.sh` and `scripts/protoc.sh` retry failed downloads, and `scripts/build.sh` retries `mygo build` up to three times when `CI` is set; a tag publishes with `SHA256SUMS.txt` after checking that it matches `internal/version`; spaces in file names become dots first, as GitHub stores them |
 | `upstream.yml` | weekly, manual | `go run ./tools/deps check -strict`; opens an issue when MyGo, EasyTier, RustDesk, vcpkg or Rust has moved |
 | `dependabot.yml` | weekly | Actions, Go modules (grouped, MyGo excluded) and Cargo (grouped, `windows` ≥ 0.63 excluded) |
+
+## Desktop core reuse
+
+The Rust and desktop test jobs use `scripts/protoc.sh` and `.github/actions/codecs`. The codec
+action restores `core/vcpkg_installed` by runner OS, architecture, targets, `core/vcpkg*.json`
+and triplets. On a miss it bootstraps the pinned vcpkg, restores its latest matching binary cache
+and runs `scripts/codecs.sh` for libvpx, libaom and Opus. A compiler change can require new
+binaries. Only `main` saves the install tree. The binary cache updates when a build adds files.
+Release tags can reuse those codec caches. macOS gets NASM from Homebrew. Windows ARM64 adds
+LLVM's clang to `PATH` for `ring`.
+
+Desktop tests restore only the unsigned native library and its digest from an exact build key.
+Only a successful run on `main` can publish this cache. A missing entry, wrong key or damaged
+file triggers a build. The ABI tests, engine smoke test and packaging use the same checked
+library. Release jobs build their own libraries. A matching ABI alone cannot identify a build.
+
+The key covers the native target, Rust and platform tools, compile flags, runner image,
+core sources and local patches, Cargo inputs, upstream pins, build helpers, actual codec
+archives and `protoc` with its imports. Go application edits can reuse the same key.
+`tools/corecache` limits cache reads to regular files, verifies the SHA-256 digest and
+atomically replaces the staged library. A cache hit skips the Cargo build cache download.
+The digest detects corruption. Keep the cache private to trusted builders. Signed builds
+and the release workflow bypass this development cache.
+
+`CORE_RELEASE` points tests and smoke checks at `build/test-core/<target>`. Packaging copies
+that library into resources and uses `CORE_PREBUILT=1`. Desktop tests disable LTO and use
+16 code generation units, with optimization level 1 on Intel macOS and 3 elsewhere. Releases
+use the profile in `core/Cargo.toml`. Each runner keeps only the pinned Rust toolchain so the
+runner's other toolchains cannot change the Cargo cache key. Only `main` saves this cache.
+The test jobs have a separate key for release artifacts. macOS uses a dedicated unlocked
+keychain. The Ubuntu smoke test uses a private session bus and an unencrypted default keyring
+because unlocking an empty keyring with gnome-keyring alone creates no default collection.
+
+Windows uses `scripts/core-cargo.sh` to build with the pinned `easytier-proto` sources and
+external `protoc`. The build removes the unused downloader from its private source copy.
+On an EasyTier upgrade review the build script and compare generated Rust and descriptor files
+against a regular build with the same compiler before updating the adapter.
 
 ## Secrets
 

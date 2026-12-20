@@ -7,6 +7,9 @@
 x64）；macOS 目标需要 Mac；Linux 目标需要同架构的 Linux 主机，并装有 `libpipewire-0.3-dev`、`libva-dev`、`libgbm-dev` 与 `libclang-dev`。之后 `scripts/appimage.sh [arch]` 用固定版本的 `appimagetool`（1.9.1，核对 SHA-256）从 Linux 构建生成 AppImage。`CORE_PREBUILT=1` 使用已放入 resources 的核心库（发布工作流），`MYGO_SIGN` 把签名身份传给
 `mygo build -sign`。
 
+未签名的桌面开发构建会在暂存原生库前按当前输入校验它。[CI/CD](ci-cd.md#桌面核心复用)说明独立的测试缓存。
+正式发布工作流保留原生构建，仍按原流程签署最终文件。
+
 ## 产物
 
 | 平台 | 文件 |

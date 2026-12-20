@@ -27,3 +27,9 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
+
+ignore (
+	./build
+	./core/target
+	./core/vcpkg_installed
+)

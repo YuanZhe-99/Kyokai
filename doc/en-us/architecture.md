@@ -62,7 +62,7 @@ integers and pointers only:
 |---|---|
 | `kyokai_abi_version() -> u32` | ABI version (11); hosts refuse a mismatch |
 | `kyokai_decoder_available(codec, len) -> i32` | Whether this platform has a working decoder for `"h264"`, `"hevc"`, `"opus"`, `"aac-eld"`, etc. (`1` / `0`) |
-| `kyokai_start(json, len, *out, *out_len) -> i32` | Starts the core with `{version, state_dir, profile?, agent?, helper_key?, master_key?, cache_dir?}`. Only the Linux host supplies `helper_key`. Android uses `master_key` and `cache_dir`. |
+| `kyokai_start(json, len, *out, *out_len) -> i32` | Starts the core with `{version, state_dir, profile?, hardware?, agent?, helper_key?, master_key?, cache_dir?}`. Desktop engines supply `hardware` as `[maker, model]`. Only the Linux host supplies `helper_key`. Android uses `master_key` and `cache_dir`. |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | Answers `{method, params}`; calls run concurrently (the Go binding gives each its own response slot; `kyokai_stop` waits for them). What takes time — the networks' views (refreshed in the background every 2 s; one older than 10 s shows as connecting), exports and their key derivation, the permanent password, `protect.set`, `keys.sign`, the macOS helper's permissions, the Keychain prompt — runs without the core's lock, which is taken only to read and swap; rebuilding the core still holds it |
 | `kyokai_free(ptr, len)` | Frees a response buffer |
 | `kyokai_stop()` | Ends every session (each connected one with a goodbye, waiting up to a second), then drops the core's state, including its in-memory secrets |
@@ -84,11 +84,13 @@ integers and pointers only:
 | `kyokai_privacy_request(name, len) -> i32` | Asks macOS, from the calling process, for `screen` or `accessibility` (the app calls it, so a prompt is the app's own): 1 granted, 0 not yet, -1 unknown name or no such permission here. Needs no started core |
 
 Responses are `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}` in a buffer the core
-allocates; panics are caught at the boundary and reported as errors. Methods: `status` (never a
-secret; includes the network status), `password.reveal`, `password.regenerate`, `network.get`
+allocates. The boundary catches panics and reports errors. The methods include `status`
+(`{separate_networks?}` returns public status, optionally omitting the combined network view),
+`password.reveal`, `password.regenerate`, `network.get`
 (the first network's settings without the secret, for an older GUI and `ctl`), `network.set` (`{servers, name, secret?, direct?}`: the first network; a missing secret keeps
-the stored one, an empty one clears it, no servers and no name remove it), `network.profiles` (→ `{direct, profiles}`: every
-network kept, `{id, label, servers, name, has_secret, weak_secret, joined}`), `network.profile.set` (`{id?, label?,
+the stored one, an empty one clears it, no servers and no name remove it), `network.profiles`
+(→ `{direct, latency_first, transport, udp_fec, easytier, profiles}` with each saved network's
+`{id, label, servers, name, has_secret, weak_secret, joined, toml, options}`), `network.profile.set` (`{id?, label?,
 servers?, name?, secret?, joined?}`: no id adds a network, joined unless it says otherwise; with one, what it leaves out
 keeps its value, the secret too; answers the networks), `network.profile.remove` (`{id}`), `network.direct`
 (`{direct}`: try direct paths in every network, [networking.md](networking.md)), `network.latency_first`, `network.transport` (`{transport}`: `auto`, `quic`, `kcp` or `tcp`), `network.udp_fec` (`{udp_fec}`: `auto`, `on` or `off`), `network.restart` (`{id}`: restarts a joined network's node, which announces this device afresh; answers the networks; [networking.md](networking.md), "One-way routes"), `password.set_permanent` (`{password}`, null removes it), `session.connect`
@@ -143,6 +145,17 @@ runtime statically, so nothing is resolved through the search path.
 
 ## Local API
 
+The Go engine forwards `pq_fingerprint` and `require_pq` from the core to both `status` and
+`session.attach`. A missing fingerprint stays empty and a missing policy flag defaults to false.
+`access.settings` accepts `require_pq` as an optional boolean. Both peers enforce their own policy. The engine
+supplies the local hardware maker and model at startup. An older engine can omit `hardware`
+and let the core look them up. The core still cleans the fields and limits pre-login disclosure.
+
+For a status refresh the engine requests `status` with `separate_networks` enabled. It summarizes
+the returned public network list in Go. Older cores return their complete summary and the engine
+uses that as supplied. Startup and plain ABI 11 `status` calls retain the combined view. The
+local API stays at version 2 and remote sessions still use protocol 10.
+
 The v2 `android.clipboard` request carries text or a Base64 PNG. With `clipboard_png`, the
 JSON envelope and newline occupy 60 bytes of the 1 MiB request line. The largest PNG that fits
 is 786,387 bytes. Keep `maxLocalPngBytes` and `TestAndroidClipboardRequestLimit` aligned when
@@ -165,7 +178,7 @@ version 2 document and protocol. On `store.clear` the moving client supplies the
   changes.
 - Requests: `status` (with the network status and `build`, the commit the engine was built from,
   which tells two builds of one version apart), `password.reveal`, `password.regenerate`,
-  `network.get`, `network.set`, `network.profiles`, `network.profile.set`, `network.profile.remove`, `network.direct`, `network.restart`
+  `network.get`, `network.set`, `network.profiles`, `network.profile.set`, `network.profile.remove`, `network.direct`, `network.latency_first`, `network.transport`, `network.udp_fec`, `network.restart`
   (refused settings answer `invalid` with the reason; the status's `network` adds `networks`, each network's own, to all
   of them together, so an older GUI reads it as before),
   `password.set_permanent`, `session.connect`, `session.identify`, `device.remove`, `protect.set` (while protected mode is on the engine answers only the requests in `protectedAllows` and refuses the rest as `invalid`; the status says `protected`), `logs.set` (`{logs_off}`: No logs; the engine writes or removes its state directory's `no-logs` marker, closes or reopens its log, deletes the logs and calls `access.history`; the status says `logs_off`; the GUI sends it as it attaches and when the setting changes), `password.forget_saved`, `session.close`, `request.decide`, `trusted.list`,

@@ -1,5 +1,12 @@
 # Version history
 
+## 1.5.1 (2026-12-20)
+
+- Security and the CLI now show the core's post-quantum fingerprint and required encryption setting. The Go engine handles public network summaries, the first network view and hardware details. ABI 11, local API 2, session protocol 10 and stored identities remain compatible. Android uses `versionCode = 10501`.
+- Desktop development and CI can reuse verified core builds. Windows scripted builds use the supplied protocol compiler without compiling the fallback downloader. Go skips native build output when scanning packages.
+- Updated `golang.org/x/crypto` to v0.62.0, the pinned GitHub Actions and the Cargo lock, including `ml-dsa` 0.1.3 and `ml-kem` 0.3.7.
+- Checked Go 1.27.5, MyGo v1.0.0-beta.14, EasyTier v2.7.1, RustDesk 1.5.5, Rust 1.100.1, vcpkg 2026.10.16 and smoltcp 0.14.0. These versions are unchanged.
+
 ## 1.5.0 (2026-12-19)
 
 - Home and device status center the cards in wide panes. Narrow panes keep their side margins and switch to a single column as before.

@@ -57,7 +57,7 @@ Linux 的 root 引擎在启动时通过进程内绑定传入可选的 `helper_ke
 |---|---|
 | `kyokai_abi_version() -> u32` | ABI 版本（11）；不一致时宿主拒绝加载 |
 | `kyokai_decoder_available(codec, len) -> i32` | 本平台是否存在可用的 `"h264"`、`"hevc"`、`"opus"`、`"aac-eld"` 等解码器（`1` / `0`） |
-| `kyokai_start(json, len, *out, *out_len) -> i32` | 以 `{version, state_dir, profile?, agent?, helper_key?, master_key?, cache_dir?}` 启动核心。只有 Linux 宿主提供 `helper_key`。Android 使用 `master_key` 和 `cache_dir`。 |
+| `kyokai_start(json, len, *out, *out_len) -> i32` | 以 `{version, state_dir, profile?, hardware?, agent?, helper_key?, master_key?, cache_dir?}` 启动核心。桌面引擎以 `[maker, model]` 形式提供 `hardware`。只有 Linux 宿主提供 `helper_key`。Android 使用 `master_key` 和 `cache_dir`。 |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | 应答 `{method, params}`；调用可并发进行（Go 绑定为每个调用提供自己的响应槽；`kyokai_stop` 会等待它们）。耗时的工作——各网络的视图（每 2 秒在后台刷新；超过 10 秒的视图显示为正在连接）、导出及其密钥派生、固定密码、`protect.set`、`keys.sign`、macOS 助手的权限、钥匙串提示——都不持有核心的锁，只在读取与替换时才取锁；重建核心仍持有它 |
 | `kyokai_free(ptr, len)` | 释放响应缓冲区 |
 | `kyokai_stop()` | 结束所有会话（已连接的会话各发送告别，最多等待一秒），然后丢弃核心的状态，包括内存中的机密 |
@@ -79,9 +79,9 @@ Linux 的 root 引擎在启动时通过进程内绑定传入可选的 `helper_ke
 | `kyokai_privacy_request(name, len) -> i32` | 在调用进程中向 macOS 请求 `screen` 或 `accessibility`（由应用调用，因此提示属于应用本身）：1 已授权，0 尚未授权，-1 名称未知或本系统没有该权限。无需已启动的核心 |
 
 响应是核心分配的缓冲区中的 `{"ok": true, "result": …}` 或 `{"ok": false, "error": "…"}`；panic 在边界处捕获并作为错误返回。
-方法：`status`（从不含机密；包含网络状态）、`password.reveal`、`password.regenerate`、`network.get`（第一个网络不含密钥的设置，供旧版界面和 `ctl` 使用）、
-`network.set`（`{servers, name, secret?, direct?}`：第一个网络；缺少密钥时保留已存的密钥，空密钥则清除，没有服务器也没有名称时移除它）、`network.profiles`（→ `{direct, profiles}`：保存的每个网络，
-`{id, label, servers, name, has_secret, weak_secret, joined}`）、`network.profile.set`（`{id?, label?, servers?, name?, secret?, joined?}`：没有 id 时添加一个网络，
+方法包括 `status`（`{separate_networks?}` 返回公开状态，可省略网络汇总）、`password.reveal`、`password.regenerate`、`network.get`（第一个网络不含密钥的设置，供旧版界面和 `ctl` 使用）、
+`network.set`（`{servers, name, secret?, direct?}`：第一个网络；缺少密钥时保留已存的密钥，空密钥则清除，没有服务器也没有名称时移除它）、`network.profiles`（→ `{direct, latency_first, transport, udp_fec, easytier, profiles}`，其中每个已保存网络包含
+`{id, label, servers, name, has_secret, weak_secret, joined, toml, options}`）、`network.profile.set`（`{id?, label?, servers?, name?, secret?, joined?}`：没有 id 时添加一个网络，
 除非另有说明否则加入；有 id 时未给出的字段保留原值，密钥也一样；答复所有网络）、`network.profile.remove`（`{id}`）、`network.direct`
 （`{direct}`：在每个网络中尝试直接路径，[networking.md](networking.md)）、`network.latency_first`、`network.transport`（`{transport}`：`auto`、`quic`、`kcp` 或 `tcp`）、`network.udp_fec`（`{udp_fec}`：`auto`、`on` 或 `off`）、`network.restart`（`{id}`：重启一个已加入网络的节点，它会重新公布本设备；答复所有网络；[networking.md](networking.md)，“单向路由”）、`password.set_permanent`（`{password}`，null 表示移除）、
 `session.connect`（`{device_id, password, want, remember, address?, route?, nanokvm?}`；空密码使用为该被控端保存的密码；`nanokvm` 表示请求经其 NanoKVM USB 有线连接的电脑，此时 `want` 只有 `use-nanokvm`——对本机自己的设备 ID 则是本机自己的 NanoKVM，在本引擎中打开，`take_over` 会结束控制端对它的会话，否则答复 `nanokvm-in-use`；`address` 表示只拨打该 IP 地址或域名，并把它加入该被控端的路径，`route`（`auto`、`network` 或它的某个地址）覆盖为它选定的路径（[networking.md](networking.md)，“路径”）；立即返回会话 id，进度见状态）、`session.identify`（`{address}` → `{device_id}` 或 `{failure}`：`unreachable`、`incompatible`、`broken` 或 `self`；拨号时不持有核心的锁）、`device.remove`（`{device_id}`：结束本机与该被控端的会话，并把它们移出列表，忘记其固定的密钥与为它保存的一切）、`protect.set`（`{on, password?}`：保护模式，设置了固定密码时才能打开，用它关闭，[identity-and-access.md](identity-and-access.md)）、`access.history`（`{keep}`：连接记录保存在机密存储中，或在完全无日志时只保存在内存中，[security.md](security.md)）、`password.forget_saved`（`{device_id}`：它的密码与为它保存的其他一切）、`session.close`、`request.decide`
@@ -96,6 +96,15 @@ goroutine 栈上，因为栈可能在取地址与调用之间移动。Windows �
 
 ## 本地 API
 
+Go 引擎把核心的 `pq_fingerprint` 和 `require_pq` 转发给 `status` 和 `session.attach`。
+旧核心缺少指纹时保留空值，缺少策略字段时默认显示为关闭。`access.settings` 接受可选布尔值 `require_pq`。连接双方各自执行本地策略。
+引擎启动时提供本机的硬件厂商和型号。旧引擎可以省略 `hardware`，由核心读取。
+核心继续清理字段并限制登录前可见的信息。
+
+刷新状态时，引擎在 `status` 请求中启用 `separate_networks`，由 Go 汇总返回的公开网络列表。
+旧核心返回完整汇总时，引擎直接采用它。启动和普通 ABI 11 `status` 调用仍返回汇总视图。
+本地 API 仍为版本 2，远程会话仍用协议 10。
+
 第 2 版 `android.clipboard` 请求携带文本或 Base64 图片。使用 `clipboard_png` 时，JSON 外层与换行在 1 MiB 的请求行中占 60 字节，
 最多容纳 786,387 字节的 PNG。修改封装时需同步核对 `maxLocalPngBytes` 和 `TestAndroidClipboardRequestLimit`。
 本地提交成功后才会应用远程协议中较大的图片限制。
@@ -109,7 +118,7 @@ goroutine 栈上，因为栈可能在取地址与调用之间移动。Windows �
 - 传输：AF_UNIX 套接字（Windows 上也是），位于 `%TEMP%\kyokai\engine.sock`、`$TMPDIR/kyokai-<uid>/engine.sock`（macOS）
   或 `$XDG_RUNTIME_DIR/kyokai/engine.sock`（Linux；未设置时为用户的缓存目录，绝不用共享的 `/tmp`）（开发配置为 `engine-<profile>.sock`；`KYOKAI_SOCKET` 可覆盖）；以换行分隔的 JSON，带 `version` 字段（2）。每个连接一个
   请求，`session.attach` 除外：它保持连接，状态变化时收到推送。
-- 请求：`status`（含网络状态，以及 `build`：引擎构建所用的提交，用来区分同一版本的两次构建）、`password.reveal`、`password.regenerate`、`network.get`、`network.set`、`network.profiles`、`network.profile.set`、`network.profile.remove`、`network.direct`、`network.restart`（被拒绝的设置
+- 请求：`status`（含网络状态，以及 `build`：引擎构建所用的提交，用来区分同一版本的两次构建）、`password.reveal`、`password.regenerate`、`network.get`、`network.set`、`network.profiles`、`network.profile.set`、`network.profile.remove`、`network.direct`、`network.latency_first`、`network.transport`、`network.udp_fec`、`network.restart`（被拒绝的设置
   以 `invalid` 和原因答复；状态中的 `network` 在所有网络合在一起的状态上增加 `networks`，即每个网络各自的状态，因此旧版界面照常读取）、`password.set_permanent`、`session.connect`、`session.identify`、`device.remove`、`protect.set`（保护模式打开期间，引擎只答复 `protectedAllows` 中的请求，其余以 `invalid` 拒绝；状态中为 `protected`）、`logs.set`（`{logs_off}`：完全无日志；引擎写入或删除其状态目录中的 `no-logs` 标记，关闭或重新打开它的日志，删除日志并调用 `access.history`；状态中为 `logs_off`；界面在连接引擎时以及设置改变时发送）、`password.forget_saved`、`session.close`、`request.decide`、`trusted.list`、
   `trusted.remove`、`host.forget`、`keys.list`、`keys.add`、`keys.remove`、`keys.sign`、`authorized.list`、`authorized.add`、`authorized.set`、`authorized.remove`、`credentials.get`（仅所有者或操作者）、`credentials.set`、`credentials.forget`、`watch.set`、`tunnel.open`（流式，见下文）、`identity.export`、`identity.import`、`identity.reset`、`device.set_name`、`access.settings`、`system.permission`（`{permission}`，macOS 隐私权限以及 macOS/Linux 的 `keychain` 存储重试打开；界面对 `keychain` 使用 70 秒超时）、`capture.show`（`{show}`；界面在所连接的引擎报告核心已运行（未驻留）后发送，未送达则每秒重发，设置改变时也发送）、`kyokai.shown`（`{shown}`；Wayland 上的 Linux）、`input.kyokai`（`{kyokai_input}`；与 `capture.show` 一起发送；不认识它的引擎会继续保护 Kyokai 的窗口）、`sound.source`（`{sound_source}`，同样）、`sound.devices`（→ `sound_devices`）、`nanokvm.devices`（→ `nanokvm_devices`）、`clipboard.mine`、`secrets.start_over`、`helper.background`、`helper.agent_restart` 与 `helper.remove`（仅助手；在存储迁出之后）、`store.forget_move`（驻留的引擎重新开始）、`sessions.close_controllers`、`store.export`、`store.import`、`store.clear`（之后停止引擎）、`session.attach`、`session.media`、`ai.legacy.clear` 与 `shutdown`。`session.media`（某个进行中的控制端会话的 `{id}`）先答复 OK，
   之后双向传输带长度前缀的包。引擎发出视频、统计、被控端的编码清单、经过剪贴板的内容（包 13）以及输入是否暂停（包 15，`{paused}`），从 0.8.4 起还有多显示器视图的帧（包 17，`[17, stream, flags, time u64, data]`，[protocol.md](protocol.md)，“一个视图中的多个显示器”），界面发出控制消息，其中的 `clipboard-use` 由引擎为该会话保存，从不转发。界面首先请求关键帧。
