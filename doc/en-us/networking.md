@@ -180,15 +180,16 @@ longer forgets the addresses.
 A path can die without a word: a Wi-Fi network left, a cable pulled, a NAT mapping gone. Neither
 EasyTier nor TCP notices quickly, so a session watches for silence itself.
 
-- **Silence.** A session checks for a return path ([protocol.md](protocol.md),
-  "Session messages"). On QUIC and KCP, a reliable pong, probe reply or advancing frame
-  acknowledgement confirms a round trip. One-way audio, video, cursor and input traffic can
-  continue during a fault. On a single stream any incoming message still counts.
+- **Silence.** A session checks for a confirmed control round trip ([protocol.md](protocol.md),
+  "Session messages"). On QUIC and KCP, a reliable pong or probe reply confirms a round trip.
+  Advancing frame acknowledgements confirm the controller-to-host direction. One-way audio, video,
+  cursor and input traffic can continue during a fault, so inbound media alone never confirms the
+  return path. This also applies to the single-stream TCP fallback.
   A multi-stream desktop pings after 500 ms without a round trip. If all traffic stops it
   allows ten measured round trips for a response, bounded to 1–2 seconds. With one-way traffic
   or no RTT estimate it allows 2 seconds. A single stream pings after a second and allows 2
-  seconds for a reply, or 6 for an older host without `move`. With no control message waiting
-  when this expires, the controller redials at once. The first redial after a drop skips the
+  seconds for a confirmed control reply, or 6 for an older host without `move`. Inbound media and
+  queued control messages do not satisfy this check. When it expires, the controller redials at once. The first redial after a drop skips the
   3-second wait between later attempts. Auto ranks routes using the last address probes and
   runs new probes in parallel ([Routes](#routes)). At the same timeout a host
   drops its direct link to the controller, once per silent spell, so the

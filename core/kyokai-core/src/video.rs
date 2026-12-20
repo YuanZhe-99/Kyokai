@@ -2062,9 +2062,14 @@ pub(crate) mod capture {
         /// For the tests: an encoder that takes pictures and gives nothing
         /// while `silent` (as a GPU's encoder did in the dark), else a key
         /// frame per picture. `mute-once` is silent on its first open only,
-        /// `mute-always` on every one.
+        /// `mute-always` on every one. A `mute-gpu-*` name reports hardware so
+        /// the capture recovery policy can be tested.
         #[cfg(test)]
-        Mute { silent: bool, picture: bool },
+        Mute {
+            silent: bool,
+            picture: bool,
+            hardware: bool,
+        },
     }
 
     impl Encoder {
@@ -2082,10 +2087,13 @@ pub(crate) mod capture {
             #[cfg(test)]
             if let Some(kind) = choice.codec.strip_prefix("mute-") {
                 static OPENED: AtomicBool = AtomicBool::new(false);
+                let hardware = kind.starts_with("gpu-");
+                let kind = kind.strip_prefix("gpu-").unwrap_or(kind);
                 let silent = kind == "always" || !OPENED.swap(true, Ordering::SeqCst);
                 return Ok(Encoder::Mute {
                     silent,
                     picture: false,
+                    hardware,
                 });
             }
             if let Some(c) = crate::soft::Codec::from_name(choice.codec) {
@@ -2123,7 +2131,7 @@ pub(crate) mod capture {
                 #[cfg(target_os = "linux")]
                 Encoder::Va(_) => ("va-api", true),
                 #[cfg(test)]
-                Encoder::Mute { .. } => ("test", false),
+                Encoder::Mute { hardware, .. } => ("test", *hardware),
             }
         }
 
@@ -2208,7 +2216,9 @@ pub(crate) mod capture {
                 #[cfg(target_os = "linux")]
                 Encoder::Va(e) => e.encode(key),
                 #[cfg(test)]
-                Encoder::Mute { silent, picture } => Ok(if *silent || !*picture {
+                Encoder::Mute {
+                    silent, picture, ..
+                } => Ok(if *silent || !*picture {
                     Vec::new()
                 } else {
                     vec![(vec![0, 0, 0, 1, 0x65], true)]
@@ -2339,15 +2349,13 @@ pub(crate) mod capture {
             let mut woke: Option<Instant> = None;
             // When the input desktop was last compared with this thread's.
             let mut desk_checked = t0;
-            // The encoder failed once and was opened again (until a key frame
-            // of the new one comes out: two failures hours apart do not end
-            // the stream).
+            // A software encoder is opened again once after an encode error.
+            // A hardware encoder ends this source instead, so the session can
+            // retry hardware and let Source::open choose a safe software size
+            // if hardware remains unavailable.
             let mut reopened = false;
             // Since when the encoder has taken pictures and given nothing.
             let mut silent_since: Option<Instant> = None;
-            // Whether the GPU's encoder may still be used: not after it
-            // failed while the display was on.
-            let mut gpu_ok = true;
             // Why the display last failed to open again, logged once.
             let mut open_failed = String::new();
             // None while the display is lost: the old capturer is released
@@ -2374,7 +2382,6 @@ pub(crate) mod capture {
                 // A stream that took the software encoder because the display
                 // was off goes back to the GPU's once it is on.
                 if !gpu_wanted
-                    && gpu_ok
                     && off_since.is_none()
                     && encoder.kind() == ("media-foundation", false)
                 {
@@ -2541,11 +2548,12 @@ pub(crate) mod capture {
                 let units = match encoded {
                     Ok(units) => units,
                     Err(e) => {
-                        // The encoder is opened again (with the display, for
-                        // a first picture), in software when the GPU's failed
-                        // with the display on; a second failure before the
-                        // new one's first key frame ends the stream, which
-                        // the session opens again.
+                        // A hardware failure ends this source. The session
+                        // opens a fresh source, which retries hardware and
+                        // falls through the automatic size ceilings before it
+                        // accepts a software encoder. Keeping the fallback in
+                        // Source::open avoids a high-resolution software stream
+                        // and lets the next video-start report the real mode.
                         let (name, gpu) = encoder.kind();
                         log::info!(
                             "video: {}{colour} failed: {e} ({name}{} {})",
@@ -2554,14 +2562,18 @@ pub(crate) mod capture {
                             encoder.counts()
                         );
                         drop(permit);
+                        if gpu {
+                            log::info!(
+                                "video: {}{colour} hardware encoder ended the source for a fresh retry",
+                                choice.codec
+                            );
+                            return;
+                        }
                         if reopened {
                             return;
                         }
                         reopened = true;
-                        if encoder.kind().1 && !crate::power::display_off() {
-                            gpu_ok = false;
-                        }
-                        gpu_wanted = gpu_ok && display_on(&stop);
+                        gpu_wanted = display_on(&stop);
                         match Encoder::open(
                             choice,
                             w,
@@ -3418,6 +3430,20 @@ mod tests {
             .expect("a frame from the encoder opened again");
         assert_eq!(first.flags & media::KEY_FRAME, media::KEY_FRAME);
         stop.store(true, Ordering::SeqCst);
+    }
+
+    /// A hardware encoder failure ends the source so the session can reopen it
+    /// and retry hardware or select a safe software size. It must not silently
+    /// leave the current source on a software encoder at the old size.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_hardware_encoder_failure_ends_the_source_for_session_retry() {
+        let (mut frames, _key, _stop) =
+            test_stream_in::<Still>(Arc::new(Targets::default()), "mute-gpu-always");
+        assert!(
+            next_frame(&mut frames, Duration::from_secs(3)).is_none(),
+            "a failed hardware source must end for the session to reopen"
+        );
     }
 
     /// An encoder that stays silent ends the stream, for the session to

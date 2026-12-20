@@ -415,11 +415,8 @@ type viewer struct {
 	heardAt    time.Time
 	recovering bool
 	asleep     bool
-	// screenAt: when a picture of the host's screen last showed (the
-	// stream's start until the first; the host's placeholder is none);
-	// screenLost: none for reconnectAfter, so the picture area offers
-	// Reconnect.
-	screenAt   time.Time
+	// screenLost: no newly decoded screen picture arrived for reconnectAfter,
+	// so the picture area offers Reconnect.
 	screenLost bool
 	// decodeFailed: the last frame the decoder took failed, and no
 	// picture came since (the viewer tells the host why it shows none).
@@ -1134,7 +1131,7 @@ func (v *viewer) pump() {
 func (v *viewer) pumpMedia(lib *core.Lib, conn net.Conn) {
 	v.mu.Lock()
 	v.conn = conn
-	v.pictureAt, v.heardAt, v.screenAt, v.screenLost = time.Now(), time.Now(), time.Now(), false
+	v.pictureAt, v.heardAt, v.screenLost = time.Now(), time.Now(), false
 	// The decode rate is measured again for the new connection.
 	v.fpsLimit = 0
 	v.hidden, v.hiddenSince = false, time.Time{}
@@ -1387,6 +1384,13 @@ const (
 	reconnectAfter = 10 * time.Second
 )
 
+// viewerScreenLost reports whether the stream has gone without a new decoded
+// picture for reconnectAfter. The timer starts with the connection and an
+// existing bitmap does not refresh it because it may be stale.
+func viewerScreenLost(now, pictureAt time.Time) bool {
+	return now.Sub(pictureAt) >= reconnectAfter
+}
+
 // pass queues frame p unless it must be left out; a key frame on a full
 // queue takes the place of the frames waiting there (whose buffers go back
 // to pool).
@@ -1600,10 +1604,7 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 			need := viewerNeedsKey(since, v.host.Frames, pictured)
 			recovering := need && pictured
 			asleep := v.control && viewerAsleep(since, v.host.Video, v.start.Placeholder)
-			if pictured && v.start.Placeholder == "" {
-				v.screenAt = now
-			}
-			screenLost := now.Sub(v.screenAt) >= reconnectAfter
+			screenLost := viewerScreenLost(now, v.pictureAt)
 			// The keyboard grab follows the stall rule (inputStalled).
 			stalled := v.inputStalled(now)
 			changed := recovering != v.recovering || asleep != v.asleep || stalled != v.stalled || screenLost != v.screenLost

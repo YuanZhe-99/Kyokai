@@ -415,6 +415,27 @@ func TestViewerOffersReconnect(t *testing.T) {
 	}
 }
 
+// TestViewerScreenLostUsesDecodedPicture ensures an old bitmap cannot refresh
+// the reconnect timer while the last decoded picture remains stale.
+func TestViewerScreenLostUsesDecodedPicture(t *testing.T) {
+	now := time.Unix(2000, 0)
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{name: "fresh", at: now.Add(-reconnectAfter + time.Second)},
+		{name: "stale bitmap", at: now.Add(-reconnectAfter - time.Second), want: true},
+		{name: "waiting for first picture", at: now.Add(-reconnectAfter - time.Second), want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := viewerScreenLost(now, tc.at); got != tc.want {
+				t.Fatalf("screen lost %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // directEngine keeps the requests and answers network.direct with the
 // networks as it leaves them.
 type directEngine struct{ *recordEngine }

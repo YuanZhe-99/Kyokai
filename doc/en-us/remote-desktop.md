@@ -16,6 +16,11 @@ How a controller sees and operates a host over Kyokai's encrypted session transp
 | Decode | GUI | The GUI loads the core's `kyokai_decoder_*` functions. Windows uses low-latency Media Foundation with Direct3D 11 for HEVC and supported H.264 hardware, and software for its VP9 decoder. macOS uses VideoToolbox and Linux uses system FFmpeg for H.264 and HEVC. libvpx and libaom handle `vp9-sw`, `vp8` and `av1`. zune-jpeg decodes NanoKVM `mjpeg` to RGBA. Each decoder has its own lock and reports its implementation and hardware use. `convert.rs` writes to the GUI buffer, using vectorized conversion for RGBA and folding in half-size scaling when requested. A frame with newer frames waiting is decoded only (`core.Skip`, zero buffer allocation). For latest full-size, even-dimension streams without 4:4:4 whose codec outputs YUV (`codecOutputsYUV` / `wantsNV12`), both single-display and multi-display desktop viewers decode straight to packed NV12 for `Bitmap.UpdateYUV`; `raw-rgba` and `mjpeg` always decode directly to RGBA. Slot buffers are allocated lazily for the active format so YUV streams never allocate unused full-size RGBA images. |
 | Show | GUI | the viewer window's bitmap from three lazily-allocated slots: the one shown, the newest decoded one waiting for the main thread, and the one the next frame is decoded into (each slot records its own NV12 vs RGBA format); decoding never waits for drawing, a picture not drawn yet gives way to a newer one; a picture fitted at half its pixel size or less is converted at half size by the core, and at a quarter or less box-filtered further by a power of two on the decoding goroutine (never on the main thread, where MyGo would do it for every frame), a larger size again (Original size included) asking the host for a key frame; a desktop tab hidden for 2 seconds throttles its requested frame rate to 2 fps without mutating the user's cap and immediately restores full frame rate plus a key frame when shown again |
 
+If a hardware encoder fails, the capture source ends and the session opens a fresh source. The new
+open retries hardware and selects a safe automatic software size when hardware is still unavailable.
+This avoids keeping a high-resolution stream on a software encoder after a temporary hardware
+failure, and the next `video-start` reports the encoder actually in use.
+
 While a frame waits inside the encoder, the host repeats the last picture so it comes out even when
 the screen stays still; a hardware Media Foundation encoder that still holds a frame when the screen
 goes still gets the last picture again, at most 3 times, so that the last change shows. A key frame asked for stays asked until one comes out: on a still screen
@@ -28,9 +33,9 @@ the display is off and stay silent once it is back (Qualcomm's, on the ARM64 tes
 reports the display on — a dark display is woken and given 2 seconds first, and the first look
 waits for Windows' first report of the display state — uses the software
 encoder otherwise, and moves back to the GPU when the display comes on. A failed encoder is logged
-with what it was fed and gave, and opened again, with the display, for a first picture (on the
-software encoder when the GPU's failed with the display on); a second failure before a key frame
-went out ends the stream. When the stream ends, or the capture ends otherwise (in the helper
+with what it was fed and gave. A hardware encoder ends the current source so session recovery can
+retry it from a fresh source. A non-hardware encoder is opened again once before a second failure
+ends the stream. When the stream ends, or the capture ends otherwise (in the helper
 modes, an agent that went or a capture thread that could not follow the input desktop), the
 session's recovery takes over.
 
@@ -358,6 +363,10 @@ the picture, and the input list named the built-in microphone.
 ## Input
 
 The viewer sends input only for a session granted `control-input`; the host checks it again.
+
+Input liveness follows confirmed control round trips. A video, cursor or audio packet arriving at the
+controller does not prove that the reverse control path works. When a host sends video but no control
+reply arrives for 1.5 seconds, the engine pauses new input and drops stale presses, clicks and text.
 
 | Event | Sent as |
 |---|---|

@@ -17,6 +17,9 @@ The interface is for people using Kyokai, not an engineering console (`internal/
 `internal/gui/gui_test.go` renders every page in each language and theme and writes screenshots
 when `SCREENSHOT_DIR` is set.
 
+The viewer's reconnect warning uses the time of the last newly decoded screen picture. An existing
+bitmap is not treated as a fresh picture, so a stale image can reach the ten-second reconnect state.
+
 Kyokai supplies all localized text, icons, session actions and screen capture rules to MyGo-UI. The shared desktop shell mounts the tabs or sidebar while Kyokai owns pane splits, drag state and focus. Each tray panel registers its own signals with `tray.FlyoutHost`. The click router checks elapsed time even when a busy UI thread delays its timer, so two clicks more than 250 ms apart remain separate actions.
 
 The shared settings sheet keeps device avatars, help popovers and separators between visible rows. Selecting a search result scrolls to it once and highlights the row for two seconds. An idle window dismisses toasts after four seconds. The window cancels both timers on unmount. `CommandPalette` respects the active remote keyboard target and other modal layers. `TourShell` keeps the language control mounted between steps and leaves a drag region on the first run.

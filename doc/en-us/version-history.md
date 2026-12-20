@@ -1,5 +1,13 @@
 # Version history
 
+## 1.5.2 (2026-12-20)
+
+- Remote desktop recovery now ends a hardware encoder source after a runtime failure and opens a fresh source. Hardware is retried, automatic software fallback uses a safe size, and the next stream description reports the encoder actually in use.
+- Input liveness now requires a confirmed control round trip. Inbound video alone cannot keep a one-way or stalled reverse path alive, including on the single-stream TCP fallback.
+- The viewer's screen-loss timer follows the last newly decoded picture, so an unchanged bitmap cannot hide a stale screen forever.
+- Added regression coverage for hardware-encoder retry policy, reverse control-path loss under inbound video and stale-picture detection. Android uses `versionCode = 10502`.
+- Upstreams checked, unchanged on 2026-12-20. MyGo v1.0.0-beta.14, EasyTier v2.7.1, RustDesk 1.5.5, Rust 1.100.1, vcpkg 2026.10.16 and smoltcp 0.14.0.
+
 ## 1.5.1 (2026-12-20)
 
 - Security and the CLI now show the core's post-quantum fingerprint and required encryption setting. The Go engine handles public network summaries, the first network view and hardware details. ABI 11, local API 2, session protocol 10 and stored identities remain compatible. Android uses `versionCode = 10501`.

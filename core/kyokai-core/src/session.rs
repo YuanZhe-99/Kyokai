@@ -1345,9 +1345,9 @@ struct Gate {
     held: crate::input::Held,
     /// A connection runs (`run`).
     open: bool,
-    /// When the host last said anything, once it sends video (its stats):
-    /// silent for STALL, the path is stalled. Checked as input comes, so a
-    /// session busy writing to a stalled path refuses input too.
+    /// When the host last confirmed a control round trip, once it sends video
+    /// (its stats): silent for STALL, the path is stalled. Inbound media does
+    /// not refresh this mark because it cannot prove the reverse path.
     heard: Option<Instant>,
     /// Releases that could not be queued: the host is told what is held
     /// (or sent them again) once the path moves.
@@ -1426,10 +1426,19 @@ impl InputGate {
         }
     }
 
-    /// The host said something at `at` (it sends video).
+    /// Records a confirmed control round trip at `at`.
     fn heard(&self, at: Instant) {
         if let Ok(mut g) = self.inner.lock() {
             g.heard = Some(at);
+        }
+    }
+
+    /// Starts the input liveness grace period when the host first reports
+    /// video. The timestamp is only a starting mark until a control round trip
+    /// refreshes it.
+    fn video_started(&self, at: Instant) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.heard.get_or_insert(at);
         }
     }
 
@@ -5398,8 +5407,8 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut key_check = tokio::time::interval(KEY_AGAIN);
     // A controller's input gate, looked at every INPUT_TICK: it tells the
     // GUI whether input is paused and reconciles what the host holds once
-    // the queue is empty; it hears of the host as frames come, once the
-    // host's stats show that it sends video.
+    // the queue is empty. Once the host's stats show that it sends video,
+    // only confirmed control round trips refresh its liveness mark.
     let mut input_tick = tokio::time::interval(INPUT_TICK);
     let mut told_paused: Option<bool> = None;
     let mut host_sends_video = false;
@@ -5966,7 +5975,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     out.json(&Message::Ping)?;
                     ping_out = Some(Instant::now());
                 }
-                if let Some(sent) = ping_out && frames.is_empty()
+                if let Some(sent) = ping_out
                     && sent.elapsed() >= ping_timeout(silent_after, out.transport_rtt_ms(), heard > sent)
                 {
                     if let Some(m) = &meter {
@@ -6624,16 +6633,11 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if is_cipher {
                         last_return = heard;
                         (ping_out, dropped_link) = (None, false);
+                        if host_sends_video && let Some((g, _)) = &gate {
+                            g.heard(heard);
+                        }
                     }
                 };
-                if !has_aux {
-                    returned();
-                }
-                // The gate refuses input once a host that sends video falls
-                // silent (InputGate::takes).
-                if host_sends_video && let Some((g, _)) = &gate {
-                    g.heard(heard);
-                }
                 let plain: &[u8] = if is_cipher {
                     let n = noise
                         .lock()
@@ -7010,7 +7014,12 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         fec_active,
                         pacing_kbps,
                     } => {
-                        host_sends_video = true;
+                        if !host_sends_video {
+                            host_sends_video = true;
+                            if let Some((g, _)) = &gate {
+                                g.video_started(heard);
+                            }
+                        }
                         if let Some(m) = &meter {
                             // Only record route throughput when active traffic is
                             // flowing and either rate is substantial or the path
@@ -14089,6 +14098,85 @@ mod hardening_tests {
         assert!(
             meter.silent.load(Ordering::Relaxed),
             "dialer must drop the failed link"
+        );
+    }
+
+    /// A single-stream TCP session must not treat an inbound video stream as
+    /// proof that the reverse control path works. The controller must detect a
+    /// missing pong even while the host keeps sending pictures.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tcp_inbound_video_cannot_mask_a_failed_control_path() {
+        let (ch, mut peer) = super::tests::raw_channels();
+        let (_tx, rx) = mpsc::channel(4);
+        let meter = Arc::new(RouteMeter::default());
+        let input = Arc::new(InputGate::default());
+        let side = Side::controller(
+            Arc::default(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            Arc::default(),
+            input.clone(),
+            Peer {
+                features: vec![feature::MOVE.into()],
+            },
+            meter.clone(),
+        );
+        let stop = Notify::new();
+        let session = run(ch, &stop, side, None);
+        tokio::pin!(session);
+        peer.send(&Message::Stats {
+            delay_ms: 0,
+            fps: 30,
+            bitrate: 1_000_000,
+            encode_ms: 1,
+            frames: 1,
+            video: "live".into(),
+            sent_bitrate: 1_000_000,
+            wire_bitrate: 1_000_000,
+            queue_ms: 0,
+            transport: "tcp".into(),
+            underlay: "direct-ip".into(),
+            loss_pct: 0.0,
+            fec_active: false,
+            pacing_kbps: 0,
+        })
+        .await
+        .unwrap();
+        let inbound = tokio::spawn(async move {
+            let mut frame = 1u32;
+            loop {
+                for chunk in media::chunks(frame, media::KEY_FRAME, 0, b"picture", MAX_PLAINTEXT) {
+                    seal(&mut peer.noise, &mut peer.buf, &mut peer.stream, &chunk)
+                        .await
+                        .unwrap();
+                }
+                frame = frame.wrapping_add(1);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let until = Instant::now() + Duration::from_millis(2600);
+        while !input.paused() && Instant::now() < until {
+            tokio::select! {
+                result = &mut session => panic!("session ended before input paused: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+        assert!(
+            input.paused(),
+            "video traffic hid the missing control return"
+        );
+        assert_eq!(
+            input.write(&crate::input::Event::Text { text: "x".into() }, || true),
+            -3,
+            "input was accepted after the reverse path stalled"
+        );
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut session)
+            .await
+            .expect("session did not detect the failed return path");
+        assert!(matches!(result, Err(Failure::Broken)));
+        inbound.abort();
+        assert!(
+            meter.silent.load(Ordering::Relaxed),
+            "dialer must drop the failed TCP link"
         );
     }
 
