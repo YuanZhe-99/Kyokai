@@ -463,12 +463,13 @@ func (a *App) loadKeys() {
 		return
 	}
 	a.keys.busy = true
+	client, gen := a.engineClientLocked()
 	a.mu.Unlock()
 	a.later(a.bumpUI)
 	go func() {
-		mine, err1 := a.requestWith(localapi.Request{Type: localapi.RequestKeysList})
-		auth, err2 := a.requestWith(localapi.Request{Type: localapi.RequestAuthorizedList})
-		a.update(func() {
+		mine, err1 := client.Do(a.ctx, localapi.Request{Type: localapi.RequestKeysList})
+		auth, err2 := client.Do(a.ctx, localapi.Request{Type: localapi.RequestAuthorizedList})
+		a.updateEngine(gen, func() {
 			a.keys.busy, a.keys.loaded = false, true
 			if err1 == nil {
 				a.keys.mine = mine.Keys
@@ -820,10 +821,14 @@ func (a *App) submitKeyForm(f keyForm) {
 // keysCommand sends a key request, then fetches the lists again; done is a
 // toast for success, and shown a private key to show once after it.
 func (a *App) keysCommand(req localapi.Request, done string, shown ...*shownKey) {
-	a.update(func() { a.keys.busy = true })
+	a.mu.Lock()
+	client, gen := a.engineClientLocked()
+	a.keys.busy = true
+	a.mu.Unlock()
+	a.later(a.bumpUI)
 	go func() {
-		_, err := a.requestWith(req)
-		a.update(func() {
+		_, err := client.Do(a.ctx, req)
+		a.updateEngine(gen, func() {
 			a.keys.busy, a.keys.loaded = false, false
 			var refused *localapi.RequestError
 			switch {
@@ -857,11 +862,12 @@ func (a *App) shownKey(k shownKey) {
 			}
 			ui.Text(k.public).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum")).Selectable()
 		}
-		ui.Text(k.pem).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum")).Selectable()
+		// Only the private part needs the engine-confirmed Copy action.
+		ui.Text(k.pem).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum")).Unselectable()
 		ui.Row().Style(style.Gap(gap), style.Wrap(true)).Children(func() {
 			ui.Button(L.ActionCopy()).Key("shown-copy").OnClick(func() {
-				a.copyText(k.pem)
-				a.update(func() { a.setToast(L.Copied(), false) })
+				put := a.beginSecretCopy()
+				put(k.pem)
 			})
 			if k.public != "" {
 				ui.Button(L.KeysCopyPublic()).Key("shown-copy-pub").OnClick(func() {
@@ -997,9 +1003,12 @@ func (a *App) forgetSaved(device, what string) {
 	if what == "" {
 		req = localapi.Request{Type: localapi.RequestForgetPassword, DeviceID: device}
 	}
+	a.mu.Lock()
+	client, gen := a.engineClientLocked()
+	a.mu.Unlock()
 	go func() {
-		_, err := a.requestWith(req)
-		a.update(func() {
+		_, err := client.Do(a.ctx, req)
+		a.updateEngine(gen, func() {
 			var refused *localapi.RequestError
 			switch {
 			case errors.As(err, &refused):

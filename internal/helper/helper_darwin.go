@@ -12,6 +12,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,8 +22,9 @@ import (
 	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
+	"github.com/YuanZhe-99/MyGo-Helper/service"
 )
 
 // Labels of the launchd jobs: the engine (a daemon) and the session agent.
@@ -53,8 +55,16 @@ var (
 	AgentSocket = filepath.Join(root, "agent.sock")
 )
 
+// configure keeps both launchd labels and the independently signed helper bundle.
+func configure(s *service.Spec) {
+	s.Label, s.AgentLabel, s.BundleName = DaemonLabel, AgentLabel, BundleName
+}
+
+// daemonPlist returns the system launchd job location.
 func daemonPlist() string { return "/Library/LaunchDaemons/" + DaemonLabel + ".plist" }
-func agentPlist() string  { return "/Library/LaunchAgents/" + AgentLabel + ".plist" }
+
+// agentPlist returns the graphical session job location.
+func agentPlist() string { return "/Library/LaunchAgents/" + AgentLabel + ".plist" }
 
 // Elevated reports whether this process runs as root.
 func Elevated() bool { return os.Geteuid() == 0 }
@@ -68,36 +78,15 @@ func GroupGID() (uint32, bool) { return localGroupGID(Group) }
 
 // plist writes a launchd job description.
 func plist(label string, args []string, extra string) string {
-	var b strings.Builder
-	for _, a := range args {
-		fmt.Fprintf(&b, "\t\t<string>%s</string>\n", xmlEscape(a))
-	}
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key><string>%s</string>
-	<key>ProgramArguments</key>
-	<array>
-%s	</array>
-	<key>RunAtLoad</key><true/>
-	<key>KeepAlive</key><true/>
-	<key>AssociatedBundleIdentifiers</key><array><string>com.yuanzhe.kyokai</string></array>
-%s</dict>
-</plist>
-`, label, b.String(), extra)
-}
-
-// xmlEscape escapes text for a property list.
-func xmlEscape(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+	const association = "<key>AssociatedBundleIdentifiers</key><array><string>com.yuanzhe.kyokai</string></array>\n"
+	return service.Plist(label, args, association+extra)
 }
 
 // daemonJob runs the engine as root from boot; the run mode (Follow GUI or
 // Background) decides when it serves sessions.
 func daemonJob() string {
 	return plist(DaemonLabel, []string{svcPath(), "run", "--host", "helper"},
-		fmt.Sprintf("\t<key>StandardErrorPath</key><string>%s</string>\n", xmlEscape(filepath.Join(StateDir, "helper.log"))))
+		fmt.Sprintf("\t<key>StandardErrorPath</key><string>%s</string>\n", html.EscapeString(filepath.Join(StateDir, "helper.log"))))
 }
 
 // agentJob runs the session agent in every graphical session (as its
@@ -127,7 +116,13 @@ func Install(o InstallOptions) error {
 	if !Elevated() {
 		return errors.New("installing the helper needs administrator rights")
 	}
-	src := filepath.Join(o.From, BundleName)
+	if _, err := service.UpdateSource("", o.AppDir); err != nil {
+		return err
+	}
+	src, err := service.UpdateSource("", filepath.Join(o.From, BundleName))
+	if err != nil {
+		return err
+	}
 	if !fileExists(filepath.Join(src, "Contents", "MacOS", "kyokai-svc")) {
 		return fmt.Errorf("install: no engine bundle at %s", src)
 	}
@@ -167,7 +162,37 @@ func placeBundle(src string) error {
 	if err := copyBundle(src, tmp); err != nil {
 		return err
 	}
+	defer os.RemoveAll(tmp)
+	if err := checkBundle(tmp, ""); err != nil {
+		return err
+	}
 	return swapBundle(tmp)
+}
+
+// checkBundle verifies both native architectures and reads the build only from the staged copy.
+func checkBundle(tmp, running string) error {
+	dir, err := service.UpdateSource("", filepath.Join(tmp, "Contents", "MacOS"))
+	if err != nil {
+		return err
+	}
+	b, err := manager.Spec.ReadFiles(dir)
+	if err != nil {
+		return err
+	}
+	if err := manager.Spec.Validate(b); err != nil {
+		return err
+	}
+	if err := checkLibrary(b); err != nil {
+		return err
+	}
+	if running == "" {
+		return nil
+	}
+	v, err := bundleVersion(tmp)
+	if err != nil {
+		return err
+	}
+	return checkUpdate(v, running, b.Data[manager.Spec.Executable], version.Build())
 }
 
 // copyBundle copies the bundle at src to tmp as root's: owned by
@@ -186,9 +211,9 @@ func copyBundle(src, tmp string) error {
 		{"chmod", "-R", "-N", tmp},
 		{"chmod", "-R", "u=rwX,go=rX", tmp},
 	} {
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if err := service.System(args[0], args[1:]...); err != nil {
 			_ = os.RemoveAll(tmp)
-			return fmt.Errorf("%s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+			return err
 		}
 	}
 	return nil
@@ -208,19 +233,22 @@ func swapBundle(tmp string) error {
 
 // bootout stops both jobs wherever they run.
 func bootout() {
-	_ = exec.Command("launchctl", "bootout", "system/"+DaemonLabel).Run()
+	_ = launchctl("bootout", "system/"+DaemonLabel)
 	if uid, ok := consoleUID(); ok {
-		_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", uid, AgentLabel)).Run()
+		_ = launchctl("bootout", fmt.Sprintf("gui/%d/%s", uid, AgentLabel))
 	}
-	_ = exec.Command("launchctl", "bootout", "loginwindow/"+AgentLabel).Run()
+	_ = launchctl("bootout", "loginwindow/"+AgentLabel)
 }
 
-// Uninstall stops and removes both jobs and the helper's bundle and
+// uninstall stops and removes both jobs and the helper's bundle and
 // sockets, and with purge its state (identity and trusted devices).
 // Side effects: removes /Library/Application Support/Kyokai once empty.
-func Uninstall(purge bool) error {
+func uninstall(purge bool) error {
 	if !Elevated() {
 		return errors.New("removing the helper needs administrator rights")
+	}
+	if err := checkRemoval(root, BundleDir, StateDir); err != nil {
+		return err
 	}
 	bootout()
 	for _, p := range []string{daemonPlist(), agentPlist(), SocketPath, AgentSocket} {
@@ -243,6 +271,7 @@ func Uninstall(purge bool) error {
 	return nil
 }
 
+// isNotEmpty recognizes both errors returned for a directory that still has children.
 func isNotEmpty(err error) bool {
 	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
 }
@@ -251,22 +280,6 @@ func isNotEmpty(err error) bool {
 // property list alone: unlike Inspect it starts no process, so the GUI asks
 // it as it starts.
 func Installed() bool { return fileExists(daemonPlist()) }
-
-// Inspect reports the installed helper with its state and version (`helper
-// status`); it needs no rights.
-// Side effects: runs launchctl and the installed engine.
-func Inspect() Status {
-	var s Status
-	if !Installed() {
-		return s
-	}
-	s.Installed = true
-	s.Active = exec.Command("launchctl", "print", "system/"+DaemonLabel).Run() == nil
-	if out, err := exec.Command(svcPath(), "version").Output(); err == nil {
-		s.Version = strings.TrimSpace(string(out))
-	}
-	return s
-}
 
 // SelfUpdate replaces the helper's bundle with the app's, when its code
 // signature satisfies the installed bundle's designated requirement (the
@@ -279,37 +292,28 @@ func Inspect() Status {
 // the check is not installed. An ad hoc signed build never satisfies the
 // requirement, so it needs the administrator prompt instead.
 func SelfUpdate(from, running string) error {
+	return manager.SelfUpdate(from, running, false, updateMac, nil)
+}
+
+// updateMac checks the installed signing requirement on the protected copy before replacement.
+func updateMac(dir, running string) error {
 	req, err := designatedRequirement(BundleDir)
 	if err != nil {
 		return err
 	}
-	s, err := ReadSettings()
-	if err != nil {
-		return err
-	}
-	if s.AppDir == "" {
-		return errors.New("the helper has no recorded app folder to update from")
-	}
-	dir, err := updateSource(s.AppDir, from)
-	if err != nil {
+	if _, err := service.UpdateSource("", filepath.Join(dir, BundleName)); err != nil {
 		return err
 	}
 	tmp := BundleDir + ".new"
 	if err := copyBundle(filepath.Join(dir, BundleName), tmp); err != nil {
 		return err
 	}
-	if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", "-R="+req, tmp).CombinedOutput(); err != nil {
-		_ = os.RemoveAll(tmp)
-		return fmt.Errorf("the app's engine is not signed like the helper: %s", strings.TrimSpace(string(out)))
+	defer os.RemoveAll(tmp)
+	if err := service.System("codesign", "--verify", "--deep", "--strict", "-R="+req, tmp); err != nil {
+		return fmt.Errorf("the app's engine is not signed like the helper: %w", err)
 	}
-	v, err := bundleVersion(tmp)
-	if err != nil {
-		_ = os.RemoveAll(tmp)
+	if err := checkBundle(tmp, running); err != nil {
 		return err
-	}
-	if version.Older(v, running) {
-		_ = os.RemoveAll(tmp)
-		return fmt.Errorf("bundle %s is older than the helper %s", v, running)
 	}
 	if err := swapBundle(tmp); err != nil {
 		return err
@@ -317,7 +321,7 @@ func SelfUpdate(from, running string) error {
 	go func() {
 		time.Sleep(time.Second)
 		if uid, ok := consoleUID(); ok {
-			_ = exec.Command("launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d/%s", uid, AgentLabel)).Run()
+			_ = launchctl("kickstart", "-k", fmt.Sprintf("gui/%d/%s", uid, AgentLabel))
 		}
 		os.Exit(0) // launchd starts the daemon again (KeepAlive)
 	}()
@@ -327,7 +331,7 @@ func SelfUpdate(from, running string) error {
 // designatedRequirement is the code requirement a bundle's signature
 // designates (for a real identity: its identifier and certificate).
 func designatedRequirement(bundle string) (string, error) {
-	out, err := exec.Command("codesign", "-d", "-r-", bundle).CombinedOutput()
+	out, err := exec.Command("/usr/bin/codesign", "-d", "-r-", bundle).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("codesign: %v: %s", err, out)
 	}
@@ -349,14 +353,14 @@ func bundleVersion(bundle string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Retire removes the helper from inside its own daemon once the app is
+// retire removes the helper from inside its own daemon once the app is
 // gone: both jobs, the bundle, the state and the sockets. Unloading the
 // daemon ends this process, so it comes last.
-func Retire() error {
+func retire() error {
 	if uid, ok := consoleUID(); ok {
-		_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", uid, AgentLabel)).Run()
+		_ = launchctl("bootout", fmt.Sprintf("gui/%d/%s", uid, AgentLabel))
 	}
-	_ = exec.Command("launchctl", "bootout", "loginwindow/"+AgentLabel).Run()
+	_ = launchctl("bootout", "loginwindow/"+AgentLabel)
 	for _, p := range []string{daemonPlist(), agentPlist(), SocketPath, AgentSocket} {
 		_ = os.Remove(p)
 	}
@@ -371,16 +375,12 @@ func Retire() error {
 // where the store keeps it when it runs as root; without its state the key
 // unlocks nothing.
 func forgetKey() {
-	_ = exec.Command("security", "delete-generic-password", "-s", "com.yuanzhe.kyokai",
-		"-a", "master-key", "/Library/Keychains/System.keychain").Run()
+	_ = service.System("security", "delete-generic-password", "-s", "com.yuanzhe.kyokai",
+		"-a", "master-key", "/Library/Keychains/System.keychain")
 }
 
-func launchctl(args ...string) error {
-	if out, err := exec.Command("launchctl", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("launchctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
+// launchctl manages the registered daemon and session agent.
+func launchctl(args ...string) error { return service.System("launchctl", args...) }
 
 // CheckState refuses to run the helper on folders it cannot trust: its
 // data folder (bundle and sockets) and its state folder must belong to
@@ -399,7 +399,7 @@ func CheckState() error {
 // Notes: user.LookupGroup also finds a network directory's group of the
 // same name, which is not this Mac's to grant.
 func localGroupGID(name string) (uint32, bool) {
-	out, err := exec.Command("dscl", ".", "-read", "/Groups/"+name, "PrimaryGroupID").Output()
+	out, err := exec.Command("/usr/bin/dscl", ".", "-read", "/Groups/"+name, "PrimaryGroupID").Output()
 	if err != nil {
 		return 0, false
 	}

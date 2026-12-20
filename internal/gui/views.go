@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/forms"
+
 	"errors"
 	"os"
 	"path/filepath"
@@ -635,49 +637,49 @@ var noticesText = sync.OnceValue(func() string {
 // under the Settings sheet that had asked for it.
 func (a *App) toastView() {
 	a.ensureSigs()
-	ui.Dynamic(func() {
+	type message struct {
+		text  string
+		isErr bool
+		at    time.Time
+	}
+	c := ui.Current()
+	forms.ToastManager(func() message {
 		a.toastRev.Get()
 		a.mu.Lock()
-		msg, isErr, at := a.toast, a.toastErr, a.toastAt
-		a.mu.Unlock()
-		if msg == "" || a.nowTime().Sub(at) > 4*time.Second {
-			return
+		defer a.mu.Unlock()
+		return message{a.toast, a.toastErr, a.toastAt}
+	}, func(m message) time.Duration {
+		if m.text == "" {
+			return 0
 		}
+		return 4*time.Second - a.nowTime().Sub(m.at)
+	}, func(m message) {
+		a.mu.Lock()
+		if a.toastAt == m.at && a.toast == m.text && a.toastErr == m.isErr {
+			a.toast = ""
+		}
+		a.mu.Unlock()
+		bumpSignal(a.toastRev)
+	}, func(m message) {
 		bg, fg := s.Palette.Surface, s.Palette.Text
-		if isErr {
+		if m.isErr {
 			bg, fg = s.Palette.Danger, s.Hex("#ffffff")
 		}
-		toastCtx := ui.Current()
 		bottomFn := func() float32 {
 			if a.mobile == nil {
 				return toastBottom
 			}
-			a.prefsRev.Get()
 			a.mobile.rev.Get()
-			sa := toastCtx.SafeArea().Get().Bottom
-			if a.mobile.activeSession != "" || sa > mobileKeyboardThreshold {
+			sa := c.SafeArea().Get().Bottom
+			if a.mobile.activeSession != "" {
 				return sa + 16
 			}
-			winW := toastCtx.Size().Get().Width
-			wide := winW >= mobileWideMinW
-			a.mu.Lock()
-			navPlacement := a.prefs.NavPlacement
-			a.mu.Unlock()
-			if navPlacement == "" {
-				navPlacement = "side_on_wide"
-			}
-			useSide := navPlacement == "side" || (navPlacement == "side_on_wide" && wide)
-			if useSide {
-				return sa + 20
-			}
-			return sa + mobileIslandH + mobileIslandBottom + 12
+			return sa + a.mobileNavInset(c)
 		}
-		ui.Overlay(func() {
-			ui.Row().Key("toast").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(bottomFn), s.Justify(s.Center)).PassThrough(true).Children(func() {
-				ui.Row().Key("toast-card").Style(s.MaxWidth(toastMaxW), s.Padding(10, 16), s.Radius(paneRadius), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-					s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow})).Children(func() {
-					ui.Text(msg).Style(s.TextColor(fg))
-				})
+		ui.Row().Key("toast").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(bottomFn), s.Justify(s.Center)).PassThrough(true).Children(func() {
+			ui.Row().Key("toast-card").Style(s.MaxWidth(toastMaxW), s.Padding(10, 16), s.Radius(paneRadius), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: paneShadow})).Children(func() {
+				ui.Text(m.text).Style(s.TextColor(fg))
 			})
 		})
 	})

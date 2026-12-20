@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/YuanZhe-99/MyGo-Helper/localipc"
 )
 
 // A socket folder others may change, or a private socket's folder others
@@ -13,6 +15,7 @@ import (
 // TMPDIR the folder was under the shared /tmp, and an existing one was
 // taken whoever made it).
 func TestCheckSocketDir(t *testing.T) {
+	checkSocketDir := func(dir string, private bool) error { return localipc.CheckSocketDir(dir, userRuntimeDir(), private) }
 	base := t.TempDir()
 	dir := filepath.Join(base, "d")
 	if err := os.Mkdir(dir, 0o700); err != nil {

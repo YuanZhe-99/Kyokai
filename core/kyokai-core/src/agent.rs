@@ -14,8 +14,8 @@
 //!
 //! On macOS the helper is a root LaunchDaemon and the agent a LaunchAgent
 //! in the signed-in user's session (and at the login window); they meet on
-//! a Unix socket instead of the two pipes. Elsewhere the link is never set
-//! and most of this module has no caller.
+//! a Unix socket instead of the two pipes. The Linux system and user units
+//! meet over the same protocol in the active seat's graphical session.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::input::{Area, Event};
@@ -54,15 +54,14 @@ static LINK: OnceLock<Arc<Link>> = OnceLock::new();
 /// desktop).
 static AGENT: AtomicBool = AtomicBool::new(false);
 
-/// Where the macOS agent sends its log lines: to the helper, which writes
-/// them to its own log (launchd keeps the agent's stderr nowhere, and the
-/// helper's state folder is not the agent user's to write).
-static LOG_TO_HELPER: OnceLock<std_mpsc::Sender<String>> = OnceLock::new();
+/// The current Unix agent connection owns its log channel. The global reference
+/// must let it go on disconnect so the writer can release the old socket.
+static LOG_TO_HELPER: Mutex<std::sync::Weak<std_mpsc::Sender<String>>> =
+    Mutex::new(std::sync::Weak::new());
 
-/// Sends one of this agent's log lines to the helper (macOS), none
-/// elsewhere or before the agent serves.
+/// Sends one of this Unix agent's log lines to its current helper.
 pub(crate) fn forward_log(line: &str) {
-    if let Some(tx) = LOG_TO_HELPER.get() {
+    if let Some(tx) = LOG_TO_HELPER.lock().ok().and_then(|slot| slot.upgrade()) {
         let _ = tx.send(line.to_owned());
     }
 }
@@ -174,15 +173,40 @@ impl Link {
         }
     }
 
+    /// Releases the previous agent's callers and stream receivers while the writer is locked.
+    fn retire_calls(&self) {
+        self.waiting.lock().expect("agent link").clear();
+        self.streams.lock().expect("agent link").clear();
+        self.sounds.lock().expect("agent link").clear();
+    }
+
+    /// Attaches one authenticated Unix peer and ties the cloned reader to its writer.
+    #[cfg(unix)]
+    fn attach_socket(
+        self: &Arc<Self>,
+        stream: std::os::unix::net::UnixStream,
+    ) -> std::io::Result<()> {
+        self.attach(
+            Box::new(stream.try_clone()?),
+            Box::new(socket::Writer(stream)),
+        );
+        Ok(())
+    }
+
     /// Uses a newly connected agent: `out` carries requests to it, `input`
     /// its replies and video, read on a thread of its own until it ends.
     /// Side effects: when the agent goes, every call waiting fails and every
     /// video stream ends.
     fn attach(self: &Arc<Self>, input: Box<dyn Read + Send>, out: Box<dyn Write + Send>) {
-        // The older agent's writer goes with it: that agent sees its link end
-        // and exits.
-        *self.out.lock().expect("agent link") = Some(BufWriter::new(out));
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = {
+            let mut writer = self.out.lock().expect("agent link");
+            let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+            if writer.is_some() {
+                self.retire_calls();
+            }
+            *writer = Some(BufWriter::new(out));
+            generation
+        };
         if self.wake_pending.swap(false, Ordering::Relaxed) {
             self.wake_display();
         }
@@ -195,15 +219,17 @@ impl Link {
         std::thread::spawn(move || {
             let mut input = input;
             while let Ok((kind, body)) = read_message(&mut input) {
+                if link.generation.load(Ordering::Relaxed) != generation {
+                    return;
+                }
                 link.received(kind, body);
             }
+            let mut writer = link.out.lock().expect("agent link");
             if link.generation.load(Ordering::Relaxed) != generation {
                 return;
             }
-            *link.out.lock().expect("agent link") = None;
-            link.waiting.lock().expect("agent link").clear();
-            link.streams.lock().expect("agent link").clear();
-            link.sounds.lock().expect("agent link").clear();
+            *writer = None;
+            link.retire_calls();
         });
     }
 
@@ -215,7 +241,7 @@ impl Link {
                 let Ok(v) = serde_json::from_slice::<Value>(&body) else {
                     return;
                 };
-                // A line of the macOS agent's log, kept in the helper's.
+                // A line of the Unix agent's log, kept in the helper's.
                 if let Some(line) = v["log"].as_str() {
                     eprintln!("{} agent {line}", crate::now());
                     return;
@@ -298,15 +324,25 @@ impl Link {
 
     /// Sends a request without waiting.
     fn send(&self, op: &str, params: Value) -> Result<(), String> {
-        self.post(0, op, params)
+        self.post(0, op, params, None)
     }
 
-    fn post(&self, id: u64, op: &str, mut params: Value) -> Result<(), String> {
+    /// Registers the caller and writes its request to the same agent, even during a switch.
+    fn post(
+        &self,
+        id: u64,
+        op: &str,
+        mut params: Value,
+        reply: Option<std_mpsc::Sender<Reply>>,
+    ) -> Result<(), String> {
         params["op"] = json!(op);
         params["id"] = json!(id);
         let body = serde_json::to_vec(&params).map_err(|e| e.to_string())?;
         let mut out = self.out.lock().expect("agent link");
         let w = out.as_mut().ok_or(NO_DESKTOP)?;
+        if let Some(tx) = reply {
+            self.waiting.lock().expect("agent link").insert(id, tx);
+        }
         write_message(w, JSON, &[&body]).map_err(|_| NO_DESKTOP.to_string())
     }
 
@@ -314,8 +350,7 @@ impl Link {
     fn request(&self, op: &str, params: Value) -> Result<Reply, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std_mpsc::channel();
-        self.waiting.lock().expect("agent link").insert(id, tx);
-        if let Err(e) = self.post(id, op, params) {
+        if let Err(e) = self.post(id, op, params, Some(tx)) {
             self.waiting.lock().expect("agent link").remove(&id);
             return Err(e);
         }
@@ -675,18 +710,21 @@ pub fn serve(input: Box<dyn Read + Send>, out: Box<dyn Write + Send>) {
     // Log lines go out on a thread of their own: a line logged while this
     // thread holds `out` must not wait for it.
     #[cfg(unix)]
-    {
+    let _log_channel = {
         let (tx, lines) = std_mpsc::channel::<String>();
-        if LOG_TO_HELPER.set(tx).is_ok() {
-            let out = out.clone();
-            std::thread::spawn(move || {
-                for line in lines {
-                    let body = serde_json::to_vec(&json!({ "log": line })).expect("json");
-                    let _ = write_message(&mut *out.lock().expect("agent out"), JSON, &[&body]);
+        let tx = Arc::new(tx);
+        *LOG_TO_HELPER.lock().expect("agent log") = Arc::downgrade(&tx);
+        let out = out.clone();
+        std::thread::spawn(move || {
+            for line in lines {
+                let body = serde_json::to_vec(&json!({ "log": line })).expect("json");
+                if write_message(&mut *out.lock().expect("agent out"), JSON, &[&body]).is_err() {
+                    break;
                 }
-            });
-        }
-    }
+            }
+        });
+        tx
+    };
     // Requests are read on a thread of their own, so that the work slow
     // requests finish on their workers (`Work::Done`) comes in between.
     let (work, jobs) = std_mpsc::channel::<Work>();
@@ -2008,6 +2046,9 @@ mod windows_impl {
 }
 
 #[cfg(unix)]
+mod socket;
+
+#[cfg(unix)]
 mod unix_impl {
     //! The link over a Unix socket on macOS and Linux (doc/en-us/run-modes.md,
     //! "The session agent"): the helper listens in its root-owned folder and
@@ -2016,10 +2057,9 @@ mod unix_impl {
     //! connects only to a socket held by root. The newest agent replaces an
     //! older one.
     use super::{LINK, Link, serve};
-    use std::os::unix::fs::PermissionsExt;
     #[cfg(not(target_os = "android"))]
     use std::os::unix::io::AsRawFd;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -2042,21 +2082,16 @@ mod unix_impl {
         });
     }
 
+    /// Accepts agents only when their executable and active session match.
     fn accept(link: &Arc<Link>, socket: &Path) -> Result<(), String> {
-        let _ = std::fs::remove_file(socket);
-        let listener = UnixListener::bind(socket).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))
-            .map_err(|e| e.to_string())?;
+        let listener = super::socket::listen(socket).map_err(|e| e.to_string())?;
         let own = std::env::current_exe().map_err(|e| e.to_string())?;
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             if !is_own_agent(&stream, &own) {
                 continue;
             }
-            let Ok(input) = stream.try_clone() else {
-                continue;
-            };
-            link.attach(Box::new(input), Box::new(stream));
+            let _ = link.attach_socket(stream);
         }
         Ok(())
     }
@@ -2067,7 +2102,7 @@ mod unix_impl {
         let Some((uid, path)) = peer(stream) else {
             return false;
         };
-        path == own && (uid == 0 || Some(uid) == console_uid())
+        path == own && super::socket::session_user(uid, console_uid())
     }
 
     /// The peer's uid and executable (macOS: getpeereid, LOCAL_PEERPID and
@@ -2161,16 +2196,7 @@ mod unix_impl {
     /// /run/systemd/seats/seat0).
     #[cfg(target_os = "linux")]
     fn console_uid() -> Option<u32> {
-        seat_uid(&std::fs::read_to_string("/run/systemd/seats/seat0").ok()?)
-    }
-
-    /// `ACTIVE_UID` of a logind seat file, when not root.
-    #[cfg(target_os = "linux")]
-    pub(super) fn seat_uid(text: &str) -> Option<u32> {
-        text.lines()
-            .find_map(|l| l.strip_prefix("ACTIVE_UID="))
-            .and_then(|v| v.trim().parse().ok())
-            .filter(|&u| u != 0)
+        super::socket::seat_uid(&std::fs::read_to_string("/run/systemd/seats/seat0").ok()?)
     }
 
     /// The agent's life: connects to the helper's socket, held by root, and
@@ -2224,14 +2250,6 @@ mod unix_impl {
     #[cfg(all(test, target_os = "linux"))]
     mod tests {
         use super::*;
-
-        #[test]
-        fn the_seat_s_active_user_is_read() {
-            let seat = "# This is private data. Do not parse.\nIS_SEAT0=1\nCAN_GRAPHICAL=1\nACTIVE=2\nACTIVE_UID=1000\nSESSIONS=2 c1\nUIDS=1000 120\n";
-            assert_eq!(seat_uid(seat), Some(1000));
-            assert_eq!(seat_uid("ACTIVE_UID=0\n"), None, "root (a greeter)");
-            assert_eq!(seat_uid("IS_SEAT0=1\n"), None, "nobody signed in");
-        }
 
         /// A connection from this test binary is its own executable, by
         /// this user.
@@ -2290,6 +2308,93 @@ mod tests {
             took < Duration::from_millis(500) || answered + Duration::from_millis(200) < took,
             "the pointer took {answered:?} while the stream opened in {took:?}"
         );
+    }
+
+    /// Replacing a live agent must retire its calls and streams before any late replies arrive.
+    #[test]
+    fn replacement_retires_previous_calls_and_streams() {
+        let link = Arc::new(Link::new());
+        let (mut old_down, down) = std::io::pipe().unwrap();
+        let (up, mut old_up) = std::io::pipe().unwrap();
+        link.attach(Box::new(up), Box::new(down));
+        let (sound, mut audio) = mpsc::channel(1);
+        link.sounds.lock().unwrap().insert(123, sound);
+        let caller = link.clone();
+        let pending = std::thread::spawn(move || caller.call::<Value>("pointer", json!({})));
+        let id = loop {
+            let (_, message) = read_message(&mut old_down).unwrap();
+            let v: Value = serde_json::from_slice(&message).unwrap();
+            if v["op"] == "pointer" {
+                break v["id"].as_u64().unwrap();
+            }
+        };
+        let (_new_down, down) = std::io::pipe().unwrap();
+        let (up, _new_up) = std::io::pipe().unwrap();
+        link.attach(Box::new(up), Box::new(down));
+        let late = serde_json::to_vec(&json!({"id":id, "ok":[0.2,0.3]})).unwrap();
+        let _ = write_message(&mut old_up, JSON, &[&late]);
+        assert_eq!(pending.join().unwrap(), Err(NO_DESKTOP.to_owned()));
+        assert_eq!(
+            audio.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+
+    /// A reconnect redirects the agent's log to the current helper and releases the old socket.
+    #[cfg(unix)]
+    #[test]
+    fn reconnect_redirects_the_agent_log() {
+        use std::net::Shutdown;
+        use std::os::unix::net::UnixStream;
+        // Production has one agent per process. Keep its log channel independent of other tests.
+        const CHILD: &str = "KYOKAI_TEST_AGENT_LOG";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent::tests::reconnect_redirects_the_agent_log"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        }
+        for line in ["first", "second"] {
+            let (mut helper, agent) = UnixStream::pair().unwrap();
+            helper
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let worker = std::thread::spawn(move || {
+                serve(Box::new(agent.try_clone().unwrap()), Box::new(agent))
+            });
+            write_message(&mut helper, JSON, &[br#"{"op":"test","id":1}"#]).unwrap();
+            read_message(&mut helper).unwrap();
+            forward_log(line);
+            let (_, body) = read_message(&mut helper).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["log"], line);
+            helper.shutdown(Shutdown::Write).unwrap();
+            worker.join().unwrap();
+            assert_eq!(helper.read(&mut [0]).unwrap(), 0);
+        }
+    }
+
+    /// An idle Unix agent must see EOF on replacement, even with the helper's reader still open.
+    #[cfg(unix)]
+    #[test]
+    fn replacement_closes_the_old_socket() {
+        use std::os::unix::net::UnixStream;
+        let link = Arc::new(Link::new());
+        let (mut old, stream) = UnixStream::pair().unwrap();
+        old.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        link.attach_socket(stream).unwrap();
+        for _ in 0..2 {
+            read_message(&mut old).unwrap();
+        }
+        let (_new, stream) = UnixStream::pair().unwrap();
+        link.attach_socket(stream).unwrap();
+        assert_eq!(old.read(&mut [0]).unwrap(), 0);
     }
 
     /// Regression: an older agent's connection that ended after a newer

@@ -1,8 +1,10 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/chrome"
+	"github.com/YuanZhe-99/MyGo-UI/forms"
+
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,18 +133,15 @@ func (a *App) settingsSheet(win *mygo.Window) {
 		defer a.mu.Unlock()
 		return a.settingsOpen
 	}, a.uiRev)
-	ui.Watch(open.Get, func(on, prev bool) {
-		if prev && !on {
-			a.mu.Lock()
-			was := a.settingsOpen
-			a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
-			a.mu.Unlock()
-			if was {
-				a.bumpUI()
-			}
+	forms.SettingsSheet(open, func() {
+		a.mu.Lock()
+		was := a.settingsOpen
+		a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
+		a.mu.Unlock()
+		if was {
+			a.bumpUI()
 		}
-	})
-	ui.DialogBase(open, func(back, panel ui.Element) {
+	}, func(back, panel ui.Element) {
 		back.Style(style.Background(sheetScrim), style.Padding(sheetTop, sheetX, sheetBottom, sheetX))
 		panel.Style(
 			style.Radius(paneRadius),
@@ -186,15 +185,15 @@ func (a *App) settingsSheet(win *mygo.Window) {
 	// The window's buttons stay where the top-right pane's header holds
 	// them, above the dimmed window: never beside the sheet's ×, where
 	// closing Settings could close the window instead.
-	if ownWindowButtons {
-		ui.Show(open, func() {
-			ui.Overlay(func() {
-				ui.Row().Key("sheet-win").Style(style.Position(style.Absolute), style.Top(paneMargin+(paneHeaderH-winButtonH)/2), style.Right(2*paneMargin), style.Gap(4)).Children(func() {
-					windowButtons("sheet-win", win, true)
-				})
-			})
-		})
+	scrimButtons("sheet-win", open, win)
+}
+
+// scrimButtons aligns the live window controls with the pane behind a sheet.
+func scrimButtons(key string, open *ui.Signal[bool], win *mygo.Window) {
+	if !ownWindowButtons {
+		return
 	}
+	chrome.ScrimWindowButtons(key, open, func() (float32, float32) { return paneMargin + (paneHeaderH-winButtonH)/2, 2 * paneMargin }, func(key string, scrim bool) { windowButtons(key, win, scrim) })
 }
 
 // settingsNav is the sheet's navigation: the search field, then the
@@ -295,9 +294,6 @@ func (a *App) showSetting(h settingsHit) {
 	a.page, a.settingsFocus = h.page, settingsFocus{title: h.title, until: time.Now().Add(focusTime)}
 	a.mu.Unlock()
 	a.bumpUI()
-	time.AfterFunc(focusTime+50*time.Millisecond, func() {
-		a.later(func() { a.bumpUI() })
-	})
 }
 
 // focused reports whether a setting is the one a search hit leads to and
@@ -326,52 +322,45 @@ func settingsPage(title, about string, body func()) {
 	})
 }
 
-// sectionHead is a section's title on a Settings page, muted, with aside
-// on its right (a note or a button; nil for none). A search hit on the
-// title scrolls it into view.
-func (a *App) sectionHead(key, title string, aside func()) {
+// formRows scopes search feedback to the mounted list. The shown flag records
+// a one-time scroll and is excluded from subsequent target comparisons.
+func (a *App) formRows() *forms.Rows {
 	a.ensureSigs()
-	head := ui.Row().Key(key+"-head").Style(style.Width(style.Fill), style.MinHeight(28), style.Align(style.Center), style.Padding(18, 4, 8, 4), style.Gap(gap))
-	ui.WatchFunc(func() uint64 { return a.uiRev.Get() }, func(_, _ uint64) {
-		if _, scroll := a.focused(title); scroll {
-			head.ScrollIntoView(ui.ScrollIntoViewOptions{})
-		}
-	}, nil)
-	head.Children(func() {
-		ui.Text(title).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-		if aside != nil {
-			aside()
-		}
-	})
-}
-
-// section is a titled group of rows on a Settings page: its head
-// (sectionHead), then its rows in one rounded list (list).
-func (a *App) section(key, title string, aside func(), body func(r *rows)) {
-	a.sectionHead(key, title, aside)
-	a.list(key, body)
-}
-
-// list is rows in one rounded list, a line between each: lighter than the
-// sheet in the dark theme, as white as it in the light one, with a border.
-func (a *App) list(key string, body func(r *rows)) {
-	c := ui.Current()
-	ui.Column().Key(key).Style(
-		style.Width(style.Fill), style.Gap(1), style.Radius(listRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip),
-		style.Dynamic(func() style.Attr {
-			if c.Theme().Dark {
-				return style.Background(style.Palette.Surface)
+	target := syncedSignal(func() settingsFocus {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		f := a.settingsFocus
+		f.shown = false
+		return f
+	}, a.uiRev)
+	return &forms.Rows{Dividers: true, Focus: func(el ui.Element, title string, tint bool) {
+		forms.BindFocus(el, target, func(f settingsFocus) bool {
+			if f.title == "" || f.title != title {
+				return false
 			}
-			return style.Background(style.Palette.Background)
-		}),
-	).Dividers(style.Rule{Width: 1, Color: style.Palette.Border}).Children(func() {
-		body(&rows{a: a})
-	})
+			hit, scroll := a.focused(title)
+			return hit && scroll
+		}, tint)
+	}}
 }
 
-// rows adds a list's rows (App.list), separated by the list's Dividers.
+// sectionHead mounts a heading over a custom group of controls.
+func (a *App) sectionHead(key, title string, aside func()) { a.formRows().Heading(key, title, aside) }
+
+// section mounts a titled list with application-specific controls.
+func (a *App) section(key, title string, aside func(), body func(*rows)) {
+	a.formRows().Section(key, title, aside, func(r *forms.Rows) { body(&rows{a: a, layout: r}) })
+}
+
+// list mounts a standalone group with dividers between live rows.
+func (a *App) list(key string, body func(*rows)) {
+	a.formRows().List(key, func(r *forms.Rows) { body(&rows{a: a, layout: r}) })
+}
+
+// rows adapts shared controls to the app's device avatars and help popovers.
 type rows struct {
-	a *App
+	a      *App
+	layout *forms.Rows
 }
 
 // setting is a row's words: its title; its one sentence, in col when set,
@@ -389,13 +378,7 @@ type lead func()
 var tileBgColor = style.LightDark(style.RGBA(9, 9, 11, 0.045), style.RGBA(255, 255, 255, 0.06))
 
 // tile is an icon in a rounded tile, as a row starts.
-func tile(icon *ui.SVG) lead {
-	return func() {
-		ui.Box().Style(style.Width(tileSize), style.Height(tileSize), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(tileBgColor)).Children(func() {
-			ui.Icon(icon).Style(style.FontSize(navIconSize), style.TextColor(style.Palette.TextMuted))
-		})
-	}
-}
+func tile(icon *ui.SVG) lead { return forms.Tile(icon) }
 
 // letterTile is a name's first letter in a tile, as a provider's row
 // starts.
@@ -429,47 +412,21 @@ func tileBackground(t *ui.Theme) style.Color {
 // and its control on the right (nil for none). A search hit on it scrolls
 // it into view and tints it for a moment.
 func (r *rows) row(key string, ld lead, s setting, control func()) {
-	r.a.ensureSigs()
-	hitSig := ui.NewSignal(false)
-	e := ui.Row().Key(key).Style(
-		style.Width(style.Fill), style.MinHeight(rowMinH), style.Padding(9, 16), style.Gap(14), style.Align(style.Center),
-		style.Dynamic(func() style.Attr {
-			if hitSig.Get() {
-				return style.Background(style.Palette.Accent.Alpha(0.1))
-			}
-			return style.Attr{}
-		}),
-	)
-	ui.WatchFunc(func() uint64 { return r.a.uiRev.Get() }, func(_, _ uint64) {
-		hit, scroll := r.a.focused(s.title)
-		hitSig.Set(hit)
-		if hit && scroll {
-			e.ScrollIntoView(ui.ScrollIntoViewOptions{})
-		}
-	}, nil)
-	e.Children(func() {
-		if ld != nil {
-			ld()
-		}
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Align(style.Start)).Children(func() {
-			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-				ui.Text(s.title).Style(style.FontWeight(500), style.MinWidth(0))
-				if s.more != "" {
-					r.a.howItWorks(key+"-more", s.more)
-				}
-			})
-			if s.about != "" {
-				col := s.col
-				if !col.IsSet() {
-					col = style.Palette.TextMuted
-				}
-				ui.Text(s.about).Style(style.FontSize(sizeSmall), toneTextColor(col))
+	r.layout.Content(key, s.title, ld, func() {
+		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+			ui.Text(s.title).Style(style.FontWeight(500), style.MinWidth(0))
+			if s.more != "" {
+				r.a.howItWorks(key+"-more", s.more)
 			}
 		})
-		if control != nil {
-			control()
+		if s.about != "" {
+			col := s.col
+			if !col.IsSet() {
+				col = style.Palette.TextMuted
+			}
+			ui.Text(s.about).Style(style.FontSize(sizeSmall), toneTextColor(col))
 		}
-	})
+	}, control)
 }
 
 // block is a row of free content across the list: a form, a list of
@@ -646,21 +603,5 @@ func settingsHits() []settingsHit {
 // searchSettings lists the settings whose title or words hold every word of
 // q, ignoring case, titles that match first.
 func searchSettings(all []settingsHit, q string) []settingsHit {
-	words := strings.Fields(strings.ToLower(q))
-	var byTitle, byWords []settingsHit
-	for _, h := range all {
-		title, more := strings.ToLower(h.title), strings.ToLower(h.words)
-		inTitle, inAny := true, true
-		for _, w := range words {
-			inTitle = inTitle && strings.Contains(title, w)
-			inAny = inAny && (strings.Contains(title, w) || strings.Contains(more, w))
-		}
-		switch {
-		case inTitle:
-			byTitle = append(byTitle, h)
-		case inAny:
-			byWords = append(byWords, h)
-		}
-	}
-	return slices.Concat(byTitle, byWords)
+	return forms.Search(all, q, func(h settingsHit) (string, string) { return h.title, h.words })
 }

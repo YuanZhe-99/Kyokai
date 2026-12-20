@@ -22,9 +22,9 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/core"
 	"github.com/YuanZhe-99/Kyokai/internal/cores"
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
 )
 
 // Options configure Run.
@@ -56,8 +56,7 @@ type Options struct {
 	// names must be that one); nil outside the helper.
 	Update func(from string) error
 	// Remove removes the helper itself, its identity included, once the
-	// store has moved out (helper.remove); nil where removing needs the
-	// administrator (Windows) and outside the helper.
+	// store has moved out (helper.remove); nil outside the helper.
 	Remove func() error
 	// AgentSocket is where the helper's session agent connects (macOS,
 	// where launchd starts the agent); empty elsewhere.
@@ -108,6 +107,12 @@ func DefaultStateDir(profile string) (string, error) {
 // Side effects: loads the core library, creates the state directory and
 // the socket; stops the core (dropping its in-memory secrets) on return.
 func Run(ctx context.Context, opts Options) error {
+	return run(ctx, opts, startCore)
+}
+
+// run serves one engine with the platform's credential provider.
+// Notes: isolated tests supply throwaway keys without calling the machine's credential store.
+func run(ctx context.Context, opts Options, startCore func(context.Context, *core.Lib, core.Config) (core.Status, error)) error {
 	logf := opts.Logf
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -137,7 +142,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	if opts.Helper != nil {
 		// The helper starts its own copy of kyokai-svc as the session agent
-		// (Windows), or its LaunchAgent connects to a socket (macOS).
+		// (Windows), or a launchd or systemd agent connects to its socket.
 		exe, err := os.Executable()
 		if err != nil {
 			ln.Close()
@@ -158,7 +163,7 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 	// start starts the core and makes the engine's handler.
 	start := func() (*handler, error) {
-		st, err := lib.Start(cfg)
+		st, err := startCore(ctx, lib, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("start core: %w", err)
 		}
@@ -179,10 +184,13 @@ func Run(ctx context.Context, opts Options) error {
 			_, _ = fsutil.ReadJSON(filepath.Join(opts.StateDir, "mode.json"), &m)
 			h.background = m.Background
 		}
-		h.updateServe()
-		_, _ = h.status() // reads protected mode
-		go h.publish(ctx)
+		h.protected.Store(st.Protected)
 		return h, nil
+	}
+	activate := func(h *handler) {
+		_, _ = h.status() // refresh protected mode after importing a store
+		h.updateServe()
+		go h.publish(ctx)
 	}
 	switch {
 	case opts.Lifeline != nil:
@@ -204,9 +212,13 @@ func Run(ctx context.Context, opts Options) error {
 	// An engine whose store moved to the other run mode makes no identity
 	// of its own: it waits, parked, until a store comes back or the person
 	// starts over (doc/en-us/run-modes.md, "Switching").
-	if to := movedTo(opts.StateDir); to != "" {
+	to, err := movedTo(opts.StateDir)
+	if err != nil {
+		return err
+	}
+	if to != "" {
 		logf("engine %s parked: its store moved to the %s engine", opts.Version, to)
-		p := &parked{moved: to, runMode: runMode, stateDir: opts.StateDir, version: opts.Version, started: time.Now(), stop: cancel, start: start}
+		p := &parked{moved: to, runMode: runMode, stateDir: opts.StateDir, version: opts.Version, started: time.Now(), stop: cancel, start: start, activate: activate, remove: opts.Remove, update: opts.Update}
 		return localapi.ServeWith(ctx, ln, p, authz)
 	}
 	h, err := start()
@@ -214,6 +226,7 @@ func Run(ctx context.Context, opts Options) error {
 		ln.Close()
 		return err
 	}
+	activate(h)
 	return localapi.ServeWith(ctx, ln, h, authz)
 }
 
@@ -229,22 +242,10 @@ var protectedAllows = map[localapi.RequestType]bool{
 	localapi.RequestClipboardMine: true,
 }
 
-// ownerOnly are the requests served only to the engine's owner or the
-// helper's operator (localapi.IsOwner), never to the kyokai group: what
-// carries the identity out or in, replaces or forgets it, and what stops or
-// removes the engine itself. keys.sign, credentials.get and logs.read check
-// the same where they are served.
-var ownerOnly = map[localapi.RequestType]bool{
-	localapi.RequestIdentityExport: true, localapi.RequestIdentityImport: true, localapi.RequestIdentityReset: true, localapi.RequestStoreForgetMove: true,
-	localapi.RequestStoreExport: true, localapi.RequestStoreImport: true, localapi.RequestStoreClear: true,
-	localapi.RequestHelperRemove: true, localapi.RequestShutdown: true,
-}
-
-// refuseTier refuses an ownerOnly request from a caller that is not the
-// owner.
+// refuseTier applies the protocol's scope table to direct calls as well.
 // Returns: the refusal, and whether req was refused.
 func refuseTier(ctx context.Context, req localapi.Request) (localapi.Response, bool) {
-	if ownerOnly[req.Type] && !localapi.IsOwner(ctx) {
+	if !localapi.AllowsRequest(ctx, req.Type) {
 		return localapi.Fail(localapi.CodeInvalid, "only this computer's owner may do this"), true
 	}
 	return localapi.Response{}, false
@@ -267,7 +268,7 @@ type handler struct {
 	served string
 	// update is Options.Update.
 	update func(from string) error
-	// remove removes the helper itself (macOS); nil elsewhere.
+	// remove retires an installed helper. It is nil in user mode.
 	remove func() error
 
 	// protected: protected mode is on (protectedAllows), as the core's
@@ -297,7 +298,7 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 	if h.protected.Load() && !protectedAllows[req.Type] {
 		return localapi.Fail(localapi.CodeInvalid, "protected mode is on: turn it off with the permanent password first")
 	}
-	if resp, ok := h.services(ctx, req); ok {
+	if resp, ok := h.services(req); ok {
 		return resp
 	}
 	switch req.Type {
@@ -495,9 +496,6 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 	case localapi.RequestLogsRead:
 		// The helper's logs need administrator rights to open: its
 		// operator reads them here; the kyokai group does not.
-		if !localapi.IsOwner(ctx) {
-			return localapi.Fail(localapi.CodeInvalid, "only this computer's owner reads its logs")
-		}
 		return localapi.Response{OK: true, Document: ReadLogs(h.stateDir)}
 	case localapi.RequestCaptureShow:
 		if req.Show == nil {
@@ -654,7 +652,17 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		}
 		return h.command("store.import", map[string]any{"document": req.Backup.Document, "passphrase": req.Backup.Passphrase, "replace": req.Replace})
 	case localapi.RequestStoreClear:
-		if err := h.lib.Call("store.clear", map[string]string{"to": req.MovedTo}, nil); err != nil {
+		if req.MovedTo == h.runMode {
+			return localapi.Fail(localapi.CodeInvalid, "the destination must be the other run mode")
+		}
+		params := map[string]string{"to": req.MovedTo}
+		if req.DeviceID != "" {
+			params["device_id"] = req.DeviceID
+		}
+		if req.Fingerprint != "" {
+			params["fingerprint"] = req.Fingerprint
+		}
+		if err := h.lib.Call("store.clear", params, nil); err != nil {
 			return localapi.Fail(localapi.CodeInvalid, "%v", err)
 		}
 		// This engine no longer holds the identity: it stops.
@@ -756,14 +764,17 @@ func (h *handler) Media(ctx context.Context, req localapi.Request, open func() i
 // Inputs: out, the longest packet taken from the core (a longer one is
 // dropped); in, the longest the client may send (a longer one ends it).
 func (h *handler) pump(ctx context.Context, session uint64, rw io.ReadWriter, out, in int) {
+	if ctx.Err() != nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
 		defer cancel()
 		var buf []byte
-		for {
+		for ctx.Err() == nil {
 			p, err := localapi.ReadPacketLimit(rw, buf, in)
-			if err != nil {
+			if err != nil || ctx.Err() != nil {
 				return
 			}
 			buf = p
@@ -781,7 +792,7 @@ func (h *handler) pump(ctx context.Context, session uint64, rw io.ReadWriter, ou
 		case err != nil:
 			return
 		}
-		if localapi.WritePacket(rw, buf[:n]) != nil {
+		if ctx.Err() != nil || localapi.WritePacket(rw, buf[:n]) != nil {
 			return
 		}
 	}

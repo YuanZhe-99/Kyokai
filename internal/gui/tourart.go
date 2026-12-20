@@ -1,10 +1,10 @@
 package gui
 
 import (
-	"cmp"
+	walkthrough "github.com/YuanZhe-99/MyGo-UI/tour"
+
 	"math"
 	"runtime"
-	"slices"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -115,10 +115,7 @@ func drawArt(p *ui.Painter, r ui.Rect, s artState, col artColors) {
 
 // phase is how far a loop of period has come, from 0 to 1 (0 when still).
 func (d artPainter) phase(period time.Duration) float32 {
-	if d.st.still {
-		return 0
-	}
-	return float32(d.now.UnixMilli()%period.Milliseconds()) / float32(period.Milliseconds())
+	return walkthrough.Phase(d.p, d.now, period, d.st.still)
 }
 
 // bob is how far this computer floats up and down, 0 when still.
@@ -225,9 +222,17 @@ func (d artPainter) window(r ui.Rect, face, strip style.Color) {
 // computer draws this computer in perspective with its top's centre at
 // (x, y), and its light, lit or asleep.
 func (d artPainter) computer(x, y float32, asleep float32) {
-	m := computerModel(artPlatform)
-	m.draw(d.p, x, y)
-	d.p.FillPath((&ui.Path{}).Circle(x+m.led[0], y+m.led[1], 2.2), artLED.Mix(artLEDSleep, asleep))
+	mark := "windows"
+	switch artPlatform {
+	case "darwin":
+		mark = "apple"
+	case "linux":
+		mark = "linux"
+	}
+	m := walkthrough.ComputerModel(artPlatform, loadLogo(mark))
+	m.Draw(d.p, x, y)
+	led := m.Indicator()
+	d.p.FillPath((&ui.Path{}).Circle(x+led[0], y+led[1], 2.2), artLED.Mix(artLEDSleep, asleep))
 }
 
 // thisComputer draws this computer and its name (and Device ID) under it.
@@ -559,195 +564,4 @@ func (d artPainter) readyScene() {
 		when = L.TourArtFromStart()
 	}
 	d.text(160, 466, when, sizeSmall, 400, c.muted, 1, 280)
-}
-
-// boxModel is a rounded box seen from the front left, above, without
-// perspective: a computer. Sizes are in the model's units; the front is at
-// -z, the top at y = 0.
-type boxModel struct {
-	w, d, h, r float64
-	zoom       float64
-	top        [2]style.Color // the top, from its back to its front
-	side       style.Color    // the sides, before the light falls on them
-	edge       style.Color    // the top's rim
-	logo       string         // the system's mark on the top (assets/logos)
-	logoColor  style.Color
-	logoSize   float32
-}
-
-// The view of every model: a point (x, y, z) shows at
-// (viewX·(x, z), viewY·(x, z) − y), the right side rising and the front
-// coming down toward the viewer.
-var (
-	viewX = [2]float64{0.906, -0.423}
-	viewY = [2]float64{-0.211, -0.453}
-)
-
-// computerModel is the computer the illustrations show for a system: a Mac
-// mini on macOS, a small dark box with Tux on Linux, a Windows Dev Kit
-// elsewhere. The system's mark lies square on its top, its top edge toward
-// the back, as on the real thing.
-func computerModel(goos string) projectedBox {
-	m := boxModel{w: 150, d: 110, h: 12, r: 10, zoom: 1.25,
-		top: [2]style.Color{style.Hex("#6E6E72"), style.Hex("#3A3A3D")}, side: style.RGB(58, 58, 61), edge: style.RGBA(255, 255, 255, 0.18),
-		logo: "windows", logoColor: style.RGBA(18, 18, 20, 0.5), logoSize: 20}
-	led := [2]float64{55, -6} // the light, on the front face: x and height
-	if goos == "linux" {
-		m.logo, m.logoSize = "linux", 26
-	}
-	if goos == "darwin" {
-		m = boxModel{w: 110, d: 110, h: 34, r: 20, zoom: 1.25,
-			top: [2]style.Color{style.Hex("#FBFBFC"), style.Hex("#D2D2D6")}, side: style.RGB(230, 230, 234), edge: style.RGBA(0, 0, 0, 0.1),
-			logo: "apple", logoColor: style.Hex("#1D1D1F"), logoSize: 30}
-		led = [2]float64{38, -19}
-	}
-	pb := m.project()
-	pb.led = pb.at(led[0], led[1], -m.d/2-0.3)
-	return pb
-}
-
-// projectedBox is a boxModel as seen, in the illustration's units around
-// the top's centre.
-type projectedBox struct {
-	m      boxModel
-	top    [][2]float32
-	bottom [][2]float32
-	quads  [][4][2]float32
-	stops  []ui.GradientStop
-	led    [2]float32
-	logoT  ui.Matrix
-	at     func(x, y, z float64) [2]float32
-}
-
-// project sees m: the top's outline, the sides that face the viewer as
-// quads with their shading as a gradient from left to right, and the
-// transform that lays the logo on the top.
-func (m boxModel) project() projectedBox {
-	at := func(x, y, z float64) [2]float32 {
-		return [2]float32{float32((viewX[0]*x + viewX[1]*z) * m.zoom), float32((viewY[0]*x + viewY[1]*z - y) * m.zoom)}
-	}
-	// The outline, around four quarter circles.
-	const n = 6
-	hw, hd, r := m.w/2, m.d/2, m.r
-	var ring [][2]float64
-	for _, k := range [][3]float64{{hw - r, hd - r, 0}, {-(hw - r), hd - r, 90}, {-(hw - r), -(hd - r), 180}, {hw - r, -(hd - r), 270}} {
-		for i := 0; i <= n; i++ {
-			t := (k[2] + 90*float64(i)/n) * math.Pi / 180
-			ring = append(ring, [2]float64{k[0] + r*math.Cos(t), k[1] + r*math.Sin(t)})
-		}
-	}
-	pb := projectedBox{m: m, at: at}
-	for _, q := range ring {
-		pb.top = append(pb.top, at(q[0], 0, q[1]))
-		pb.bottom = append(pb.bottom, at(q[0], -m.h, q[1]))
-	}
-	// The sides facing the viewer (their outward normal points down the
-	// picture), lit from the front left.
-	type lit struct {
-		x float32
-		c style.Color
-	}
-	var shades []lit
-	lx, lz := -0.35, -0.94
-	minX, maxX := float32(math.Inf(1)), float32(math.Inf(-1))
-	for i := range ring {
-		p, q := ring[i], ring[(i+1)%len(ring)]
-		dx, dz := q[0]-p[0], q[1]-p[1]
-		l := math.Hypot(dx, dz)
-		if l < 0.01 {
-			continue
-		}
-		nx, nz := dz/l, -dx/l
-		if nx*(p[0]+q[0])+nz*(p[1]+q[1]) < 0 {
-			nx, nz = -nx, -nz
-		}
-		if viewY[0]*nx+viewY[1]*nz <= 0 {
-			continue
-		}
-		quad := [4][2]float32{at(p[0], 0, p[1]), at(q[0], 0, q[1]), at(q[0], -m.h, q[1]), at(p[0], -m.h, p[1])}
-		pb.quads = append(pb.quads, quad)
-		mid := (quad[0][0] + quad[1][0] + quad[2][0] + quad[3][0]) / 4
-		k := float32(0.62 + 0.42*max(0, nx*lx+nz*lz))
-		shades = append(shades, lit{mid, scaleColor(m.side, k)})
-		for _, v := range quad {
-			minX, maxX = min(minX, v[0]), max(maxX, v[0])
-		}
-	}
-	slices.SortFunc(shades, func(a, b lit) int { return cmp.Compare(a.x, b.x) })
-	if span := maxX - minX; span > 0 {
-		for _, s := range shades {
-			pb.stops = append(pb.stops, ui.GradientStop{Color: s.c, At: (s.x - minX) / span})
-		}
-	}
-	// The logo: the top's plane around its centre, as an affine transform
-	// (scale, then slant, then turn); its top edge toward the back.
-	o, ux, dv := at(0, 0, 0), at(10, 0, 0), at(0, 0, -10)
-	sx, sy, skew, turn := affineParts(float64(ux[0]-o[0])/10, float64(ux[1]-o[1])/10, float64(dv[0]-o[0])/10, float64(dv[1]-o[1])/10)
-	pb.logoT = ui.Scaling(float32(sx), float32(sy)).Then(ui.Skewing(float32(skew), 0)).Then(ui.Rotation(float32(turn)))
-	return pb
-}
-
-// affineParts splits the linear map x' = a·x + c·y, y' = b·x + d·y into a
-// scale (sx, sy), then a horizontal slant of skew degrees, then a clockwise
-// turn of turn degrees, the transforms ui offers.
-// Notes: the map must keep orientation (a·d − b·c > 0), as a top seen from
-// above does.
-func affineParts(a, b, c, d float64) (sx, sy, skew, turn float64) {
-	sx, theta := math.Hypot(a, b), math.Atan2(b, a)
-	slant := math.Cos(theta)*c + math.Sin(theta)*d
-	sy = -math.Sin(theta)*c + math.Cos(theta)*d
-	return sx, sy, math.Atan(slant/sy) * 180 / math.Pi, theta * 180 / math.Pi
-}
-
-// scaleColor darkens or lightens c by k.
-func scaleColor(c style.Color, k float32) style.Color {
-	f := func(v uint8) uint8 { return uint8(min(255, max(0, float32(v)*k+0.5))) }
-	return style.RGBA(f(c.R), f(c.G), f(c.B), float32(c.A)/255)
-}
-
-// poly is a closed path through pts, moved by (x, y).
-func poly(pts [][2]float32, x, y float32) *ui.Path {
-	var p ui.Path
-	for i, v := range pts {
-		if i == 0 {
-			p.MoveTo(x+v[0], y+v[1])
-		} else {
-			p.LineTo(x+v[0], y+v[1])
-		}
-	}
-	return p.Close()
-}
-
-// draw paints the box with its top's centre at (x, y): its shadow, its
-// sides, its top, then the logo on it.
-func (pb projectedBox) draw(p *ui.Painter, x, y float32) {
-	m := pb.m
-	x0, x1, y1 := float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.Inf(-1))
-	for _, v := range pb.bottom {
-		x0, x1, y1 = min(x0, v[0]), max(x1, v[0]), max(y1, v[1])
-	}
-	// A soft oval on the ground, two of them for a blur.
-	cx, cy, rx := x+(x0+x1)/2, y+y1+3, (x1-x0)/2
-	p.Transform(ui.Scaling(1, 0.13).Around(cx, cy), func() {
-		p.FillPath((&ui.Path{}).Circle(cx, cy, rx*1.02), style.RGBA(0, 0, 0, 0.07))
-		p.FillPath((&ui.Path{}).Circle(cx, cy, rx*0.82), style.RGBA(0, 0, 0, 0.08))
-	})
-	var sides ui.Path
-	for _, q := range pb.quads {
-		sides.MoveTo(x+q[0][0], y+q[0][1]).LineTo(x+q[1][0], y+q[1][1]).LineTo(x+q[2][0], y+q[2][1]).LineTo(x+q[3][0], y+q[3][1]).Close()
-	}
-	if len(pb.stops) > 0 {
-		g := ui.LinearGradient{From: pb.stops[0].Color, To: pb.stops[len(pb.stops)-1].Color, Angle: 90, Stops: pb.stops}
-		p.FillPathGradient(&sides, g)
-		p.StrokePathGradient(&sides, 0.6, g)
-	}
-	top := poly(pb.top, x, y)
-	p.FillPathGradient(top, ui.LinearGradient{From: m.top[0], To: m.top[1], Angle: 180})
-	p.StrokePath(top, 1, m.edge)
-	if logo := loadLogo(m.logo); logo != nil {
-		s := m.logoSize
-		p.Transform(pb.logoT.Around(x, y), func() {
-			p.Icon(logo, ui.Rect{X: x - s/2, Y: y - s/2, W: s, H: s}, m.logoColor)
-		})
-	}
 }

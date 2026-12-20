@@ -41,8 +41,7 @@ pub const PIECE: usize = MAX_PLAINTEXT - 1;
 /// A tunnel with no frame from its peer for this long is gone (a slow
 /// reader on this side does not count: its frames wait in the transport).
 const IDLE: Duration = Duration::from_secs(60);
-/// How long a relay whose write failed waits for a goodbye already on its way:
-/// a peer that said bye and left fails the write before the bye is read.
+/// Grace period for closing writes and for a peer's goodbye already on its way.
 const BYE_WAIT: Duration = Duration::from_millis(500);
 /// How long the host tries to reach its own service before it refuses the
 /// tunnel as `service-down`.
@@ -297,8 +296,8 @@ impl GreetingSniffer {
 /// Inputs: `apple_rfb`, when Some (a macOS `use-vnc` tunnel), is flipped to
 /// true only after the service greets with `"RFB 003.889\n"`.
 /// Returns: the pieces read, the sender of pieces to write, and the reading
-/// task, which the caller aborts when the tunnel ends (the writing task
-/// writes what was queued, then closes the service's side).
+/// task, which the caller aborts when the tunnel ends. The writer then
+/// has up to BYE_WAIT to drain queued bytes before releasing its socket.
 pub fn bridge(
     stream: tokio::net::TcpStream,
     apple_rfb: Option<Arc<AtomicBool>>,
@@ -310,10 +309,20 @@ pub fn bridge(
     let (mut rd, mut wr) = stream.into_split();
     let (in_tx, in_rx) = mpsc::channel(PIECES);
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(PIECES);
+    let (reader_alive, reader_done) = tokio::sync::oneshot::channel::<()>();
     let reading = tokio::spawn(async move {
+        // Dropping this sender also wakes the writer when the reader is aborted.
+        let _alive = reader_alive;
         let mut buf = vec![0u8; PIECE];
         let mut sniffer = apple_rfb.map(GreetingSniffer::new);
-        while let Ok(n @ 1..) = rd.read(&mut buf).await {
+        loop {
+            let n = tokio::select! {
+                _ = in_tx.closed() => break,
+                read = rd.read(&mut buf) => match read {
+                    Ok(n @ 1..) => n,
+                    _ => break,
+                },
+            };
             if let Some(s) = sniffer.as_mut() {
                 s.feed(&buf[..n]);
             }
@@ -323,12 +332,20 @@ pub fn bridge(
         }
     });
     tokio::spawn(async move {
-        while let Some(piece) = out_rx.recv().await {
-            if wr.write_all(&piece).await.is_err() {
-                return;
+        let writing = async {
+            while let Some(piece) = out_rx.recv().await {
+                wr.write_all(&piece).await?;
+            }
+            wr.shutdown().await
+        };
+        tokio::pin!(writing);
+        tokio::select! {
+            _ = &mut writing => {}
+            _ = reader_done => {
+                // Continue the same write so a partial piece is never sent twice.
+                let _ = tokio::time::timeout(BYE_WAIT, writing).await;
             }
         }
-        let _ = wr.shutdown().await;
     });
     (in_rx, out_tx, reading)
 }
@@ -562,10 +579,16 @@ where
     let (out_tx, mut out_rx) = mpsc::channel::<UdpDatagram>(UDP_QUEUE);
     let allow = Arc::new(allow);
     let task = tokio::spawn(async move {
+        /// Each media leg owns its socket reader, including on manager cancellation.
         struct Leg {
             port: u16,
             sock: Arc<tokio::net::UdpSocket>,
             reader: tokio::task::JoinHandle<()>,
+        }
+        impl Drop for Leg {
+            fn drop(&mut self) {
+                self.reader.abort();
+            }
         }
         let mut legs: [Option<Leg>; MAX_UDP_LEGS] = [None, None];
         let mut refused_logged = false;
@@ -594,9 +617,7 @@ where
                     }
                     continue;
                 }
-                if let Some(old) = legs[idx].take() {
-                    old.reader.abort();
-                }
+                legs[idx] = None;
                 let Ok(sock) = open_udp_leg(client_ip, server_ip, port) else {
                     continue;
                 };
@@ -621,9 +642,6 @@ where
             if let Some(leg) = &legs[idx] {
                 let _ = leg.sock.send(&dgram.payload).await;
             }
-        }
-        for leg in legs.into_iter().flatten() {
-            leg.reader.abort();
         }
     });
     (in_rx, out_tx, task)
@@ -795,7 +813,10 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         ack_told.clone(),
         ack_due.clone(),
     );
-    let mut reader = tokio::spawn(async move {
+    // The owner can itself be cancelled during a write. Dropping a JoinSet
+    // aborts the read half even when normal relay cleanup is never reached.
+    let mut reader = tokio::task::JoinSet::new();
+    reader.spawn(async move {
         let mut plain = vec![0u8; MAX_FRAME];
         loop {
             let frame = tokio::time::timeout(IDLE, read_frame(&mut rd))
@@ -858,9 +879,14 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 .lock()
                 .map_err(|_| Failure::Broken)?
                 .write_message($plain, &mut buf)?;
-            tokio::time::timeout(IDLE, write_frame(&mut wr, &buf[..n]))
-                .await
-                .map_err(|_| Failure::Broken)??;
+            tokio::select! {
+                biased;
+                result = tokio::time::timeout(IDLE, write_frame(&mut wr, &buf[..n])) => {
+                    result.map_err(|_| Failure::Broken)??;
+                }
+                // A partial frame cannot be followed by a goodbye on this connection.
+                _ = how.stop.notified() => return Ok(()),
+            }
         }};
     }
     // Sends one piece of the tunnel's bytes.
@@ -915,11 +941,15 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         loop {
             tokio::select! {
                 _ = how.stop.notified() => {
-                    send!(&bye);
+                    // A voluntary close is final even if the peer never accepts the goodbye.
+                    let _ = tokio::time::timeout(BYE_WAIT, async {
+                        send!(&bye);
+                        Ok::<(), Failure>(())
+                    }).await;
                     return Ok(());
                 }
                 () = &mut cut => return Err(Failure::Broken),
-                ended = &mut reader => {
+                Some(ended) = reader.join_next() => {
                     read_done = true;
                     return match ended.map_err(|_| Failure::Broken)? {
                         Ok(Read::Bye) => Ok(()),
@@ -1008,14 +1038,14 @@ pub async fn relay<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // pong answering its last ping, say), which is an end, not a failure
     // (regression: a tunnel that ended cleanly was sometimes reported broken).
     let outcome = match outcome {
-        Err(_) if !read_done => match tokio::time::timeout(BYE_WAIT, &mut reader).await {
-            Ok(Ok(Ok(Read::Bye))) => Ok(()),
+        Err(_) if !read_done => match tokio::time::timeout(BYE_WAIT, reader.join_next()).await {
+            Ok(Some(Ok(Ok(Read::Bye)))) => Ok(()),
             _ => outcome,
         },
         done => done,
     };
-    reader.abort();
-    let _ = wr.flush().await;
+    reader.shutdown().await;
+    let _ = tokio::time::timeout(BYE_WAIT, wr.flush()).await;
     outcome
 }
 
@@ -1111,6 +1141,100 @@ pub(crate) mod tests {
             }
         };
         (side(a, na), side(b, nb))
+    }
+
+    /// Dropping the local consumer must release an idle service reader even on task cancellation.
+    #[tokio::test]
+    async fn dropping_service_channels_closes_an_idle_bridge() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut service, _) = listener.accept().await.unwrap();
+        let (rx, tx, reading) = bridge(client, None);
+        tx.send(b"last bytes".to_vec()).await.unwrap();
+        drop((rx, tx));
+        let mut data = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), service.read_to_end(&mut data))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(data, b"last bytes");
+        tokio::time::timeout(Duration::from_secs(1), reading)
+            .await
+            .expect("service reader still alive")
+            .unwrap();
+    }
+
+    /// Ending the bridge must release a writer blocked by a non-reading local service.
+    #[tokio::test]
+    async fn closing_a_bridge_releases_a_stalled_service_writer() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(4096).unwrap();
+        let client = socket
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (_service, _) = listener.accept().await.unwrap();
+        let (rx, tx, reading) = bridge(client, None);
+        for _ in 0..256 {
+            match tokio::time::timeout(Duration::from_millis(100), tx.send(vec![1; PIECE])).await {
+                Ok(sent) => sent.unwrap(),
+                Err(_) => break,
+            }
+        }
+        assert_eq!(tx.capacity(), 0, "service write queue did not fill");
+        drop(rx);
+        reading.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), tx.closed())
+            .await
+            .expect("stalled service writer still owns the channel");
+    }
+
+    /// Cancelling a relay must also close its reader while the remote end is idle.
+    #[tokio::test]
+    async fn cancelling_relay_releases_the_idle_reader() {
+        let (mut a, b) = tunnel();
+        b.send.send(b"ready".to_vec()).await.unwrap();
+        assert_eq!(a.recv.recv().await.unwrap(), b"ready");
+        a.done.abort();
+        assert!(a.done.await.unwrap_err().is_cancelled());
+        let ended = tokio::time::timeout(Duration::from_secs(1), a.recv.recv()).await;
+        assert_eq!(ended.expect("relay reader still owns the channel"), None);
+        let _ = tokio::time::timeout(Duration::from_secs(2), b.done)
+            .await
+            .unwrap();
+    }
+
+    /// A local close must interrupt an in-flight write to a peer that stopped reading.
+    #[tokio::test]
+    async fn closing_a_stalled_tunnel_interrupts_the_write() {
+        let ((_, noise), _) = noise_pair();
+        let (stream, mut peer) = tokio::io::duplex(1);
+        let (_ends, mut wire) = pipe_for(false);
+        let stop = Arc::new(Notify::new());
+        let signal = stop.clone();
+        let done = tokio::spawn(async move {
+            let how = Relay {
+                stop: &signal,
+                cut: None,
+                resumable: false,
+                watches: false,
+            };
+            relay(stream, noise, how, &mut wire).await
+        });
+        peer.read_u8().await.unwrap();
+        stop.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(2), done).await;
+        result
+            .expect("local close waited for the peer")
+            .unwrap()
+            .unwrap();
     }
 
     /// A byte of a test stream at an offset, so order and content are
@@ -1310,6 +1434,40 @@ pub(crate) mod tests {
         let mut oversized = vec![0u8; 3 + MAX_UDP_PAYLOAD + 1];
         oversized[1] = 0x10;
         assert!(UdpDatagram::decode(&oversized).is_none());
+    }
+
+    /// An aborted UDP manager must release both idle leg readers and their senders.
+    #[tokio::test]
+    async fn cancelling_udp_bridge_releases_both_legs() {
+        let peer = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = peer.local_addr().unwrap().port();
+        let (mut input, output, manager) = bridge_udp_verified(move |_, p| p == port);
+        for leg in [0, 1] {
+            output
+                .send(UdpDatagram {
+                    leg,
+                    port,
+                    payload: vec![leg],
+                })
+                .await
+                .unwrap();
+            let mut data = [0; 1];
+            tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut data))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(data, [leg]);
+        }
+        manager.abort();
+        assert!(manager.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), input.recv())
+                .await
+                .expect("UDP leg reader still alive"),
+            None
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

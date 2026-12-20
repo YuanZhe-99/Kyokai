@@ -25,6 +25,12 @@ Built files under `resources/<goos>-<goarch>/` and `resources/licenses/` are not
 
 ## Signing
 
+For Windows and Linux, `scripts/build.sh` sets `internal/bundlesig.RequireSigned` at link time
+when `KYOKAI_SIGNING_KEY` is configured. Removing the manifest and signatures then fails
+installation. Only explicitly elevated development installs with no signature files can use
+unsigned binaries. `tools/sign` keeps `keygen` and `bundle` and supplies Kyokai's key variable
+names and file list to `signcli`. The optional `release.pqpub` is currently empty.
+
 - **Updates:** Ed25519 (MyGo updater); the archive covers the whole app, the core library
   included.
 - **macOS code signing:** release builds use the maintainer's Apple Development certificate (a

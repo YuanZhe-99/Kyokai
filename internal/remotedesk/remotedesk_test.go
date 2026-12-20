@@ -1,12 +1,41 @@
 package remotedesk
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"math"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
 )
+
+// TestDialTimeoutReleasesStream checks silent and disconnected handshakes on both protocols.
+func TestDialTimeoutReleasesStream(t *testing.T) {
+	for _, protocol := range []Protocol{ProtocolRDP, ProtocolVNC} {
+		for _, earlyEOF := range []bool{false, true} {
+			conn, peer := net.Pipe()
+			if earlyEOF {
+				_ = peer.Close()
+			}
+			cfg := Config{Protocol: protocol, Conn: conn, AuthMethod: AuthNone, DialTimeout: 100 * time.Millisecond}
+			_, err := Dial(t.Context(), cfg, nil)
+			if err == nil || !earlyEOF && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s, early EOF %v, got %v", protocol, earlyEOF, err)
+			}
+			if !earlyEOF {
+				_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+					t.Fatalf("%s, peer after timeout: %v", protocol, err)
+				}
+			}
+			_ = peer.Close()
+		}
+	}
+}
 
 // TestAudioResampler44100MonoTo48kStereo verifies PCM resampling from 44.1 kHz
 // mono s16le to 48 kHz stereo float32 preserves duration and amplitude.

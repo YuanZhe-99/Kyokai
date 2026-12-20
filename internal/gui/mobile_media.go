@@ -15,7 +15,28 @@ import (
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
-func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool packetPool, keyRequest []byte) {
+// androidDecoderWait tracks consecutive MediaCodec calls without output.
+type androidDecoderWait struct {
+	since time.Time
+	empty int
+}
+
+// timedOut allows a software fallback after sustained silence. Each successful
+// picture ends the wait, including a picture decoded without copying pixels.
+func (s *androidDecoderWait) timedOut(ok bool, now time.Time) bool {
+	if ok {
+		*s = androidDecoderWait{}
+		return false
+	}
+	if s.since.IsZero() {
+		s.since = now
+	}
+	s.empty++
+	return s.empty >= 5 && now.Sub(s.since) > 4*time.Second
+}
+
+// decodeVideoAndroid decodes pictures on the thread that owns the Android decoder.
+func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool *packetPool, keyRequest []byte) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -34,8 +55,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 	defer closeAll()
 
 	fresh := false
-	fedSinceKey := 0
-	var firstKeyAt time.Time
+	var waiting androidDecoderWait
 	usedFallback := false
 	v.rate = decodeRate{}
 
@@ -97,12 +117,11 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 			usedFallback = false
 			if !openFor(s, p[1:], false) {
 				v.setState(L.ViewerUnsupported(codecLabel(s.Codec)))
-				v.gate.restart()
+				v.gate.retryStart()
 				break
 			}
 			fresh = s.Codec != "mjpeg"
-			fedSinceKey = 0
-			firstKeyAt = time.Time{}
+			waiting = androidDecoderWait{}
 			if s.Codec == "h264" || s.Codec == "hevc" {
 				need := ((s.Width + 1) &^ 1) * ((s.Height + 1) &^ 1) * 3 / 2
 				var bufs [3][]byte
@@ -112,6 +131,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 				name, hw := mcDec.Info()
 				v.mu.Lock()
 				v.start, v.nv12s, v.nv12Mode, v.shown, v.ready = s, bufs, true, -1, -1
+				v.imgs, v.readyAt = [3]*image.RGBA{}, time.Time{}
 				v.decoder = codecImpl{name, hw}
 				v.streamBegan, v.firstFrameMS = time.Now(), 0
 				v.mu.Unlock()
@@ -133,21 +153,17 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 			v.mu.Lock()
 			codec := v.start.Codec
 			sw, sh := v.start.Width, v.start.Height
+			behind := skipConversion(len(video) > 0, v.readyAt)
 			v.mu.Unlock()
 
 			if fresh && !isKey && codec != "mjpeg" {
 				break
 			}
 			data := p[10:]
-			behind := len(video) > 0
 
 			switch {
 			case mcDec != nil:
-				if fresh {
-					firstKeyAt = time.Now()
-					fedSinceKey = 0
-					fresh = false
-				}
+				fresh = false
 				v.mu.Lock()
 				free := 0
 				for free == v.shown || free == v.ready {
@@ -160,7 +176,8 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 
 				began := time.Now()
 				w, h, ok, err := mcDec.Decode(data, isKey, dst, behind)
-				fedSinceKey++
+				decoded := time.Now()
+				timedOut := waiting.timedOut(ok, decoded)
 				if err != nil {
 					log.Printf("android video: decode %s (%dx%d, key=%v): %v", codec, sw, sh, isKey, err)
 					fresh = true
@@ -182,7 +199,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 					break
 				}
 				if !ok {
-					if !usedFallback && !firstKeyAt.IsZero() && fedSinceKey >= 5 && time.Since(firstKeyAt) > 4*time.Second {
+					if !usedFallback && timedOut {
 						usedFallback = true
 						fresh = true
 						_ = openFor(videoStart{Codec: codec, Width: sw, Height: sh}, nil, true)
@@ -190,17 +207,16 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 					}
 					break
 				}
-				decoded := time.Now()
 				limit, changed := v.rate.add(decoded.Sub(began), decoded, capOf(fpsCap))
 				v.mu.Lock()
 				if v.firstFrameMS == 0 && !v.streamBegan.IsZero() {
 					v.firstFrameMS = decoded.Sub(v.streamBegan).Milliseconds()
 				}
 				v.frames++
-				v.pictureAt = decoded
-				v.decodeFailed = false
 				v.decoding += decoded.Sub(began)
 				if !behind {
+					v.pictureAt = decoded
+					v.decodeFailed = false
 					v.nv12Sizes[free] = [2]int{w, h}
 					v.ready, v.readyAt = free, decoded
 				}
@@ -282,7 +298,7 @@ func (v *viewer) decodeVideoAndroid(lib *core.Lib, video <-chan []byte, pool pac
 	}
 }
 
-func (v *viewer) playSoundAndroid(sound <-chan []byte, pool packetPool) {
+func (v *viewer) playSoundAndroid(sound <-chan []byte, pool *packetPool) {
 	var snd androidhost.SoundPlayer
 	defer func() {
 		if snd != nil {
@@ -310,7 +326,7 @@ func (v *viewer) playSoundAndroid(sound <-chan []byte, pool packetPool) {
 // decodeStreamAndroid decodes one multiplexed display stream (`packetStreamFrame`)
 // on Android, preferring hardware MediaCodec and falling back to software
 // c2.android decoders when concurrent hardware decoder slots are exhausted.
-func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool packetPool) {
+func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool *packetPool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -392,7 +408,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 			}
 			usedFallback = false
 			if !openFor(s, p[1:], false) {
-				ds.gate.restart()
+				ds.gate.retryStart()
 				break
 			}
 			fresh = s.Codec != "mjpeg"
@@ -405,6 +421,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				name, hw := mcDec.Info()
 				ds.mu.Lock()
 				ds.start, ds.nv12s, ds.nv12Mode, ds.shown, ds.ready = s, bufs, true, -1, -1
+				ds.imgs, ds.readyAt = [3]*image.RGBA{}, time.Time{}
 				ds.decoder = codecImpl{name, hw}
 				ds.mu.Unlock()
 			} else {
@@ -424,12 +441,12 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 			ds.mu.Lock()
 			codec := ds.start.Codec
 			sw, sh := ds.start.Width, ds.start.Height
+			behind := skipConversion(len(ds.ch) > 0, ds.readyAt)
 			ds.mu.Unlock()
 			if fresh && !isKey && codec != "mjpeg" {
 				break
 			}
 			data := p[11:]
-			behind := len(ds.ch) > 0
 
 			switch {
 			case mcDec != nil:
@@ -458,7 +475,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 						}
 					}
 					if ds.gate.broke(time.Now()) {
-						v.askKeyStream(ds.index)
+						v.askKeyStream(ds)
 					}
 					break
 				}
@@ -475,8 +492,10 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				v.mu.Lock()
 				v.frames++
 				v.bytes += len(data)
-				v.pictureAt = decoded
-				v.decodeFailed = false
+				if !behind {
+					v.pictureAt = decoded
+					v.decodeFailed = false
+				}
 				v.decoding += decoded.Sub(began)
 				v.mu.Unlock()
 				if !behind {
@@ -520,7 +539,7 @@ func (v *viewer) decodeStreamAndroid(lib *core.Lib, ds *displayStream, pool pack
 				if v.showStream(ds, rawDec, data, behind) != nil {
 					fresh = true
 					if ds.gate.broke(time.Now()) {
-						v.askKeyStream(ds.index)
+						v.askKeyStream(ds)
 					}
 				}
 			}

@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/forms"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -65,10 +67,7 @@ func (a *App) paletteItems() []paletteItem {
 		if st.PasswordMode != "none" && st.PasswordMode != "permanent" {
 			out = append(out,
 				paletteItem{group: this, title: L.HomeTemporaryPassword(), sub: strings.Repeat("•", 8), hint: L.ActionCopy(), icon: rowLock, do: func() {
-					a.revealPassword(func(p string) {
-						a.copyText(p)
-						a.update(func() { a.setToast(L.Copied(), false) })
-					})
+					a.revealPassword(a.beginSecretCopy())
 				}},
 				paletteItem{group: this, title: L.ActionNewPassword(), sub: L.HomeTemporaryPassword(), icon: rowRefresh, do: func() {
 					go func() { _, _ = a.request(localapi.RequestPasswordRegenerate) }()
@@ -200,25 +199,25 @@ func searchPalette(all []paletteItem, query string) []paletteItem {
 // "Windows"): a field, the results by group with the word typed marked, ↑
 // and ↓ to choose, Enter or a click to open it (or copy it, for the
 // password and the Device ID), Escape or a click outside to close.
-func (a *App) paletteView() {
+func (a *App) paletteView(vw *viewerWindow) {
 	a.ensureSigs()
 	open := syncedSignal(func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.palette.open
 	}, a.uiRev)
-	ui.Watch(open.Get, func(on, prev bool) {
-		if prev && !on {
-			a.mu.Lock()
-			was := a.palette.open
-			a.palette = paletteState{}
-			a.mu.Unlock()
-			if was {
-				a.bumpUI()
-			}
+	ui.Watch(open.Get, func(on, _ bool) {
+		a.mu.Lock()
+		changed := on != a.palette.open
+		if changed {
+			a.palette = paletteState{open: on}
+		}
+		a.mu.Unlock()
+		if changed {
+			a.bumpUI()
 		}
 	})
-	ui.DialogBase(open, func(back, panel ui.Element) {
+	forms.CommandPalette(open, func() bool { return !vw.keysAway() && !a.covered() }, func(back, panel ui.Element) {
 		back.Style(s.Background(paletteScrim), s.Padding(paletteTop, 16, 16, 16), s.Justify(s.Start))
 		panel.Style(
 			s.Width(paletteW),
@@ -278,8 +277,7 @@ func (a *App) paletteView() {
 					a.mu.Unlock()
 					selSig.Set(0)
 				}).OnShortcut(0, ui.KeyDown, func() { move(1) }).
-					OnShortcut(0, ui.KeyUp, func() { move(-1) }).
-					OnShortcut(ui.Cmd, ui.KeyK, func() { open.Set(false) })
+					OnShortcut(0, ui.KeyUp, func() { move(-1) })
 				keycap("Esc")
 			})
 			ui.Divider()

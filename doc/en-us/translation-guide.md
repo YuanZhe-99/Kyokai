@@ -32,6 +32,7 @@ and Latin words only where it helps readability.
 | permanent password | 固定密码 |
 | trusted device | 受信任设备 |
 | friendly name | 别名 |
+| centered column | 居中内容列 |
 | No privileges / Follow Kyokai / Background service (run modes) | 免授权 / 随界面 / 后台服务 |
 | vendor logo | 厂商标志 |
 | permission | 权限 |
@@ -50,6 +51,9 @@ and Latin words only where it helps readability.
 | engine | 引擎 |
 | privileged helper | 特权助手 |
 | run mode | 运行方式 |
+| parked engine / session agent | 驻留引擎 / 会话代理 |
+| active seat / restricted token | 活动座席 / 受限令牌 |
+| public key fingerprint | 公钥指纹 |
 | No privileges | 免授权 |
 | Follow GUI | 随界面 |
 | Background service | 后台服务 |

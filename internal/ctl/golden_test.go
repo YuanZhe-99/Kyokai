@@ -6,10 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/YuanZhe-99/Kyokai/internal/helper"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 )
 
@@ -88,6 +90,30 @@ func stdout(t *testing.T, fn func()) string {
 	os.Stdout = old
 	w.Close()
 	return <-out
+}
+
+// TestMoveHelperPath checks that aliases accepted by the socket policy select the helper mode.
+func TestMoveHelperPath(t *testing.T) {
+	user := localapi.Status{RunMode: "user", Persistence: "os-store", Version: "1.4.5", Build: "a", DeviceID: "123456789", Fingerprint: "original"}
+	other := user
+	other.RunMode = "helper"
+	src := &fakeEngine{answers: map[localapi.RequestType]localapi.Response{
+		localapi.RequestStatus:      {OK: true, Status: &user},
+		localapi.RequestStoreExport: {OK: true, Document: "sealed"},
+	}}
+	dst := &fakeEngine{answers: map[localapi.RequestType]localapi.Response{
+		localapi.RequestStatus: {OK: true, Status: &other},
+	}}
+	from, to := serveFake(t, src), serveFake(t, dst)
+	saved := helper.SocketPath
+	t.Cleanup(func() { helper.SocketPath = saved })
+	helper.SocketPath = filepath.Dir(to) + string(filepath.Separator) + "." + string(filepath.Separator) + filepath.Base(to)
+	if runtime.GOOS == "windows" {
+		helper.SocketPath = strings.ToUpper(to)
+	}
+	if _, err := move(from, to); err != nil || src.last().MovedTo != "helper" {
+		t.Fatalf("helper destination: %v", err)
+	}
 }
 
 // TestLegacyAIClearCommand: legacy-ai-clear sends RequestLegacyAIClear and

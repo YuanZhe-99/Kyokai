@@ -58,6 +58,7 @@ type tpScrollSample struct {
 type Touchpad struct {
 	mu    sync.Mutex
 	sink  TouchpadSink
+	post  func(func()) // set once before use when targeting an app window
 	pinch bool
 	speed float64
 
@@ -110,12 +111,41 @@ func (tp *Touchpad) SetSpeed(speed float32) {
 	tp.mu.Unlock()
 }
 
-// SetSink updates the target TouchpadSink in place so geometry updates on
-// subsequent frames reach the existing Touchpad instance.
+// SetSink ends the old gesture before attaching a newly mounted input target.
 func (tp *Touchpad) SetSink(sink TouchpadSink) {
+	tp.Reset()
 	tp.mu.Lock()
 	tp.sink = sink
 	tp.mu.Unlock()
+}
+
+// dispatch runs timer work on the same thread as input and geometry updates.
+func (tp *Touchpad) dispatch(fn func()) {
+	if tp.post != nil {
+		tp.post(fn)
+	} else {
+		fn()
+	}
+}
+
+// releaseLaterLocked only releases the press that scheduled this timer.
+func (tp *Touchpad) releaseLaterLocked(slot **time.Timer, delay time.Duration) {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		tp.dispatch(func() {
+			tp.mu.Lock()
+			if *slot != timer {
+				tp.mu.Unlock()
+				return
+			}
+			*slot = nil
+			tp.dragging = false
+			sink := tp.sink
+			tp.mu.Unlock()
+			sink.Button(0, false)
+		})
+	})
+	*slot = timer
 }
 
 // Active reports whether any finger is currently touching or dragging.
@@ -234,17 +264,7 @@ func (tp *Touchpad) Up(id int, now time.Time) {
 				tp.sink.Button(0, false)
 			})
 		case tp.gestureMoved && tp.most == 1:
-			tp.dragTimer = time.AfterFunc(tpDragGrace, func() {
-				tp.mu.Lock()
-				if tp.dragTimer == nil {
-					tp.mu.Unlock()
-					return
-				}
-				tp.dragTimer = nil
-				tp.dragging = false
-				tp.mu.Unlock()
-				tp.sink.Button(0, false)
-			})
+			tp.releaseLaterLocked(&tp.dragTimer, tpDragGrace)
 		default:
 			tp.dragging = false
 			actions = append(actions, func() { tp.sink.Button(0, false) })
@@ -259,16 +279,7 @@ func (tp *Touchpad) Up(id int, now time.Time) {
 		switch tp.most {
 		case 1:
 			actions = append(actions, func() { tp.sink.Button(0, true) })
-			tp.tapTimer = time.AfterFunc(tpTapHold, func() {
-				tp.mu.Lock()
-				if tp.tapTimer == nil {
-					tp.mu.Unlock()
-					return
-				}
-				tp.tapTimer = nil
-				tp.mu.Unlock()
-				tp.sink.Button(0, false)
-			})
+			tp.releaseLaterLocked(&tp.tapTimer, tpTapHold)
 		case 2:
 			actions = append(actions, func() {
 				tp.sink.Button(1, true)
@@ -289,16 +300,11 @@ func (tp *Touchpad) Up(id int, now time.Time) {
 
 // Cancel drops finger id without triggering tap clicks.
 func (tp *Touchpad) Cancel(id int) {
-	release := false
 	tp.mu.Lock()
-	delete(tp.touches, id)
-	if len(tp.touches) == 0 && tp.dragging {
-		tp.dragging = false
-		release = true
-	}
+	_, active := tp.touches[id]
 	tp.mu.Unlock()
-	if release {
-		tp.sink.Button(0, false)
+	if active {
+		tp.Reset()
 	}
 }
 
@@ -322,9 +328,10 @@ func (tp *Touchpad) Reset() {
 		release = true
 	}
 	clear(tp.touches)
+	sink := tp.sink
 	tp.mu.Unlock()
 	if release {
-		tp.sink.Button(0, false)
+		sink.Button(0, false)
 	}
 }
 
@@ -497,7 +504,15 @@ func (tp *Touchpad) startFlickLocked(now time.Time) {
 				if math.Hypot(vx, vy) < 0.002 {
 					return
 				}
-				tp.sink.Scroll(float32(vx*frameMS), float32(vy*frameMS))
+				dx, dy := float32(vx*frameMS), float32(vy*frameMS)
+				tp.dispatch(func() {
+					tp.mu.Lock()
+					current, sink := tp.inertiaStop == stop, tp.sink
+					tp.mu.Unlock()
+					if current {
+						sink.Scroll(dx, dy)
+					}
+				})
 			}
 		}
 	}()

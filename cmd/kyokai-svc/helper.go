@@ -44,6 +44,9 @@ func helperCmd(args []string) error {
 	}
 	switch args[0] {
 	case "install":
+		if runtime.GOOS != "windows" && uint64(*operatorUID) > 1<<32-1 {
+			return fmt.Errorf("operator uid out of range")
+		}
 		if err := helper.Install(helper.InstallOptions{From: *from, AppDir: *appDir, OperatorSID: *operator, OperatorUID: uint32(*operatorUID)}); err != nil {
 			return err
 		}
@@ -68,6 +71,9 @@ func helperCmd(args []string) error {
 // or may change (helper.CheckState): helper.json there names the operator,
 // and the helper runs and serves what is there.
 func runHelper(ctx context.Context, opts engine.Options) error {
+	if err := helper.CheckBinaries(); err != nil {
+		return err
+	}
 	if err := helper.CheckState(); err != nil {
 		return fmt.Errorf("the helper's folders are not safe: %w (install the helper again)", err)
 	}
@@ -103,6 +109,8 @@ func runHelper(ctx context.Context, opts engine.Options) error {
 		}()
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go watchApp(ctx, opts.Logf)
 	return engine.Run(ctx, opts)
 }
@@ -112,7 +120,7 @@ func runHelper(ctx context.Context, opts engine.Options) error {
 // taken for a removal (doc/en-us/run-modes.md, "Self-disable").
 // Side effects: deletes the service and the helper's state, then exits.
 func watchApp(ctx context.Context, logf func(string, ...any)) {
-	missing := 0
+	var watch appWatch
 	for {
 		select {
 		case <-ctx.Done():
@@ -120,11 +128,7 @@ func watchApp(ctx context.Context, logf func(string, ...any)) {
 		case <-time.After(time.Minute):
 		}
 		s, err := helper.ReadSettings()
-		if err != nil || !s.AppGone() {
-			missing = 0
-			continue
-		}
-		if missing++; missing < 2 {
+		if !watch.confirm(s, err) || ctx.Err() != nil {
 			continue
 		}
 		logf("the app is gone from %s: removing the helper", s.AppDir)
@@ -134,4 +138,18 @@ func watchApp(ctx context.Context, logf func(string, ...any)) {
 		}
 		os.Exit(0)
 	}
+}
+
+// appWatch tracks consecutive observations of the installed engine.
+type appWatch struct{ missing string }
+
+// confirm reports whether the helper should retire after this observation.
+func (w *appWatch) confirm(s helper.Settings, err error) bool {
+	if err != nil || !s.AppGone() {
+		w.missing = ""
+		return false
+	}
+	confirmed := w.missing == s.AppDir
+	w.missing = s.AppDir
+	return confirmed
 }

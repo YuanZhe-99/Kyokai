@@ -20,8 +20,12 @@
 
 ## 剪贴板
 
-共享需要 `clipboard` 权限，只从会话开始后的复制开始，且绝不提供 Kyokai 自己复制的文本（[remote-desktop.md](remote-desktop.md)）：在 Windows 上按剪贴板的所有者判断，在所有系统上
-按其 SHA-256 判断——界面在自己每次复制前把它登记给引擎（`clipboard.mine`），保留最近 8 个。
+共享需要 `clipboard` 权限，只处理会话开始后复制的内容。请用**复制**按钮复制临时密码或显示的私钥。
+写入剪贴板前，界面必须收到当前引擎对 `clipboard.mine` 的确认。超时、拒绝、更新的复制操作或引擎更换都会取消待写内容。
+这两处不允许通过文本选区复制，以免绕过确认。公钥仍可选中。设备 ID 等普通内容仍可离线复制。
+
+引擎和界面各保留最近 8 个 SHA-256 标记。Windows 上引擎核对原生 CRLF 换行文本和剪贴板所有者，界面核对 MyGo 读取的 LF 文本。
+其他系统使用原始字节。从[查看器历史](remote-desktop.md#剪贴板)主动再次复制的内容可参与共享。已经开始的系统写入仍可能完成。
 
 文件需要单独的 `files` 权限。接收的一端在写入任何内容之前检查所提供的每个路径（不允许绝对路径、`..`、保留字符或设备名，不允许重复）
 与限制（1000 项、1 GiB），只在为本次会话创建的文件夹内写入、只新建文件（从不覆盖），并在会话结束时删除该文件夹。
@@ -93,11 +97,16 @@ VNC 会话中，控制端通过该服务工作，而不是 Kyokai 的采集与�
 
 ## 本地 API
 
+Windows 服务端在同一进程句柄上检查创建时间、读取令牌。必须能确认 SID、查询提升状态，且完整性至少为中等。
+受限令牌、AppContainer、仅用于拒绝访问的组以及不完整的凭据均不授予访问权。普通操作者无需提升权限。
+Linux 使用连接时内核提供的凭据，包括可用时的 `SO_PEERGROUPS`，不会根据事后查询的 PID 推断组成员资格。
+监听器只在连接明确被拒绝且套接字未变时才替换它，保留普通文件。
+
 只服务引擎自己的用户（依据对端凭据，从不依据请求内容）；见 [architecture.md](architecture.md)。特权助手的套接字所有本地用户都能打开，
 而助手只服务 SYSTEM、它的操作者与 `kyokai` 组，依据调用方的令牌（其用户与已启用的组）判断；不在其中的管理员同样会被拒绝
 （[run-modes.md](run-modes.md)）。用引擎的密钥签名（`keys.sign`）与读取保存的服务密码（`credentials.get`）只为所有者或操作者提供，
 从不为该组提供，依据服务器根据同一对端凭据为每个连接标记的级别。同样只为他们提供的，还有交出或替换全部机密、或停止引擎的请求：
-`identity.export`、`store.export`、`identity.import`、`store.import`、`store.clear`、`identity.reset`、`store.forget_move`、`helper.remove` 与 `shutdown`。
+`identity.export`、`store.export`、`identity.import`、`store.import`、`store.clear`、`identity.reset`、`store.forget_move`、`secrets.start_over`、`helper.remove` 与 `shutdown`。只有所有者或操作者可以决定是否移开无法读取的存储。
 受保护模式也覆盖数据流（`session.media`、`tunnel.open`）。请求必须在 10 秒内到达；同时最多服务 256 个连接、64 个数据流、其中 16 个媒体流，
 客户端发来的数据包超过 8 MiB 即截断（隧道的为 128 KiB）。只认本机的 `kyokai` 组，从不认域中同名的组。在 Windows 上，连接被接受之后才创建的
 对端进程会被拒绝（其 PID 被复用了）。套接字所在的文件夹是链接、属于他人或他人可写时会被拒绝，直到用户运行时文件夹为止的每一级上层文件夹也一样。

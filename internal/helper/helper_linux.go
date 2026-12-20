@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
+	"github.com/YuanZhe-99/MyGo-Helper/bundlesig"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
+	"github.com/YuanZhe-99/MyGo-Helper/service"
 )
 
 // Names of the units: the engine (a system service) and the session agent
@@ -41,8 +43,16 @@ var (
 	AgentSocket = "/run/kyokai/agent.sock"
 )
 
+// configure keeps the registered unit name distinct from the runtime directory.
+func configure(s *service.Spec) {
+	s.Name, s.DisplayName, s.Description = strings.TrimSuffix(ServiceUnit, ".service"), "Kyokai", "Kyokai helper"
+}
+
+// serviceFile is the root service's system unit.
 func serviceFile() string { return "/etc/systemd/system/" + ServiceUnit }
-func agentFile() string   { return "/etc/systemd/user/" + AgentUnit }
+
+// agentFile is the desktop session's user unit.
+func agentFile() string { return "/etc/systemd/user/" + AgentUnit }
 
 // Elevated reports whether this process runs as root.
 func Elevated() bool { return os.Geteuid() == 0 }
@@ -58,47 +68,27 @@ func GroupGID() (uint32, bool) { return localGroupGID(Group) }
 // ends; systemd makes its socket folder (/run/kyokai, which everyone may
 // enter) and its state folder (root only).
 func serviceUnit() string {
-	return fmt.Sprintf(`[Unit]
-Description=Kyokai helper
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=%s run --host helper
-Restart=always
-RestartSec=1
-RuntimeDirectory=kyokai
-RuntimeDirectoryMode=0755
-StateDirectory=kyokai
-StateDirectoryMode=0700
-
-[Install]
-WantedBy=multi-user.target
-`, svcPath())
+	s := manager.Spec
+	s.Name = "kyokai"
+	return s.ServiceUnit()
 }
 
 // agentUnit runs the session agent in every graphical session, as its
 // user, with the session's display.
 func agentUnit() string {
-	return fmt.Sprintf(`[Unit]
-Description=Kyokai session agent
-PartOf=graphical-session.target
-After=graphical-session.target
-
-[Service]
-ExecStart=%s agent --socket %s
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=graphical-session.target
-`, svcPath(), AgentSocket)
+	return manager.Spec.AgentUnit()
 }
 
 // sessionUsers are the users with a running user manager, whose sessions
 // get the agent at once rather than at their next sign-in.
 func sessionUsers() []string {
-	out, err := exec.Command("loginctl", "list-users", "--no-legend").Output()
+	tool, err := fsutil.SystemBin("loginctl")
+	if err != nil {
+		return nil
+	}
+	cmd := exec.Command(tool, "list-users", "--no-legend")
+	cmd.Env = []string{"PATH=" + fsutil.TrustedPATH(), "LANG=C"}
+	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}
@@ -125,19 +115,47 @@ func Install(o InstallOptions) error {
 	if !Elevated() {
 		return errors.New("installing the helper needs administrator rights")
 	}
-	for _, name := range binaries() {
-		if !fileExists(filepath.Join(o.From, name)) {
-			return fmt.Errorf("install: no %s in %s", name, o.From)
-		}
-	}
-	_ = systemctl("stop", ServiceUnit)
-	if err := os.MkdirAll(BinDir, 0o755); err != nil {
+	if err := checkOperator(os.Getenv("PKEXEC_UID"), o.OperatorUID); err != nil {
 		return err
 	}
-	for _, name := range binaries() {
-		if err := copyFile(filepath.Join(o.From, name), filepath.Join(BinDir, name)); err != nil {
+	return manager.Install(o.From, true, func(_ string, b bundlesig.Bundle) error {
+		if err := validateInstall(o, b); err != nil {
 			return err
 		}
+		return registerLinux(o, b)
+	})
+}
+
+// checkOperator binds the service operator to the invoking account when pkexec elevated the command.
+func checkOperator(caller string, operator uint32) error {
+	if caller == "" {
+		return nil
+	}
+	uid, err := strconv.ParseUint(caller, 10, 32)
+	if err != nil || uint32(uid) != operator {
+		return fmt.Errorf("the operator does not match the invoking user")
+	}
+	return nil
+}
+
+// registerLinux installs the verified pair and registers the two existing unit names.
+func registerLinux(o InstallOptions, b bundlesig.Bundle) error {
+	if err := os.MkdirAll(filepath.Dir(BinDir), 0755); err != nil {
+		return err
+	}
+	if err := checkTrusted(filepath.Dir(BinDir)); err != nil {
+		return err
+	}
+	if err := prepareDir(BinDir, 0755); err != nil {
+		return err
+	}
+	if Installed() {
+		if err := systemctl("stop", ServiceUnit); err != nil {
+			return err
+		}
+	}
+	if err := manager.Spec.Replace(b, nil); err != nil {
+		return err
 	}
 	if err := prepareDir(StateDir, 0o700); err != nil {
 		return err
@@ -171,11 +189,14 @@ func Install(o InstallOptions) error {
 	return nil
 }
 
-// Uninstall stops and removes both services and the helper's files and
+// uninstall stops and removes both services and the helper's files and
 // sockets, and with purge its state (identity and trusted devices).
-func Uninstall(purge bool) error {
+func uninstall(purge bool) error {
 	if !Elevated() {
 		return errors.New("removing the helper needs administrator rights")
+	}
+	if err := checkRemoval(BinDir, StateDir, filepath.Dir(SocketPath)); err != nil {
+		return err
 	}
 	unload()
 	for _, p := range []string{serviceFile(), agentFile(), SocketPath, AgentSocket} {
@@ -208,22 +229,6 @@ func unload() {
 // starts.
 func Installed() bool { return fileExists(serviceFile()) }
 
-// Inspect reports the installed helper with its state and version (`helper
-// status`); it needs no rights.
-// Side effects: runs systemctl and the installed engine.
-func Inspect() Status {
-	var s Status
-	if !Installed() {
-		return s
-	}
-	s.Installed = true
-	s.Active = exec.Command("systemctl", "is-active", "--quiet", ServiceUnit).Run() == nil
-	if out, err := exec.Command(svcPath(), "version").Output(); err == nil {
-		s.Version = strings.TrimSpace(string(out))
-	}
-	return s
-}
-
 // SelfUpdate installs the app's signed bundle (bundle.json and bundle.sig
 // beside its kyokai-svc, as on Windows) over the helper's files, then exits
 // for systemd to start the new one and restarts the agents.
@@ -235,11 +240,7 @@ func Inspect() Status {
 // written, so a file swapped in the app's folder after the check is not
 // installed. An unsigned build needs the administrator prompt instead.
 func SelfUpdate(from, running string) error {
-	b, err := verifiedBundle(from, running)
-	if err != nil {
-		return err
-	}
-	if err := installBundle(BinDir, b); err != nil {
+	if err := updateFiles(from, running); err != nil {
 		return err
 	}
 	go func() {
@@ -252,11 +253,11 @@ func SelfUpdate(from, running string) error {
 	return nil
 }
 
-// Retire removes the helper from inside its own service once the app is
+// retire removes the helper from inside its own service once the app is
 // gone or its operator asks: the agents, the units, the files, the state
 // and the sockets. Stopping the service ends this process, so it comes
 // last.
-func Retire() error {
+func retire() error {
 	for _, name := range sessionUsers() {
 		_ = userCtl(name, "stop", AgentUnit)
 	}
@@ -275,12 +276,8 @@ func Retire() error {
 	return systemctl("stop", "--no-block", ServiceUnit)
 }
 
-func systemctl(args ...string) error {
-	if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
+// systemctl manages Kyokai's fixed system and user units.
+func systemctl(args ...string) error { return service.System("systemctl", args...) }
 
 // CheckState refuses to run the helper on folders it cannot trust: its
 // state folder and its socket's folder must belong to root, and no one

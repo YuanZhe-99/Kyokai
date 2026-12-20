@@ -7,13 +7,87 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"math/bits"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/bgra"
+	"github.com/YuanZhe-99/Kyokai/internal/outbox"
+	"github.com/YuanZhe-99/Kyokai/internal/rfb/media"
 )
+
+// closingSink records whether closing an unstarted receive loop also stops negotiated media.
+type closingSink struct {
+	media.Sink
+	stopped chan struct{}
+}
+
+// StreamStopped marks the end of the video and audio legs.
+func (s *closingSink) StreamStopped(error) { close(s.stopped) }
+
+// TestCloseBeforeRunReleasesMedia covers closing a viewer as soon as Dial returns.
+func TestCloseBeforeRunReleasesMedia(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	go io.Copy(io.Discard, peer)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	c := &Client{conn: conn, ctx: ctx, cancel: cancel, logger: slog.New(slog.DiscardHandler),
+		outbox: outbox.New(), writer: outbox.NewWriter(conn), writerDone: make(chan struct{})}
+	sink := &closingSink{stopped: make(chan struct{})}
+	session := &mediaSession{sink: sink}
+	session.stream = media.NewStream(media.StreamConfig{Sink: &mediaSink{Sink: sink, client: c, session: session}})
+	c.media = session
+	defer session.stream.Close()
+	go func() {
+		c.writerError = c.writer.Run(ctx, c.outbox)
+		close(c.writerDone)
+	}()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sink.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("Close left the media stream running until Run")
+	}
+}
+
+// TestCloseWithDrainsOrStopsWriter checks delivery to a healthy peer and bounds a stalled close.
+func TestCloseWithDrainsOrStopsWriter(t *testing.T) {
+	for _, stalled := range []bool{false, true} {
+		conn, peer := net.Pipe()
+		defer peer.Close()
+		ctx, cancel := context.WithCancelCause(t.Context())
+		c := &Client{conn: conn, ctx: ctx, cancel: cancel, logger: slog.New(slog.DiscardHandler),
+			outbox: outbox.New(), writer: outbox.NewWriter(conn), writerDone: make(chan struct{})}
+		go func() {
+			c.writerError = c.writer.Run(ctx, c.outbox)
+			close(c.writerDone)
+		}()
+		done := make(chan error, 1)
+		go func() { done <- c.CloseWith([]byte("last")) }()
+		if !stalled {
+			_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+			data, err := io.ReadAll(peer)
+			if err != nil || !bytes.HasSuffix(data, []byte("last")) {
+				t.Fatalf("final bytes = %x, %v", data, err)
+			}
+		}
+		select {
+		case err := <-done:
+			if !stalled && err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			_ = peer.Close()
+			<-done
+			t.Fatal("CloseWith blocked on a peer that stopped reading")
+		}
+		_ = c.Close()
+	}
+}
 
 // testHandler records framebuffer updates and ignores every other event.
 type testHandler struct {

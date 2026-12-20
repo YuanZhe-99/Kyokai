@@ -88,6 +88,7 @@ func (a *App) requestsView() {
 			}
 		}
 		grants, prefs := a.grants, a.prefs
+		gen := a.engineGen
 		a.mu.Unlock()
 		for _, r := range reqs {
 			key := "req-" + itoa(r.ID)
@@ -120,7 +121,7 @@ func (a *App) requestsView() {
 						ui.Text(strings.Join(facts, " · ")).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 					})
 					ui.Button(L.ActionDeny()).Key(key + "-deny").OnClick(func() {
-						a.decide(r.ID, false, nil)
+						a.decide(gen, r.ID, false, nil)
 					})
 					ui.PrimaryButton(L.ActionAllow()).Key(key + "-allow").OnClick(func() {
 						a.mu.Lock()
@@ -131,7 +132,7 @@ func (a *App) requestsView() {
 							cur = slices.Clone(cur)
 						}
 						a.mu.Unlock()
-						a.decide(r.ID, true, cur)
+						a.decide(gen, r.ID, true, cur)
 					})
 				})
 				if len(warnings) > 0 {
@@ -157,6 +158,10 @@ func (a *App) requestsView() {
 						onSig := ui.NewSignal(slices.Contains(chosen, p))
 						toggleTile(key+"-"+p, permissionIcon(p), permissionShort(p), onSig, nil, func(on bool) {
 							a.mu.Lock()
+							if gen != a.engineGen {
+								a.mu.Unlock()
+								return
+							}
 							cur, ok := a.grants[r.ID]
 							if !ok {
 								cur = slices.Clone(r.Want)
@@ -243,11 +248,18 @@ func (a *App) hostBanner() {
 }
 
 // decide answers a host confirmation.
-func (a *App) decide(id uint64, allow bool, granted []string) {
+func (a *App) decide(gen, id uint64, allow bool, granted []string) {
+	a.mu.Lock()
+	if gen != a.engineGen || !a.connected {
+		a.mu.Unlock()
+		return
+	}
+	client, _ := a.engineClientLocked()
+	a.mu.Unlock()
 	go func() {
-		_, err := a.requestWith(localapi.Request{Type: localapi.RequestDecide,
+		_, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestDecide,
 			Decide: &localapi.Decision{ID: id, Allow: allow, Permissions: granted}})
-		a.update(func() {
+		a.updateEngine(gen, func() {
 			delete(a.grants, id)
 			if err != nil {
 				a.setToast(L.RequestGone(), true)
@@ -774,13 +786,15 @@ var allPermissions = []string{
 	localapi.PermSeeStatus, localapi.PermUseSSH, localapi.PermUseRDP, localapi.PermUseVNC,
 }
 
+// loadTrusted reads trusted devices for the engine that owns the current access form.
 func (a *App) loadTrusted() {
 	a.mu.Lock()
 	a.busy["access"] = true
+	client, gen := a.engineClientLocked()
 	a.mu.Unlock()
 	go func() {
-		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestTrustedList})
-		a.update(func() {
+		resp, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestTrustedList})
+		a.updateEngine(gen, func() {
 			delete(a.busy, "access")
 			a.access.loaded = true
 			if err == nil {
@@ -808,10 +822,14 @@ func (a *App) untrust(key string) {
 // accessCommand sends a request of the access card and reports the result.
 // Inputs: then runs after success; nil when the pushed status is enough.
 func (a *App) accessCommand(req localapi.Request, then func()) {
-	a.update(func() { a.busy["access"] = true })
+	a.mu.Lock()
+	client, gen := a.engineClientLocked()
+	a.busy["access"] = true
+	a.mu.Unlock()
+	a.later(a.bumpUI)
 	go func() {
-		_, err := a.requestWith(req)
-		a.update(func() {
+		_, err := client.Do(a.ctx, req)
+		a.updateEngine(gen, func() {
 			delete(a.busy, "access")
 			var refused *localapi.RequestError
 			switch {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-UI/forms"
 )
 
 // metric is one of a host's status tiles (doc/en-us/gui.md, "Home"): a
@@ -324,7 +325,7 @@ func (a *App) statusHosts() []string {
 // none.
 func (a *App) hostStatusView(device string) {
 	a.ensureSigs()
-	box := ui.Column().Key("status-box").Style(style.Width(style.Fill), style.MaxWidth(homeMaxW), style.Gap(gap))
+	box := forms.CenteredColumn("status-box", homeMaxW).Style(style.Gap(gap))
 	boxSize := box.Size()
 	tracksFn := func() style.TrackList {
 		width := boxSize.Get().Width

@@ -146,13 +146,16 @@ type screenClient struct {
 	// exactly when its press did.
 	held map[ui.Key]remoteKey
 	// clip is the text last exchanged with the other desktop's clipboard;
-	// pendingRemote holds remote text that arrived while the tab was behind.
-	clip          string
-	pendingRemote string
-	closed        bool
-	stopClip      chan struct{}
-	clipWatchOnce sync.Once
-	clipNote      clipBubble
+	// pendingRemote holds the newest remote text while behind or busy. An
+	// ownership change invalidates the outstanding poll before it can send.
+	clip               string
+	pendingRemote      string
+	clipGeneration     uint64
+	clipBusy, clipPoll bool
+	closed             bool
+	stopClip           chan struct{}
+	clipWatchOnce      sync.Once
+	clipNote           clipBubble
 }
 
 // newScreen is a picture client for a service tab.
@@ -617,73 +620,96 @@ func (sc *screenClient) notifyClip(toRemote bool, text string) {
 	sc.clipNote.show(upd, toRemote, text)
 }
 
-// remoteClipboard takes the other desktop's clipboard text, which reaches
-// this computer's while the tab is in front (the protocol's goroutine).
 // normalizeClipText canonicalizes CRLF to LF so OS clipboard line-ending
 // normalization never echoes remote RDP text back as a spurious local change.
 func normalizeClipText(s string) string {
 	return strings.ReplaceAll(s, "\r\n", "\n")
 }
 
+// remoteClipboard supersedes a poll even if its OS read has not returned.
+// The protocol reader only stores the newest copy and wakes a worker.
 func (sc *screenClient) remoteClipboard(text string) {
 	if text == "" {
 		return
 	}
-	norm := normalizeClipText(text)
 	sc.mu.Lock()
+	defer sc.mu.Unlock()
 	if sc.closed {
-		sc.mu.Unlock()
 		return
 	}
-	if !sc.front {
-		sc.pendingRemote = text
-		sc.mu.Unlock()
-		return
-	}
-	same := sc.clip == norm
-	if !same {
-		sc.clip = norm
-		sc.pendingRemote = ""
-	}
-	sc.mu.Unlock()
-	if !same {
-		sc.notifyClip(false, text)
-		clipboardWrite(text)
+	sc.clipGeneration++
+	sc.pendingRemote = text
+	sc.clipPoll = false
+	if sc.front && !sc.clipBusy {
+		sc.clipBusy = true
+		go sc.exchangeClipboard(clipboardRead, clipboardWrite)
 	}
 }
 
-// syncLocalClipboard checks this computer's clipboard while the tab is in
-// front: pushes changed non-secret local text to the remote desktop, or
-// applies any pending remote clipboard that arrived while the tab was behind.
+// syncLocalClipboard samples a foreground desktop on the polling goroutine.
+// A poll overlapping a read or write can wait until the next tick.
 func (sc *screenClient) syncLocalClipboard() {
-	read := clipboardRead
-	text := read()
-	norm := normalizeClipText(text)
 	sc.mu.Lock()
-	if !sc.front || sc.closed {
+	if !sc.front || sc.closed || sc.clipBusy {
 		sc.mu.Unlock()
 		return
 	}
-	if text != "" && !isMineClip(text) && norm != sc.clip {
-		sc.clip = norm
+	sc.clipBusy, sc.clipPoll = true, true
+	sc.mu.Unlock()
+	sc.exchangeClipboard(clipboardRead, clipboardWrite)
+}
+
+// exchangeClipboard serializes OS calls per client. A refocus checks local
+// changes before a copy held behind the tab. A newly arrived foreground copy
+// wins over an older read. No screen lock spans OS, hash or network work.
+func (sc *screenClient) exchangeClipboard(read func() string, write func(string)) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	defer func() { sc.clipBusy = false }()
+	for sc.front && !sc.closed && (sc.clipPoll || sc.pendingRemote != "") {
+		gen, poll, remote, last := sc.clipGeneration, sc.clipPoll, sc.pendingRemote, sc.clip
+		sc.clipPoll = false
+		sc.mu.Unlock()
+		var text, norm string
+		if poll {
+			text = read()
+			norm = normalizeClipText(text)
+		}
+		toRemote := text != "" && norm != last && !isMineClip(text)
+		if !toRemote {
+			text, norm = remote, normalizeClipText(remote)
+		}
+		changed := text != "" && norm != last
+		current := sc.s == nil || sc.s.running() == sc
+		sc.mu.Lock()
+		if !current {
+			return
+		}
+		if gen != sc.clipGeneration {
+			continue
+		}
 		sc.pendingRemote = ""
+		if !changed {
+			continue
+		}
+		sc.clip = norm
 		desk := sc.desk
 		sc.mu.Unlock()
-		if desk != nil && desk.clipboard(text) == nil {
+		if toRemote {
+			if desk == nil || desk.clipboard(text) != nil {
+				sc.mu.Lock()
+				if !sc.closed {
+					sc.clip = last
+				}
+				continue
+			}
 			sc.notifyClip(true, text)
+		} else {
+			sc.notifyClip(false, text)
+			write(text)
 		}
-		return
+		sc.mu.Lock()
 	}
-	pending := sc.pendingRemote
-	if pending != "" && normalizeClipText(pending) != sc.clip {
-		sc.clip = normalizeClipText(pending)
-		sc.pendingRemote = ""
-		sc.mu.Unlock()
-		sc.notifyClip(false, pending)
-		clipboardWrite(pending)
-		return
-	}
-	sc.mu.Unlock()
 }
 
 // startClipboardWatch polls the local clipboard periodically while this tab is
@@ -696,19 +722,18 @@ func (sc *screenClient) startClipboardWatch() {
 	sc.clipWatchOnce.Do(func() {
 		stop := sc.stopClip
 		go func() {
-			t := time.NewTicker(450 * time.Millisecond)
+			const interval = 450 * time.Millisecond
+			t := time.NewTimer(interval)
 			defer t.Stop()
 			for {
 				select {
 				case <-stop:
 					return
 				case <-t.C:
-					sc.mu.Lock()
-					front := sc.front && !sc.closed
-					sc.mu.Unlock()
-					if front {
-						sc.syncLocalClipboard()
-					}
+					sc.syncLocalClipboard()
+					// A read that lasted several intervals already sampled the
+					// clipboard. Start the next interval after it finishes.
+					t.Reset(interval)
 				}
 			}
 		}()
@@ -720,13 +745,33 @@ func (sc *screenClient) startClipboardWatch() {
 // remote clipboard that arrived while behind is applied).
 func (sc *screenClient) setFront(on bool) {
 	sc.mu.Lock()
+	if sc.closed {
+		sc.mu.Unlock()
+		return
+	}
+	changed := sc.front != on
+	if changed || on && sc.clipBusy && !sc.clipPoll && sc.pendingRemote == "" {
+		// A window can regain focus while its pane is still marked front.
+		// Retire the slow poll and coalesce all such callbacks into one read.
+		sc.clipGeneration++
+	}
+	if changed && !on {
+		sc.pendingRemote = ""
+	}
 	sc.front = on
+	if changed || sc.pendingRemote == "" {
+		sc.clipPoll = on
+	}
+	if on && !sc.clipBusy {
+		sc.clipBusy = true
+		go sc.exchangeClipboard(clipboardRead, clipboardWrite)
+	}
 	sc.mu.Unlock()
 	if !on {
+		sc.stopTyping()
 		return
 	}
 	sc.startClipboardWatch()
-	go sc.syncLocalClipboard()
 }
 
 func (sc *screenClient) grabs() bool { return true }
@@ -743,10 +788,11 @@ func (sc *screenClient) scan(ev core.KeyEvent) {
 }
 
 func (sc *screenClient) close() {
-	sc.stopTyping()
 	sc.mu.Lock()
 	alreadyClosed := sc.closed
 	sc.closed = true
+	sc.clipGeneration++
+	sc.pendingRemote, sc.clip = "", ""
 	stopClip := sc.stopClip
 	if sc.resizeTimer != nil {
 		sc.resizeTimer.Stop()
@@ -755,6 +801,7 @@ func (sc *screenClient) close() {
 	snd := sc.sound
 	sc.sound = nil
 	sc.mu.Unlock()
+	sc.stopTyping()
 	if !alreadyClosed && stopClip != nil {
 		close(stopClip)
 	}
@@ -882,7 +929,7 @@ func (sc *screenClient) ctrlAltDel() {
 
 // stopTyping cancels any active Type the clipboard job on this screen.
 func (sc *screenClient) stopTyping() {
-	if sc.typer.stop() && sc.s != nil {
+	if sc.typer.finish(nil) && sc.s != nil {
 		sc.s.update(sc.bump)
 	}
 }
@@ -892,38 +939,43 @@ func (sc *screenClient) stopTyping() {
 // scan codes and Unicode key events, VNC by keysyms. Sends in cancellable
 // pieces with live progress and a Stop button so long text never overflows
 // RDP's input queue or locks out Stop.
-// Notes: reads the clipboard, so call it off the main thread.
+// Notes: reserve the job on the main thread before starting the clipboard read.
 func (sc *screenClient) typeClipboard(s *serviceTab) {
-	text := clipboardRead()
-	if text == "" {
-		s.app.update(func() { s.app.setToast(L.ViewerClipboardNoText(), true) })
+	sc.mu.Lock()
+	if sc.closed || !sc.front || sc.desk == nil {
+		sc.mu.Unlock()
 		return
 	}
-	if sc.desk == nil {
-		return
-	}
-	pieces := textPieces(text, screenClipPiece)
-	if len(pieces) == 0 {
-		return
-	}
-	stop, gen := sc.typer.start(len(pieces))
+	job, desk, read := sc.typer.start(), sc.desk, clipboardRead
+	sc.mu.Unlock()
 	s.update(sc.bump)
-	defer func() {
-		sc.typer.finish(gen)
-		s.update(sc.bump)
+	go func() {
+		defer func() {
+			if sc.typer.finish(job) {
+				s.update(sc.bump)
+			}
+		}()
+		if s.running() != sc || !sc.typer.owns(job) {
+			return
+		}
+		text := read()
+		if s.running() != sc || !sc.typer.owns(job) {
+			return
+		}
+		if text == "" {
+			s.app.update(func() { s.app.setToast(L.ViewerClipboardNoText(), true) })
+			return
+		}
+		pieces := textPieces(text, screenClipPiece)
+		for i, piece := range pieces {
+			if s.running() != sc || !sc.typer.owns(job) || desk.text(piece) != nil {
+				return
+			}
+			if (i+1)*100/len(pieces) != i*100/len(pieces) && sc.typer.progress(job, i+1, len(pieces)) {
+				s.update(sc.bump)
+			}
+		}
 	}()
-	for i, piece := range pieces {
-		select {
-		case <-stop:
-			return
-		default:
-		}
-		if err := sc.desk.text(piece); err != nil {
-			return
-		}
-		sc.typer.progress(gen, i+1)
-		s.update(sc.bump)
-	}
 }
 
 // grabMode is the keyboard mode the tab's grab takes keys in, "" for none.
@@ -1624,7 +1676,7 @@ func (sc *screenClient) barControls(s *serviceTab) {
 	}
 	barMenu(s.app, "screen-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
 		m.Item(L.ViewerTypeClipboard()).OnClick(func() {
-			go sc.typeClipboard(s)
+			sc.typeClipboard(s)
 			back()
 		})
 		m.Item(L.ViewerCtrlAltDel()).OnClick(func() {

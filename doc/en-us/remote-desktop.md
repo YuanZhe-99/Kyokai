@@ -12,7 +12,7 @@ How a controller sees and operates a host over Kyokai's encrypted session transp
 | Encode (macOS) | host engine | H.264 and HEVC through VideoToolbox (`core/kyokai-core/src/vt.rs`): the hardware encoder required, with low-latency rate control where it takes it (its low-latency encoder, `rtvc`, runs on the hardware though VideoToolbox's encoder list calls it software: 1080p takes 8 ms a frame on an M1 either way, 2 ms of it CPU for our own conversion, 2026-10-18), then without, then any encoder where there is no hardware; real time, no frame reordering, the average bitrate with at most one and a half times that in any second (a picture after a still screen stays small), no maximum key-frame interval (key frames only on request), the capture's own timestamps; NV12 from the session's pixel buffer pool in, Annex B out with the parameter sets before each key frame, as Media Foundation's encoders give it (`annexb.rs`) |
 | Encode (software) | host engine | VP9 (`vp9-sw`) and VP8 through libvpx, AV1 through libaom — RustDesk's wrappers (`core/third_party/rustdesk-codec`) and settings: real-time, CBR at the session's bitrate, automatic key frames off (key frames only on request), the capture's own timestamps; VP9 profile 1 and AV1 profile 1 carry 4:4:4 |
 | Carry | session | The host sends encrypted chunks of 2–64 KiB (`chunk_plaintext_size`). QUIC and KCP pace their own packets. During congestion on TCP the writer paces video at 1.25× the encoder target, with priority for control messages. `DeliveryControl` grants capture room as `received` or compact `0x0A` acknowledgements advance. It bounds the frames, bytes and age in flight across displays. Direct capture holds one frame and the helper channel holds four. `SessionDiag` samples every 100 ms into an 8-second ring and classifies spikes of at least 200 ms without recording user content or identifiers. A pending acknowledgement alone cannot establish local writer backlog. |
-| Forward | controller engine | The last chunk triggers a cumulative acknowledgement before the GUI reads `session.media`. Wire reassembly enforces `MAX_FRAME_BYTES` (32 MiB minus 64 bytes, aligned with `localapi.MaxPacket`) and a 48 MiB shared ceiling across multiplexed streams. The engine queue holds up to 48 frames per stream (`media::PROD_KEEP_FRAMES`, 3 in default unit tests) within a 64 MiB total byte budget (`MAX_QUEUE_BYTES`). On overflow it keeps the latest available key frame and skips dependent frames until a new key frame. While a reader is active it retries the request once a second, even on a still screen. |
+| Forward | controller engine | The last chunk triggers a cumulative acknowledgement before the GUI reads `session.media`. Wire reassembly enforces `MAX_FRAME_BYTES` (32 MiB minus 64 bytes, aligned with `localapi.MaxPacket`) and a 48 MiB shared ceiling across multiplexed streams. The engine queue holds up to 48 frames per stream (`media::PROD_KEEP_FRAMES`, 3 in default unit tests) within a 64 MiB total byte budget (`MAX_QUEUE_BYTES`). If at least three queued frames of a stream span 200 ms of local arrival time, the engine requests a key frame for that stream. It keeps the chain intact until the new key frame can replace the backlog. On overflow it keeps the latest available key frame and skips dependent frames until a new key frame. While the reader is active, the engine requests a key frame at most once a second per stream, even on a still screen. |
 | Decode | GUI | The GUI loads the core's `kyokai_decoder_*` functions. Windows uses low-latency Media Foundation with Direct3D 11 for HEVC and supported H.264 hardware, and software for its VP9 decoder. macOS uses VideoToolbox and Linux uses system FFmpeg for H.264 and HEVC. libvpx and libaom handle `vp9-sw`, `vp8` and `av1`. zune-jpeg decodes NanoKVM `mjpeg` to RGBA. Each decoder has its own lock and reports its implementation and hardware use. `convert.rs` writes to the GUI buffer, using vectorized conversion for RGBA and folding in half-size scaling when requested. A frame with newer frames waiting is decoded only (`core.Skip`, zero buffer allocation). For latest full-size, even-dimension streams without 4:4:4 whose codec outputs YUV (`codecOutputsYUV` / `wantsNV12`), both single-display and multi-display desktop viewers decode straight to packed NV12 for `Bitmap.UpdateYUV`; `raw-rgba` and `mjpeg` always decode directly to RGBA. Slot buffers are allocated lazily for the active format so YUV streams never allocate unused full-size RGBA images. |
 | Show | GUI | the viewer window's bitmap from three lazily-allocated slots: the one shown, the newest decoded one waiting for the main thread, and the one the next frame is decoded into (each slot records its own NV12 vs RGBA format); decoding never waits for drawing, a picture not drawn yet gives way to a newer one; a picture fitted at half its pixel size or less is converted at half size by the core, and at a quarter or less box-filtered further by a power of two on the decoding goroutine (never on the main thread, where MyGo would do it for every frame), a larger size again (Original size included) asking the host for a key frame; a desktop tab hidden for 2 seconds throttles its requested frame rate to 2 fps without mutating the user's cap and immediately restores full frame rate plus a key frame when shown again |
 
@@ -201,7 +201,8 @@ probe baseline RTT. The 80 ms and 1 s checks share one cut per flight. A single 
 uses the byte budget until acknowledged. New delayed frames or repeated slow probes under load
 can reduce the target by up to a quarter per step. If only one or two pictures fit in a second,
 repeated fresh acknowledgements at least 250 ms late still count. A mostly still desktop's low traffic cannot
-set the pacing rate. Clean replies let the target recover. When bandwidth is scarce the host
+set the pacing rate. Fresh, timely frame acknowledgements let the target recover even if a new
+picture is already in flight at each one-second check. When bandwidth is scarce the host
 reduces frame rate to leave more bits per picture. On a path change it discards timing samples
 from the old route while still waiting for outstanding frame acknowledgements.
 The encoder's target starts with RustDesk's base bitrate for the
@@ -592,6 +593,34 @@ hardware, outside Kyokai.
 
 ## Clipboard
 
+Image conversion runs outside the session loop. Each direction holds one active conversion and
+at most the newest waiting image. If a newer copy arrives while decoding, the previous result
+cannot overwrite it. Moving a viewer to the background cancels active file transfers and retires
+incoming images. A local copy made in the background can still wait for focus while sharing is
+enabled. Disabling sharing clears pending work. An OS write already in progress can finish.
+The privileged helper only forwards bounded, encoded images. [Wire ordering](protocol.md#session-messages)
+keeps clipboard documents together while input, video and frame acknowledgements proceed.
+
+The engine pauses the watcher while sharing is off. Re-enabling sets a fresh baseline even if
+the switch changed twice between polls. The watcher keeps one unsent copy and the writer holds
+one pending item alongside any system call in progress. A focus change retires queued writes,
+including one waiting for another session's system call. Watchers recognize another session's
+last write using its platform serial or a content fingerprint. If the platform supplies no serial,
+consecutive identical copies without an intervening change are indistinguishable. When a pane
+loses focus during a multipart copy, the receiver consumes the remaining parts in order and
+discards that document even if the pane has regained focus by the last part.
+
+Android opens an image URI once and checks at most 32 MiB of source data and 64 million pixels
+before decoding. A fitting PNG keeps its bytes. Other images are sampled and, if needed, resized
+to fit 8,294,400 pixels and the [local request](architecture.md#local-api). An unchanged or
+unreadable image suppresses any companion text. Use the [confirmed Copy action](security.md#clipboard)
+for a displayed private key or temporary password.
+
+The 64 MiB controller queue budget includes audio, clipboard history and stream descriptions.
+Under pressure, newer audio and clipboard entries can replace older entries of their own kind.
+If a copied text's JSON representation exceeds the 4 MiB message limit, the sender skips that
+copy and the session continues. A newer copy or disabling sharing invalidates a pending PNG.
+
 While a session has `clipboard`, both engines watch their clipboard every 200 ms and wake
 immediately on incoming remote items; an engine's sessions call the system clipboard one at a time
 (`clipboard::one`: AppKit does not promise that two threads may use the pasteboard at once, and a
@@ -662,6 +691,8 @@ progress, and a file whose size changed while it was sent, or that is no longer 
 (a link swapped in), ends its transfer. Once a newer offer arrived whole, the previous one's folder
 is deleted. The folder is
 deleted when the session ends; files pasted before stay where they were pasted.
+Each incoming offer has a local sequence number, so an older writer finishing late cannot publish
+files for a newer offer even when the sender reused the same offer ID.
 
 The contents cross as soon as the offer is accepted, not at the moment of pasting: Windows asks
 the program that copied for delayed data while the pasting program waits, so a large transfer
@@ -734,6 +765,9 @@ shown as current.
 | Input | Core Graphics events posted at the HID level and tagged as Kyokai's: pointer events in points with click counts for double and triple clicks, wheel notches as lines, named keys and modifiers (`ctrl` → Control, `alt` → Option, `meta` → Command) with the held modifiers' flags, text as Unicode, scan codes through a table to Mac key codes (Caps Lock follows the controller's; a Mac has no NumLock). The guard looks up the owner of the window under the point (or the frontmost normal window for keys) and drops events for any of Kyokai's processes — the app, the engine, Kyokai Helper — told by their executable as on Windows (before 0.4.0 it matched this engine and its parent, which missed the app in the helper modes, where launchd starts the agent) |
 
 ## Linux
+
+Wayland embeds the pointer in the captured image. A separate pointer query immediately
+reports that coordinates are unavailable, even while the host is considering a sharing request.
 
 | Part | How |
 |---|---|

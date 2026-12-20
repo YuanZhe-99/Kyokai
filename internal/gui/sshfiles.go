@@ -3,10 +3,12 @@ package gui
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -85,6 +87,8 @@ type fileXfer struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	batch   *batch
+	sftp    *sftp.Client // transfer channel, owned by the queue worker
+	replace string       // remote file explicitly approved for replacement
 }
 
 // A transfer's states.
@@ -153,6 +157,12 @@ func localName(name string) bool {
 func openRemoteFiles(conn *ssh.Client, windows bool, changed func()) *remoteFiles {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &remoteFiles{conn: conn, windows: windows, ctx: ctx, cancel: cancel, changed: changed, dirs: map[string]*remoteDir{}}
+	// A pending overwrite question does no I/O. End it on disconnect even
+	// while the terminal's exit notification is waiting for a window.
+	go func() {
+		_ = conn.Wait()
+		cancel()
+	}()
 	if c, err := sftp.NewClient(
 		conn,
 		sftp.UseConcurrentReads(true),
@@ -259,8 +269,13 @@ func validName(name string) bool {
 func (r *remoteFiles) mkdir(parent, name string) (string, error) {
 	p := path.Join(parent, name)
 	for n := 2; ; n++ {
+		if err := r.ctx.Err(); err != nil {
+			return "", err
+		}
 		if _, err := r.sftp.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 			break
+		} else if err != nil {
+			return "", err
 		}
 		p = path.Join(parent, name+" "+strconv.Itoa(n))
 	}
@@ -274,6 +289,8 @@ func (r *remoteFiles) rename(p, name string) error {
 	to := path.Join(path.Dir(p), name)
 	if _, err := r.sftp.Lstat(to); err == nil {
 		return fs.ErrExist
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	err := r.sftp.Rename(p, to)
 	r.read(path.Dir(p))
@@ -452,15 +469,85 @@ func (r *remoteFiles) work() {
 
 // run copies one transfer.
 func (r *remoteFiles) run(x *fileXfer) error {
-	switch {
-	case r.sftp == nil && x.up:
-		return r.scpUp(x)
-	case r.sftp == nil:
+	if err := x.ctx.Err(); err != nil {
+		return err
+	}
+	if r.sftp == nil {
+		if x.up {
+			return r.scpUp(x)
+		}
 		return r.scpDown(x)
-	case x.up:
+	}
+	x.sftp = r.sftp
+	defer func() { x.sftp = nil }()
+	if r.conn != nil {
+		// A private channel lets cancellation interrupt even a pending Stat
+		// without taking down the browser or the shell. Some servers limit
+		// session channels, in which case use the already open subsystem.
+		stream, err := r.sftpStream(x.ctx)
+		if err == nil {
+			defer stream.Close()
+			c, err := sftp.NewClientPipe(stream, stream, sftp.UseConcurrentWrites(true))
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			x.sftp = c
+		} else if x.ctx.Err() != nil {
+			return x.ctx.Err()
+		}
+	}
+	if x.up {
 		return r.sftpUp(x)
 	}
 	return r.sftpDown(x)
+}
+
+// sftpStream connects the worker to its own SFTP channel. Closing the local
+// pipe interrupts pending reads and writes without waiting for the peer.
+func (r *remoteFiles) sftpStream(ctx context.Context) (net.Conn, error) {
+	local, bridge := net.Pipe()
+	ready := make(chan error, 1)
+	go func() {
+		defer bridge.Close()
+		ch, requests, err := r.conn.OpenChannel("session", nil)
+		if err != nil {
+			ready <- err
+			return
+		}
+		defer ch.Close()
+		go ssh.DiscardRequests(requests)
+		stop := context.AfterFunc(ctx, func() {
+			_ = local.Close()
+			_ = ch.Close()
+		})
+		defer stop()
+		ok, err := ch.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+		if !ok && err == nil {
+			err = errors.New("SFTP channel refused")
+		}
+		ready <- err
+		if err != nil {
+			return
+		}
+		go io.Copy(io.Discard, ch.Stderr())
+		go func() {
+			_, _ = io.Copy(bridge, ch)
+			_ = bridge.Close()
+		}()
+		_, _ = io.Copy(ch, bridge)
+	}()
+	select {
+	case err := <-ready:
+		if err == nil {
+			return local, nil
+		}
+		_ = local.Close()
+		return nil, err
+	case <-ctx.Done():
+		_ = local.Close()
+		return nil, ctx.Err()
+	}
 }
 
 // sftpDown copies a remote file or folder into a local folder.
@@ -468,7 +555,7 @@ func (r *remoteFiles) sftpDown(x *fileXfer) error {
 	if !localName(x.name) {
 		return errBadName
 	}
-	st, err := r.sftp.Stat(x.src)
+	st, err := x.sftp.Stat(x.src)
 	if err != nil {
 		return err
 	}
@@ -478,7 +565,7 @@ func (r *remoteFiles) sftpDown(x *fileXfer) error {
 		if err != nil || !ok {
 			return err
 		}
-		return r.sftpGetFile(x, x.src, dst)
+		return r.sftpGetFile(x, x.src, dst, st.Size())
 	}
 	type file struct {
 		from, to string
@@ -490,7 +577,7 @@ func (r *remoteFiles) sftpDown(x *fileXfer) error {
 	}
 	var files []file
 	var dirs []string
-	w := r.sftp.Walk(x.src)
+	w := x.sftp.Walk(x.src)
 	for w.Step() {
 		if err := w.Err(); err != nil {
 			return err
@@ -511,6 +598,9 @@ func (r *remoteFiles) sftpDown(x *fileXfer) error {
 		}
 	}
 	for _, d := range dirs {
+		if err := x.ctx.Err(); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
@@ -518,7 +608,11 @@ func (r *remoteFiles) sftpDown(x *fileXfer) error {
 	for _, f := range files {
 		// Names that differ only in case meet in one file on Windows and
 		// macOS: the second goes beside the first, never over it.
-		if err := r.sftpGetFile(x, f.from, freeName(f.to)); err != nil {
+		to, err := freeName(f.to)
+		if err != nil {
+			return err
+		}
+		if err := r.sftpGetFile(x, f.from, to, f.size); err != nil {
 			return err
 		}
 	}
@@ -528,20 +622,42 @@ func (r *remoteFiles) sftpDown(x *fileXfer) error {
 
 // sftpGetFile copies one remote file to a local path: into a part file,
 // renamed into place once whole, so a copy that ends early leaves nothing.
-func (r *remoteFiles) sftpGetFile(x *fileXfer, from, to string) error {
-	src, err := r.sftp.Open(from)
+func (r *remoteFiles) sftpGetFile(x *fileXfer, from, to string, size int64) error {
+	src, err := x.sftp.Open(from)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
-	part := to + partSuffix
-	dst, err := os.Create(part)
-	if err != nil {
-		return err
+	part, err := stageDownload(x, src, to, size)
+	if cerr := src.Close(); err == nil {
+		err = cerr
 	}
-	_, err = io.Copy(&progress{w: dst, x: x}, src)
+	return r.finishDownload(x, part, to, err)
+}
+
+// stageDownload closes the temporary file before the protocol's final checks.
+// The caller passes the result to finishDownload even on failure.
+func stageDownload(x *fileXfer, src io.Reader, to string, size int64) (string, error) {
+	dst, err := os.CreateTemp(filepath.Dir(to), ".*"+partSuffix)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(&progress{w: dst, x: x}, src)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && n != size {
+		err = io.ErrUnexpectedEOF
+	}
+	return dst.Name(), err
+}
+
+// finishDownload publishes only a complete, acknowledged file and cleans up failures.
+func (r *remoteFiles) finishDownload(x *fileXfer, part, to string, err error) error {
+	if part == "" {
+		return err
+	}
+	if err == nil {
+		err = x.ctx.Err()
 	}
 	if err == nil {
 		err = os.Rename(part, to)
@@ -563,7 +679,7 @@ const listTimeout = time.Minute
 // progressEvery is how often a running transfer's progress redraws.
 const progressEvery = 200 * time.Millisecond
 
-// partSuffix marks a download not yet whole.
+// partSuffix marks a file transfer that has not yet been published.
 const partSuffix = ".kyokai-part"
 
 // sftpUp copies a local file or folder into a remote folder.
@@ -575,21 +691,27 @@ func (r *remoteFiles) sftpUp(x *fileXfer) error {
 	defer r.read(x.dst)
 	if !st.IsDir() {
 		x.size.Store(st.Size())
-		dst, ok, err := r.place(x, path.Join(x.dst, x.name), r.remoteInfo, remoteEntry{name: x.name, size: st.Size(), mod: st.ModTime()}, x.dst)
+		dst, ok, err := r.place(x, path.Join(x.dst, x.name), x.remoteInfo, remoteEntry{name: x.name, size: st.Size(), mod: st.ModTime()}, x.dst)
 		if err != nil || !ok {
 			return err
 		}
-		return r.sftpPutFile(x, x.src, dst)
+		return r.sftpPutFile(x, x.src, dst, st.Size())
 	}
-	top, ok, err := r.place(x, path.Join(x.dst, x.name), r.remoteInfo, remoteEntry{name: x.name, dir: true, mod: st.ModTime()}, x.dst)
+	top, ok, err := r.place(x, path.Join(x.dst, x.name), x.remoteInfo, remoteEntry{name: x.name, dir: true, mod: st.ModTime()}, x.dst)
 	if err != nil || !ok {
 		return err
 	}
-	type file struct{ from, to string }
+	type file struct {
+		from, to string
+		size     int64
+	}
 	var files []file
 	var dirs []string
 	err = filepath.WalkDir(x.src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := x.ctx.Err(); err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(x.src, p)
@@ -598,10 +720,12 @@ func (r *remoteFiles) sftpUp(x *fileXfer) error {
 		case d.IsDir():
 			dirs = append(dirs, to)
 		case d.Type().IsRegular():
-			if fi, err := d.Info(); err == nil {
-				x.size.Add(fi.Size())
+			fi, err := d.Info()
+			if err != nil {
+				return err
 			}
-			files = append(files, file{p, to})
+			x.size.Add(fi.Size())
+			files = append(files, file{p, to, fi.Size()})
 		}
 		return nil
 	})
@@ -609,12 +733,12 @@ func (r *remoteFiles) sftpUp(x *fileXfer) error {
 		return err
 	}
 	for _, d := range dirs {
-		if err := r.sftp.MkdirAll(d); err != nil {
+		if err := x.sftp.MkdirAll(d); err != nil {
 			return err
 		}
 	}
 	for _, f := range files {
-		if err := r.sftpPutFile(x, f.from, f.to); err != nil {
+		if err := r.sftpPutFile(x, f.from, f.to, f.size); err != nil {
 			return err
 		}
 	}
@@ -622,24 +746,41 @@ func (r *remoteFiles) sftpUp(x *fileXfer) error {
 	return nil
 }
 
-// sftpPutFile copies one local file to a remote path; one that ends early
-// is removed there.
-func (r *remoteFiles) sftpPutFile(x *fileXfer, from, to string) error {
+// sftpPutFile stages a copy alongside the target so a short write preserves the old file.
+func (r *remoteFiles) sftpPutFile(x *fileXfer, from, to string, size int64) error {
 	src, err := os.Open(from)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, err := r.sftp.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	part := path.Join(path.Dir(to), "."+rand.Text()+partSuffix)
+	dst, err := x.sftp.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return err
 	}
-	_, err = dst.ReadFromWithConcurrency(&progressReader{r: src, x: x}, 0)
+	n, err := dst.ReadFromWithConcurrency(&progressReader{r: src, x: x}, 0)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil && n != size {
+		err = io.ErrUnexpectedEOF
+	}
+	if err == nil {
+		err = x.ctx.Err()
+	}
+	if err == nil {
+		if _, ok := x.sftp.HasExtension("posix-rename" + "@openssh.com"); ok && to == x.replace {
+			err = x.sftp.PosixRename(part, to)
+		} else {
+			err = x.sftp.Rename(part, to)
+		}
+	}
 	if err != nil {
-		_ = r.sftp.Remove(to)
+		if x.ctx.Err() != nil {
+			go r.sftp.Remove(part)
+		} else {
+			_ = x.sftp.Remove(part)
+		}
 		return err
 	}
 	if x.at == "" {
@@ -653,7 +794,7 @@ func (r *remoteFiles) sftpPutFile(x *fileXfer, from, to string) error {
 // person answers.
 // Inputs: at, the path it would take; info, what is there (nil, nil: free).
 // Returns: the path to write, false to skip it.
-// Side effects: a replaced folder or file is removed first.
+// Side effects: a replaced folder is removed first. Files remain until publication.
 func (r *remoteFiles) place(x *fileXfer, at string, info func(string) (*remoteEntry, error), coming remoteEntry, where string) (string, bool, error) {
 	there, err := info(at)
 	if err != nil || there == nil {
@@ -685,6 +826,9 @@ func (r *remoteFiles) place(x *fileXfer, at string, info func(string) (*remoteEn
 			return "", false, x.ctx.Err()
 		}
 	}
+	if err := x.ctx.Err(); err != nil {
+		return "", false, err
+	}
 	// A file never replaces a folder, nor a folder a file: they go beside.
 	if policy == policyReplace && there.dir != coming.dir {
 		policy = policyBoth
@@ -710,10 +854,12 @@ func (r *remoteFiles) place(x *fileXfer, at string, info func(string) (*remoteEn
 	// Replace: a folder there is not merged into.
 	if there.dir {
 		if x.up {
-			err = r.sftp.RemoveAll(at)
+			err = x.sftp.RemoveAll(at)
 		} else {
 			err = os.RemoveAll(at)
 		}
+	} else if x.up {
+		x.replace = at
 	}
 	return at, true, err
 }
@@ -730,10 +876,12 @@ func localPath(top, rel string) (string, error) {
 
 // freeName is a local file's path, or "name (n).ext" beside it when that
 // is taken.
-func freeName(p string) string {
+func freeName(p string) (string, error) {
 	for n, at := 2, p; ; n++ {
 		if _, err := os.Lstat(at); errors.Is(err, fs.ErrNotExist) {
-			return at
+			return at, nil
+		} else if err != nil {
+			return "", err
 		}
 		at = filepath.Join(filepath.Dir(p), numbered(filepath.Base(p), n, false))
 	}
@@ -764,8 +912,8 @@ func localInfo(p string) (*remoteEntry, error) {
 }
 
 // remoteInfo is a remote file or folder, nil when there is none.
-func (r *remoteFiles) remoteInfo(p string) (*remoteEntry, error) {
-	st, err := r.sftp.Stat(p)
+func (x *fileXfer) remoteInfo(p string) (*remoteEntry, error) {
+	st, err := x.sftp.Stat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -807,7 +955,8 @@ func (p *progressReader) Read(b []byte) (int, error) {
 
 // scpDown copies a remote file into a local folder with SCP.
 func (r *remoteFiles) scpDown(x *fileXfer) error {
-	return r.scp(x, "-f", x.src, func(in io.Writer, out *bufio.Reader) error {
+	var part, to string
+	err := r.scp(x, "-f", x.src, func(in io.Writer, out *bufio.Reader) error {
 		return scpReceive(in, out, func(name string, size int64, body io.Reader) error {
 			x.size.Store(size)
 			// The server names what it sends: only a plain name, as
@@ -825,27 +974,12 @@ func (r *remoteFiles) scpDown(x *fileXfer) error {
 				}
 				return err
 			}
-			part := at + partSuffix
-			f, err := os.Create(part)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(&progress{w: f, x: x}, body)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err == nil {
-				err = os.Rename(part, at)
-			}
-			if err != nil {
-				_ = os.Remove(part)
-				return err
-			}
-			markDownloaded(at)
-			r.wrote(x, at)
-			return nil
+			to = at
+			part, err = stageDownload(x, body, at, size)
+			return err
 		})
 	})
+	return r.finishDownload(x, part, to, err)
 }
 
 // scpUp copies a local file into a remote folder with SCP; a folder is
@@ -894,14 +1028,18 @@ func (r *remoteFiles) scp(x *fileXfer, mode, p string, fn func(in io.Writer, out
 		return err
 	}
 	err = fn(in, bufio.NewReaderSize(out, 256<<10))
-	_ = in.Close()
-	if werr := sess.Wait(); err == nil && werr != nil {
-		var exit *ssh.ExitError
-		if !errors.As(werr, &exit) || exit.ExitStatus() != 0 {
-			err = werr
-		}
+	if err != nil {
+		return err
 	}
-	return err
+	_ = in.Close()
+	done := make(chan error, 1)
+	go func() { done <- sess.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-x.ctx.Done():
+		return x.ctx.Err()
+	}
 }
 
 // scpQuote quotes a path for the server's shell: double quotes for

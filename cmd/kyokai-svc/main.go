@@ -26,15 +26,19 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
 )
 
+// main hardens native library lookup before dispatching an engine or agent command.
 func main() {
+	fsutil.HardenDLLSearchOrder()
 	if len(os.Args) < 2 {
 		usage()
 	}
 	var err error
 	switch os.Args[1] {
 	case "run":
+		fsutil.RaiseFileLimit(nil)
 		err = run(os.Args[2:])
 	case "ctl":
 		os.Exit(ctl.Main("kyokai-svc ctl", os.Args[2:]))

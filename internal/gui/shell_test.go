@@ -56,6 +56,25 @@ func near(p color.RGBA, c s.Color) bool {
 	return d(p.R, c.R) && d(p.G, c.G) && d(p.B, c.B)
 }
 
+// TestToastExpiresWhileIdle checks timer ownership without engine redraws.
+func TestToastExpiresWhileIdle(t *testing.T) {
+	a := demoApp(t)
+	a.syncLater = true
+	tt := ui.NewTester(a.main.view, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	a.update(func() { a.setToast("saved", false) })
+	tt.Frame()
+	if !tt.HasText("saved") {
+		t.Fatal("toast did not appear")
+	}
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if tt.HasText("saved") {
+		t.Fatal("toast stuck on idle window")
+	}
+}
+
 // TestToastAboveSettings: a passing message raised while Settings is open
 // shows above its sheet, undimmed by the sheet's scrim. Regression: "Kyokai
 // is up to date." sat at the bottom of the panes, under the sheet that had

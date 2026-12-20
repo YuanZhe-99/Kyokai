@@ -3,7 +3,10 @@ package gui
 import (
 	"fmt"
 	"image"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +20,544 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
+
+// TestMobileInputLifetime exercises real key, native pointer and navigation events on a mounted stage.
+func TestMobileInputLifetime(t *testing.T) {
+	stubMobileKeepAwake(t)
+	for _, mode := range []string{"sheet", "rotate", "background", "back", "mouse", "close", "swap", "readonly", "heldMouse", "localMouse", "localDirect"} {
+		t.Run(mode, func(t *testing.T) {
+			a := demoApp(t)
+			a.syncLater = true
+			a.initMobile()
+			ms := a.mobile
+			local := mode == "localMouse" || mode == "localDirect"
+			if local || mode == "readonly" {
+				ms.host = nil
+			} else {
+				ms.host = &mockTouchHost{}
+			}
+			if mode == "localDirect" {
+				a.prefs.PointerMode = "touch"
+			}
+			a.prefs.KeepBackgroundSessions = true
+			v := a.newViewer("657365333", localapi.About{Name: "Desk", OS: "windows"}, desktopWant, false, 0)
+			v.phase = localapi.SessionInfo{ID: 1, State: "connected", Peer: localapi.About{Name: "Desk", OS: "windows"}}
+			v.control = mode != "readonly"
+			v.start = videoStart{Width: 1920, Height: 1080}
+			v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+			ms.activeSession = v.tabKey()
+			tt := ui.NewTester(a.MobileView, 844, 390)
+			defer tt.Close()
+			tt.Frame()
+			tt.Frame()
+			v.out = make(chan []byte, 16)
+			if mode == "close" {
+				v.close()
+				if ms.views[v.tabKey()] != nil {
+					t.Error("closed session still owns its input sinks")
+				}
+				return
+			}
+			if mode == "swap" {
+				swap := true
+				v.swap = &swap
+				tt.Resize(390, 844)
+				tt.Frame()
+				tt.Frame()
+				if err := tt.Click("Ctrl"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+				if err := tt.Click("c"); err != nil {
+					t.Fatal(err)
+				}
+				if len(v.out) == 0 {
+					t.Fatal("no Ctrl+C input")
+				}
+				if e := decodeQueuedInput(t, <-v.out); e.Code != 0xE05B || !e.Down {
+					t.Errorf("Ctrl swap: %+v", e)
+				}
+				return
+			}
+			if mode == "readonly" {
+				tt.PressButton(ui.Point{X: 300, Y: 180}, 0, 1)
+				tt.ReleaseButton(ui.Point{X: 300, Y: 180}, 0)
+				if len(v.out) != 0 || v.move != nil {
+					t.Errorf("local pointer sent to read-only viewer: %d packets", len(v.out))
+				}
+				return
+			}
+			if local {
+				buttons := func() []inputEvent {
+					var events []inputEvent
+					for len(v.out) > 0 {
+						if e := decodeQueuedInput(t, <-v.out); e.Action != "move" {
+							events = append(events, e)
+						}
+					}
+					return events
+				}
+				point := ui.Point{X: 300, Y: 180}
+				if mode == "localDirect" {
+					tt.PressButton(point, 0, 1)
+					tt.ReleaseButton(ui.Point{X: 500, Y: 180}, 0)
+					got := buttons()
+					if len(got) != 2 || got[0].Action != "down" || got[1].Action != "up" || got[1].X <= got[0].X {
+						t.Fatalf("direct release must use the final position: %+v", got)
+					}
+				}
+				tt.PressButton(point, 1, 1)
+				ms.menuSheetOpen = true
+				ms.bump()
+				tt.Frame()
+				got := buttons()
+				if len(got) != 2 || got[0].Action != "down" || got[1].Action != "up" || got[0].Button != 1 || got[1].Button != 1 {
+					t.Fatalf("local mouse button events when covered: %+v", got)
+				}
+				ms.menuSheetOpen = false
+				ms.bump()
+				tt.Frame()
+				tt.ReleaseButton(point, 1)
+				if len(v.out) != 0 {
+					t.Fatal("late local release reached the uncovered picture")
+				}
+				return
+			}
+			if mode == "mouse" || mode == "heldMouse" {
+				h := ms.touchHandler
+				if h == nil {
+					t.Fatal("capture unavailable")
+				}
+				h(androidhost.RawTouch{Kind: "mouse", Phase: "down", X: 300, Y: 180, Buttons: 2})
+				if mode == "mouse" {
+					h(androidhost.RawTouch{Kind: "mouse", Phase: "up", X: 300, Y: 180, Buttons: 0})
+				} else {
+					ms.menuSheetOpen = true
+					ms.bump()
+					tt.Frame()
+				}
+				if len(v.out) != 2 {
+					t.Fatalf("got %d mouse packets", len(v.out))
+				}
+				down, up := decodeQueuedInput(t, <-v.out), decodeQueuedInput(t, <-v.out)
+				if down.Button != 1 || up.Button != 1 || up.Action != "up" {
+					t.Errorf("wrong button released: %+v %+v", down, up)
+				}
+				return
+			}
+			tt.KeyPress(0, ui.KeyK)
+			if len(v.out) != 1 || !decodeQueuedInput(t, <-v.out).Down {
+				t.Fatal("active key did not reach the host")
+			}
+			switch mode {
+			case "sheet":
+				ms.menuSheetOpen = true
+				ms.bump()
+			case "rotate":
+				tt.Resize(390, 844)
+			case "background":
+				a.mobileEnterBackground()
+			case "back":
+				ms.activeSession = ""
+				ms.bump()
+			}
+			tt.Frame()
+			tt.Frame()
+			if len(v.out) != 1 {
+				t.Errorf("key release count %d", len(v.out))
+			} else if e := decodeQueuedInput(t, <-v.out); e.Down || e.Code != usKeyMap["k"].code {
+				t.Errorf("release %+v", e)
+			}
+			if mode == "rotate" {
+				tt.KeyPress(0, ui.KeyA)
+				ms.menuSheetOpen = true
+				ms.bump()
+				tt.Frame()
+				if len(v.out) != 2 {
+					t.Fatalf("covering the rotated picture produced %d packets, want press and release", len(v.out))
+				}
+				down, up := decodeQueuedInput(t, <-v.out), decodeQueuedInput(t, <-v.out)
+				if !down.Down || up.Down || down.Code != usKeyMap["a"].code || down.Code != up.Code {
+					t.Errorf("key after rotation: %+v %+v", down, up)
+				}
+			}
+			if mode == "sheet" || mode == "background" {
+				tt.KeyPress(0, ui.KeyA)
+				tt.KeyRelease(0, ui.KeyA)
+				if len(v.out) != 0 || ms.touchHandler != nil {
+					t.Errorf("covered viewer still accepts input: %d packets, capture=%t", len(v.out), ms.touchHandler != nil)
+				}
+				if mode == "sheet" {
+					ms.menuSheetOpen = false
+					ms.bump()
+				} else {
+					fakeClipIO(t, func() string { t.Error("read clipboard without a grant"); return "" }, func(string) { t.Error("unexpected clipboard write") })
+					a.mobileEnterForeground()
+					if len(v.out) != 1 || !strings.Contains(string(<-v.out), `"type":"clipboard-use"`) {
+						t.Fatal("foreground did not restore clipboard ownership cleanly")
+					}
+				}
+				tt.Frame()
+				tt.Frame()
+				tt.KeyRelease(0, ui.KeyK)
+				tt.KeyPress(0, ui.KeyA)
+				tt.KeyRelease(0, ui.KeyA)
+				if len(v.out) != 2 || ms.touchHandler == nil {
+					t.Errorf("wrong input after resume: %d packets, capture=%t", len(v.out), ms.touchHandler != nil)
+				}
+			}
+		})
+	}
+}
+
+// mobileInputDesk records what each connection in a reused service tab receives.
+type mobileInputDesk struct {
+	fakeRemoteDesk
+	buttons []uint8
+	keys    []bool
+}
+
+// pointer records the button mask sent with each movement or click.
+func (d *mobileInputDesk) pointer(_, _ int, buttons uint8) error {
+	d.buttons = append(d.buttons, buttons)
+	return nil
+}
+
+// key records each key press and release on this connection.
+func (d *mobileInputDesk) key(_ remoteKey, down bool) error {
+	d.keys = append(d.keys, down)
+	return nil
+}
+
+// TestMobileServiceReconnect replaces the client in a mounted tab while the user holds a key and a mouse button.
+func TestMobileServiceReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		service string
+		local   bool
+	}{{serviceRDP, false}, {serviceVNC, false}, {serviceRDP, true}, {serviceVNC, true}} {
+		name := tc.service
+		if tc.local {
+			name += "/local"
+		}
+		t.Run(name, func(t *testing.T) {
+			a := demoApp(t)
+			a.syncLater = true
+			a.initMobile()
+			if tc.local {
+				a.mobile.host = nil
+				a.prefs.PointerMode = "touch"
+			} else {
+				a.mobile.host = &mockTouchHost{}
+			}
+			a.prefs.SplitKeyboard = true
+			const device = "111222333"
+			s := &serviceTab{app: a, device: device, service: tc.service, key: serviceKey(device, tc.service)}
+			a.services[s.key] = s
+			a.mobile.activeSession = s.key
+			connect := func() *mobileInputDesk {
+				desk := &mobileInputDesk{}
+				sc := newScreen(s)
+				sc.desk = desk
+				sc.resize(320, 180)
+				sc.bm = ui.NewBitmap(sc.pics[0])
+				s.settle(sc, nil, nil)
+				s.bump()
+				return desk
+			}
+			old := connect()
+			tt := ui.NewTester(a.MobileView, 904, 1000)
+			defer tt.Close()
+			tt.Frame()
+			tt.Frame()
+			if tc.local {
+				point := ui.Point{X: 300, Y: 180}
+				tt.PressButton(point, 1, 1)
+				next := connect()
+				tt.Frame()
+				tt.Frame()
+				tt.ReleaseButton(point, 1)
+				if !slices.Equal(old.buttons, []uint8{4, 0}) || len(next.buttons) != 0 {
+					t.Errorf("local mouse masks on old and new clients: %v, %v", old.buttons, next.buttons)
+				}
+				return
+			}
+			first := a.mobile.touchHandler
+			if first == nil {
+				t.Fatal("initial picture did not accept input")
+			}
+			down := androidhost.RawTouch{Kind: "mouse", Phase: "down", Buttons: 2, X: 300, Y: 180}
+			up := androidhost.RawTouch{Kind: "mouse", Phase: "up", X: 300, Y: 180}
+			first(down)
+			tt.KeyPress(0, ui.KeyK)
+			next := connect()
+			tt.Frame()
+			tt.Frame()
+			current := a.mobile.touchHandler
+			if current == nil {
+				t.Fatal("replacement picture did not accept input")
+			}
+			// A callback held by the retired picture must no longer accept a gesture.
+			first(down)
+			first(up)
+			current(up)
+			tt.KeyRelease(0, ui.KeyK)
+			current(down)
+			current(up)
+			tt.KeyPress(0, ui.KeyA)
+			tt.KeyRelease(0, ui.KeyA)
+			for _, zone := range []int{1, 2} {
+				current(androidhost.RawTouch{Kind: "touch", Zone: zone, Phase: "down", X: 100, Y: 100})
+				current(androidhost.RawTouch{Kind: "touch", Zone: zone, Phase: "move", X: 125, Y: 100})
+				current(androidhost.RawTouch{Kind: "touch", Zone: zone, Phase: "up", X: 125, Y: 100})
+			}
+			if !slices.Equal(old.buttons, []uint8{4, 0}) || !slices.Equal(next.buttons, []uint8{4, 0, 0, 0}) {
+				t.Errorf("pointer masks on old and new clients: %v, %v", old.buttons, next.buttons)
+			}
+			if !slices.Equal(old.keys, []bool{true, false}) || !slices.Equal(next.keys, []bool{true, false}) {
+				t.Errorf("keys on old and new clients: %v, %v", old.keys, next.keys)
+			}
+			if writes := tt.OwnedWrites(); len(writes) != 0 {
+				t.Errorf("signal writes while rebuilding the service viewer: %v", writes)
+			}
+		})
+	}
+}
+
+// TestMobileCacheScope simulates a missing native host without touching the real cache.
+func TestMobileCacheScope(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"} {
+		t.Setenv(name, dir)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil || !strings.HasPrefix(cache, dir) {
+		t.Skip("no isolated cache")
+	}
+	other := filepath.Join(cache, "received", "another-app.txt")
+	if err := os.MkdirAll(filepath.Dir(other), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := new(App)
+	a.initMobile()
+	if b, err := os.ReadFile(other); err != nil || string(b) != "keep" {
+		t.Error("startup removed another application's file")
+	}
+	src := filepath.Join(dir, "clipboard.txt")
+	if err := os.WriteFile(src, []byte("copy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := a.mobileHandleHostClipboard(clipPacket{Paths: []string{src}})
+	if len(got) != 1 || filepath.Dir(filepath.Dir(got[0])) != filepath.Join(cache, "Kyokai", "received") {
+		t.Error("received file escaped application cache")
+	}
+}
+
+// TestMobileAdaptiveInsets follows the same screen across IME and hinge transitions.
+func TestMobileAdaptiveInsets(t *testing.T) {
+	a := demoApp(t)
+	a.initMobile()
+	a.prefs.NavPlacement = "side_on_wide"
+	var inset float32
+	tt := ui.NewTester(func() {
+		a.MobileView()
+		c := ui.Current()
+		ui.Effect(func() { inset = a.mobileNavInset(c) })
+	}, 390, 840)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	tt.Frame()
+	tt.SetInsets(0, 0, 120, 0)
+	tt.Frame()
+	if inset != 16 {
+		t.Errorf("keyboard at 120dp reserves %v, want 16", inset)
+	}
+	tt.SetInsets(0, 0, 24, 0)
+	tt.Resize(620, 990)
+	tt.Frame()
+	if inset != 92 {
+		t.Errorf("tall portrait reserves %v, want 92", inset)
+	}
+	tt.Resize(560, 800)
+	a.mobile.posture = androidhost.Posture{HalfOpened: true, Orientation: "vertical"}
+	a.mobile.bump()
+	tt.Frame()
+	if inset != 20 {
+		t.Errorf("vertical hinge reserves %v, want 20", inset)
+	}
+	a.mobile.posture = androidhost.Posture{HalfOpened: true, Orientation: "horizontal"}
+	a.mobile.bump()
+	tt.Frame()
+	if inset != 92 {
+		t.Errorf("horizontal fold reserves %v, want 92", inset)
+	}
+	tt.Resize(960, 420)
+	tt.Frame()
+	if inset != 92 {
+		t.Errorf("short landscape window reserves %v, want 92", inset)
+	}
+}
+
+// TestMobilePredictiveBack exercises real route gestures and session input ownership.
+func TestMobilePredictiveBack(t *testing.T) {
+	a := demoApp(t)
+	a.initMobile()
+	ms := a.mobile
+	th := &mockTouchHost{}
+	ms.host = th
+	ms.selectedDev = "657365333"
+	v := makeMobileConnectedViewer(t, a, ms.selectedDev, 1920, 1080)
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	defer tt.Close()
+	settle := func(path string) {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if got := ms.router.Path(); got != path {
+			t.Fatalf("got route %s, want %s", got, path)
+		}
+	}
+	settle("/session")
+	u := ms.views[v.tabKey()]
+	if u == nil || !u.kbOpen {
+		t.Fatal("no keyboard in portrait session")
+	}
+	tt.Key(0, ui.KeyBack)
+	settle("/session")
+	if u.kbOpen {
+		t.Fatal("Back did not dismiss the keyboard")
+	}
+	ms.clipSheetOpen = true
+	ms.bump()
+	settle("/session")
+	// Android offers Escape to the top modal before forwarding Back to a page.
+	tt.Key(0, ui.KeyEscape)
+	settle("/session")
+	if ms.clipSheetOpen {
+		t.Fatal("Back did not dismiss the clipboard")
+	}
+	gesture := ms.router.BeginBack()
+	if gesture == nil {
+		t.Fatal("session preview unavailable")
+	}
+	gesture.Update(.4)
+	tt.Frame()
+	gesture.Cancel()
+	settle("/session")
+	if ms.activeSession != v.tabKey() || !th.captured {
+		t.Fatal("cancel lost the active viewer or its input")
+	}
+	ms.router.BeginBack().Finish()
+	settle("/device")
+	if ms.activeSession != "" || ms.selectedDev == "" || th.captured {
+		t.Fatal("Back leaked input or skipped device details")
+	}
+	ms.router.BeginBack().Finish()
+	settle("/")
+	if ms.selectedDev != "" || ms.router.BeginBack() != nil {
+		t.Fatal("root intercepted Back")
+	}
+	ms.router.Forward()
+	settle("/")
+	ms.navTab, ms.settingsOpen, ms.settingsPage = 2, true, mobSetDevice
+	ms.bump()
+	settle("/settings")
+	ms.router.BeginBack().Finish()
+	settle("/")
+	if ms.settingsOpen {
+		t.Fatal("settings page survived committed pop")
+	}
+}
+
+// TestMobileModalAndWideBack keeps Back inside full-screen editors and split selections.
+func TestMobileModalAndWideBack(t *testing.T) {
+	a := demoApp(t)
+	a.initMobile()
+	ms := a.mobile
+	ms.selectedDev = "657365333"
+	tt := ui.NewTester(a.MobileView, 904, 900)
+	defer tt.Close()
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	if ms.selectedDev != "" {
+		t.Error("wide selection did not accept Back")
+	}
+	ms.arrangeSheetOpen = true
+	ms.bump()
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if ms.arrangeSheetOpen {
+		t.Error("display overlay blocked Back")
+		ms.arrangeSheetOpen = false
+		ms.bump()
+	}
+	a.openMobileProfileEditor(DisplayProfile{Name: "Draft"}, true)
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if ms.profEditOpen {
+		t.Error("profile overlay blocked Back")
+	}
+}
+
+// TestMobileHiddenStatus keeps the latest engine snapshot without hidden redraws.
+func TestMobileHiddenStatus(t *testing.T) {
+	a := demoApp(t)
+	a.initMobile()
+	a.ensureSigs()
+	a.syncLater = true
+	a.SetVisible(true)
+	var text string
+	frames := 0
+	tt := ui.NewTester(func() {
+		ui.Effect(func() { a.statusRev.Get(); a.mu.Lock(); text = a.status.DeviceID; a.mu.Unlock(); frames++ })
+	}, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+	initial := frames
+	a.SetVisible(false)
+	for _, id := range []string{"643212345", "643212346"} {
+		a.updateStatus(func() { a.status.DeviceID = id })
+		tt.Frame()
+	}
+	if frames != initial {
+		t.Error("hidden status pushes caused redraws")
+	}
+	a.SetVisible(true)
+	tt.Frame()
+	if frames != initial+1 || text != "643212346" {
+		t.Fatalf("resume displayed %q in %d refreshes", text, frames-initial)
+	}
+}
+
+// TestMobileVerticalFold keeps a book-style hinge from opening a tabletop keyboard.
+func TestMobileVerticalFold(t *testing.T) {
+	a := demoApp(t)
+	a.initMobile()
+	a.prefs.LaptopMode = true
+	a.prefs.AutoKeyboard = new(false)
+	a.mobile.posture = androidhost.Posture{HalfOpened: true, Orientation: "vertical"}
+	makeMobileConnectedViewer(t, a, "657365333", 1920, 1080)
+	tt := ui.NewTester(a.MobileView, 904, 900)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Space"); ok {
+		t.Fatal("vertical fold consumed half of the remote desktop for the keyboard")
+	}
+}
+
+// TestMobilePartialPalette guards against transparent controls when system colors are incomplete.
+func TestMobilePartialPalette(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		mc := resolveMobileColors(dark, androidhost.MaterialPalette{Available: true, PrimaryLight: 0xffffffff, PrimaryDark: 0xff000000})
+		if mc.Surface.A != 255 || mc.OnPrimary.A != 255 || mc.KbTray.A != 255 || contrast(mc.OnPrimary, mc.Primary) < 4.5 {
+			t.Errorf("dark=%v: missing or unreadable colors", dark)
+		}
+	}
+}
 
 func TestMobileViewsResponsiveAndLocales(t *testing.T) {
 	sizes := []struct {
@@ -277,7 +818,8 @@ func TestMobileCompactSettingsDrilldownAndSessionOrder(t *testing.T) {
 		}
 	}
 
-	// Touchpad SetSink updates picture dimensions after initial zero-size frame.
+	// Drive the mounted pads after a zero-size frame. Cancel the first sample's
+	// gain so a 100-point gesture moves exactly a quarter of the new picture.
 	v := a.viewerFor("111000999")
 	v.mu.Lock()
 	v.phase = localapi.SessionInfo{State: "connected", DeviceID: "111000999", Peer: localapi.About{Name: "Alpha"}}
@@ -285,14 +827,24 @@ func TestMobileCompactSettingsDrilldownAndSessionOrder(t *testing.T) {
 	v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 36)))
 	v.control = true
 	v.mu.Unlock()
+	a.prefs.PointerSpeed = 1 / float32(TouchpadGain(0))
 	sink0 := &kyokaiTouchpadSink{v: v, picW: 0, picH: 0}
 	u := a.mobileEnsureViewerUI(v.tabKey(), sink0)
 	sink0.ui = u
 	sink1 := &kyokaiTouchpadSink{v: v, ui: u, picW: 400, picH: 225, viewW: 400, viewH: 225}
-	_ = a.mobileEnsureViewerUI(v.tabKey(), sink1)
-	sink1.Move(100, 0)
+	a.mobileEnsureViewerUI(v.tabKey(), sink1)
+	now := time.Now()
+	u.pad.Down(0, 0, 0, now)
+	u.pad.Move(0, 100, 0, now.Add(20*time.Millisecond))
+	u.pad.Up(0, now.Add(40*time.Millisecond))
 	if u.curX <= 0.7 || u.curX >= 0.8 {
 		t.Fatalf("Touchpad SetSink did not update picture width: curX = %.3f, want ~0.75", u.curX)
+	}
+	u.kb.pad.Down(0, 100, 0, now)
+	u.kb.pad.Move(0, 0, 0, now.Add(20*time.Millisecond))
+	u.kb.pad.Up(0, now.Add(40*time.Millisecond))
+	if u.curX <= 0.49 || u.curX >= 0.51 {
+		t.Fatalf("split keyboard used stale picture width: curX = %.3f, want ~0.50", u.curX)
 	}
 
 	// Split-keyboard center touchpad does not snap curX/curY back to stale host
@@ -306,7 +858,7 @@ func TestMobileCompactSettingsDrilldownAndSessionOrder(t *testing.T) {
 	wtt := ui.NewTester(a.MobileView, 904, 1000)
 	wtt.Frame()
 	wtt.Frame() // second frame so stage.LayoutBounds() has non-zero picture dimensions
-	now := time.Now()
+	now = time.Now()
 	u.kb.pad.Down(0, 20, 20, now)
 	u.kb.pad.Move(0, 120, 20, now.Add(20*time.Millisecond))
 	movedX := u.curX
@@ -1557,6 +2109,9 @@ func (m *mockTouchHost) SetTouchBounds(capture bool, _, _, _, _, _, _, _, _, ex1
 
 func (m *mockTouchHost) SetSessions(string) {}
 
+// ClipboardImage keeps foreground tests away from the system clipboard.
+func (m *mockTouchHost) ClipboardImage(string) androidhost.ClipImage { return androidhost.ClipImage{} }
+
 // TestMobileKeyboardMutualExclusionAndOverlayTouchBlock verifies that:
 //  1. A connected mobile viewer stage does not trigger Android's system IME
 //     while Kyokai's custom keyboard is open (no TextInputClient on mobile stage).
@@ -1786,7 +2341,7 @@ func TestMobileFloatingDockClearanceAndSettingsNoSnapBack(t *testing.T) {
 	a.mobile.navTab = 2
 	a.mobile.settingsPage = mobSetDevice
 	a.mobile.bump()
-	ttWide := ui.NewTester(a.MobileView, 960, 420)
+	ttWide := ui.NewTester(a.MobileView, 960, 480)
 	defer ttWide.Close()
 	ttWide.Frame()
 	ttWide.Frame()
@@ -1818,6 +2373,45 @@ func TestMobileFloatingDockClearanceAndSettingsNoSnapBack(t *testing.T) {
 	}
 	if se := ttWide.StaticEffects(); len(se) > 0 {
 		t.Fatalf("wide settings static effects: %v", se)
+	}
+}
+
+// TestMobileWatchNavigation keeps a selected device in the status lease only
+// while its detail is visible, even as a worker refreshes the lease during Back.
+func TestMobileWatchNavigation(t *testing.T) {
+	a := demoApp(t)
+	a.initMobile()
+	defer a.cancel()
+	const device = "657365333"
+	a.mobile.selectedDev = device
+	hosts := func() []string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.statusHosts()
+	}
+	check := func(want ...string) {
+		t.Helper()
+		if got := hosts(); !slices.Equal(got, want) {
+			t.Fatalf("watched hosts %v, want %v", got, want)
+		}
+	}
+	check(device)
+	for _, step := range []struct {
+		change func()
+		want   []string
+	}{
+		{func() { a.selectMobileNavTab(1) }, nil},
+		{func() { a.selectMobileNavTab(0) }, []string{device}},
+		{a.mobileBack, nil},
+	} {
+		done := make(chan struct{})
+		go func() {
+			_ = hosts()
+			close(done)
+		}()
+		step.change()
+		<-done
+		check(step.want...)
 	}
 }
 

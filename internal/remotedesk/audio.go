@@ -7,14 +7,14 @@ import (
 
 const outputAudioRate = 48000
 
-// AudioResampler converts incoming PCM audio packets (8..96 kHz, 1 or 2
+// AudioResampler converts incoming PCM audio packets (8..192 kHz, 1 or 2
 // channels, 16-bit signed LE or 32-bit float LE) into interleaved 48 kHz
 // stereo float32 samples suitable for Kyokai's liveSound player.
 type AudioResampler struct {
 	sampleRate    int
 	channels      int
 	bitsPerSample int
-	out           []float32
+	remainder     int64 // Fractional output frames in units of 1/sampleRate.
 }
 
 // Configure sets the input PCM format for subsequent Convert calls.
@@ -33,6 +33,7 @@ func (r *AudioResampler) Configure(sampleRate, channels, bitsPerSample int) {
 	r.sampleRate = sampleRate
 	r.channels = channels
 	r.bitsPerSample = bitsPerSample
+	r.remainder = 0
 }
 
 // Convert decodes one raw PCM packet and resamples it to 48 kHz stereo float32.
@@ -78,7 +79,9 @@ func (r *AudioResampler) Convert(raw []byte) []float32 {
 		return out
 	}
 
-	outFrames := int(int64(inFrames) * outputAudioRate / int64(r.sampleRate))
+	total := int64(inFrames)*outputAudioRate + r.remainder
+	outFrames := int(total / int64(r.sampleRate))
+	r.remainder = total % int64(r.sampleRate)
 	if outFrames <= 0 {
 		return nil
 	}

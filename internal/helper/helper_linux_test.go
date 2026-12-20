@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+// TestPkexecOperator checks the UID supplied by polkit without starting a system service.
+func TestPkexecOperator(t *testing.T) {
+	for _, c := range []struct {
+		caller string
+		uid    uint32
+		ok     bool
+	}{{"", 1000, true}, {"1000", 1000, true}, {"1001", 1000, false}, {"-1", 1, false}, {"4294967296", 0, false}} {
+		if (checkOperator(c.caller, c.uid) == nil) != c.ok {
+			t.Errorf("operator check for %q", c.caller)
+		}
+	}
+}
+
 // TestGroupGID: the kyokai group is read from /etc/group's text, by its
 // exact name.
 func TestGroupGID(t *testing.T) {

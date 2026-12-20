@@ -284,6 +284,8 @@ pub struct Frame {
     pub flags: u8,
     pub pts_us: u64,
     pub data: Vec<u8>,
+    /// Only consecutive deltas can follow the previous completed frame.
+    missing_reference: bool,
 }
 
 /// Reads a media chunk's frame number when it is the frame's last chunk.
@@ -319,6 +321,8 @@ pub fn last_stream_chunk(chunk: &[u8]) -> Option<(u8, u32)> {
 #[derive(Default)]
 pub struct Reassembler {
     frame: Option<u32>,
+    /// Last complete wire number. A partial reset must not erase a gap.
+    completed: Option<u32>,
     next: u16,
     flags: u8,
     pts_us: u64,
@@ -405,10 +409,13 @@ impl Reassembler {
             return None;
         }
         self.frame = None;
+        let previous = self.completed.replace(frame);
         Some(Frame {
             flags: self.flags,
             pts_us: self.pts_us,
             data: std::mem::take(&mut self.data),
+            missing_reference: self.flags & KEY_FRAME == 0
+                && previous != Some(frame.wrapping_sub(1)),
         })
     }
 }
@@ -496,7 +503,8 @@ pub struct Queue {
 
 /// A queue's packets and state.
 struct Inner {
-    packets: VecDeque<Vec<u8>>,
+    /// Local arrival times keep host clock changes and PTS resets out of queue age.
+    packets: VecDeque<(Instant, Vec<u8>)>,
     queued_bytes: usize,
     keep_frames: usize,
     max_bytes: usize,
@@ -530,7 +538,7 @@ impl Inner {
     fn retain_packets(&mut self, mut keep: impl FnMut(usize, &Vec<u8>) -> bool) {
         let mut idx = 0usize;
         let mut bytes = 0usize;
-        self.packets.retain(|p| {
+        self.packets.retain(|(_, p)| {
             let ok = keep(idx, p);
             idx += 1;
             if ok {
@@ -542,11 +550,36 @@ impl Inner {
     }
 
     fn remove_packet(&mut self, idx: usize) {
-        if let Some(p) = self.packets.remove(idx) {
+        if let Some((_, p)) = self.packets.remove(idx) {
             self.queued_bytes = self.queued_bytes.saturating_sub(p.len());
         }
     }
+
+    /// Detects sustained local backlog on one display, including an optional
+    /// incoming key frame. A single still picture and a burst arriving together
+    /// do not qualify, regardless of their age on the host.
+    fn behind(&self, stream: Option<u8>, incoming: Option<Instant>) -> bool {
+        if self.packets.len() + usize::from(incoming.is_some()) < 3 {
+            return false;
+        }
+        let mut arrivals = self
+            .packets
+            .iter()
+            .filter_map(|(at, p)| match (stream, p.as_slice()) {
+                (None, [packet::FRAME, ..]) => Some(*at),
+                (Some(id), [packet::STREAM_FRAME, s, ..]) if id == *s => Some(*at),
+                _ => None,
+            })
+            .chain(incoming);
+        let (Some(first), Some(last)) = (arrivals.next(), arrivals.next_back()) else {
+            return false;
+        };
+        last.saturating_duration_since(first) >= VIDEO_BACKLOG && arrivals.next().is_some()
+    }
 }
+
+/// Start catching up at the same delay that streaming diagnostics flag as a spike.
+const VIDEO_BACKLOG: Duration = Duration::from_millis(crate::diag::SPIKE_WARN_MS as u64);
 
 /// How long after its last packet a reader counts as gone.
 const READER_GONE: Duration = Duration::from_secs(2);
@@ -596,16 +629,67 @@ impl Queue {
         self.inner.lock().map(|q| q.queued_bytes).unwrap_or(0)
     }
 
+    /// Hands a last chunk's result to the viewer. A failed assembly or a gap
+    /// breaks that display's prediction chain until a key frame arrives.
+    pub fn push_frame(&self, stream: Option<u8>, frame: Option<Frame>) {
+        let Some(f) = frame.filter(|f| !f.missing_reference) else {
+            if let Ok(mut q) = self.inner.lock() {
+                if let Some(id) = stream {
+                    q.skipping_streams.insert(id, true);
+                } else {
+                    q.skipping = true;
+                }
+            }
+            return;
+        };
+        let mut packet = Vec::with_capacity(10 + usize::from(stream.is_some()) + f.data.len());
+        if let Some(id) = stream {
+            packet.extend_from_slice(&[packet::STREAM_FRAME, id]);
+        } else {
+            packet.push(packet::FRAME);
+        }
+        packet.push(f.flags);
+        packet.extend_from_slice(&f.pts_us.to_be_bytes());
+        packet.extend_from_slice(&f.data);
+        self.push(packet);
+    }
+
+    /// Retires a previous stream's pictures and key requests without touching
+    /// input state, clipboard history or other packets in the shared queue.
+    pub fn reset_video(&self) {
+        if let Ok(mut q) = self.inner.lock() {
+            q.retain_packets(|_, p| {
+                !matches!(
+                    p[0],
+                    packet::VIDEO_START | packet::FRAME | packet::STREAM_FRAME
+                )
+            });
+            q.skipping = false;
+            q.skipping_streams.clear();
+        }
+    }
+
     /// Adds a packet. A newer stats, pointer, displays, actions or codecs
     /// packet replaces one still waiting. A frame that exceeds `keep_frames` or
     /// the total byte budget (`max_bytes`) drops waiting frames of that stream
     /// (keeping the newest key frame when it fits) and skips until the next key
     /// frame (`waiting_for_key`).
     pub fn push(&self, packet: Vec<u8>) {
+        self.push_at(packet, Instant::now());
+    }
+
+    /// Queues a packet at its local arrival time, independent of the host clock.
+    fn push_at(&self, packet: Vec<u8>, now: Instant) {
         let Ok(mut q) = self.inner.lock() else {
             return;
         };
-        if q.closed {
+        if q.closed || packet.is_empty() {
+            return;
+        }
+        // Reject a single impossible non-frame before replacing any useful packet.
+        // Frames must still go through the decoder's key-frame recovery below.
+        if packet.len() > q.max_bytes && !matches!(packet[0], packet::FRAME | packet::STREAM_FRAME)
+        {
             return;
         }
         match packet.first() {
@@ -615,7 +699,7 @@ impl Queue {
                 if q.packets
                     .iter()
                     .rev()
-                    .find(|p| p.first() == Some(&packet::VIDEO_START))
+                    .find_map(|(_, p)| (p.first() == Some(&packet::VIDEO_START)).then_some(p))
                     == Some(&packet) =>
             {
                 return;
@@ -634,15 +718,18 @@ impl Queue {
                 } else {
                     KEEP_CLIPBOARD
                 };
-                let waiting = q
+                let mut waiting = q
                     .packets
                     .iter()
-                    .filter(|p| p.first() == Some(&kind))
+                    .filter(|(_, p)| p.first() == Some(&kind))
                     .count();
-                if waiting >= keep
-                    && let Some(i) = q.packets.iter().position(|p| p.first() == Some(&kind))
-                {
+                while waiting >= keep || q.queued_bytes.saturating_add(packet.len()) > q.max_bytes {
+                    let Some(i) = q.packets.iter().position(|(_, p)| p.first() == Some(&kind))
+                    else {
+                        return;
+                    };
                     q.remove_packet(i);
+                    waiting -= 1;
                 }
             }
             Some(&packet::FRAME) => {
@@ -655,10 +742,10 @@ impl Queue {
                 let frames = q
                     .packets
                     .iter()
-                    .filter(|p| p.first() == Some(&packet::FRAME))
+                    .filter(|(_, p)| p.first() == Some(&packet::FRAME))
                     .count();
                 let over_bytes = q.queued_bytes.saturating_add(packet.len()) > q.max_bytes;
-                if frames >= q.keep_frames || over_bytes {
+                if frames >= q.keep_frames || over_bytes || (key && q.behind(None, Some(now))) {
                     // Before a frame that is not a key frame, the newest key
                     // frame waiting stays, alone: a reader that has not
                     // caught up (a viewer still opening) gets one picture it
@@ -667,7 +754,7 @@ impl Queue {
                     let keep = if key {
                         None
                     } else {
-                        q.packets.iter().rposition(|p| {
+                        q.packets.iter().rposition(|(_, p)| {
                             p.first() == Some(&packet::FRAME)
                                 && p.get(1).is_some_and(|f| f & KEY_FRAME != 0)
                         })
@@ -698,16 +785,19 @@ impl Queue {
                 let frames = q
                     .packets
                     .iter()
-                    .filter(|p| {
+                    .filter(|(_, p)| {
                         p.first() == Some(&packet::STREAM_FRAME) && p.get(1) == Some(&stream)
                     })
                     .count();
                 let over_bytes = q.queued_bytes.saturating_add(packet.len()) > q.max_bytes;
-                if frames >= q.keep_frames || over_bytes {
+                if frames >= q.keep_frames
+                    || over_bytes
+                    || (key && q.behind(Some(stream), Some(now)))
+                {
                     let keep = if key {
                         None
                     } else {
-                        q.packets.iter().rposition(|p| {
+                        q.packets.iter().rposition(|(_, p)| {
                             p.first() == Some(&packet::STREAM_FRAME)
                                 && p.get(1) == Some(&stream)
                                 && p.get(2).is_some_and(|f| f & KEY_FRAME != 0)
@@ -730,22 +820,28 @@ impl Queue {
             }
             _ => {}
         }
-        q.queued_bytes = q.queued_bytes.saturating_add(packet.len());
-        q.packets.push_back(packet);
+        if q.queued_bytes.saturating_add(packet.len()) > q.max_bytes {
+            return;
+        }
+        q.queued_bytes += packet.len();
+        q.packets.push_back((now, packet));
         self.ready.notify_one();
     }
 
-    /// Whether a reader that fell behind waits for the next key frame,
-    /// which the session then asks the host for: frames are left out, and
-    /// a reader took a packet within READER_GONE (no viewer, no request).
-    pub fn waiting_for_key(&self) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|q| q.skipping && q.read.is_some_and(|t| t.elapsed() < READER_GONE))
+    /// Reports loss or sustained backlog on the arriving display while a
+    /// reader is active. Before actual loss it can still decode every delta.
+    pub fn waiting_for_key(&self, stream: Option<u8>) -> bool {
+        self.inner.lock().is_ok_and(|q| {
+            let skipping = match stream {
+                Some(id) => q.skipping_streams.get(&id) == Some(&true),
+                None => q.skipping,
+            };
+            q.read.is_some_and(|t| t.elapsed() < READER_GONE)
+                && (skipping || q.behind(stream, None))
+        })
     }
 
-    /// Multiplexed display streams that dropped frames for a slow reader
-    /// and are waiting for a key frame.
+    /// Reports the displays needing a fresh key frame for an active reader.
     pub fn waiting_for_key_streams(&self) -> Vec<u8> {
         self.inner
             .lock()
@@ -756,7 +852,7 @@ impl Queue {
                 let mut out: Vec<u8> = q
                     .skipping_streams
                     .iter()
-                    .filter_map(|(&s, &skip)| skip.then_some(s))
+                    .filter_map(|(&s, &skip)| (skip || q.behind(Some(s), None)).then_some(s))
                     .collect();
                 out.sort_unstable();
                 out
@@ -769,7 +865,7 @@ impl Queue {
         let deadline = Instant::now() + timeout;
         let mut q = self.inner.lock().map_err(|_| Empty::Closed)?;
         loop {
-            if let Some(p) = q.packets.pop_front() {
+            if let Some((_, p)) = q.packets.pop_front() {
                 q.queued_bytes = q.queued_bytes.saturating_sub(p.len());
                 q.read = Some(Instant::now());
                 return Ok(p);
@@ -859,6 +955,49 @@ impl TestPattern {
 mod tests {
     use super::*;
 
+    /// Audio and clipboard history share the frame budget even below their packet limits.
+    #[test]
+    fn mixed_media_stays_bounded_and_sound_recovers() {
+        for kind in [packet::AUDIO, packet::CLIPBOARD] {
+            let q = Queue::with_limits(3, 9);
+            q.push(vec![packet::FRAME, KEY_FRAME, 0]);
+            for i in 1..=5 {
+                q.push(vec![kind, i, i]);
+                assert!(
+                    q.queued_bytes() <= 9,
+                    "kind {kind} exceeded the shared budget"
+                );
+            }
+            q.push(vec![kind; 10]);
+            assert_eq!(
+                q.pop(Duration::ZERO).unwrap(),
+                [packet::FRAME, KEY_FRAME, 0]
+            );
+            for i in [4, 5] {
+                assert_eq!(q.pop(Duration::ZERO).unwrap(), [kind, i, i]);
+            }
+            assert_eq!(q.pop(Duration::ZERO), Err(Empty::Timeout));
+            q.push(vec![kind, 6]);
+            q.close();
+            assert_eq!(q.pop(Duration::ZERO).unwrap(), [kind, 6]);
+            assert_eq!(q.pop(Duration::ZERO), Err(Empty::Closed));
+        }
+    }
+
+    /// Descriptions and state changes must respect the same ceiling as frames.
+    #[test]
+    fn queued_descriptions_and_stats_obey_the_byte_limit() {
+        let q = Queue::with_limits(3, 6);
+        q.push(vec![packet::VIDEO_START, 1]);
+        q.push(vec![packet::STATS, 1]);
+        q.push(vec![packet::VIDEO_START, 2]);
+        q.push(vec![packet::STATS; 7]);
+        assert!(q.queued_bytes() <= 6);
+        assert_eq!(q.pop(Duration::ZERO).unwrap(), [packet::VIDEO_START, 1]);
+        assert_eq!(q.pop(Duration::ZERO).unwrap(), [packet::STATS, 1]);
+        assert_eq!(q.pop(Duration::ZERO).unwrap(), [packet::VIDEO_START, 2]);
+    }
+
     /// Sound waits at most KEEP_SOUND packets for a slow reader, the oldest
     /// going first, and never makes video frames go.
     #[test]
@@ -928,7 +1067,7 @@ mod tests {
         for n in 0..5 {
             q.push(frame(n, n == 0));
         }
-        assert!(!q.waiting_for_key());
+        assert!(!q.waiting_for_key(None));
         q.push(frame(5, true));
         assert_eq!(q.pop(Duration::ZERO).unwrap(), frame(0, true));
         assert_eq!(q.pop(Duration::ZERO).unwrap(), frame(5, true));
@@ -937,14 +1076,14 @@ mod tests {
         q.push(frame(0, true));
         q.push(frame(1, false));
         q.push(frame(2, false));
-        assert!(!q.waiting_for_key());
+        assert!(!q.waiting_for_key(None));
         // A fourth frame finds the reader behind: the frames after the key
         // frame go, and so do the frames until the next key frame.
         q.push(frame(3, false));
-        assert!(q.waiting_for_key());
+        assert!(q.waiting_for_key(None));
         q.push(frame(4, false));
         q.push(frame(5, true));
-        assert!(!q.waiting_for_key());
+        assert!(!q.waiting_for_key(None));
         q.push(frame(6, false));
         // The newest key frame waiting is the one that stays.
         q.push(frame(7, false));
@@ -955,7 +1094,7 @@ mod tests {
             got,
             vec![vec![packet::VIDEO_START], frame(5, true), frame(8, true)]
         );
-        assert!(!q.waiting_for_key());
+        assert!(!q.waiting_for_key(None));
     }
 
     /// Regression: with no viewer open, the descriptions a key frame
@@ -1163,5 +1302,126 @@ mod tests {
         // Draining frees queued_bytes back to 0.
         while q.pop(Duration::ZERO).is_ok() {}
         assert_eq!(q.queued_bytes(), 0);
+    }
+
+    /// Losing one read every two minutes at 25 fps must not leave the viewer
+    /// permanently behind when the reader resumes the producer's exact rate.
+    #[test]
+    fn long_session_reader_catches_up_before_the_frame_limit() {
+        let q = Queue::with_limits(PROD_KEEP_FRAMES, MAX_QUEUE_BYTES);
+        let start = Instant::now();
+        let (mut previous, mut peak_ms, mut requests) = (0, 0, 0);
+        let mut key = true;
+        for n in 1..=90_000u64 {
+            let mut frame = vec![packet::FRAME, if key { KEY_FRAME } else { 0 }];
+            frame.extend_from_slice(&(n * 40_000).to_be_bytes());
+            q.push_at(frame, start + Duration::from_millis(n * 40));
+            key = q.waiting_for_key(None);
+            requests += usize::from(key);
+            if n % 3_000 != 0 {
+                let got = q.pop(Duration::ZERO).expect("continuous picture");
+                let shown = u64::from_be_bytes(got[2..].try_into().unwrap()) / 40_000;
+                assert!(shown == previous + 1 || got[1] & KEY_FRAME != 0);
+                previous = shown;
+                peak_ms = peak_ms.max((n - shown) * 40);
+            }
+        }
+        eprintln!("25 fps, 1 hour, 30 missed reads: peak {peak_ms} ms, {requests} key requests");
+        assert!(
+            peak_ms <= 200,
+            "oldest delivered picture lagged by {peak_ms} ms"
+        );
+        assert!((1..=6).contains(&requests));
+    }
+
+    /// A slow display may jump to a fresh key frame but never lose a delta
+    /// while it waits. A burst on another display still arrives in full.
+    #[test]
+    fn long_session_slow_display_preserves_dependencies_and_other_streams() {
+        let q = Queue::with_limits(PROD_KEEP_FRAMES, MAX_QUEUE_BYTES);
+        let start = Instant::now();
+        let frame = |stream, n, flags| vec![packet::STREAM_FRAME, stream, flags, n];
+        q.push(frame(0, 0, KEY_FRAME));
+        assert_eq!(q.pop(Duration::ZERO).unwrap(), frame(0, 0, KEY_FRAME));
+        for n in 1..=8 {
+            q.push_at(
+                frame(0, n, 0),
+                start + Duration::from_millis(40 * u64::from(n)),
+            );
+        }
+        let burst = start + Duration::from_millis(321);
+        for n in 0..PROD_KEEP_FRAMES as u8 {
+            q.push_at(frame(1, n, if n == 0 { KEY_FRAME } else { 0 }), burst);
+        }
+        assert_eq!(q.waiting_for_key_streams(), [0]);
+        assert_eq!(q.pop(Duration::ZERO).unwrap(), frame(0, 1, 0));
+        q.push_at(frame(0, 9, KEY_FRAME), start + Duration::from_millis(360));
+        assert!(q.waiting_for_key_streams().is_empty());
+        for n in 0..PROD_KEEP_FRAMES as u8 {
+            assert_eq!(
+                q.pop(Duration::ZERO).unwrap(),
+                frame(1, n, if n == 0 { KEY_FRAME } else { 0 })
+            );
+        }
+        assert_eq!(q.pop(Duration::ZERO).unwrap(), frame(0, 9, KEY_FRAME));
+        assert_eq!(q.queued_bytes(), 0);
+    }
+
+    /// A restart, duplicate time or distant timestamp on the host cannot age
+    /// frames that reached the controller in a single burst.
+    #[test]
+    fn long_session_remote_pts_does_not_age_the_local_queue() {
+        let q = Queue::with_limits(PROD_KEEP_FRAMES, MAX_QUEUE_BYTES);
+        let now = Instant::now();
+        q.push(vec![packet::VIDEO_START]);
+        q.pop(Duration::ZERO).unwrap();
+        let stamps = [1, 1, u32::MAX as u64 + 1, u64::MAX, 0, 10];
+        for pts in stamps {
+            let mut p = vec![packet::FRAME, if pts == 0 { KEY_FRAME } else { 0 }];
+            p.extend_from_slice(&pts.to_be_bytes());
+            q.push_at(p, now);
+        }
+        assert!(!q.waiting_for_key(None));
+        for pts in stamps {
+            assert_eq!(q.pop(Duration::ZERO).unwrap()[2..], pts.to_be_bytes());
+        }
+        assert_eq!(q.queued_bytes(), 0);
+    }
+
+    /// A missing frame or reordered chunks only invalidate their own display.
+    /// The sibling stream advances without waiting for a recovery key.
+    #[test]
+    fn long_session_gaps_recover_per_display() {
+        let q = Queue::with_limits(PROD_KEEP_FRAMES, MAX_QUEUE_BYTES);
+        q.push(vec![packet::STATS]);
+        q.pop(Duration::ZERO).unwrap();
+        let mut rx = StreamReassemblers::default();
+        let mut send = |id, n, flags, order: &[usize]| {
+            let chunks = stream_chunks(id, n, flags, 0, &[n as u8; 9], STREAM_HEADER + 4);
+            for &i in order {
+                let chunk = &chunks[i];
+                let frame = rx.push(chunk);
+                if last_stream_chunk(chunk).is_some() {
+                    q.push_frame(Some(id), frame.map(|(_, f)| f));
+                }
+            }
+        };
+        let full = &[0, 1, 2];
+        send(0, 1, KEY_FRAME, full);
+        send(1, 1, KEY_FRAME, full);
+        send(0, 3, 0, full);
+        assert_eq!(q.waiting_for_key_streams(), [0]);
+        send(1, 2, 0, full);
+        send(0, 4, KEY_FRAME, &[1, 0, 2]);
+        send(0, 5, 0, full);
+        assert_eq!(q.waiting_for_key_streams(), [0]);
+        send(1, 3, 0, full);
+        send(0, 6, KEY_FRAME, full);
+        send(0, 7, 0, full);
+        assert!(q.waiting_for_key_streams().is_empty());
+        let got: Vec<_> = std::iter::from_fn(|| q.pop(Duration::ZERO).ok())
+            .map(|p| (p[1], p[11]))
+            .collect();
+        assert_eq!(got, [(0, 1), (1, 1), (1, 2), (1, 3), (0, 6), (0, 7)]);
     }
 }

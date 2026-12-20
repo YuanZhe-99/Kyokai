@@ -1,5 +1,17 @@
 # Version history
 
+## 1.5.0 (2026-12-19)
+
+- Home and device status center the cards in wide panes. Narrow panes keep their side margins and switch to a single column as before.
+- Kyokai uses MyGo-UI v0.1.1 and MyGo-Helper v0.1.0. Session permissions, input, identity transfers and service policy remain in Kyokai. Core ABI 11, local API 2 and session protocol 10 are unchanged. Android uses `versionCode = 10500`.
+- Fixed stale input targets on reconnect, missing releases after rotation and delayed gestures crossing sessions. [Acceptance](acceptance.md) covers the input, engine, service and transfer tests.
+- A viewer that stays one frame behind now produces visible updates while decoding the reference frames. Returning to a busy tab retries its frame rate and refresh requests. Reconnecting discards old input.
+- Clipboard text and images share an ordered queue with file offers. A large copy gives way to input, acknowledgements and video. Copying text during a multipart image no longer interrupts its assembly.
+- The controller asks for a fresh key frame when a slow viewer falls behind. A recovered link can lift its frame rate again. If the video stream ends while control messages still work, the session detects it and discards the stale picture.
+- A slow clipboard image decoder no longer holds up the session. Switching panes cancels unfinished file offers and discards incoming images and partial copies from the old foreground interval.
+- Use the Copy button for temporary passwords and private keys. These fields require engine confirmation and no longer support copying a text selection. Public keys remain selectable. Android checks image size before expanding a clipboard image and scales large inputs to the local API limit.
+- Checked Go 1.27.5, MyGo v1.0.0-beta.14, EasyTier v2.7.1, RustDesk 1.5.5, Rust 1.100.1, vcpkg 2026.10.16 and smoltcp 0.14.0. These versions are unchanged.
+
 ## 1.4.5 (2026-12-18)
 
 - **Linux locked-keyring recovery and unattended hardening (`core/kyokai-core`, `internal/gui`, `internal/localapi`, `locales`)**:

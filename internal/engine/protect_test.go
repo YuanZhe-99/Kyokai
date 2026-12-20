@@ -76,7 +76,7 @@ func TestOwnerTierRequests(t *testing.T) {
 	types := []localapi.RequestType{
 		localapi.RequestIdentityExport, localapi.RequestStoreExport, localapi.RequestIdentityImport,
 		localapi.RequestStoreImport, localapi.RequestStoreClear, localapi.RequestIdentityReset,
-		localapi.RequestHelperRemove, localapi.RequestShutdown,
+		localapi.RequestStoreForgetMove, localapi.RequestStartOver, localapi.RequestHelperRemove, localapi.RequestShutdown,
 	}
 	stopped := false
 	p := &parked{moved: "helper", stop: func() { stopped = true }, start: func() (*handler, error) {
@@ -109,7 +109,7 @@ func TestClipboardMine(t *testing.T) {
 	if !protectedAllows[localapi.RequestClipboardMine] {
 		t.Error("clipboard.mine refused in protected mode")
 	}
-	if ownerOnly[localapi.RequestClipboardMine] {
+	if !localapi.AllowsRequest(t.Context(), localapi.RequestClipboardMine) {
 		t.Error("clipboard.mine is not for every tier")
 	}
 	for _, d := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("g", 64), strings.Repeat("0", 63), strings.Repeat("0", 65)} {

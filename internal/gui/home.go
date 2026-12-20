@@ -16,6 +16,7 @@ import (
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-UI/forms"
 )
 
 // How old a host's status sample may be (doc/en-us/gui.md, "Home"): shown
@@ -278,7 +279,7 @@ func (a *App) watchLoop() {
 // permissions macOS still lacks, then the devices.
 func (a *App) homeView() {
 	a.withEngineReady(func() {
-		box := ui.Column().Key("home").Style(style.Width(style.Fill), style.MaxWidth(homeMaxW), style.Gap(gap))
+		box := forms.CenteredColumn("home", homeMaxW).Style(style.Gap(gap))
 		boxSize := box.Size()
 		box.Children(func() {
 			// Not measured yet (the first frame), as wide as a window most often
@@ -416,7 +417,8 @@ func (a *App) passwordRow(prefix string) {
 			if show {
 				shown = pw
 			}
-			ui.Text(shown).Style(style.FontSize(sizeHeading), style.FontFeatures("tnum"), style.Margin(0, 0, 0, 8)).Selectable()
+			// Native selection would bypass the Copy button's clipboard.mine acknowledgement.
+			ui.Text(shown).Style(style.FontSize(sizeHeading), style.FontFeatures("tnum"), style.Margin(0, 0, 0, 8)).Unselectable()
 			ui.Box().Style(style.Grow(1))
 			icon, label := rowEye, L.ActionShow()
 			if show {
@@ -433,10 +435,7 @@ func (a *App) passwordRow(prefix string) {
 				}
 			})
 			iconButton(prefix+"copy-pw", rowCopy, L.ActionCopy(), func() {
-				a.revealPassword(func(p string) {
-					a.copyText(p)
-					a.update(func() { a.setToast(L.Copied(), false) })
-				})
+				a.revealPassword(a.beginSecretCopy())
 			})
 			iconButton(prefix+"new-pw", rowRefresh, L.ActionNewPassword(), func() {
 				go func() { _, _ = a.request(localapi.RequestPasswordRegenerate) }()

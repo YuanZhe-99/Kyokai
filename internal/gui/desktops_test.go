@@ -232,14 +232,16 @@ func TestScreenToolbarHeaderDockingAndFold(t *testing.T) {
 		t.Fatal("toolbar stayed docked below barDragRoom")
 	}
 
-	// Fold state persists to ServiceViewerPrefs.
-	sc.fold(true)
-	if !a.serviceViewerPrefs("123456789", serviceVNC).Folded {
-		t.Fatal("Folded preference not saved")
-	}
-	sc.fold(false)
-	if a.serviceViewerPrefs("123456789", serviceVNC).Folded {
-		t.Fatal("Folded preference not cleared")
+	// Flush as on quit before reading the file or removing the profile.
+	for _, folded := range []bool{true, false} {
+		sc.fold(folded)
+		if err := a.writePrefs(); err != nil {
+			t.Fatal(err)
+		}
+		saved, ok := loadPrefs(a.stateDir).ServiceViewers[s.device+":"+s.service]
+		if !ok || saved.Folded != folded || a.serviceViewerPrefs(s.device, s.service).Folded != folded {
+			t.Fatalf("toolbar fold state did not persist: want %t, saved %+v, present %t", folded, saved, ok)
+		}
 	}
 }
 

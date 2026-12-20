@@ -51,7 +51,16 @@ func TestTermLookPerDevice(t *testing.T) {
 	if got := a.termLook("402118905"); got.Dark != "" || got.Size != 16 {
 		t.Fatalf("another device's %+v", got)
 	}
+	if err := a.writePrefs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadPrefs(a.stateDir).Terminals["657365333"].Dark; got != "Dracula" {
+		t.Fatalf("appearance was not persisted: %q", got)
+	}
 	a.setTermLook("657365333", TermLook{})
+	if err := a.writePrefs(); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := loadPrefs(a.stateDir).Terminals["657365333"]; ok {
 		t.Fatal("a cleared look stayed saved")
 	}

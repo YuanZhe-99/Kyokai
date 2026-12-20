@@ -281,6 +281,8 @@ type viewer struct {
 	shown     int
 	ready     int
 	readyAt   time.Time
+	// One pending main-thread update presents all streams and any new stats.
+	framePosted, frameStats bool
 	// streamBegan and firstFrameMS track time-to-first-frame for diagnostics.
 	streamBegan  time.Time
 	firstFrameMS int64
@@ -327,6 +329,8 @@ type viewer struct {
 	// fpsLimit is the frame rate this computer decodes in time (decodeRate),
 	// asked of the host below the cap; 0 while decoding keeps up.
 	fpsLimit int
+	// Retry the current settings if a full control queue blocked a rate change.
+	qualityPending bool
 	// decoder is this computer's decoder of the stream, as it reports
 	// after its first picture.
 	decoder codecImpl
@@ -402,7 +406,7 @@ type viewer struct {
 	// stream is running (pump).
 	phase   localapi.SessionInfo
 	pumping bool
-	// The stream's health (watchdog): when the last picture was decoded
+	// The stream's health (watchdog): when the last picture was ready to display
 	// (the stream's start until the first), when a frame or the host's
 	// stats last came, whether the picture is being recovered (none for a
 	// while although the host sends frames), and whether to offer waking
@@ -559,10 +563,7 @@ func (a *App) connectDevice(device, address string, about localapi.About) {
 		v.redial("", false)
 	}
 	if a.mobile != nil {
-		a.mobile.activeSession = key
-		a.mobile.bump()
-		a.mobileSyncSessions()
-		a.homeVisibilityChanged()
+		a.selectMobileSession(key)
 	}
 }
 
@@ -729,7 +730,9 @@ func (v *viewer) live() bool {
 // Side effects: the tab follows the new session.
 func (v *viewer) redial(password string, remember bool) {
 	old := v.session()
+	v.stopTyping()
 	v.mu.Lock()
+	v.clip.retire()
 	v.phase = localapi.SessionInfo{State: "connecting", DeviceID: v.device}
 	v.state, v.bm, v.start, v.password = "", nil, videoStart{}, ""
 	v.streams, v.dragButtons, v.dragTarget = nil, 0, nil
@@ -873,23 +876,36 @@ func (a *App) syncViewers() {
 		peer := a.prefs.named(s.DeviceID, s.Peer)
 		a.mu.Unlock()
 		v.mu.Lock()
+		// The transport may reconnect without replacing the viewer's local
+		// socket or session ID. A restored grant also starts a new lifetime.
+		left := v.phase.State == "connected" && (s.State != "connected" || v.phase.ID != s.ID)
+		text, files := slices.Contains(s.Granted, localapi.PermClipboard), slices.Contains(s.Granted, localapi.PermFiles)
+		if left || text != slices.Contains(v.phase.Granted, localapi.PermClipboard) || files != slices.Contains(v.phase.Granted, localapi.PermFiles) {
+			v.clip.retire()
+		}
 		v.phase = s
 		if peer.Name != "" && !v.own {
 			v.title = deviceTitle(peer, s.DeviceID)
 		}
 		start := s.State == "connected" && !v.pumping
-		if start {
-			v.pumping = true
+		if s.State == "connected" {
 			// The computer wired to a NanoKVM: its picture and input come
 			// with use-nanokvm, and nothing of the clipboard.
 			v.control = slices.Contains(s.Granted, localapi.PermControlInput) || v.kvm
-			v.clip.may = !v.kvm && (slices.Contains(s.Granted, localapi.PermClipboard) || slices.Contains(s.Granted, localapi.PermFiles))
+			v.clip.may = !v.kvm && (text || files)
+		}
+		stopTyping := left || !v.control
+		if start {
+			v.pumping = true
 			v.state = ""
 			if !slices.Contains(s.Granted, localapi.PermViewScreen) && !v.kvm {
 				v.state = L.ViewerNoPicture()
 			}
 		}
 		v.mu.Unlock()
+		if stopTyping {
+			v.stopTyping()
+		}
 		v.bump()
 		if start {
 			if w := v.home.Load(); w != nil {
@@ -921,11 +937,16 @@ func (v *viewer) close() {
 	v.endGrab()
 	v.home.Store(nil)
 	v.app.mu.Lock()
-	if v.app.viewers[v.tabKey()] == v {
+	removed := v.app.viewers[v.tabKey()] == v
+	if removed {
 		delete(v.app.viewers, v.tabKey())
 	}
 	v.app.mu.Unlock()
+	if removed {
+		v.app.forgetMobileViewer(v.tabKey())
+	}
 	v.mu.Lock()
+	v.clip.retire()
 	conn := v.conn
 	v.mu.Unlock()
 	if conn != nil {
@@ -1001,24 +1022,35 @@ func (v *viewer) updateStats(fn func()) {
 	})
 }
 
-// updateClip runs fn on the main thread and bumps only clipRev.
-func (v *viewer) updateClip(fn func()) {
-	v.post(func() {
-		fn()
-		v.bumpClip()
-	})
-}
-
 // updateFrame presents newly decoded video frames on the main thread: Bitmap.Update
 // directly repaints its ui.Image node without rebuilding the UI tree; rev is
 // bumped only when a first bitmap mounts, and statsRev only when 1 s stats roll.
 func (v *viewer) updateFrame(statsRolled bool) {
-	v.post(func() {
+	v.postFrame(v.post, statsRolled)
+}
+
+// postFrame schedules presentation through the owning window's dispatcher.
+func (v *viewer) postFrame(post func(func()), statsRolled bool) {
+	v.mu.Lock()
+	v.frameStats = v.frameStats || statsRolled
+	if v.framePosted {
+		v.mu.Unlock()
+		return
+	}
+	v.framePosted = true
+	v.mu.Unlock()
+	post(func() {
+		// Re-arm before taking the ready slots so a concurrent decode can
+		// always schedule another update, including the final still frame.
+		v.mu.Lock()
+		stats := v.frameStats
+		v.framePosted, v.frameStats = false, false
+		v.mu.Unlock()
 		mounted := v.present()
 		if mounted {
 			v.bump()
 		}
-		if statsRolled {
+		if stats {
 			v.bumpStats()
 		}
 	})
@@ -1031,27 +1063,41 @@ const (
 	soundWaiting = 50
 )
 
-// packetPool reuses packet buffers between the reader and the goroutines
-// it hands packets to, so nothing allocates per frame.
-type packetPool chan []byte
-
-// get returns a spare buffer, or nil (ReadPacket makes one).
-func (p packetPool) get() []byte {
-	select {
-	case b := <-p:
-		return b
-	default:
-		return nil
-	}
+// packetPool shares spare buffers between one reader and its decoders.
+// Reuse the most recent one first: after an audio burst, cycling through
+// every spare would eventually grow all of them to the largest video size.
+type packetPool struct {
+	mu    sync.Mutex
+	spare [][]byte
+	bytes int
 }
 
-// put gives a buffer back; spares beyond the pool's room are left to the
-// collector.
-func (p packetPool) put(b []byte) {
-	select {
-	case p <- b:
-	default:
+// get returns a spare buffer, or nil (ReadPacket makes one).
+func (p *packetPool) get() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := len(p.spare) - 1
+	if i < 0 {
+		return nil
 	}
+	b := p.spare[i]
+	p.spare[i] = nil
+	p.spare = p.spare[:i]
+	p.bytes -= cap(b)
+	return b
+}
+
+// put limits idle storage to one maximum-size packet in total, in addition
+// to the slot limit. Packets still being read or decoded are never evicted.
+func (p *packetPool) put(b []byte) {
+	const slots = videoWaiting*(maxWatchDisplays+1) + soundWaiting + 8
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cap(b) == 0 || len(p.spare) >= slots || cap(b) > localapi.MaxPacket-p.bytes {
+		return
+	}
+	p.spare = append(p.spare, b)
+	p.bytes += cap(b)
 }
 
 // pump reads the session's media until the stream or the window ends. As
@@ -1066,6 +1112,8 @@ func (v *viewer) pump() {
 	defer func() {
 		v.mu.Lock()
 		v.pumping = false
+		v.clip.retire()
+		v.conn = nil
 		v.mu.Unlock()
 	}()
 	lib, err := coreLib()
@@ -1078,6 +1126,12 @@ func (v *viewer) pump() {
 		v.setState(L.ViewerEnded())
 		return
 	}
+	v.pumpMedia(lib, conn)
+}
+
+// pumpMedia runs one media connection and joins its workers before the
+// viewer can start the next connection. It owns and closes conn.
+func (v *viewer) pumpMedia(lib *core.Lib, conn net.Conn) {
 	v.mu.Lock()
 	v.conn = conn
 	v.pictureAt, v.heardAt, v.screenAt, v.screenLost = time.Now(), time.Now(), time.Now(), false
@@ -1086,33 +1140,33 @@ func (v *viewer) pump() {
 	v.hidden, v.hiddenSince = false, time.Time{}
 	v.mu.Unlock()
 	v.gate.restart()
-	defer conn.Close()
-	keyRequest := append([]byte{packetControl}, `{"type":"key-frame"}`...)
+	// Retire the previous connection's input before sending the initial
+	// configuration. Input arriving during those writes is for this connection.
+	v.drainOut()
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	defer func() {
+		close(done)
+		conn.Close() // unblock a writer before waiting for it to leave v.out
+		v.stopTyping()
+		wg.Wait()
+	}()
+	keyRequest := keyFramePacket()
 	_ = localapi.WritePacket(conn, keyRequest)
 	// The host follows what the bar shows, also for a new session.
 	for _, p := range v.choicePackets() {
 		_ = localapi.WritePacket(conn, p)
 	}
-	// Drain any stale queued input packets from a previous connection so
-	// nothing is ever replayed after a reconnect, and stop any active
-	// clipboard typing job when this pump ends.
-	v.drainOut()
-	defer v.stopTyping()
-	// The writer stops with the pump; v.out stays open, so a late input
-	// event never sends on a closed channel.
-	done := make(chan struct{})
-	defer close(done)
-	go v.writer(conn, done)
-	go v.watchdog(done, keyRequest)
-	pool := make(packetPool, videoWaiting*(maxWatchDisplays+1)+soundWaiting+8)
+	// No old writer or watchdog may consume input or send controls after
+	// the next connection takes over the viewer's queues.
+	wg.Go(func() { v.writer(conn, done) })
+	wg.Go(func() { v.watchdog(done, keyRequest) })
+	pool := &packetPool{}
 	video := make(chan []byte, videoWaiting)
 	sound := make(chan []byte, soundWaiting)
 	multiStreams := map[int]*displayStream{}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); v.decodeVideo(lib, video, pool, keyRequest) }()
-	go func() { defer wg.Done(); v.playSound(lib, sound, pool) }()
-	defer wg.Wait()
+	wg.Go(func() { v.decodeVideo(lib, video, pool, keyRequest) })
+	wg.Go(func() { v.playSound(lib, sound, pool) })
 	defer func() {
 		for _, ds := range multiStreams {
 			close(ds.ch)
@@ -1132,8 +1186,7 @@ func (v *viewer) pump() {
 		}
 		v.streams[idx] = ds
 		v.mu.Unlock()
-		wg.Add(1)
-		go func() { defer wg.Done(); v.decodeStream(lib, ds, pool) }()
+		wg.Go(func() { v.decodeStream(lib, ds, pool) })
 		return ds
 	}
 	for {
@@ -1163,7 +1216,7 @@ func (v *viewer) pump() {
 					pool.put(p)
 				}
 				if ask {
-					v.askKeyStream(*hdr.Stream)
+					v.askKeyStream(ds)
 				}
 				continue
 			}
@@ -1199,7 +1252,7 @@ func (v *viewer) pump() {
 				pool.put(p)
 			}
 			if ask {
-				v.askKeyStream(idx)
+				v.askKeyStream(ds)
 			}
 			continue
 		case packetAudio:
@@ -1315,6 +1368,8 @@ type videoGate struct {
 	mu    sync.Mutex
 	lost  bool
 	asked time.Time
+	// A missed refresh request does not invalidate the decoder's references.
+	refresh bool
 	// last is the stream description passed last (its packet's bytes).
 	last []byte
 }
@@ -1337,7 +1392,7 @@ const (
 // to pool).
 // Returns: whether it was queued (the caller keeps it otherwise), and
 // whether to ask the host for a key frame now.
-func (g *videoGate) pass(p []byte, video chan []byte, pool packetPool, now time.Time) (sent, ask bool) {
+func (g *videoGate) pass(p []byte, video chan []byte, pool *packetPool, now time.Time) (sent, ask bool) {
 	flagAt := 1
 	if len(p) > 0 && p[0] == packetStreamFrame {
 		flagAt = 2
@@ -1351,6 +1406,9 @@ func (g *videoGate) pass(p []byte, video chan []byte, pool packetPool, now time.
 	select {
 	case video <- p:
 		g.lost = false
+		if key {
+			g.refresh = false
+		}
 		g.mu.Unlock()
 		return true, false
 	default:
@@ -1364,7 +1422,7 @@ func (g *videoGate) pass(p []byte, video chan []byte, pool packetPool, now time.
 	g.mu.Unlock()
 	flush(p, video, pool)
 	g.mu.Lock()
-	g.lost = false
+	g.lost, g.refresh = false, false
 	g.mu.Unlock()
 	return true, false
 }
@@ -1374,7 +1432,7 @@ func (g *videoGate) pass(p []byte, video chan []byte, pool packetPool, now time.
 // starts at a key frame); if any did, the gate waits for a key frame.
 // Returns: whether it was queued (the caller keeps it otherwise), and
 // whether to ask the host for a key frame now.
-func (g *videoGate) start(p []byte, video chan []byte, pool packetPool, now time.Time) (sent, ask bool) {
+func (g *videoGate) start(p []byte, video chan []byte, pool *packetPool, now time.Time) (sent, ask bool) {
 	g.mu.Lock()
 	same := bytes.Equal(p, g.last)
 	if !same {
@@ -1398,9 +1456,18 @@ func (g *videoGate) start(p []byte, video chan []byte, pool packetPool, now time
 	return true, g.ask(now)
 }
 
-// restart forgets the stream description passed last, for a new media
-// connection, whose decoder starts afresh.
+// restart starts a new media connection without inheriting a previous
+// decoder's missing references or its key-frame request interval.
 func (g *videoGate) restart() {
+	g.mu.Lock()
+	g.last = g.last[:0]
+	g.lost, g.refresh, g.asked = false, false, time.Time{}
+	g.mu.Unlock()
+}
+
+// retryStart allows the same description to reopen a failed decoder on
+// this connection, retaining its rate limit and key-frame requirements.
+func (g *videoGate) retryStart() {
 	g.mu.Lock()
 	g.last = g.last[:0]
 	g.mu.Unlock()
@@ -1412,7 +1479,7 @@ func (g *videoGate) restart() {
 // Notes: the pump alone sends on video, so the room the frames left is
 // there; waits only while descriptions fill the queue, which the decoder
 // takes at once.
-func flush(p []byte, video chan []byte, pool packetPool) (dropped int) {
+func flush(p []byte, video chan []byte, pool *packetPool) (dropped int) {
 	var starts [][]byte
 	for drained := false; !drained; {
 		select {
@@ -1448,7 +1515,7 @@ func (g *videoGate) broke(now time.Time) bool {
 func (g *videoGate) again(need bool, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return (g.lost || need) && g.ask(now)
+	return (g.lost || g.refresh || need) && g.ask(now)
 }
 
 // ask reports whether the host may be asked again now, and if so counts
@@ -1484,13 +1551,27 @@ func viewerAsleep(sincePicture time.Duration, hostVideo, placeholder string) boo
 	return sincePicture >= wakeAfter
 }
 
-// askKey asks the host for a key frame; a full queue leaves the request
-// to the watchdog's next look.
-func (v *viewer) askKey(keyRequest []byte) {
+// request queues a key-frame request or remembers it for the watchdog.
+// A key received before that retry also satisfies the request.
+func (g *videoGate) request(out chan<- []byte, packet []byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	select {
-	case v.out <- keyRequest:
+	case out <- packet:
+		g.refresh = false
 	default:
+		g.refresh = true
 	}
+}
+
+// keyFramePacket builds the single-display refresh request.
+func keyFramePacket() []byte {
+	return append([]byte{packetControl}, `{"type":"key-frame"}`...)
+}
+
+// askKey requests a key frame for the single-display stream.
+func (v *viewer) askKey(keyRequest []byte) {
+	v.gate.request(v.out, keyRequest)
 }
 
 // watchdog looks at the stream each second until done closes: it asks for
@@ -1506,6 +1587,9 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 			return
 		case now := <-t.C:
 			v.mu.Lock()
+			if v.qualityPending {
+				v.queueQualityLocked()
+			}
 			since := now.Sub(v.pictureAt)
 			multi := len(v.watched) >= 2
 			pictured := v.bm != nil || v.hasAnyStreamBitmapLocked()
@@ -1541,7 +1625,7 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 			if multi {
 				for _, ds := range streams {
 					if ds.gate.again(false, now) {
-						v.askKeyStream(ds.index)
+						v.askKeyStream(ds)
 					}
 				}
 			}
@@ -1569,7 +1653,7 @@ func (v *viewer) watchdog(done <-chan struct{}, keyRequest []byte) {
 // gate and asks for a key frame (at most each keyAgain); the decoder takes
 // nothing but a key frame next.
 // Notes: runs on one locked OS thread, which the decoder is tied to.
-func (v *viewer) decodeVideo(lib *core.Lib, video <-chan []byte, pool packetPool, keyRequest []byte) {
+func (v *viewer) decodeVideo(lib *core.Lib, video <-chan []byte, pool *packetPool, keyRequest []byte) {
 	if runtime.GOOS == "android" {
 		v.decodeVideoAndroid(lib, video, pool, keyRequest)
 		return
@@ -1609,7 +1693,7 @@ func (v *viewer) decodeVideo(lib *core.Lib, video <-chan []byte, pool packetPool
 			if err != nil {
 				v.setState(L.ViewerUnsupported(codecLabel(s.Codec)))
 				// The host's next description, the same, tries again.
-				v.gate.restart()
+				v.gate.retryStart()
 				break
 			}
 			dec, fresh = d, true
@@ -1623,8 +1707,8 @@ func (v *viewer) decodeVideo(lib *core.Lib, video <-chan []byte, pool packetPool
 			}
 			first := fresh
 			fresh = false
-			// With more waiting, the picture is decoded but not converted:
-			// only the newest is shown.
+			// Keep decoding dependencies while catching up. show decides
+			// when the stream needs a visible picture despite a backlog.
 			if v.show(dec, p[10:], len(video) > 0) != nil {
 				fresh = true
 				v.mu.Lock()
@@ -1650,7 +1734,7 @@ func (v *viewer) decodeVideo(lib *core.Lib, video <-chan []byte, pool packetPool
 
 // playSound plays the host's sound packets while the viewer has sound on,
 // until sound closes.
-func (v *viewer) playSound(lib *core.Lib, sound <-chan []byte, pool packetPool) {
+func (v *viewer) playSound(lib *core.Lib, sound <-chan []byte, pool *packetPool) {
 	if runtime.GOOS == "android" {
 		v.playSoundAndroid(sound, pool)
 		return
@@ -1714,6 +1798,13 @@ func wantsNV12(s videoStart, fit int, behind bool) bool {
 		s.Width > 0 && s.Height > 0 && s.Width%2 == 0 && s.Height%2 == 0
 }
 
+// skipConversion saves pixel conversion while catching up, but only for
+// 100 ms after this display last produced usable pixels. A steady one-frame
+// backlog can otherwise keep the decoder busy without ever updating the UI.
+func skipConversion(behind bool, readyAt time.Time) bool {
+	return behind && !readyAt.IsZero() && time.Since(readyAt) < 100*time.Millisecond
+}
+
 // begin prepares the viewer state for a new stream, at once on the video
 // goroutine; RGBA or NV12 slot buffers are allocated lazily on first decode so
 // YUV streams never allocate unused full-size RGBA images.
@@ -1723,7 +1814,11 @@ func (v *viewer) begin(s videoStart) {
 	v.imgs = [3]*image.RGBA{}
 	if !codecOutputsYUV(s.Codec) || s.I444 {
 		v.nv12s = [3][]byte{}
+	} else if v.shown >= 0 {
+		// UpdateYUV borrows these planes until the next bitmap update.
+		v.nv12s[v.shown] = nil
 	}
+	v.readyAt = time.Time{}
 	v.slotNV12 = [3]bool{}
 	v.nv12Mode, v.shown, v.ready, v.decoder = false, -1, -1, codecImpl{}
 	v.streamBegan, v.firstFrameMS = time.Now(), 0
@@ -1737,7 +1832,7 @@ func (v *viewer) begin(s videoStart) {
 // becomes the waiting one, and has the main thread show the newest one
 // waiting: decoding never waits for drawing, and a picture not drawn yet
 // gives way to a newer one. Frames the decoder holds show nothing, and a
-// frame with more waiting behind it (behind) is decoded but not converted.
+// frame with more waiting behind it (behind) can skip conversion briefly.
 // The core converts straight into the picture: while the fitted picture
 // shows at half its size or less (fit), at half size, and further
 // box-filtered into the waiting one from the goroutine's half-size picture
@@ -1760,6 +1855,7 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	}
 	start := v.start
 	sw, sh := start.Width, start.Height
+	behind = skipConversion(behind, v.readyAt)
 	useNV12 := wantsNV12(start, f, behind)
 	var nv12Buf []byte
 	var pic *image.RGBA
@@ -1838,10 +1934,10 @@ func (v *viewer) show(dec *core.Decoder, data []byte, behind bool) error {
 	}
 	v.mu.Lock()
 	v.frames++
-	v.pictureAt = decoded
-	v.decodeFailed = false
 	v.decoding += decoded.Sub(began)
 	if !behind {
+		v.pictureAt = decoded
+		v.decodeFailed = false
 		v.slotNV12[free] = useNV12
 		if useNV12 {
 			v.nv12Mode = true
@@ -1977,7 +2073,7 @@ func (v *viewer) syncHidden(now time.Time, keyRequest []byte, multi bool, stream
 	if askKey {
 		if multi {
 			for _, ds := range streams {
-				v.askKeyStream(ds.index)
+				v.askKeyStream(ds)
 			}
 		} else {
 			v.askKey(keyRequest)
@@ -1997,20 +2093,20 @@ func (v *viewer) restoreIfHidden() {
 	v.hidden = false
 	v.hiddenSince = time.Time{}
 	multi := len(v.watched) >= 2
-	var indices []int
+	var streams []*displayStream
 	if multi {
 		for _, ds := range v.streams {
-			indices = append(indices, ds.index)
+			streams = append(streams, ds)
 		}
 	}
 	v.mu.Unlock()
 	v.sendQuality()
 	if multi {
-		for _, idx := range indices {
-			v.askKeyStream(idx)
+		for _, ds := range streams {
+			v.askKeyStream(ds)
 		}
 	} else {
-		v.sendControl(map[string]any{"type": "key-frame"})
+		v.askKey(keyFramePacket())
 	}
 }
 
@@ -2121,7 +2217,7 @@ func (v *viewer) present() bool {
 // frame, which brings its pixels back at once, on a still screen too.
 func (v *viewer) setFit(f int) {
 	if old := v.fit.Swap(int32(f)); int32(f) < old && old > 1 {
-		v.sendControl(map[string]any{"type": "key-frame"})
+		v.askKey(keyFramePacket())
 	}
 }
 
@@ -3490,7 +3586,7 @@ func (v *viewer) barControls() {
 				})
 			}
 			m.Item(L.ViewerTypeClipboard()).OnClick(func() {
-				go v.typeClipboard()
+				v.typeClipboard()
 				back()
 			})
 			// The computer wired to a NanoKVM takes keys alone: its

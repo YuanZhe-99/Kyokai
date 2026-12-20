@@ -378,9 +378,8 @@ enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stream: Option<usize>,
     },
-    /// controller → host: every chunk of this frame (and of the ones
-    /// before it) arrived; the host keeps at most `IN_FLIGHT` frames
-    /// unacknowledged.
+    /// controller → host: the last chunk arrived. This cumulative receipt
+    /// frees space in the host's window before the viewer decodes the frame.
     Received {
         frame: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1044,8 +1043,8 @@ fn boosted(
 /// frame at most.
 const KEY_AGAIN: Duration = Duration::from_secs(1);
 
-/// Whether a controller asks the host for a key frame now: its GUI lost
-/// frames and it last asked KEY_AGAIN ago or never. Checked as frames come
+/// Whether a controller asks the host for a key frame now: a gap or backlog
+/// persists and it last asked KEY_AGAIN ago or never. Checked as frames come
 /// and once a second, so a still screen, which sends nothing, is asked too
 /// (regression: the request went out only as a frame arrived).
 fn key_due(waiting: bool, asked: Option<Instant>, now: Instant) -> bool {
@@ -1497,6 +1496,69 @@ impl Default for ClipUse {
         ClipUse {
             share: true,
             front: true,
+        }
+    }
+}
+
+/// One image conversion in progress and at most one newer image waiting.
+/// A blocking job can outlive cancellation, so keep its handle until it
+/// exits and never start a second conversion on the same side in parallel.
+struct ClipboardJob<I, O> {
+    convert: fn(I) -> Option<O>,
+    active: Option<tokio::task::JoinHandle<Option<O>>>,
+    next: Option<I>,
+    retired: bool,
+}
+
+impl<I: Send + 'static, O: Send + 'static> ClipboardJob<I, O> {
+    /// Creates an idle encoder or decoder without starting a worker.
+    fn new(convert: fn(I) -> Option<O>) -> Self {
+        Self {
+            convert,
+            active: None,
+            next: None,
+            retired: false,
+        }
+    }
+
+    /// Replaces any unstarted copy. Results from earlier copies are obsolete.
+    fn submit(&mut self, item: I) {
+        if self.active.is_some() {
+            self.retire();
+            self.next = Some(item);
+            return;
+        }
+        let convert = self.convert;
+        self.retired = false;
+        self.active = Some(tokio::task::spawn_blocking(move || convert(item)));
+    }
+
+    /// Discards pending work and prevents completion from updating a newer clipboard.
+    fn retire(&mut self) {
+        self.next = None;
+        self.retired = true;
+        if let Some(job) = &self.active {
+            job.abort();
+        }
+    }
+
+    /// Waits without consuming the handle if another session event wins the select.
+    async fn finish(&mut self) -> Option<O> {
+        let job = self.active.as_mut()?;
+        let result = job.await.ok().flatten();
+        self.active = None;
+        if let Some(item) = self.next.take() {
+            self.submit(item);
+            return None;
+        }
+        if self.retired { None } else { result }
+    }
+}
+
+impl<I, O> Drop for ClipboardJob<I, O> {
+    fn drop(&mut self) {
+        if let Some(job) = &self.active {
+            job.abort();
         }
     }
 }
@@ -4224,7 +4286,7 @@ struct Out {
     inflight_bytes: Arc<AtomicUsize>,
     /// TCP video pacing rate in kbit/s. Zero bypasses the writer's pacer.
     pacing_kbps: Arc<AtomicU32>,
-    /// Low-priority bulk lane (file transfer chunks and large clipboard blobs),
+    /// Ordered bulk lane (file transfer chunks and clipboard documents),
     /// always drained strictly after `urgent` and `video`.
     bulk: mpsc::UnboundedSender<Vec<u8>>,
     /// The video and bulk plaintexts waiting for the writer, and word as
@@ -4690,18 +4752,42 @@ impl Out {
         Ok(())
     }
 
+    /// Sends texts and images on the same ordered stream as file offers. The
+    /// receiver has one multipart assembler, so a copy must not interrupt an
+    /// earlier image. Input, acknowledgements and video may pass either one.
+    fn clipboard(&self, queue: &Option<Arc<media::Queue>>, msg: &Message) -> Result<(), Failure> {
+        let entry = match msg {
+            Message::Clipboard { text } => Crossed::Text(text),
+            Message::ClipboardImage { png } => Crossed::Png(png),
+            _ => unreachable!("clipboard offer"),
+        };
+        // JSON escapes can exceed MAX_MESSAGE even within MAX_TEXT. Reject
+        // the entire copy before queuing any part, preserving transport errors.
+        if let Ok(parts) = plaintexts(msg) {
+            for part in parts {
+                self.bulk(part)?;
+            }
+            clip_history(queue, "controller", entry);
+        }
+        Ok(())
+    }
+
     /// Waits until the writer drains another video or bulk chunk.
     async fn wait_video_drain(&self) {
         self.room.notified().await;
     }
 
-    /// Waits until few video or file plaintexts and little video backlog wait
-    /// for the writer (BULK_ROOM / BULK_VIDEO_BYTES).
+    /// Waits for room to start one whole clipboard document or file piece.
     async fn bulk_room(&self) {
-        while self.queued.load(Ordering::Relaxed) >= BULK_ROOM
-            || self.video_bytes.load(Ordering::Relaxed) >= BULK_VIDEO_BYTES
-        {
-            self.room.notified().await;
+        loop {
+            // Register before testing the counts so the last drain cannot be missed.
+            let drained = self.room.notified();
+            if self.queued.load(Ordering::Relaxed) < BULK_ROOM
+                && self.video_bytes.load(Ordering::Relaxed) < BULK_VIDEO_BYTES
+            {
+                return;
+            }
+            drained.await;
         }
     }
 
@@ -4817,6 +4903,7 @@ impl Drop for AbortOnDrop {
 }
 
 /// Keeps an established single-stream (TCP / local / test) session alive.
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 async fn run<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ch: Channel<S>,
     stop: &Notify,
@@ -4857,7 +4944,10 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // shared, each side holding it briefly.
     let noise = Arc::new(Mutex::new(noise));
 
-    let (aux_tx, mut aux_rx) = mpsc::channel::<Vec<u8>>(128);
+    // The video reader reports its end in order after its last packet. Bulk
+    // and datagram senders can keep this channel open indefinitely on their own.
+    let (aux_tx, mut aux_rx) = mpsc::channel::<Option<Vec<u8>>>(128);
+    let receives_video = matches!(side, Side::Controller { .. });
     let mut aux_readers: Vec<AbortOnDrop> = Vec::new();
     let has_aux = active_media.is_some();
     let out_aux = active_media.map(|am| {
@@ -4908,9 +4998,12 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if !ok {
                     break;
                 }
-                if v_tx.send(std::mem::take(&mut fbuf)).await.is_err() {
-                    break;
+                if v_tx.send(Some(std::mem::take(&mut fbuf))).await.is_err() {
+                    return;
                 }
+            }
+            if receives_video {
+                let _ = v_tx.send(None).await;
             }
         })));
 
@@ -4938,7 +5031,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if !ok {
                     break;
                 }
-                if b_tx.send(std::mem::take(&mut fbuf)).await.is_err() {
+                if b_tx.send(Some(std::mem::take(&mut fbuf))).await.is_err() {
                     break;
                 }
             }
@@ -4951,7 +5044,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let plain = dgram_r.lock().ok().and_then(|mut c| c.open(&pkt).ok());
                 if let Some(p) = plain {
                     // Unreliable: drop silently if main loop is momentarily full.
-                    let _ = d_tx.try_send(p);
+                    let _ = d_tx.try_send(Some(p));
                 }
             }
         })));
@@ -5161,58 +5254,19 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut clip = clipboard.map(|s| crate::clipboard::share(s.board, files_ok));
     let mut transfers =
         files_ok.then(|| crate::files::Transfers::new(MAX_PLAINTEXT - crate::files::HEADER));
-    // The viewer's clipboard choice (a controller's; a host keeps both on),
-    // the latest local copy made while its tab was not in front, offered
-    // when it comes to the front, and the files offer being received, for
-    // the history.
+    // A resumed controller starts with the viewer's existing choice. Hosts
+    // and viewers without a local preference keep the original defaults.
     let mut clip_use = choices
         .as_ref()
         .and_then(|c| c.lock().ok().map(|c| c.clipboard))
         .unwrap_or_default();
-    let mut waiting: Option<crate::clipboard::Item> = None;
-    let mut receiving_files: Option<Vec<crate::files::Entry>> = None;
-    let (clip_png_tx, mut clip_png_rx) = mpsc::channel::<String>(2);
-    // Offers a local copy to the other side (files through their
-    // transfers) and adds it to a controller's history.
-    macro_rules! offer {
-        ($item:expr) => {{
-            let msg = match $item {
-                crate::clipboard::Item::Files(paths) => {
-                    if let Some(t) = transfers.as_mut() {
-                        t.copied(paths);
-                    }
-                    None
-                }
-                _ if !text_ok => None,
-                crate::clipboard::Item::Text(text) => Some(Message::Clipboard { text }),
-                // Offload PNG encoding to the blocking pool without stalling
-                // `run_session`'s `select!` loop.
-                crate::clipboard::Item::Image(img) => {
-                    let tx = clip_png_tx.clone();
-                    tokio::task::spawn_blocking(move || {
-                        if let Some(png) = crate::clipboard::to_png(&img) {
-                            let _ = tx.blocking_send(png);
-                        }
-                    });
-                    None
-                }
-                crate::clipboard::Item::Png(png) => Some(Message::ClipboardImage { png }),
-            };
-            if let Some(m) = msg {
-                match &m {
-                    Message::Clipboard { text } => {
-                        out.json(&m)?;
-                        clip_history(&queue, "controller", Crossed::Text(text));
-                    }
-                    Message::ClipboardImage { png } => {
-                        out.bulk_json(&m)?;
-                        clip_history(&queue, "controller", Crossed::Png(png));
-                    }
-                    _ => out.json(&m)?,
-                }
-            }
-        }};
+    if let Some(c) = &mut clip {
+        c.set_use(clip_use.share, clip_use.front);
     }
+    let mut receiving_files: Option<Vec<crate::files::Entry>> = None;
+    let mut encode_png = ClipboardJob::new(|image| crate::clipboard::to_png(&image));
+    let mut decode_png =
+        ClipboardJob::new(|png: String| crate::clipboard::from_png(&png).map(|image| (png, image)));
     #[cfg(any(windows, target_os = "macos"))]
     let display_state: Arc<std::sync::Mutex<crate::display_mode::DisplayModeState>> = Arc::new(
         std::sync::Mutex::new(crate::display_mode::DisplayModeState::default()),
@@ -5231,11 +5285,15 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     };
     let mut reassembler = media::Reassembler::default();
     let mut stream_reassemblers = media::StreamReassemblers::default();
+    let mut receiving_multi = false;
     let mut stream_acks: std::collections::HashMap<u8, Arc<Newest>> =
         std::collections::HashMap::new();
     let mut stream_key_asked: std::collections::HashMap<u8, Instant> =
         std::collections::HashMap::new();
     let mut parts = Parts::default();
+    // Finish assembling the old document to keep the wire in sync, but
+    // never apply a copy that crossed a change of clipboard ownership.
+    let mut retired_copy = false;
     let mut frame_no: u32 = 0;
     // The newest frame the controller acknowledged: frames wait at the
     // capture (which keeps only the newest picture) instead of piling up in
@@ -5334,8 +5392,8 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut sent_bytes_this_second = 0u64;
     // The microseconds this second's frames took from picture to frame.
     let mut took_this_second = 0u64;
-    // When this controller last asked for a key frame after its queue left
-    // frames out, and its own check for that each second (`key_due`).
+    // The controller retries recovery for a gap or a lagging reader once
+    // per second (`key_due`), independently of new frame arrivals.
     let mut key_asked: Option<Instant> = None;
     let mut key_check = tokio::time::interval(KEY_AGAIN);
     // A controller's input gate, looked at every INPUT_TICK: it tells the
@@ -5748,23 +5806,46 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
             Some(item) = async {
                 match clip.as_mut() {
-                    Some(c) => c.offers.recv().await,
+                    Some(c) => {
+                        // The watcher keeps only the latest local copy until the
+                        // pane is in front and there is room for a whole document.
+                        out.bulk_room().await;
+                        c.offers.recv().await
+                    }
                     None => std::future::pending().await,
                 }
             } => {
-                // Only the tab in front shares, while its viewer shares at
-                // all: a copy made while it is behind waits for the front.
-                if !clip_use.share {
-                } else if !clip_use.front {
-                    waiting = Some(item);
-                } else {
-                    offer!(item);
+                use crate::clipboard::Item;
+                encode_png.retire();
+                decode_png.retire();
+                match item {
+                    Item::Files(paths) => {
+                        if let Some(t) = transfers.as_mut() {
+                            t.copied(paths);
+                        }
+                    }
+                    _ if !text_ok => {}
+                    Item::Text(text) => out.clipboard(&queue, &Message::Clipboard { text })?,
+                    Item::Image(img) => encode_png.submit(img),
+                    Item::Png(png) => out.clipboard(&queue, &Message::ClipboardImage { png })?,
                 }
             }
-            Some(png) = clip_png_rx.recv() => {
-                if text_ok {
-                    clip_history(&queue, "controller", Crossed::Png(&png));
-                    out.bulk_json(&Message::ClipboardImage { png })?;
+            encoded = async {
+                out.bulk_room().await;
+                encode_png.finish().await
+            },
+                if encode_png.active.is_some() && clip_use.share && clip_use.front => {
+                if let Some(png) = encoded {
+                    out.clipboard(&queue, &Message::ClipboardImage { png })?;
+                }
+            }
+            decoded = decode_png.finish(), if decode_png.active.is_some() => {
+                if let Some((png, image)) = decoded
+                    && text_ok && clip_use.share && clip_use.front
+                    && let Some(c) = &clip
+                {
+                    clip_history(&queue, "host", Crossed::Png(&png));
+                    let _ = c.writes.send(crate::clipboard::Item::Image(image));
                 }
             }
             step = async {
@@ -5781,15 +5862,20 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 match step {
                     Step::Offer(id, files) => {
                         clip_history(&queue, "controller", Crossed::Files(&files));
-                        out.json(&Message::ClipboardFiles { id, files })?;
+                        out.bulk_json(&Message::ClipboardFiles { id, files })?;
                     }
                     Step::Piece(p) => out.bulk(p)?,
-                    Step::Cancel(id) => out.json(&Message::FilesCancel { id })?,
+                    Step::Cancel(id) => out.bulk_json(&Message::FilesCancel { id })?,
                     Step::Stop(id) => {
                         receiving_files = None;
                         out.json(&Message::FilesStop { id })?;
                     }
                     Step::Received(paths) => {
+                        if !clip_use.share || !clip_use.front || !files_ok {
+                            receiving_files = None;
+                            continue;
+                        }
+                        decode_png.retire();
                         if let Some(f) = receiving_files.take() {
                             clip_history(&queue, "host", Crossed::Received(&f, &paths));
                         }
@@ -5921,13 +6007,12 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                 }
             }
-            // A controller whose GUI lost frames asks again each second,
-            // also while no frame comes (a still screen sends none).
+            // Retry while a display needs a key, even on a still screen.
             tick = key_check.tick(), if queue.is_some() => {
                 // By the tick's time, so the next tick is a whole KEY_AGAIN later.
                 let now = tick.into_std();
                 if let Some(q) = &queue {
-                    if key_due(q.waiting_for_key(), key_asked, now) {
+                    if key_due(q.waiting_for_key(None), key_asked, now) {
                         key_asked = Some(now);
                         out.json(&Message::KeyFrame { stream: None })?;
                     }
@@ -6457,34 +6542,31 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         share: msg["share"].as_bool().unwrap_or(true),
                         front: msg["front"].as_bool().unwrap_or(true),
                     };
+                    if let Some(c) = &mut clip {
+                        c.set_use(now.share, now.front);
+                    }
                     if let Some(c) = &choices
                         && let Ok(mut c) = c.lock()
                     {
                         c.clipboard = now;
                     }
-                    if !now.share {
-                        // Nothing crosses any more, files under way included.
-                        waiting = None;
-                        if clip_use.share && let Some(t) = transfers.as_mut() {
-                            receiving_files = None;
+                    if !now.share || !now.front {
+                        // Retire in-flight work even if focus returns before it finishes.
+                        retired_copy = true;
+                        encode_png.retire();
+                        decode_png.retire();
+                        receiving_files = None;
+                        if clip_use.share && clip_use.front && let Some(t) = transfers.as_mut() {
                             let (sent, received) = t.halt();
                             if let Some(id) = sent {
-                                out.json(&Message::FilesCancel { id })?;
+                                out.bulk_json(&Message::FilesCancel { id })?;
                             }
                             if let Some(id) = received {
                                 out.json(&Message::FilesStop { id })?;
                             }
                         }
-                        clip_use = now;
-                    } else if now.front && !clip_use.front {
-                        // Come to the front: what was copied meanwhile goes.
-                        clip_use = now;
-                        if let Some(item) = waiting.take() {
-                            offer!(item);
-                        }
-                    } else {
-                        clip_use = now;
                     }
+                    clip_use = now;
                     continue;
                 }
                 // Only messages a GUI may send pass on to the host.
@@ -6525,11 +6607,15 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     out.json(&m)?;
                 }
             }
+            // A failed final write can leave the window full forever. No
+            // further send would observe that the auxiliary writer exited.
+            () = out.video.closed(), if has_aux && wants_video => return Err(Failure::Broken),
+            () = out.bulk.closed(), if has_aux && clip.is_some() => return Err(Failure::Broken),
             inbound = async {
                 tokio::select! {
                     biased;
                     f = frames.recv() => f.map(|b| (true, b)),
-                    a = aux_rx.recv(), if has_aux => a.map(|b| (false, b)),
+                    a = aux_rx.recv(), if has_aux => a.flatten().map(|b| (false, b)),
                 }
             } => {
                 let (is_cipher, raw_in) = inbound.ok_or(Failure::Broken)?;
@@ -6558,24 +6644,20 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     &raw_in
                 };
                 if plain.first() == Some(&media::CHUNK_TAG) {
-                    if let Some(frame) = media::last_chunk(plain) {
+                    let last = media::last_chunk(plain);
+                    if let Some(frame) = last {
                         if compact_ctrl {
                             out.latest_plain(&out.received, media::encode_ack(frame, None).to_vec())?;
                         } else {
                             out.latest(&out.received, &Message::Received { frame, stream: None })?;
                         }
                     }
-                    if let (Some(q), Some(f)) = (&queue, reassembler.push(plain)) {
-                        let mut packet = Vec::with_capacity(10 + f.data.len());
-                        packet.push(media::packet::FRAME);
-                        packet.push(f.flags);
-                        packet.extend_from_slice(&f.pts_us.to_be_bytes());
-                        packet.extend_from_slice(&f.data);
-                        q.push(packet);
-                        // The GUI fell behind and lost frames: the host starts
-                        // a new group of pictures (asked again each second
-                        // until it comes, `key_check`).
-                        if key_due(q.waiting_for_key(), key_asked, Instant::now()) {
+                    let assembled = reassembler.push(plain);
+                    if let (Some(q), Some(_)) = (&queue, last) {
+                        q.push_frame(None, assembled);
+                        // A gap or a reader falling behind calls for a new
+                        // group of pictures. `key_check` also runs while still.
+                        if key_due(q.waiting_for_key(None), key_asked, Instant::now()) {
                             key_asked = Some(Instant::now());
                             out.json(&Message::KeyFrame { stream: None })?;
                         }
@@ -6583,7 +6665,8 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     continue;
                 }
                 if plain.first() == Some(&media::STREAM_CHUNK_TAG) {
-                    if let Some((stream_id, frame)) = media::last_stream_chunk(plain) {
+                    let last = media::last_stream_chunk(plain);
+                    if let Some((stream_id, frame)) = last {
                         let slot = stream_acks.entry(stream_id).or_default().clone();
                         if compact_ctrl {
                             out.latest_plain(
@@ -6600,20 +6683,19 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             )?;
                         }
                     }
-                    if let (Some(q), Some((stream_id, f))) = (&queue, stream_reassemblers.push(plain)) {
-                        let mut packet = Vec::with_capacity(11 + f.data.len());
-                        packet.push(media::packet::STREAM_FRAME);
-                        packet.push(stream_id);
-                        packet.push(f.flags);
-                        packet.extend_from_slice(&f.pts_us.to_be_bytes());
-                        packet.extend_from_slice(&f.data);
-                        q.push(packet);
+                    let assembled = stream_reassemblers.push(plain);
+                    if let (Some(q), Some((stream_id, _))) = (&queue, last) {
+                        q.push_frame(Some(stream_id), assembled.map(|(_, frame)| frame));
                         let now = Instant::now();
-                        for s in q.waiting_for_key_streams() {
-                            if key_due(true, stream_key_asked.get(&s).copied(), now) {
-                                stream_key_asked.insert(s, now);
-                                out.json(&Message::KeyFrame { stream: Some(s as usize) })?;
-                            }
+                        // Check only the arriving display here. The one-second
+                        // timer also retries displays that have gone still.
+                        if key_due(
+                            q.waiting_for_key(Some(stream_id)),
+                            stream_key_asked.get(&stream_id).copied(),
+                            now,
+                        ) {
+                            stream_key_asked.insert(stream_id, now);
+                            out.json(&Message::KeyFrame { stream: Some(stream_id as usize) })?;
                         }
                     }
                     continue;
@@ -6719,7 +6801,11 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     continue;
                 }
                 // A message longer than a frame comes in parts.
-                let whole = if plain.first() == Some(&PART_TAG) {
+                let multipart = plain.first() == Some(&PART_TAG);
+                let whole = if multipart {
+                    if parts.next == 0 {
+                        retired_copy = !clip_use.share || !clip_use.front;
+                    }
                     match parts.push(plain)? {
                         Some(bytes) => std::borrow::Cow::Owned(bytes),
                         None => continue,
@@ -6728,6 +6814,8 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     std::borrow::Cow::Borrowed(plain)
                 };
                 match serde_json::from_slice::<Message>(&whole).map_err(|_| Failure::Broken)? {
+                    Message::Clipboard { .. } | Message::ClipboardImage { .. } | Message::ClipboardFiles { .. }
+                        if multipart && retired_copy => continue,
                     Message::Ping => out.once(&out.pong, &Message::Pong)?,
                     // A newer peer's message: ignored, never the end of the session.
                     Message::Unknown => {}
@@ -6972,6 +7060,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             && clip_use.front
                             && text.len() <= crate::clipboard::MAX_TEXT
                         {
+                            decode_png.retire();
                             clip_history(&queue, "host", Crossed::Text(&text));
                             let _ = c.writes.send(crate::clipboard::Item::Text(text));
                         }
@@ -6994,18 +7083,9 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     let _ = c.writes.send(crate::clipboard::Item::Png(png));
                                 }
                             } else {
-                                // Decoding takes a while for a large image: off
-                                // the network's threads.
-                                let (png, img) = tokio::task::spawn_blocking(move || {
-                                    let img = crate::clipboard::from_png(&png);
-                                    (png, img)
-                                })
-                                .await
-                                .map_err(|_| Failure::Broken)?;
-                                if let Some(img) = img {
-                                    clip_history(&queue, "host", Crossed::Png(&png));
-                                    let _ = c.writes.send(crate::clipboard::Item::Image(img));
-                                }
+                                // A blocking decoder must not hold up this session's
+                                // video, control traffic or clipboard ownership changes.
+                                decode_png.submit(png);
                             }
                         }
                     }
@@ -7016,6 +7096,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             && clip_use.front
                             && t.offered(id, files)
                         {
+                            decode_png.retire();
                             out.json(&Message::FilesGet { id })?;
                         }
                     }
@@ -7047,6 +7128,15 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     Message::VideoStart(v) => {
                         if let Some(q) = &queue {
+                            // The ordered description commits the mode change.
+                            // An old single-stream request would otherwise ask
+                            // every new display for a key frame once a second.
+                            if receiving_multi != v.stream.is_some() {
+                                receiving_multi = v.stream.is_some();
+                                q.reset_video();
+                                reassembler = media::Reassembler::default();
+                                stream_reassemblers = media::StreamReassemblers::default();
+                            }
                             let mut packet = vec![media::packet::VIDEO_START];
                             packet.extend(serde_json::to_vec(&v).map_err(|_| Failure::Broken)?);
                             q.push(packet);
@@ -7525,6 +7615,9 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             {
                 return Ok(());
             }
+        }
+        if let Some(q) = &queue {
+            q.reset_video();
         }
     }
     outcome
@@ -9468,6 +9561,17 @@ pub(crate) mod tests {
             }
         }
         assert!(live, "clipboard sharing never started");
+        // Escaping control characters can take a legal UTF-8 copy past MAX_MESSAGE.
+        // The next ordinary copy must still get through on this session.
+        *controller_board.lock().unwrap() = Some(crate::clipboard::Item::Text(
+            "\u{1}".repeat(crate::clipboard::MAX_TEXT),
+        ));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(
+            session(&controller, id)["state"],
+            "connected",
+            "JSON expansion ended the session"
+        );
         *controller_board.lock().unwrap() = Some(crate::clipboard::Item::Text(long.clone()));
         assert!(
             board_holds(&host_board, &long).await,
@@ -9478,6 +9582,246 @@ pub(crate) mod tests {
             "connected",
             "the session goes on"
         );
+    }
+
+    /// Waits for the named control message from a synthetic desktop, ignoring unrelated updates.
+    async fn clipboard_peer_message(
+        peer: &mut Channel<tokio::io::DuplexStream>,
+        kind: &str,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let m: Value = peer.recv().await.unwrap();
+                if m["type"] == kind {
+                    break m;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("clipboard transfer blocked {kind}"))
+    }
+
+    /// A delayed image must neither stall control traffic nor replace a later text.
+    #[test]
+    fn clipboard_decode_does_not_block_session_or_overwrite_new_text() {
+        use crate::clipboard::{Image, fake};
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build().unwrap().block_on(async {
+                let (end, mut peer) = raw_channels();
+                let (_tx, rx) = mpsc::channel(4);
+                let queue: Arc<media::Queue> = Arc::default();
+                let side = Side::controller(queue.clone(), Arc::new(tokio::sync::Mutex::new(rx)),
+                    Arc::default(), Arc::default(), Peer::default(), Arc::default());
+                let board: fake::Board = Arc::default();
+                let clip = Shared { board: Box::new(fake::Fake(board.clone())), text: true, files: false };
+                let task = tokio::spawn(async move { run(end, &Notify::new(), side, Some(clip)).await });
+                clipboard_peer_message(&mut peer, "codecs").await;
+                let (release, gate) = std::sync::mpsc::channel::<()>();
+                let (started, busy) = tokio::sync::oneshot::channel();
+                let held = tokio::task::spawn_blocking(move || {
+                    let _ = started.send(());
+                    let _ = gate.recv();
+                });
+                busy.await.unwrap();
+                let png = crate::clipboard::to_png(&Image { width: 2, height: 2, rgba: vec![75; 16] }).unwrap();
+                for _ in 0..3 {
+                    peer.send(&Message::ClipboardImage { png: png.clone() }).await.unwrap();
+                }
+                peer.send(&Message::Clipboard { text: "after image".into() }).await.unwrap();
+                peer.send(&Message::Ping).await.unwrap();
+                clipboard_peer_message(&mut peer, "pong").await;
+                assert!(board_holds(&board, "after image").await);
+                drop(release);
+                held.await.unwrap();
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                peer.send(&Message::Ping).await.unwrap();
+                clipboard_peer_message(&mut peer, "pong").await;
+                assert!(board_holds(&board, "after image").await);
+                while let Ok(p) = queue.pop(Duration::ZERO) {
+                    if p.first() == Some(&media::packet::CLIPBOARD) {
+                        let item: Value = serde_json::from_slice(&p[1..]).unwrap();
+                        assert!(item["png"].is_null(), "retired image reached history");
+                    }
+                }
+                peer.send(&Message::ClipboardImage { png }).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if matches!(board.lock().unwrap().as_ref(), Some(crate::clipboard::Item::Image(img)) if img.width == 2 && img.height == 2) {break;}
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.expect("next image should be delivered");
+                task.abort();
+            });
+    }
+
+    /// A focus change between the first and last parts retires just that copy.
+    #[tokio::test]
+    async fn clipboard_document_crossing_focus_is_not_replayed() {
+        let (end, mut peer) = raw_channels();
+        let (tx, rx) = mpsc::channel(4);
+        let choices: Arc<Mutex<Choices>> = Arc::default();
+        let queue: Arc<media::Queue> = Arc::default();
+        let side = Side::controller(
+            queue.clone(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            choices.clone(),
+            Arc::default(),
+            Peer::default(),
+            Arc::default(),
+        );
+        let board: crate::clipboard::fake::Board = Arc::default();
+        let clip = Shared {
+            board: Box::new(crate::clipboard::fake::Fake(board.clone())),
+            text: true,
+            files: false,
+        };
+        let task = tokio::spawn(async move { run(end, &Notify::new(), side, Some(clip)).await });
+        clipboard_peer_message(&mut peer, "codecs").await;
+        let parts = plaintexts(&Message::Clipboard {
+            text: "z".repeat(MAX_PLAINTEXT),
+        })
+        .unwrap();
+        assert_eq!(parts.len(), 2);
+        seal(&mut peer.noise, &mut peer.buf, &mut peer.stream, &parts[0])
+            .await
+            .unwrap();
+        peer.send(&Message::Ping).await.unwrap();
+        clipboard_peer_message(&mut peer, "pong").await;
+        for front in [false, true] {
+            tx.send(json!({"type":"clipboard-use", "share":true, "front":front}))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while choices.lock().unwrap().clipboard.front != front {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        seal(&mut peer.noise, &mut peer.buf, &mut peer.stream, &parts[1])
+            .await
+            .unwrap();
+        peer.send(&Message::Clipboard {
+            text: "fresh".into(),
+        })
+        .await
+        .unwrap();
+        assert!(board_holds(&board, "fresh").await);
+        let mut count = 0;
+        while let Ok(p) = queue.pop(Duration::ZERO) {
+            if p.first() == Some(&media::packet::CLIPBOARD) {
+                let item: Value = serde_json::from_slice(&p[1..]).unwrap();
+                assert!(
+                    item["text"] == "fresh",
+                    "copy from previous foreground interval"
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+        task.abort();
+    }
+
+    /// Moving away from the viewer cancels the outstanding incoming file offer.
+    #[tokio::test]
+    async fn clipboard_focus_loss_stops_incoming_file() {
+        let (end, mut peer) = raw_channels();
+        let (tx, rx) = mpsc::channel(4);
+        let choices: Arc<Mutex<Choices>> = Arc::default();
+        let side = Side::controller(
+            Arc::default(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            choices.clone(),
+            Arc::default(),
+            Peer::default(),
+            Arc::default(),
+        );
+        let board: crate::clipboard::fake::Board = Arc::default();
+        let clip = Shared {
+            board: Box::new(crate::clipboard::fake::Fake(board.clone())),
+            text: false,
+            files: true,
+        };
+        let task = tokio::spawn(async move { run(end, &Notify::new(), side, Some(clip)).await });
+        clipboard_peer_message(&mut peer, "codecs").await;
+        peer.send(&Message::ClipboardFiles {
+            id: 7,
+            files: vec![crate::files::Entry {
+                path: "test.txt".into(),
+                size: 4,
+                dir: false,
+            }],
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            clipboard_peer_message(&mut peer, "files-get").await["id"],
+            7
+        );
+        tx.send(json!({"type":"clipboard-use", "share":true, "front":false}))
+            .await
+            .unwrap();
+        assert_eq!(
+            clipboard_peer_message(&mut peer, "files-stop").await["id"],
+            7
+        );
+        let mut piece = vec![crate::files::TAG];
+        piece.extend_from_slice(&7u64.to_be_bytes());
+        piece.extend_from_slice(b"late");
+        seal(&mut peer.noise, &mut peer.buf, &mut peer.stream, &piece)
+            .await
+            .unwrap();
+        peer.send(&Message::Ping).await.unwrap();
+        clipboard_peer_message(&mut peer, "pong").await;
+        assert!(board.lock().unwrap().is_none());
+        task.abort();
+    }
+
+    /// A queued PNG must not cross after the controller disables sharing during encoding.
+    #[test]
+    fn disabling_sharing_retires_pending_png() {
+        use crate::clipboard::{Image, Item, fake};
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build().unwrap().block_on(async {
+                let (end, mut peer) = raw_channels();
+                let (tx, rx) = mpsc::channel(4);
+                let choices: Arc<Mutex<Choices>> = Arc::default();
+                let side = Side::controller(Arc::default(), Arc::new(tokio::sync::Mutex::new(rx)),
+                    choices.clone(), Arc::default(), Peer::default(), Arc::default());
+                let board: fake::Board = Arc::default();
+                let clip = Shared { board: Box::new(fake::Fake(board.clone())), text: true, files: false };
+                let task = tokio::spawn(async move { run(end, &Notify::new(), side, Some(clip)).await });
+                let wait_for = |kind: &'static str, mut peer: Channel<tokio::io::DuplexStream>| async move {
+                    loop {
+                        let m: Value = peer.recv().await.unwrap();
+                        if m["type"] == kind { return peer; }
+                    }
+                };
+                peer = tokio::time::timeout(Duration::from_secs(10), wait_for("codecs", peer)).await.unwrap();
+                // Hold the only blocking worker until the image is overtaken by the next copy.
+                let (release, gate) = std::sync::mpsc::channel::<()>();
+                let held = tokio::task::spawn_blocking(move || gate.recv());
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                *board.lock().unwrap() = Some(Item::Image(Image { width: 2, height: 2, rgba: vec![31; 16] }));
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                *board.lock().unwrap() = Some(Item::Text("newer".into()));
+                peer = tokio::time::timeout(Duration::from_secs(5), wait_for("clipboard", peer)).await.unwrap();
+                tx.send(json!({"type":"clipboard-use", "share":false, "front":true})).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while choices.lock().unwrap().clipboard.share { tokio::task::yield_now().await; }
+                }).await.unwrap();
+                release.send(()).unwrap();
+                held.await.unwrap().unwrap();
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                assert!(tokio::time::timeout(Duration::from_millis(500), wait_for("clipboard-image", peer)).await.is_err(),
+                    "a delayed PNG was shared after disabling the clipboard");
+                task.abort();
+            });
     }
 
     /// Waits until a fake clipboard holds files.
@@ -9607,6 +9951,87 @@ pub(crate) mod tests {
             buf: vec![0u8; MAX_FRAME],
         };
         (channel(a, i), channel(b, r))
+    }
+
+    /// A large copy must yield to input, acknowledgements and queued video, in that order.
+    #[tokio::test]
+    async fn clipboard_copy_yields_to_input_ack_and_video() {
+        let (a, mut peer) = raw_channels();
+        let (out, _writer) = Out::start(a.stream, Arc::new(Mutex::new(a.noise)), a.buf);
+        let text = "a".repeat(256 * 1024);
+        out.clipboard(&None, &Message::Clipboard { text: text.clone() })
+            .unwrap();
+        let video = vec![1, 3, 5, 7];
+        out.chunk(video.clone()).unwrap();
+        let input = Message::Input {
+            event: json!({"kind":"key", "key":"shift", "down":false}),
+        };
+        let ack = Message::Received {
+            frame: 42,
+            stream: None,
+        };
+        out.json(&input).unwrap();
+        out.latest(&out.received, &ack).unwrap();
+        let mut plain = vec![0u8; MAX_FRAME];
+        for expected in [
+            serde_json::to_vec(&input).unwrap(),
+            serde_json::to_vec(&ack).unwrap(),
+            video,
+        ] {
+            let frame = read_frame(&mut peer.stream).await.unwrap();
+            let n = peer.noise.read_message(&frame, &mut plain).unwrap();
+            assert!(
+                &plain[..n] == expected.as_slice(),
+                "copy preceded interactive traffic, first tag {}, bytes {n}",
+                plain[0]
+            );
+        }
+        let mut parts = Parts::default();
+        loop {
+            let frame = read_frame(&mut peer.stream).await.unwrap();
+            let n = peer.noise.read_message(&frame, &mut plain).unwrap();
+            if let Some(bytes) = parts.push(&plain[..n]).unwrap() {
+                assert!(
+                    matches!(serde_json::from_slice(&bytes), Ok(Message::Clipboard { text: s }) if s == text)
+                );
+                break;
+            }
+        }
+    }
+
+    /// A second copy made while a multipart image is still in flight must not break reassembly.
+    #[tokio::test]
+    async fn clipboard_copy_during_image_preserves_document_order() {
+        let (a, mut peer) = raw_channels();
+        let (out, _writer) = Out::start(a.stream, Arc::new(Mutex::new(a.noise)), a.buf);
+        let image = Message::ClipboardImage {
+            png: "a".repeat(1536 * 1024),
+        };
+        let text = Message::Clipboard {
+            text: "b".repeat(256 * 1024),
+        };
+        out.clipboard(&None, &image).unwrap();
+        let mut parts = Parts::default();
+        let mut plain = vec![0u8; MAX_FRAME];
+        let mut received = 0;
+        let mut first = true;
+        while received < 2 {
+            let frame = read_frame(&mut peer.stream).await.unwrap();
+            let n = peer.noise.read_message(&frame, &mut plain).unwrap();
+            let message = parts
+                .push(&plain[..n])
+                .expect("overlapping clipboard documents");
+            if first {
+                first = false;
+                assert!(message.is_none());
+                out.clipboard(&None, &text).unwrap();
+            }
+            if let Some(bytes) = message {
+                let expected = if received == 0 { &image } else { &text };
+                assert!(bytes == serde_json::to_vec(expected).unwrap());
+                received += 1;
+            }
+        }
     }
 
     /// Regression: the session wrote each frame whole before it did anything
@@ -9791,6 +10216,59 @@ pub(crate) mod tests {
         }
     }
 
+    /// A missing chunk invalidates the next delta, including across a frame
+    /// number wrap. The first independent picture restores decoding in place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn long_session_incomplete_frame_does_not_leak_dependent_deltas() {
+        let (ctl, mut host) = raw_channels();
+        let queue = Arc::new(media::Queue::with_limits(
+            media::PROD_KEEP_FRAMES,
+            media::MAX_QUEUE_BYTES,
+        ));
+        let (_tx, rx) = mpsc::channel(4);
+        let side = Side::controller(
+            queue.clone(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            Arc::default(),
+            Arc::default(),
+            Peer::default(),
+            Arc::default(),
+        );
+        let task = tokio::spawn(async move { run(ctl, &Notify::new(), side, None).await });
+        let mut packets = Vec::new();
+        for (frame, flags, data) in [
+            (u32::MAX, media::KEY_FRAME, 1),
+            (0, 0, 2),
+            (1, 0, 3),
+            (2, 0, 4),
+            (3, 0, 5),
+            (4, media::KEY_FRAME, 6),
+            (5, 0, 7),
+        ] {
+            let mut parts = media::chunks(frame, flags, 0, &[data; 9], 22);
+            if frame == 1 {
+                parts.remove(1);
+            }
+            packets.extend(parts);
+        }
+        for chunk in packets {
+            seal(&mut host.noise, &mut host.buf, &mut host.stream, &chunk)
+                .await
+                .unwrap();
+        }
+        host.send(&Message::Bye).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let pictures: Vec<_> = std::iter::from_fn(|| queue.pop(Duration::ZERO).ok())
+            .filter(|p| p[0] == media::packet::FRAME)
+            .map(|p| p[10])
+            .collect();
+        assert_eq!(pictures, [1, 2, 6, 7]);
+    }
+
     /// A controller whose viewer lost frames asks for a key frame each
     /// second while none comes, a still screen sending nothing (regression:
     /// it asked only as a frame arrived).
@@ -9805,7 +10283,7 @@ pub(crate) mod tests {
         for _ in 0..4 {
             queue.push(vec![media::packet::FRAME, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         }
-        assert!(queue.waiting_for_key());
+        assert!(queue.waiting_for_key(None));
         let reader = queue.clone();
         let reading = std::thread::spawn(move || {
             for _ in 0..20 {
@@ -12782,6 +13260,13 @@ mod hardening_tests {
         let (ctrl_end, mut host_peer) = local_channels().unwrap();
         let stop = Arc::new(Notify::new());
         let queue = Arc::new(media::Queue::default());
+        // The reader lost a delta just before switching from one display.
+        queue.push(vec![media::packet::STATS]);
+        queue.pop(Duration::ZERO).unwrap();
+        for n in 0..4 {
+            queue.push(vec![media::packet::FRAME, 0, n]);
+        }
+        assert!(queue.waiting_for_key(None));
         let (control_tx, control_rx) = mpsc::channel(32);
         let choices = Arc::new(Mutex::new(Choices::default()));
         let input = Arc::new(InputGate::default());
@@ -12891,6 +13376,10 @@ mod hardening_tests {
             }
         }
         assert_eq!(got_starts.len(), 2);
+        assert!(
+            !queue.waiting_for_key(None),
+            "retired single stream kept asking for all displays' keys"
+        );
         assert_eq!(got_starts[0].stream, Some(0));
         assert_eq!(got_starts[1].stream, Some(1));
         assert_eq!(
@@ -13355,12 +13844,10 @@ mod hardening_tests {
         }
     }
 
-    /// A one-way failure can leave cursor datagrams and peer pings coming
-    /// while none of our control pings gets an answer. The dialer must be
-    /// told to move on before EasyTier's own peer timeout.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn desktop_one_way_traffic_cannot_mask_a_failed_control_path() {
-        use crate::transport::{ChannelKeys, TransportKind, UdpHub};
+    /// Opens loopback QUIC streams with the test handshake and paired media
+    /// keys so each direction can fail independently of the other streams.
+    async fn desktop_quic_ends() -> [(Channel<Box<dyn crate::transport::Io>>, ActiveMedia); 2] {
+        use crate::transport::{ChannelKeys, UdpHub};
         let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = sock.local_addr().unwrap();
         let server = UdpHub::from_os(sock, true).unwrap();
@@ -13390,19 +13877,188 @@ mod hardening_tests {
             opened: opened.unwrap(),
             keys: ChannelKeys::derive(false, &[7; 32], b"control", None),
         };
-        let other = other.unwrap();
-        let mut keys = ChannelKeys::derive(true, &[7; 32], b"control", None);
+        let mut other = other.unwrap();
+        other._hub = Some(server);
+        let keys = ChannelKeys::derive(true, &[7; 32], b"control", None);
         let (controller, host) = super::tests::raw_channels();
         let ch = Channel {
             stream: link.control,
             noise: controller.noise,
             buf: controller.buf,
         };
-        let mut host = Channel {
+        let host = Channel {
             stream: peer.control,
             noise: host.noise,
             buf: host.buf,
         };
+        [
+            (ch, aux),
+            (
+                host,
+                ActiveMedia {
+                    opened: other,
+                    keys,
+                },
+            ),
+        ]
+    }
+
+    /// A healthy control stream cannot repair a terminated video stream.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn long_session_video_eof_with_live_control_reports_a_broken_connection() {
+        use crate::transport::TransportKind;
+        let [(ch, aux), (mut host, mut other)] = desktop_quic_ends().await;
+        let (_tx, rx) = mpsc::channel(4);
+        let queue: Arc<media::Queue> = Arc::default();
+        let side = Side::controller(
+            queue.clone(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            Arc::default(),
+            Arc::default(),
+            Peer::default(),
+            Arc::default(),
+        );
+        let session = tokio::spawn(async move {
+            run_with_media(
+                ch,
+                &Notify::new(),
+                side,
+                None,
+                TransportKind::Quic,
+                Some(aux),
+            )
+            .await
+        });
+        let mut sealed = Vec::new();
+        for chunk in media::chunks(1, media::KEY_FRAME, 1, b"picture", MAX_PLAINTEXT) {
+            other.keys.video.seal(&chunk, &mut sealed).unwrap();
+            write_frame(&mut other.opened.video_tx, &sealed)
+                .await
+                .unwrap();
+        }
+        host.send(&Message::TestDelay { reply: false })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut ack, mut echo) = (false, false);
+            while !ack || !echo {
+                match host.recv::<Message>().await.unwrap() {
+                    Message::Received {
+                        frame: 1,
+                        stream: None,
+                    } => ack = true,
+                    Message::TestDelay { reply: true } => echo = true,
+                    Message::Ping => host.send(&Message::Pong).await.unwrap(),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("video and control must both work first");
+        other.opened.video_tx.shutdown().await.unwrap();
+        let started = Instant::now();
+        let mut echoes = 0;
+        let mut probes = tokio::time::interval(Duration::from_millis(100));
+        tokio::select! {
+            result = session => assert!(matches!(result.unwrap(), Err(Failure::Broken))),
+            () = async {
+                loop {
+                    probes.tick().await;
+                    if host.send(&Message::TestDelay { reply: false }).await.is_err() { break; }
+                    match host.recv::<Message>().await {
+                        Ok(Message::TestDelay { reply: true }) => echoes += 1,
+                        Ok(Message::Ping) => { let _ = host.send(&Message::Pong).await; }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                std::future::pending::<()>().await
+            } => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("video EOF went unnoticed for 2 s with {echoes} live control echoes"),
+        }
+        eprintln!("video EOF reported after {:?}", started.elapsed());
+        while let Ok(p) = queue.pop(Duration::ZERO) {
+            assert_ne!(
+                p[0],
+                media::packet::FRAME,
+                "stale video remained for the resume"
+            );
+        }
+    }
+
+    /// Losing the video writer after a frame fills the budget must surface
+    /// the failure even when no further frame can reach the writer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_video_writer_failure_with_no_room_for_another_send() {
+        use crate::transport::TransportKind;
+        let [(mut controller, _peer), (ch, mut aux)] = desktop_quic_ends().await;
+        let (writer, mut stalled) = duplex(1);
+        aux.opened.video_tx = Box::new(writer);
+        let side = Side::Host {
+            video: true,
+            sound: false,
+            input: false,
+            access: device("1.0.0").access.clone(),
+            says_no_picture: true,
+            compact_ctrl: false,
+            path: None,
+            kvm: None,
+        };
+        let session = tokio::spawn(async move {
+            run_with_media(
+                ch,
+                &Notify::new(),
+                side,
+                None,
+                TransportKind::Quic,
+                Some(aux),
+            )
+            .await
+        });
+        // No common codec selects the synthetic raw pattern. Leave the first
+        // write blocked and wait until the host reports a frame in flight.
+        controller
+            .send(&Message::Codecs {
+                decode: vec!["none".into()],
+                i444: vec![],
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(6), async {
+            stalled.read_u8().await.unwrap();
+            loop {
+                match controller.recv::<Message>().await.unwrap() {
+                    Message::Stats { frames, .. } if frames > 0 => break,
+                    Message::TestDelay { reply: false } => controller
+                        .send(&Message::TestDelay { reply: true })
+                        .await
+                        .unwrap(),
+                    Message::Ping => controller.send(&Message::Pong).await.unwrap(),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("control stalled behind a blocked video writer");
+        drop(stalled);
+        let result = tokio::time::timeout(Duration::from_secs(2), session)
+            .await
+            .expect("host waited for an impossible ACK")
+            .unwrap();
+        assert!(matches!(result, Err(Failure::Broken)));
+    }
+
+    /// A one-way failure can leave cursor datagrams and peer pings coming
+    /// while none of our control pings gets an answer. The dialer must be
+    /// told to move on before EasyTier's own peer timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_one_way_traffic_cannot_mask_a_failed_control_path() {
+        use crate::transport::TransportKind;
+        let [(ch, aux), (mut host, other)] = desktop_quic_ends().await;
+        let ActiveMedia {
+            opened: other,
+            mut keys,
+        } = other;
         let (_tx, rx) = mpsc::channel(4);
         let meter = Arc::new(RouteMeter::default());
         let side = Side::controller(

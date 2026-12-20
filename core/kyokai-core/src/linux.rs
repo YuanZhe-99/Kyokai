@@ -464,6 +464,10 @@ pub fn wake_display() {
 /// Where the pointer is, as fractions of the primary display (outside 0–1
 /// on another display).
 pub fn pointer() -> Option<(f32, f32)> {
+    // Listing displays on Wayland waits for portal consent, which cannot provide coordinates.
+    if session() != Session::X11 {
+        return None;
+    }
     pointer_in(main_area())
 }
 

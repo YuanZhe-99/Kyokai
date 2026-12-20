@@ -4,6 +4,10 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/forms"
+
+	"github.com/YuanZhe-99/MyGo-UI/tray"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,18 +16,21 @@ import (
 	"log"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
 	_ "github.com/YuanZhe-99/Kyokai/internal/gui/winpartial"
 	"github.com/YuanZhe-99/Kyokai/internal/helper"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
 type page int
@@ -69,7 +76,7 @@ type App struct {
 	trayPanelOpen bool
 	// traySigs holds isolated signal bundles for mounted tray quick panels so
 	// closing a panel never touches main window signals.
-	traySigs []*trayPanelSignals
+	traySigs tray.FlyoutHost[trayPanelSignals]
 	// profEdit is the open Profile editor window, if any (profiles.go).
 	profEdit *profileEditor
 	// profileAdd and profileRename hold inline form state on Settings › Multi-display profiles.
@@ -85,17 +92,18 @@ type App struct {
 	// clock returns the current time (defaults to time.Now; tests inject a clock).
 	clock func() time.Time
 	prefs Prefs
-	// prefsGen counts the changes of prefs; prefsDirty wakes the
-	// preferences' writer, started with the first change (prefsChangedLocked).
-	prefsGen   uint64
-	prefsDirty chan struct{}
-	visible    bool
-	quitting   bool
+	// prefsWriting holds the single writer slot until no newer edit is pending.
+	prefsGen     uint64
+	prefsWriting bool
+	visible      bool
+	quitting     bool
 
 	// Engine connection: the last pushed status, or why there is none.
 	status    *localapi.Status
 	connected bool
 	engineErr string
+	// engineGen distinguishes replies even when two engines share a socket name.
+	engineGen uint64
 
 	// Home: the temporary password, fetched only when shown or copied.
 	password     string
@@ -359,6 +367,12 @@ func (a *App) bumpStatus() {
 // Android device status) without churning statusRev or tray refreshes.
 func (a *App) bumpWatch() {
 	a.ensureSigs()
+	a.mu.Lock()
+	draw := a.statusVisibleLocked()
+	a.mu.Unlock()
+	if !draw {
+		return
+	}
 	a.later(func() {
 		bumpSignal(a.watchRev)
 	})
@@ -531,13 +545,14 @@ func (a *App) loadSoundDevices() {
 		return
 	}
 	a.soundDevicesLoaded = true
+	client, gen := a.engineClientLocked()
 	a.mu.Unlock()
 	go func() {
-		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestSoundDevices})
+		resp, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestSoundDevices})
 		if err != nil || resp == nil {
 			return
 		}
-		a.update(func() { a.soundDevices = resp.SoundDevices })
+		a.updateEngine(gen, func() { a.soundDevices = resp.SoundDevices })
 	}()
 }
 
@@ -552,11 +567,18 @@ func (a *App) SetTray(t *Tray) {
 func (a *App) SetVisible(v bool) {
 	a.mu.Lock()
 	a.visible = v
+	resume := false
+	if a.mobile != nil {
+		a.mobile.statusGate.SetVisible(v, func() { resume = true })
+	}
 	expired := v && a.toast != "" && a.nowTime().Sub(a.toastAt) > 4*time.Second
 	if expired {
 		a.toast = ""
 	}
 	a.mu.Unlock()
+	if resume {
+		a.later(a.bumpStatus)
+	}
 	if expired {
 		a.ensureSigs()
 		a.later(func() { bumpSignal(a.toastRev) })
@@ -571,11 +593,7 @@ func (a *App) syncDock() {
 	a.mu.Lock()
 	open := a.visible || len(a.viewerWins) > 0
 	a.mu.Unlock()
-	policy := mygo.ActivationPolicyAccessory
-	if open {
-		policy = mygo.ActivationPolicyRegular
-	}
-	mygo.App.SetActivationPolicy(policy)
+	tray.SetDockVisible(open)
 }
 
 // Start connects to the engine (starting it when needed), begins the daily
@@ -751,19 +769,31 @@ func (a *App) update(fn func()) {
 	})
 }
 
-// updateStatus updates engine status state under the lock and bumps only
-// statusRev (not uiRev) so interactive inputs and panes stay mounted across
-// periodic status pushes.
+// statusVisibleLocked defers hidden mobile refreshes until the next show.
+// Notes: callers hold a.mu. Desktop tray and other windows stay live.
+func (a *App) statusVisibleLocked() bool {
+	if a.mobile == nil {
+		return true
+	}
+	draw := false
+	a.mobile.statusGate.Invalidate(func() { draw = true })
+	return draw
+}
+
+// updateStatus saves every engine update, even when the activity is hidden.
+// Side effects: refreshes visible status views without remounting interactive inputs.
 func (a *App) updateStatus(fn func()) {
 	a.ensureSigs()
 	a.mu.Lock()
 	fn()
 	t := a.tray
+	draw := a.statusVisibleLocked()
 	a.mu.Unlock()
+	if !draw {
+		return
+	}
 	a.later(func() {
-		bumpSignal(a.statusRev)
-		bumpSignal(a.watchRev)
-		a.bumpTrayPanels()
+		a.bumpStatus()
 		if t != nil {
 			t.Refresh()
 		}
@@ -810,26 +840,70 @@ var notificationsSupported = sync.OnceValue(mygo.NotificationsSupported)
 // Notes: it waits for the main thread, as notify does.
 var clipboardWrite = func(text string) { mygo.Clipboard.WriteText(text) }
 
+// clipboardWriteSecret reports a failed native write so Copy can give accurate feedback.
+var clipboardWriteSecret = func(text string) error { return mygo.Clipboard.Write(transfer.TextData(text)) }
+
 // clipboardMineWait bounds how long a copy waits for the engine to take
 // note that the text is Kyokai's own (markMine).
 const clipboardMineWait = 300 * time.Millisecond
 
-// copyText puts text Kyokai itself copies (a password, a Device ID, a key)
-// on the clipboard, the engine told first that it is its own (markMine).
-// Notes: returns at once; safe on the main thread and under a.mu. Copies
-// land in the order made: one that finishes after a newer one writes
-// nothing.
+// copyText copies ordinary text such as a Device ID even when the engine is offline.
+// Notes: safe on the main thread and under a.mu. Use beginSecretCopy for credentials.
 func (a *App) copyText(text string) {
 	n := copies.Add(1)
 	write := clipboardWrite
 	go func() {
-		a.markMine(text)
+		sum, _ := markMine(localapi.NewClient(a.sock()), text)
 		copyMu.Lock()
 		defer copyMu.Unlock()
 		if copies.Load() == n {
+			recordMineClip(sum)
 			write(text)
 		}
 	}()
+}
+
+// beginSecretCopy reserves a copy at click time, before a password lookup.
+// A status push can lag a new clipboard grant, so passwords and private keys
+// always need confirmation from the engine attached at the time of the click.
+// Notes: call without a.mu. A worker waits for IPC and for MyGo's main-thread write.
+func (a *App) beginSecretCopy() func(string) {
+	n := copies.Add(1)
+	a.mu.Lock()
+	client, gen := a.engineClientLocked()
+	a.mu.Unlock()
+	write := clipboardWriteSecret
+	return func(text string) {
+		go func() {
+			if copies.Load() != n {
+				return
+			}
+			sum, err := markMine(client, text)
+			copyMu.Lock()
+			a.mu.Lock()
+			current := a.engineGen == gen && a.connected && !a.quitting && a.ctx.Err() == nil
+			a.mu.Unlock()
+			current = current && copies.Load() == n
+			if current && err == nil {
+				recordMineClip(sum)
+				err = write(text)
+			}
+			copyMu.Unlock()
+			if !current {
+				return
+			}
+			a.updateEngine(gen, func() {
+				if copies.Load() != n {
+					return
+				}
+				if err != nil {
+					a.setToast(L.FilesErrFailed(), true)
+				} else {
+					a.setToast(L.Copied(), false)
+				}
+			})
+		}()
+	}
 }
 
 // copies numbers the copies Kyokai made; copyMu orders their writes.
@@ -838,15 +912,14 @@ var (
 	copyMu sync.Mutex
 )
 
-// mineClips holds SHA-256 digests of the last 8 texts Kyokai itself placed on
-// the clipboard via copyText so RDP/VNC screenClient never leaks Kyokai
-// secrets (passwords, Device IDs, private keys) to remote desktops.
+// mineClips holds the last 8 local markers for RDP, VNC and Android.
 var (
 	mineClipMu   sync.Mutex
 	mineClips    [8][32]byte
 	mineClipNext int
 )
 
+// recordMineClip marks the text just before its write becomes visible to local readers.
 func recordMineClip(sum [32]byte) {
 	mineClipMu.Lock()
 	mineClips[mineClipNext%len(mineClips)] = sum
@@ -854,6 +927,7 @@ func recordMineClip(sum [32]byte) {
 	mineClipMu.Unlock()
 }
 
+// isMineClip reports whether Kyokai marked the text returned by MyGo.
 func isMineClip(text string) bool {
 	if text == "" {
 		return false
@@ -869,17 +943,23 @@ func isMineClip(text string) bool {
 	return false
 }
 
-// markMine tells the engine that the clipboard is about to hold text
-// Kyokai copied itself, by its SHA-256 (clipboard.mine), so that it is
-// not offered to the controllers of this device. Best effort: an engine
-// that does not answer within clipboardMineWait is not waited for.
-// Notes: call off the main thread, without a.mu, before clipboardWrite.
-func (a *App) markMine(text string) {
+// markMine sends the digest the engine will read and returns MyGo's local
+// digest even on failure. Windows CF_UNICODETEXT uses CRLF for all line
+// endings, while MyGo's ReadText returns LF. Other platforms keep the text.
+// Notes: call off the main thread, without a.mu, before writing.
+func markMine(client *localapi.Client, text string) ([32]byte, error) {
+	if runtime.GOOS == "windows" {
+		text = strings.ReplaceAll(normalizeClipText(text), "\r", "\n")
+	}
 	sum := sha256.Sum256([]byte(text))
-	recordMineClip(sum)
+	native := sum
+	if runtime.GOOS == "windows" && strings.Contains(text, "\n") {
+		native = sha256.Sum256([]byte(strings.ReplaceAll(text, "\n", "\r\n")))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), clipboardMineWait)
 	defer cancel()
-	_, _ = localapi.NewClient(a.sock()).Do(ctx, localapi.Request{Type: localapi.RequestClipboardMine, Digest: hex.EncodeToString(sum[:])})
+	_, err := client.Do(ctx, localapi.Request{Type: localapi.RequestClipboardMine, Digest: hex.EncodeToString(native[:])})
+	return sum, err
 }
 
 // clipboardRead is this computer's clipboard text (for Type the
@@ -898,9 +978,7 @@ func (a *App) setToast(msg string, isErr bool) {
 	}
 	// Avoid deadlock when caller already holds a.mu by scheduling the toast bump.
 	go a.later(func() { bumpSignal(a.toastRev) })
-	time.AfterFunc(4*time.Second+100*time.Millisecond, func() {
-		a.later(func() { bumpSignal(a.toastRev) })
-	})
+
 }
 
 // MainView is the main window: the sidebar and the panes (shellView).
@@ -941,7 +1019,7 @@ func (a *App) pageView(pg page) {
 		return
 	}
 	// A page of Settings: its own scroll, its column centred.
-	ui.ScrollView().Key("page-"+strconv.Itoa(int(pg))).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(22, 40, 24, 40), s.Align(s.Center), s.Background(s.Palette.Background)).Children(func() {
+	forms.PageColumn("page-"+strconv.Itoa(int(pg)), settingsPageW, func() {
 		switch pg {
 		case pageNetwork:
 			a.networkView()

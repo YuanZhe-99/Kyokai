@@ -116,7 +116,11 @@ for t in "${targets[@]}"; do
 		cp "core/target/$rt/release/$lib" "$libdir/$lib"
 	fi
 	test -f "$libdir/$lib" || { echo "missing $libdir/$lib" >&2; exit 1; }
-	CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="-s -w" -o "$bin/kyokai-svc$ext" ./cmd/kyokai-svc
+	engine_flags="-s -w"
+	if [ "$goos" != darwin ] && [ -n "${KYOKAI_SIGNING_KEY:-}" ]; then
+		engine_flags="$engine_flags -X github.com/YuanZhe-99/Kyokai/internal/bundlesig.RequireSigned=1"
+	fi
+	CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="$engine_flags" -o "$bin/kyokai-svc$ext" ./cmd/kyokai-svc
 	# The console command line (doc/en-us/cli.md), in bin and not on PATH.
 	CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="-s -w" -o "$bin/kyokai$ext" ./cmd/kyokai-cli
 	if [ "$goos" = darwin ]; then

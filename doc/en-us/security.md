@@ -44,10 +44,17 @@
 
 ## Clipboard
 
-Sharing needs the `clipboard` permission, starts with copies made after the session began and
-never offers text that Kyokai itself copied ([remote-desktop.md](remote-desktop.md)): on Windows by the
-clipboard's owner, and on every system by its SHA-256, which the GUI records with the engine
-(`clipboard.mine`) before each copy of its own, the last 8 kept.
+Sharing needs the `clipboard` permission and starts with copies made after the session began.
+Use the **Copy** button for a temporary password or a displayed private key. The GUI requires
+`clipboard.mine` confirmation from the current engine before writing either to the clipboard.
+Timeout, refusal, a newer copy or a replaced engine cancels a pending write. These two values
+cannot be copied through ordinary text selection, which would bypass confirmation. Public keys
+remain selectable. Ordinary copy actions, including Device IDs, can still work offline.
+
+The engine and GUI each remember eight SHA-256 markers. On Windows the engine checks the native
+CRLF text and clipboard owner. The GUI checks the LF text it reads through MyGo. Other platforms
+use the original bytes. A deliberate copy from [viewer history](remote-desktop.md#clipboard) is
+eligible for sharing. Once a native write begins, it can still finish.
 
 Files need the separate `files` permission. The receiving side checks every offered path (no
 absolute paths, `..`, reserved characters or device names, no duplicates) and the limits (1000
@@ -173,6 +180,13 @@ No logs off writes this run's history to the store again and logs from then on.
 
 ## Local API
 
+On Windows the server checks process creation time and reads the token on the same process
+handle. It requires a known SID, an elevation query and at least Medium integrity. Restricted
+tokens, AppContainers, deny-only groups and incomplete evidence grant no access. A normal
+operator needs no elevation. Linux uses the connecting process's kernel credentials, including
+`SO_PEERGROUPS` where available. No group is inferred from a later lookup of a PID. A listener
+only replaces an unchanged socket after a refused connection. It preserves ordinary files.
+
 Only the engine's own user is served (peer credentials, never the request body); see
 [architecture.md](architecture.md). The privileged helper's socket can be opened by every local
 user, and the helper serves only SYSTEM, its operator and the `kyokai` group, judged by the
@@ -180,9 +194,10 @@ caller's token (its user and its enabled groups); an administrator outside them 
 ([run-modes.md](run-modes.md)). Signing with the engine's keys (`keys.sign`) and reading a saved service
 password (`credentials.get`) are served only to the owner or the operator, never to the group, by
 the tier the server marks on each connection from the same peer credentials. So are the
-requests that hand over or replace every secret or stop the engine: `identity.export`,
+requests that hand over or replace every secret or stop the engine, including `identity.export`,
 `store.export`, `identity.import`, `store.import`, `store.clear`, `identity.reset`, `store.forget_move`,
-`helper.remove` and `shutdown`. Protected mode covers the streams too (`session.media`, `tunnel.open`). A request
+`secrets.start_over`, `helper.remove` and `shutdown`. The owner or operator must decide whether
+to set an unreadable store aside. Protected mode covers the streams too (`session.media`, `tunnel.open`). A request
 must arrive within 10 seconds; at most 256 connections, 64 streams and 16 media streams are served
 at once, and a packet from a client is cut at 8 MiB (a tunnel's at 128 KiB). Only a local `kyokai`
 group counts, never a domain's of that name. On Windows a peer process created after the

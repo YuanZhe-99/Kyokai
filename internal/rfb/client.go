@@ -449,7 +449,9 @@ func (c *Client) watch(done <-chan struct{}) {
 
 func (c *Client) Run() error {
 	defer c.handler.StateChanged(StateClosed)
+	c.mediaLifecycle.Lock()
 	c.running = true
+	c.mediaLifecycle.Unlock()
 	c.lastUpdate.Store(time.Now().UnixNano())
 	done := make(chan struct{})
 	defer close(done)
@@ -463,6 +465,19 @@ func (c *Client) Run() error {
 		c.abort(err)
 	}
 	c.Close()
+	c.closeMedia()
+	if closing && E.IsClosed(err) {
+		err = nil
+	}
+	writerFailed := c.writerError != nil && !errors.Is(c.writerError, net.ErrClosed)
+	if writerFailed && (err == nil || errors.Is(err, net.ErrClosed)) {
+		err = c.writerError
+	}
+	return err
+}
+
+// closeMedia detaches negotiated media once, then drains outside the lifecycle lock.
+func (c *Client) closeMedia() {
 	closedAt := time.Now()
 	c.mediaLifecycle.Lock()
 	c.access.Lock()
@@ -475,21 +490,15 @@ func (c *Client) Run() error {
 		session.stream.Close()
 		session.notifyStopped(nil)
 	}
-	if closing && E.IsClosed(err) {
-		err = nil
-	}
-	writerFailed := c.writerError != nil && !errors.Is(c.writerError, net.ErrClosed)
-	if writerFailed && (err == nil || errors.Is(err, net.ErrClosed)) {
-		err = c.writerError
-	}
-	return err
 }
 
 func (c *Client) Close() error {
 	return c.CloseWith(nil)
 }
 
+// CloseWith drains the final messages and closes the connection if the peer stops reading.
 func (c *Client) CloseWith(last []byte) error {
+	var beforeRun bool
 	c.closeOnce.Do(func() {
 		c.finishPaste()
 		if err := c.SetMediaStream(false); err != nil {
@@ -500,12 +509,18 @@ func (c *Client) CloseWith(last []byte) error {
 		}
 		c.mediaLifecycle.Lock()
 		c.closed.Store(true)
+		beforeRun = !c.running
 		c.mediaLifecycle.Unlock()
+		force := time.AfterFunc(time.Second, func() { _ = c.conn.Close() })
+		defer force.Stop()
 		c.outbox.Close(net.ErrClosed)
 		<-c.writerDone
 		c.conn.Close()
 		c.cancel(nil)
 	})
+	if beforeRun {
+		c.closeMedia()
+	}
 	return c.writerError
 }
 

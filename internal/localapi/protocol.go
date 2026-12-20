@@ -21,8 +21,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/YuanZhe-99/MyGo-Helper/localipc"
 )
 
 // ProtocolVersion is bumped when a request or response changes meaning.
@@ -154,8 +158,10 @@ type Request struct {
 	ID uint64 `json:"id,omitempty"`
 	// Key names a trusted device by its device key (RequestTrustedRemove).
 	Key string `json:"key,omitempty"`
-	// DeviceID names a host whose pinned key to forget (RequestHostForget).
+	// DeviceID names a host or the expected source identity on RequestStoreClear.
 	DeviceID string `json:"device_id,omitempty"`
+	// Fingerprint pins the full device key on RequestStoreClear when available.
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Name is the friendly name of RequestNameSet, and PublishName whether
 	// it shows in the networks before any login; nil keeps either.
 	Name        *string `json:"name,omitempty"`
@@ -949,7 +955,7 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	if check := requiredServer(c.SocketPath); check != nil {
-		if p, err := serverPeer(conn); err != nil || !check(p) {
+		if p, err := localipc.ServerPeer(conn); err != nil || !check(p) {
 			conn.Close()
 			return nil, ErrUntrustedServer
 		}
@@ -970,12 +976,24 @@ var servers sync.Map
 // the process listening there (the privileged helper: SYSTEM or root).
 // Side effects: process-wide; the GUI and ctl name the helper's socket.
 func RequireServer(path string, ok func(Peer) bool) {
-	servers.Store(filepath.Clean(path), ok)
+	servers.Store(socketKey(path), ok)
 }
+
+// socketKey normalizes a socket's spelling for authentication and endpoint comparison.
+func socketKey(path string) string {
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+// SameSocketPath compares socket names using the same rules as RequireServer.
+func SameSocketPath(a, b string) bool { return socketKey(a) == socketKey(b) }
 
 // requiredServer is the check RequireServer set for path, or nil.
 func requiredServer(path string) func(Peer) bool {
-	if f, ok := servers.Load(filepath.Clean(path)); ok {
+	if f, ok := servers.Load(socketKey(path)); ok {
 		return f.(func(Peer) bool)
 	}
 	return nil

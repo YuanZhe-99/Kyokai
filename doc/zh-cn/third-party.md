@@ -7,8 +7,10 @@ Kyokai 采用 AGPL-3.0-only 许可。本清单列出它复用或内嵌的每个�
 
 | 组件 | 仓库与版本 | 用途 | 许可证 | 修改 | 义务 |
 |---|---|---|---|---|---|
-| MyGo | `egoist/mygo` v1.0.0-beta.11 | 界面框架、打包、更新器、加载指示器 | MIT | 无 | 保留版权声明；其内嵌的 Kage 编译器与 MingCute 图标为 Apache-2.0；其加载插件沿用 loading-dev（MIT，Jakub Krehel） |
-| Easytier-MyGo 的文件 | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/fsutil`、`internal/version` 的写法、MyGo 维护技能、工作规范、厂商标志匹配（`internal/gui/vendorlogo.go`）、助手（`internal/helper`）与 bundle 签名（`internal/bundlesig`） | GPL-3.0，由其作者以 AGPL-3.0 重新授权 | 调整了名称与注释；匹配改为读取设备的说明而不是主机名 | 只需遵守 Kyokai 自身的许可证 |
+| MyGo | `egoist/mygo` v1.0.0-beta.14 | 界面框架、打包、更新器、加载指示器 | MIT | 无 | 保留版权声明。内嵌的 Kage 编译器与 MingCute 图标为 Apache-2.0。加载插件沿用 loading-dev（MIT，Jakub Krehel） |
+| MyGo-UI | `YuanZhe-99/MyGo-UI` v0.1.1 | 窗口控件、表单、导航、浮窗、主题与引导 | MIT | Kyokai 提供翻译、图标、会话操作与输入处理 | 随附版权和许可声明 |
+| MyGo-Helper | `YuanZhe-99/MyGo-Helper` v0.1.0 | `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | Kyokai 提供自己的发布公钥、文件名、请求权限、系统服务注册和原生代理桥接 | 随附版权和许可声明 |
+| Easytier-MyGo 的文件 | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/version` 的写法、MyGo 维护技能、工作规范、厂商标志匹配（`internal/gui/vendorlogo.go`）和原有助手接入代码（`internal/helper`） | GPL-3.0，由其作者以 AGPL-3.0 重新授权 | 调整名称与注释。匹配改为读取设备的说明 | 只需遵守 Kyokai 自身的许可证 |
 | 厂商标志 | Simple Icons 与 Wikimedia Commons，经由 EasyTier MyGo | 设备头像（`internal/gui/assets/logos/`） | CC0 1.0（18 个文件）、公有领域（1 个）；均为其所有者的商标 | 无 | 保留 `SOURCES.md`；只作指名性使用，所有者要求时移除 |
 | EasyTier | `EasyTier/EasyTier` v2.7.1，提交 `0d9c52b` | P2P 网络，内嵌于引擎的核心库 | LGPL-3.0 | 无；其构建依赖 `thunk-rs` 被一个空操作 crate 取代 | 随附 LGPL 与 GPL 文本及源码位置；Kyokai 自身源码公开，用户可以重新链接 |
 | EasyTier 发布版本 | `EasyTier/EasyTier` 2.6 与 2.7 发布（`easytier-core`、`easytier-cli` 及其库） | 网络可运行的官方核心，选中时由引擎从 GitHub 下载，从不随 Kyokai 分发 | LGPL-3.0 | 无 | 对 Kyokai 无：它们不随 Kyokai 分发；EasyTier 自己的声明随每个发布提供 |

@@ -103,9 +103,29 @@ pub fn open_unlocked(state_dir: &Path, profile: &str) -> (Secrets, Persistence) 
 pub use os::{UnlockWatch, watch_unlock};
 
 fn open_with(state_dir: &Path, profile: &str, mode: UnlockMode) -> (Secrets, Persistence) {
+    open_keyed(state_dir, os::master_key(state_dir, profile, mode))
+}
+
+/// Opens a Linux helper store using the engine's in-process systemd credential.
+#[cfg(any(target_os = "linux", test))]
+pub fn open_helper(state_dir: &Path, encoded: &str) -> (Secrets, Persistence) {
+    use base64::Engine;
+    let mut key = Zeroizing::new([0u8; 32]);
+    let decoded = base64::engine::general_purpose::STANDARD.decode_slice(encoded, key.as_mut());
+    if !matches!(decoded, Ok(32)) {
+        return (Secrets::memory(), Persistence::Unreadable);
+    }
+    open_keyed(state_dir, Ok(key))
+}
+
+/// Opens the encrypted map without writing through an unavailable or invalid key.
+fn open_keyed(
+    state_dir: &Path,
+    key: Result<Zeroizing<[u8; 32]>, Persistence>,
+) -> (Secrets, Persistence) {
     let path = state_dir.join(FILE);
     let memory = |p| (Secrets::memory(), p);
-    let key = match os::master_key(state_dir, profile, mode) {
+    let key = match key {
         Ok(key) => key,
         Err(p) => return memory(p),
     };
@@ -129,6 +149,11 @@ fn open_with(state_dir: &Path, profile: &str, mode: UnlockMode) -> (Secrets, Per
 }
 
 impl Secrets {
+    /// Reports whether a whole-store commit will write an encrypted file.
+    pub fn persistent(&self) -> bool {
+        self.disk.is_some()
+    }
+
     /// Returns a copy of the secret stored under name.
     pub fn get(&self, name: &str) -> Option<Zeroizing<String>> {
         self.map.lock().ok()?.get(name).cloned()
@@ -161,9 +186,20 @@ impl Secrets {
         })
     }
 
-    /// Replaces every secret at once with `entries`, in one write.
+    /// Publishes a whole-store replacement only after its disk write succeeds.
+    /// Notes: a move must never let a later ordinary write persist a failed clear.
     pub fn replace_all(&self, entries: Map) -> Result<(), String> {
-        self.write(|map| *map = entries)
+        if let Some((path, key)) = &self.disk {
+            let data = encrypt(key, &entries)?;
+            let mut map = self.map.lock().map_err(|_| "secrets store poisoned")?;
+            let mut written = self.written.lock().map_err(|_| "secrets store poisoned")?;
+            write_atomic(path, &data)?;
+            *written = self.changes.fetch_add(1, Ordering::Relaxed) + 1;
+            *map = entries;
+            Ok(())
+        } else {
+            self.write(|map| *map = entries)
+        }
     }
 
     /// Removes a secret, rewriting the file like `set`.
@@ -232,12 +268,30 @@ pub fn set_aside(state_dir: &Path) -> Result<PathBuf, String> {
     Ok(to)
 }
 
-/// Replaces a file through a temporary file next to it, so a crash leaves
-/// either the old or the new contents.
+/// Replaces a file through a private, exclusively created sibling.
+/// Notes: never truncate a previous writer's file or follow a link left at the temporary name.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("write {}: {e}", path.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))
+    use std::io::Write;
+    let mut tmp = path.with_extension("tmp");
+    if std::fs::symlink_metadata(&tmp).is_ok_and(|m| m.is_file()) {
+        // An interrupted or concurrent write may own the conventional temporary name.
+        let suffix = getrandom::u64().map_err(|e| format!("temporary name: {e}"))?;
+        tmp = path.with_extension(format!("tmp-{suffix:016x}"));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let result = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("replace {}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 fn encrypt(key: &[u8; 32], map: &Map) -> Result<Vec<u8>, String> {
@@ -511,7 +565,16 @@ mod os {
     ) -> Result<Zeroizing<[u8; 32]>, Persistence> {
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
-            return sealed_key(state_dir);
+            // The Go host handles systemd-creds. No supplied key means it failed.
+            return Err(
+                if matches!(state_dir.join("master.cred").try_exists(), Ok(false))
+                    && matches!(state_dir.join(super::FILE).try_exists(), Ok(false))
+                {
+                    Persistence::MemoryOnly
+                } else {
+                    Persistence::Unreadable
+                },
+            );
         }
         let account = account(profile);
         run(async move {
@@ -547,64 +610,6 @@ mod os {
         })
         // No answer in time counts as refused: opening again asks again.
         .unwrap_or(Err(Persistence::Denied))
-    }
-
-    /// The sealed key's file and the name it is sealed under.
-    const SEALED: &str = "master.cred";
-    const CRED_NAME: &str = "kyokai-master";
-
-    /// Reads root's master key from `master.cred`, or seals a new one there.
-    /// Returns: the key; `Unreadable` when the file does not open (the host
-    /// key or TPM changed), `MemoryOnly` without `systemd-creds`.
-    /// Notes: the key crosses the pipe to `systemd-creds` base64-encoded,
-    /// never through a file or an argument.
-    fn sealed_key(state_dir: &Path) -> Result<Zeroizing<[u8; 32]>, Persistence> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let path = state_dir.join(SEALED);
-        if path.exists() {
-            let out = Command::new("systemd-creds")
-                .args(["decrypt", &format!("--name={CRED_NAME}")])
-                .arg(&path)
-                .arg("-")
-                .stderr(Stdio::null())
-                .output()
-                .map_err(|_| Persistence::MemoryOnly)?;
-            if !out.status.success() {
-                return Err(Persistence::Unreadable);
-            }
-            let text = Zeroizing::new(out.stdout);
-            let raw = Zeroizing::new(
-                STANDARD
-                    .decode(text.trim_ascii())
-                    .map_err(|_| Persistence::Unreadable)?,
-            );
-            return Ok(Zeroizing::new(
-                raw.as_slice()
-                    .try_into()
-                    .map_err(|_| Persistence::Unreadable)?,
-            ));
-        }
-        let key = new_key().ok_or(Persistence::MemoryOnly)?;
-        let mut child = Command::new("systemd-creds")
-            .args(["encrypt", &format!("--name={CRED_NAME}"), "-"])
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Persistence::MemoryOnly)?;
-        let text = Zeroizing::new(STANDARD.encode(key.as_ref()));
-        let wrote = child
-            .stdin
-            .take()
-            .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
-        let sealed = child.wait().is_ok_and(|s| s.success());
-        if !(wrote && sealed) {
-            let _ = std::fs::remove_file(&path);
-            return Err(Persistence::MemoryOnly);
-        }
-        Ok(key)
     }
 
     /// The default collection, unlocked when `mode` permits prompting.
@@ -973,6 +978,96 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An interrupted rebuild must leave a parked destination unable to serve the copied identity.
+    #[test]
+    fn move_keeps_marker_until_reopen() {
+        let dir = std::env::temp_dir().join(format!("kyokai-reopen-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let src = Secrets::memory();
+        let id = crate::identity::Identity::load_or_create(&src)
+            .unwrap()
+            .device_id();
+        let doc = crate::backup::export_store(&src, Vec::new(), &dir, "test").unwrap();
+        let marker = dir.join(crate::backup::MOVED_MARKER);
+        std::fs::write(&marker, r#"{"to":"user"}"#).unwrap();
+        let open = || open_keyed(&dir, Ok(Zeroizing::new([1u8; 32]))).0;
+        crate::import_core_store(&open(), &dir, &doc, "test", false).unwrap();
+        let reopened = open();
+        assert_eq!(
+            crate::identity::Identity::load_or_create(&reopened)
+                .unwrap()
+                .device_id(),
+            id
+        );
+        let expected = src.get("device_key").unwrap();
+        assert!(crate::backup::finish_import(&reopened, &dir, "different").is_err());
+        assert!(crate::backup::finish_import(&src, &dir, &expected).is_err());
+        assert!(
+            marker.is_file(),
+            "the destination lost its marker before reopening the encrypted file"
+        );
+        crate::backup::finish_import(&reopened, &dir, &expected).unwrap();
+        assert!(!marker.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A helper can reopen its encrypted file with the host-supplied 32-byte key only.
+    #[test]
+    fn helper_key_reopens_store_without_credential_access() {
+        use base64::Engine;
+        let dir = std::env::temp_dir().join(format!("kyokai-key-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode([1u8; 32]);
+        let (first, p) = open_helper(&dir, &encoded);
+        assert!(matches!(p, Persistence::OsStore));
+        first.set("sample", "value").unwrap();
+        let (second, _) = open_helper(&dir, &encoded);
+        assert_eq!(second.get("sample").unwrap().as_str(), "value");
+        assert!(matches!(open_helper(&dir, "").1, Persistence::Unreadable));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A failed clear rolls back the marker and any removed state files.
+    #[test]
+    fn move_refuses_false_parking_on_write_error() {
+        let dir = std::env::temp_dir().join(format!("kyokai-park-error-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut secrets = Secrets::memory();
+        secrets.disk = Some((path.clone(), Zeroizing::new([1u8; 32])));
+        secrets.set("device_key", "original").unwrap();
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        std::fs::write(dir.join("device.json"), "original").unwrap();
+        assert!(crate::backup::clear_store(&secrets, &dir, "helper", "1").is_err());
+        let parked = dir.join(crate::backup::MOVED_MARKER).exists();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("device.json")).unwrap(),
+            "original"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!parked, "a failed clear parked the source");
+    }
+
+    /// A failed commit preserves the last in-memory and encrypted versions.
+    #[test]
+    fn move_refuses_failed_store_commit() {
+        let dir = std::env::temp_dir().join(format!("kyokai-failed-move-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut secrets = Secrets::memory();
+        secrets.disk = Some((path.clone(), Zeroizing::new([1u8; 32])));
+        secrets.set("device_key", "original").unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        assert!(secrets.replace_all(Map::new()).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), saved);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            secrets.get("device_key").is_some(),
+            "failed clear lost source in memory"
+        );
+    }
 
     #[test]
     fn sealed_maps_round_trip_and_reject_tampering() {

@@ -27,8 +27,22 @@ sign-ins, keys, AI keys) and the state files `device.json`, `ai.json` and `ai-ta
 connection history held in memory under No logs — under a one-time passphrase (`store.export`,
 document version 2); the helper replaces its own store with it in one write (`store.import`); and
 only once the helper reports the same Device ID does the user engine forget everything, leave
-`moved.json` in its state folder saying where its identity went, and stop (`store.clear`). So one
-identity is never served twice and never lost, and nothing of the other run mode is left behind.
+`moved.json` in its state folder saying where its identity went, and stop (`store.clear`).
+Before export, one endpoint must report user mode and the other helper mode. The source
+also rejects a direct `store.clear` request that would point its marker back to its own mode.
+After import the destination must confirm the requested run mode, version, build, nonempty
+Device ID and durable storage. The client also compares the full public key fingerprint
+reported by both engines against the original source. A lost acknowledgement, an unreadable state file or a changed source aborts the
+handoff without clearing the source. An interrupted move may leave a copy at the destination.
+Check both engines before retrying. A damaged or unreadable marker blocks normal startup.
+Once the destination confirms the copy and the source verifies its identity, the source ends
+host sessions before clearing its files. If that write fails, the source keeps its store and
+leaves incoming sessions disabled because the destination can already serve this identity.
+While a parked engine takes a store back, it refuses incoming sessions. The core checks that
+the destination can persist the store before importing. The encrypted store is committed
+last. If a file operation fails, the engine restores the state files it already changed.
+The parked destination reopens the encrypted store and confirms the imported device key
+before removing its marker and accepting sessions. A failed fresh start keeps the marker.
 Both engines must be the same build: a 0.4.0 engine refuses the version 2 document without
 writing anything. `MoveStore` also refuses to move a `denied` or `unreadable` source store (so a
 locked store is never stranded behind `moved.json`) and refuses a destination engine whose
@@ -38,9 +52,10 @@ it).
 A move never replaces, unasked, another identity that has history (trusted devices, known hosts,
 networks, a permanent password, AI keys, saved sign-ins or keys): the GUI asks the person, who may
 keep each run mode's own instead. An engine that finds `moved.json` in its state folder is
-**parked**: it starts no core and makes no identity of its own, serves only its status (`moved`),
-taking a store back (`store.import`) and starting over with a new identity after the person
-confirms (`store.forget_move`); before 0.4.1 such an engine made a fresh identity, which a later
+**parked**. It waits without starting the core or creating an identity. It reports `moved` and
+accepts recovery (`store.import` or, after confirmation, `store.forget_move`). A parked helper
+still accepts authorized updates and its operator's removal request. Before 0.4.1 such an
+engine made a fresh identity, which a later
 switch could move over the real one. The GUI uses the helper's socket when `gui.json` says so
 (`helper`, per profile) or when its own engine's marker says the identity moved to the helper; if
 the helper is gone, Home offers to install it again or to start over here. Follow GUI and
@@ -65,6 +80,8 @@ password and this run mode none (a lost choice of run mode), the person chooses 
 The helper belongs to the installed app: a development profile (`KYOKAI_PROFILE`) never removes
 it. Cleanup also waits while the attached engine's persistence is `denied` or `unreadable`, so a
 temporarily locked store is never treated as empty.
+
+Cleanup requires a confirmed `os-store` identity with a Device ID. It waits during temporary storage failures, mode changes and helper updates. A completed move switches the GUI immediately. If saving that choice or applying the new helper policy fails, the tour and Settings explain what to check. The GUI continues to use the moved identity.
 
 ## The helper (Windows)
 
@@ -142,6 +159,13 @@ removes itself: switching back to No privileges removes it.
 
 ## The session agent
 
+The Go entry point uses `sessionagent` to check the fixed socket or matching pair of local
+Kyokai pipes and to bound clipboard and display requests. The Rust bridge owns the native
+session, checks the other process and replaces a disconnected agent. On replacement, the
+helper ends the previous agent's pending calls and streams and ignores late replies. A Unix
+agent reconnects with a fresh socket and sends log messages to the current helper. Linux
+requires a single nonzero `ACTIVE_UID` from `seat0` matching the connecting process.
+
 The helper runs as SYSTEM in session 0, which has no desktop. It keeps a copy of itself running as
 SYSTEM in the active console session (`kyokai-svc agent`, started with its own token moved to that
 session on `winsta0\default`), checks the console session every 2 seconds and replaces the agent
@@ -204,6 +228,12 @@ Helper** (`helper.agent_restart`: the agent exits and launchd starts it again).
 
 ## Updates
 
+Kyokai supplies its own release keys and allowed filenames. On Windows and Linux the service
+checks the signed engine and library for the current OS and CPU. It stages the verified bytes
+under an open directory handle. A failed rename restores earlier files in reverse order.
+An interrupted machine restart can still require recovery of `.old` files. A rebuild of the
+same version requires a different build identifier from the verified engine.
+
 Release builds sign the helper's files: `scripts/build.sh` writes `bundle.json` (the version and the
 SHA-256 of `kyokai-svc.exe` and `kyokai_core.dll`) and `bundle.sig` (Ed25519, `KYOKAI_SIGNING_KEY`)
 next to them. When the helper is older than the app, General, Run mode, offers **Update the
@@ -232,6 +262,10 @@ version is not older, then puts it in place and exits; launchd restarts the daem
 restarts the agent. An ad hoc signed build never satisfies the requirement and needs the prompt.
 
 ## Self-disable
+
+Only consecutive checks of the same recorded local installation count. A missing setting,
+unavailable parent, linked directory, access error or change of path interrupts the count.
+Transient AppImage mounts have no recorded directory and never trigger removal.
 
 The installer records the app's folder (`app_dir` in `helper.json`). When the app's engine is
 missing there at two checks a minute apart (an app update replacing its files is not a removal),

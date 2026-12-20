@@ -108,6 +108,7 @@ KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys
 ```
 
 `desktop_recovery_after_direct_cut` 在局域网地址上启动隔离的 EasyTier 节点，运行已认证的只读桌面会话。测试切断直连，测量从断线到恢复后收到首帧的时间，先测仅有中继，再测另有一张已加入网络可用的情况。
+验证编码画面时，核对两条路径输出的分辨率与编码格式。收到 `raw-rgba` 占位图也能通过传输测试。WSL 下检查 Xvfb 的测试显示器是否在 `/tmp/.X11-unix` 有自己的套接字文件。宿主目录只读时，在独立挂载命名空间中运行测试显示器，保留宿主的原有套接字。
 
 ```bash
 cargo test --manifest-path core/Cargo.toml -p kyokai-core desktop_recovery_after_direct_cut -- --ignored --nocapture

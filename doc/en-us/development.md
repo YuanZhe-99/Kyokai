@@ -154,6 +154,10 @@ KYOKAI_PROFILE=ctl kyokai-svc ctl watch --id 1 --seconds 600 --keys shift --keys
 `desktop_recovery_after_direct_cut` starts isolated EasyTier nodes on the LAN address and runs
 an authenticated view-only desktop session. It cuts the direct path and measures time to the first
 frame after resuming, first with a relay and then with a second joined network available.
+For encoded capture, check the resolution and codec printed for both paths. The transport test can
+also pass with a `raw-rgba` placeholder. Under WSL, verify that the Xvfb display has its own socket
+file in `/tmp/.X11-unix`. If the host directory is read-only, use a private mount namespace for
+the test display. Leave the host's sockets untouched.
 
 ```bash
 cargo test --manifest-path core/Cargo.toml -p kyokai-core desktop_recovery_after_direct_cut -- --ignored --nocapture

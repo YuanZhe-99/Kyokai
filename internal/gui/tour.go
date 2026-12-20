@@ -1,6 +1,8 @@
 package gui
 
 import (
+	walkthrough "github.com/YuanZhe-99/MyGo-UI/tour"
+
 	"os"
 	"path/filepath"
 	"runtime"
@@ -157,14 +159,20 @@ func (a *App) endTour() {
 func (a *App) finishTour() {
 	cur := a.currentMode()
 	a.mu.Lock()
+	if a.tour == nil || a.cleaning || a.busy["mode"] {
+		a.mu.Unlock()
+		return
+	}
 	tr := *a.tour
 	a.mu.Unlock()
 	if tr.mode == cur {
 		a.endTour()
 		return
 	}
+	if !a.beginMode() {
+		return
+	}
 	a.update(func() {
-		a.busy["mode"] = true
 		if a.tour != nil {
 			a.tour.failure = ""
 		}
@@ -257,15 +265,7 @@ func (a *App) tourSheet(win *mygo.Window) {
 			ui.Column().Key("tour-main").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Height(style.Fill)).Children(func() { a.tourBody(nil) })
 		})
 	})
-	if ownWindowButtons {
-		ui.Show(open.Get, func() {
-			ui.Overlay(func() {
-				ui.Row().Key("tour-win").Style(style.Position(style.Absolute), style.Top(paneMargin+(paneHeaderH-winButtonH)/2), style.Right(2*paneMargin), style.Gap(4)).Children(func() {
-					windowButtons("tour-win", win, true)
-				})
-			})
-		})
-	}
+	scrimButtons("tour-win", open, win)
 }
 
 // tourBody is the step beside its illustration: the dots of the steps,
@@ -284,7 +284,7 @@ func (a *App) tourBody(win *mygo.Window) {
 		if a.tour == nil {
 			return tour{}, cur, false, false
 		}
-		return *a.tour, cur, a.busy["mode"], true
+		return *a.tour, cur, a.busy["mode"] || a.cleaning, true
 	}
 	move := func(by int) {
 		a.tourEdit(func(tr *tour) {
@@ -292,130 +292,134 @@ func (a *App) tourBody(win *mygo.Window) {
 			tr.dir, tr.askSkip = by, false
 		})
 	}
-	ui.Row().Key("tour-top").Style(style.Height(tourTopH), style.NoShrink(true), style.Width(style.Fill), style.Padding(0, 12, 0, tourPadX), style.Gap(12), style.Align(style.Center)).Children(func() {
-		tourDots(len(steps), func() int {
-			tr, _, _, _ := readTour()
-			return tr.at
-		})
-		ui.Box().Style(style.Grow(1), style.Height(style.Fill)).DragWindow()
-		a.languageSelect("tour-lang", tourLangW)
-		ui.Dynamic(func() {
-			tr, _, busy, ok := readTour()
-			if !ok {
-				return
-			}
-			last := tr.at == len(steps)-1
-			switch {
-			case tr.replay:
-				ui.Button(L.ActionClose()).Key("tour-close").OnClick(func() {
-					a.closeTour()
-				})
-			case !last:
-				ui.Button(L.TourSkip()).Key("tour-skip").Disabled(busy).OnClick(func() {
-					a.tourEdit(func(tr *tour) { tr.askSkip = !tr.askSkip })
-				})
-			}
-		})
-		if win != nil && ownWindowButtons {
-			windowButtons("tour-win", win, false)
-		}
-	})
-	ui.ScrollView().Key("tour-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(8, tourPadX), style.Justify(style.Center), style.Overflow(style.ClipX)).Children(func() {
-		stepIdx := func() int {
-			tr, _, _, ok := readTour()
-			if !ok {
-				return -1
-			}
-			return tr.at
-		}
-		ui.DynamicOn(stepIdx, func(at int) {
-			if at < 0 || at >= len(steps) {
-				return
-			}
-			a.mu.Lock()
-			var dir int
-			if a.tour != nil {
-				dir = a.tour.dir
-			}
-			a.mu.Unlock()
-			step := steps[at]
-			enterPos := style.X(tourSlide * float32(dir))
-			if dir == 0 {
-				enterPos = style.Y(10)
-			}
-			ui.Column().Key("tour-step-"+strconv.Itoa(int(step))).Style(
-				style.Width(style.Fill), style.MaxWidth(tourBodyW),
-				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
-				style.Enter(style.Opacity(0), enterPos),
-				style.Exit(style.Opacity(0), style.Scale(0.98)),
-			).Children(func() { a.tourStepView(step) })
-		})
-	})
-	ui.Row().Key("tour-foot").Style(style.Height(tourFootH), style.NoShrink(true), style.Width(style.Fill), style.Padding(0, tourPadX), style.Gap(10), style.Align(style.Center)).Children(func() {
-		type footKey struct {
-			ok, busy, last, replay, switchMode bool
-			at                                 int
-			failure                            string
-		}
-		ui.DynamicOn(func() footKey {
-			tr, cur, busy, ok := readTour()
-			if !ok {
-				return footKey{}
-			}
-			last := tr.at == len(steps)-1
-			return footKey{
-				ok: true, busy: busy, last: last, replay: tr.replay,
-				switchMode: last && !tr.replay && tr.mode != cur,
-				at:         tr.at, failure: tr.failure,
-			}
-		}, func(fk footKey) {
-			if !fk.ok {
-				return
-			}
-			step := steps[fk.at]
-			if fk.at > 0 {
-				ui.Button(L.TourBack()).Key("tour-back").Disabled(fk.busy).OnClick(func() {
-					move(-1)
-				})
-			}
-			if fk.failure != "" && !fk.busy && fk.last {
-				ui.Text(fk.failure).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Danger), style.Grow(1), style.MinWidth(0))
-			} else {
-				ui.Box().Style(style.Grow(1))
-			}
-			if fk.busy {
-				busyMark(L.RunModeSwitching(), busySize)
-				ui.Text(L.RunModeSwitching()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
-			}
-			label := L.TourNext()
-			switch {
-			case step == tourWelcome:
-				label = L.TourStart()
-			case fk.last && fk.replay:
-				label = L.TourDone()
-			case fk.switchMode:
-				label = L.TourInstallFinish()
-			case fk.last:
-				label = L.TourFinish()
-			}
-			ui.PrimaryButton(label).Key("tour-next").Disabled(fk.busy).OnClick(func() {
+	walkthrough.TourShell(walkthrough.Shell{
+		TopHeight: tourTopH, FooterHeight: tourFootH, Padding: tourPadX, DragWindow: win != nil,
+		Dots: func() {
+			tourDots(len(steps), func() int {
+				tr, _, _, _ := readTour()
+				return tr.at
+			})
+		},
+		Language: func() { a.languageSelect("tour-lang", tourLangW) },
+		Actions: func() {
+			ui.Dynamic(func() {
+				tr, _, busy, ok := readTour()
+				if !ok {
+					return
+				}
+				last := tr.at == len(steps)-1
 				switch {
-				case !fk.last:
-					move(1)
-				case fk.replay:
-					a.closeTour()
-				default:
-					a.finishTour()
+				case tr.replay:
+					ui.Button(L.ActionClose()).Key("tour-close").OnClick(func() {
+						a.closeTour()
+					})
+				case !last:
+					ui.Button(L.TourSkip()).Key("tour-skip").Disabled(busy).OnClick(func() {
+						a.tourEdit(func(tr *tour) { tr.askSkip = !tr.askSkip })
+					})
 				}
 			})
-		})
-	})
-	ui.Show(func() bool {
-		tr, _, _, ok := readTour()
-		return ok && tr.askSkip && !tr.replay
-	}, func() {
-		a.tourSkipCard()
-	})
+			if win != nil && ownWindowButtons {
+				windowButtons("tour-win", win, false)
+			}
+		},
+		Step: func() {
+			stepIdx := func() int {
+				tr, _, _, ok := readTour()
+				if !ok {
+					return -1
+				}
+				return tr.at
+			}
+			ui.DynamicOn(stepIdx, func(at int) {
+				if at < 0 || at >= len(steps) {
+					return
+				}
+				a.mu.Lock()
+				var dir int
+				if a.tour != nil {
+					dir = a.tour.dir
+				}
+				a.mu.Unlock()
+				step := steps[at]
+				enterPos := style.X(tourSlide * float32(dir))
+				if dir == 0 {
+					enterPos = style.Y(10)
+				}
+				ui.Column().Key("tour-step-"+strconv.Itoa(int(step))).Style(
+					style.Width(style.Fill), style.MaxWidth(tourBodyW),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+					style.Enter(style.Opacity(0), enterPos),
+					style.Exit(style.Opacity(0), style.Scale(0.98)),
+				).Children(func() { a.tourStepView(step) })
+			})
+		},
+		Footer: func() {
+			type footKey struct {
+				ok, busy, last, replay, switchMode bool
+				at                                 int
+				failure                            string
+			}
+			ui.DynamicOn(func() footKey {
+				tr, cur, busy, ok := readTour()
+				if !ok {
+					return footKey{}
+				}
+				last := tr.at == len(steps)-1
+				return footKey{
+					ok: true, busy: busy, last: last, replay: tr.replay,
+					switchMode: last && !tr.replay && tr.mode != cur,
+					at:         tr.at, failure: tr.failure,
+				}
+			}, func(fk footKey) {
+				if !fk.ok {
+					return
+				}
+				step := steps[fk.at]
+				if fk.at > 0 {
+					ui.Button(L.TourBack()).Key("tour-back").Disabled(fk.busy).OnClick(func() {
+						move(-1)
+					})
+				}
+				if fk.failure != "" && !fk.busy && fk.last {
+					ui.Text(fk.failure).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Danger), style.Grow(1), style.MinWidth(0))
+				} else {
+					ui.Box().Style(style.Grow(1))
+				}
+				if fk.busy {
+					busyMark(L.RunModeSwitching(), busySize)
+					ui.Text(L.RunModeSwitching()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				}
+				label := L.TourNext()
+				switch {
+				case step == tourWelcome:
+					label = L.TourStart()
+				case fk.last && fk.replay:
+					label = L.TourDone()
+				case fk.switchMode:
+					label = L.TourInstallFinish()
+				case fk.last:
+					label = L.TourFinish()
+				}
+				ui.PrimaryButton(label).Key("tour-next").Disabled(fk.busy).OnClick(func() {
+					switch {
+					case !fk.last:
+						move(1)
+					case fk.replay:
+						a.closeTour()
+					default:
+						a.finishTour()
+					}
+				})
+			})
+		}, Overlay: func() {
+			ui.Show(func() bool {
+				tr, _, _, ok := readTour()
+				return ok && tr.askSkip && !tr.replay
+			}, func() {
+				a.tourSkipCard()
+			})
+		}})
 }
 
 // tourDots are the steps as dots, the current one long.
@@ -929,7 +933,7 @@ func (a *App) tourAwayStep() {
 		if a.tour != nil {
 			tr = *a.tour
 		}
-		busy := a.busy["mode"]
+		busy := a.busy["mode"] || a.cleaning
 		login := a.openAtLogin
 		a.mu.Unlock()
 		ui.Column().Key("tour-modes").Style(style.Width(style.Fill), style.Gap(8), style.Margin(18, 0, 0, 0)).Children(func() {
@@ -1073,7 +1077,7 @@ func (a *App) tourReadyStep() {
 		if a.tour != nil {
 			tr = *a.tour
 		}
-		busy := a.busy["mode"]
+		busy := a.busy["mode"] || a.cleaning
 		login := a.openAtLogin
 		id := ""
 		if a.status != nil {

@@ -2,96 +2,94 @@ package localapi
 
 import (
 	"context"
-	"slices"
+
+	"github.com/YuanZhe-99/MyGo-Helper/localipc"
 )
 
-// Authorization for the local API.
-//
-// The socket's filesystem permissions decide who may connect at all; the
-// kernel-reported peer identity decides whether the connection is served.
-// The No privileges engine serves only its own user: a per-user socket that
-// someone else reached anyway is a configuration problem, and the caller
-// is refused. A connection whose identity cannot be read is refused too.
-// The privileged helper also serves its operator and the members of the
-// `kyokai` group (doc/en-us/run-modes.md); nobody else, not even an
-// administrator.
-
 // Peer is the identity of a connected client, as reported by the kernel.
-type Peer struct {
-	UID uint32
-	GID uint32
-	PID uint32
-	// Groups are the peer's groups (macOS: from LOCAL_PEERCRED; Linux:
-	// the primary gid and SO_PEERGROUPS).
-	Groups []uint32
-	// SID and Admin identify the caller on Windows (its token's user and
-	// membership of Administrators); uids are unused there.
-	SID   string
-	Admin bool
-	// GroupSIDs are the enabled groups of the peer's token (Windows).
-	GroupSIDs []string
-	// Known is false when the platform could not report an identity.
-	Known bool
-}
+type Peer = localipc.Peer
 
-// Authorizer decides whether a connection is served.
+// Authorizer names the engine owner and the helper's optional operator and local group.
 type Authorizer struct {
-	// OwnerUID (macOS) and OwnerSID (Windows) are the socket's owner.
-	OwnerUID uint32
-	OwnerSID string
-	// OperatorSID is the user who installed the helper (Windows).
-	OperatorSID string
-	// GroupSID is the `kyokai` group whose members may use the helper
-	// (Windows; empty when no administrator created the group).
-	GroupSID string
-	// OperatorUID and GroupGID are the operator and the `kyokai` group on
-	// macOS; nil when not recorded or no such group.
-	OperatorUID *uint32
-	GroupGID    *uint32
+	OwnerUID                        uint32
+	OwnerSID, OperatorSID, GroupSID string
+	OperatorUID, GroupGID           *uint32
 }
 
-// Allows reports whether p is the owner, the operator or in the group. It
-// never fails open: an unknown identity, or a SID-less peer on Windows, is
-// refused.
-func (a Authorizer) Allows(p Peer) bool {
-	if a.Owner(p) {
-		return true
+// Allows reports whether the peer can use the engine at all.
+func (a Authorizer) Allows(p Peer) bool { return a.grant(p) >= localipc.Write }
+
+// Owner reports whether the peer is the owner or the installing operator.
+func (a Authorizer) Owner(p Peer) bool { return a.grant(p) == localipc.Owner }
+
+// grant keeps SID and UID policies separate, including when a Windows token lacks its SID.
+func (a Authorizer) grant(p Peer) localipc.Scope {
+	perms := localipc.Permissions{OwnerUID: a.OwnerUID, OwnerSID: a.OwnerSID}
+	if a.OwnerSID != "" || a.OperatorSID != "" || a.GroupSID != "" || p.SID != "" {
+		if a.OwnerSID == "" || !p.TrustedToken() {
+			return localipc.Denied
+		}
+		perms.WriteSIDs = []string{a.OperatorSID}
+		perms.GroupSIDs = []string{a.GroupSID}
+	} else {
+		if a.OperatorUID != nil {
+			perms.WriteUIDs = []uint32{*a.OperatorUID}
+		}
+		if a.GroupGID != nil {
+			perms.WriteGIDs = []uint32{*a.GroupGID}
+		}
 	}
-	if !p.Known {
-		return false
-	}
-	if p.SID != "" || a.OwnerSID != "" {
-		return p.SID != "" && a.GroupSID != "" && slices.Contains(p.GroupSIDs, a.GroupSID)
-	}
-	return a.GroupGID != nil && slices.Contains(p.Groups, *a.GroupGID)
+	return perms.Grant(p)
 }
 
-// Owner reports whether p is the socket's owner or the helper's operator:
-// the tier served the engine's sign-in keys and saved service passwords
-// (keys.sign, credentials.get), which the kyokai group is not.
-func (a Authorizer) Owner(p Peer) bool {
-	if !p.Known {
-		return false
-	}
-	if p.SID != "" || a.OwnerSID != "" {
-		return p.SID != "" && (p.SID == a.OwnerSID || a.OperatorSID != "" && p.SID == a.OperatorSID)
-	}
-	return p.UID == a.OwnerUID || a.OperatorUID != nil && p.UID == *a.OperatorUID
+// requestScopes lists each supported operation. Missing entries deny even the owner.
+var requestScopes = localipc.ScopeTable[RequestType]{
+	RequestStatus: localipc.Write, RequestPasswordReveal: localipc.Write, RequestPasswordRegenerate: localipc.Write,
+	RequestNetworkGet: localipc.Write, RequestNetworkSet: localipc.Write, RequestNetworkProfiles: localipc.Write,
+	RequestNetworkProfileSet: localipc.Write, RequestNetworkProfileRemove: localipc.Write, RequestNetworkDirect: localipc.Write,
+	RequestNetworkRestart: localipc.Write, RequestPermanentSet: localipc.Write, RequestConnect: localipc.Write,
+	RequestIdentify: localipc.Write, RequestDeviceRemove: localipc.Write, RequestClose: localipc.Write, RequestDecide: localipc.Write,
+	RequestTrustedList: localipc.Write, RequestTrustedRemove: localipc.Write, RequestHostForget: localipc.Write,
+	RequestForgetPassword: localipc.Write, RequestNameSet: localipc.Write, RequestAccessSettings: localipc.Write,
+	RequestAgentRestart: localipc.Write, RequestPermission: localipc.Write,
+	RequestPasswordGrants: localipc.Write, RequestProtect: localipc.Write, RequestLogs: localipc.Write,
+	RequestCaptureShow: localipc.Write, RequestInputKyokai: localipc.Write, RequestKyokaiShown: localipc.Write,
+	RequestSoundSource: localipc.Write, RequestSoundDevices: localipc.Write, RequestNanokvmDevices: localipc.Write,
+	RequestBackground: localipc.Write, RequestHelperUpdate: localipc.Write, RequestLegacyAIClear: localipc.Write,
+	RequestMedia: localipc.Write, RequestSessionAttach: localipc.Write, RequestKeysList: localipc.Write,
+	RequestKeysAdd: localipc.Write, RequestKeysRemove: localipc.Write, RequestAuthorizedList: localipc.Write,
+	RequestAuthorizedAdd: localipc.Write, RequestAuthorizedRemove: localipc.Write, RequestAuthorizedSet: localipc.Write,
+	RequestCredentialsSet: localipc.Write, RequestCredentialsForget: localipc.Write, RequestWatchSet: localipc.Write,
+	RequestRoutesSet: localipc.Write, RequestRoutesProbe: localipc.Write, RequestTunnelOpen: localipc.Write,
+	RequestNetworkLatencyFirst: localipc.Write, RequestNetworkTransport: localipc.Write, RequestNetworkUDPFEC: localipc.Write,
+	RequestNetworkBackend: localipc.Write, RequestCores: localipc.Write, RequestCoreInstall: localipc.Write,
+	RequestCloseControllers: localipc.Write, RequestClipboardMine: localipc.Write, RequestAndroidClipboard: localipc.Write,
+
+	RequestKeysSign: localipc.Owner, RequestCredentialsGet: localipc.Owner, RequestLogsRead: localipc.Owner,
+	RequestIdentityExport: localipc.Owner, RequestIdentityImport: localipc.Owner, RequestIdentityReset: localipc.Owner,
+	RequestStoreExport: localipc.Owner, RequestStoreImport: localipc.Owner, RequestStoreClear: localipc.Owner,
+	RequestStoreForgetMove: localipc.Owner, RequestStartOver: localipc.Owner, RequestHelperRemove: localipc.Owner, RequestShutdown: localipc.Owner,
 }
 
-// ownerKey marks a request context whose connection is the owner tier.
+// AllowsRequest applies the same scope policy in running and parked engines.
+func AllowsRequest(ctx context.Context, action RequestType) bool {
+	grant := localipc.Write
+	if IsOwner(ctx) {
+		grant = localipc.Owner
+	}
+	return requestScopes.Allows(action, grant)
+}
+
+// ownerKey marks an authorized connection's tier.
 type ownerKey struct{}
 
-// IsOwner reports whether a request came from the engine's owner or the
-// helper's operator (Authorizer.Owner), as the server put it in the
-// request's context.
+// IsOwner reports whether this connection belongs to the owner tier.
 func IsOwner(ctx context.Context) bool {
 	owner, _ := ctx.Value(ownerKey{}).(bool)
 	return owner
 }
 
-// WithOwner marks ctx as a request of the owner tier (owner true) or not,
-// as the server does for each connection; IsOwner reads it.
+// WithOwner records the authenticated tier for the handler.
 func WithOwner(ctx context.Context, owner bool) context.Context {
 	return context.WithValue(ctx, ownerKey{}, owner)
 }

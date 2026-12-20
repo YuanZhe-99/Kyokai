@@ -54,14 +54,19 @@ func audioFormat() AudioFormat {
 	}
 }
 
+// heldAudio keeps each packet's original deadline across consecutive gaps.
+type heldAudio struct {
+	packet  rtpPacket
+	arrival time.Time
+}
+
 type audioReceiver struct {
 	sink         Sink
 	announced    bool
 	ssrc         uint32
 	haveSequence bool
 	next         uint16
-	held         map[uint16]rtpPacket
-	heldSince    time.Time
+	held         map[uint16]heldAudio
 	timestamps   timestampExtender
 }
 
@@ -89,64 +94,63 @@ func (r *audioReceiver) push(packet rtpPacket, arrival time.Time) {
 		r.ssrc = packet.ssrc
 		r.next = packet.sequence
 		if r.held == nil {
-			r.held = make(map[uint16]rtpPacket)
+			r.held = make(map[uint16]heldAudio)
 		}
 	}
 	switch {
 	case packet.sequence == r.next:
 		packet.payload = append([]byte(nil), packet.payload...)
 		r.deliver(packet, 0)
-		r.drain(arrival)
+		r.drain()
 	case sequenceNewer(packet.sequence, r.next):
 		if _, held := r.held[packet.sequence]; held {
 			return
 		}
-		if len(r.held) == 0 {
-			r.heldSince = arrival
-		}
 		packet.payload = append([]byte(nil), packet.payload...)
-		r.held[packet.sequence] = packet
+		r.held[packet.sequence] = heldAudio{packet, arrival}
 		if len(r.held) > maxHeldAudio {
 			r.skip(arrival, false)
 		}
 	}
 }
 
+// tick releases packets whose reorder window has elapsed.
 func (r *audioReceiver) tick(now time.Time) {
-	if len(r.held) > 0 && now.Sub(r.heldSince) >= audioReorderWait {
-		r.skip(now, false)
-	}
+	r.skip(now, false)
 }
 
+// skip advances in sequence order until the remaining packets can still wait.
 func (r *audioReceiver) skip(now time.Time, all bool) {
 	for len(r.held) > 0 {
 		var lowest uint16
 		first := true
-		for sequence := range r.held {
+		due := all || len(r.held) > maxHeldAudio
+		for sequence, held := range r.held {
+			due = due || now.Sub(held.arrival) >= audioReorderWait
 			if first || sequenceNewer(lowest, sequence) {
 				lowest = sequence
 				first = false
 			}
 		}
-		held := r.held[lowest]
-		delete(r.held, lowest)
-		r.deliver(held, int(lowest-r.next))
-		r.drain(now)
-		if !all {
+		if !due {
 			return
 		}
+		held := r.held[lowest]
+		delete(r.held, lowest)
+		r.deliver(held.packet, int(lowest-r.next))
+		r.drain()
 	}
 }
 
-func (r *audioReceiver) drain(now time.Time) {
+// drain delivers the contiguous packets after a gap closes.
+func (r *audioReceiver) drain() {
 	for len(r.held) > 0 {
 		held, found := r.held[r.next]
 		if !found {
-			r.heldSince = now
 			return
 		}
 		delete(r.held, r.next)
-		r.deliver(held, 0)
+		r.deliver(held.packet, 0)
 	}
 }
 

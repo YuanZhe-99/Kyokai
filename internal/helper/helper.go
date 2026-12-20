@@ -11,18 +11,22 @@
 package helper
 
 import (
+	"bytes"
+	"debug/buildinfo"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
-	"github.com/YuanZhe-99/Kyokai/internal/bundlesig"
+	ky "github.com/YuanZhe-99/Kyokai/internal/bundlesig"
 	"github.com/YuanZhe-99/Kyokai/internal/core"
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
+	"github.com/YuanZhe-99/MyGo-Helper/bundlesig"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
+	"github.com/YuanZhe-99/MyGo-Helper/service"
 )
 
 // Group may use the helper in addition to the operator, when an
@@ -50,7 +54,7 @@ type InstallOptions struct {
 	// AppImage's is a mount that goes when it quits), which the helper then
 	// never takes for removed.
 	AppDir string
-	// OperatorSID (Windows) and OperatorUID (macOS) are the user who
+	// OperatorSID (Windows) and OperatorUID (macOS and Linux) are the user who
 	// installs it, who may then use the helper.
 	OperatorSID string
 	OperatorUID uint32
@@ -60,7 +64,7 @@ type InstallOptions struct {
 // the state directory, administrator-only).
 type Settings struct {
 	OperatorSID string `json:"operator_sid,omitempty"`
-	// OperatorUID is the operator on macOS.
+	// OperatorUID is the operator on macOS and Linux.
 	OperatorUID *uint32 `json:"operator_uid,omitempty"`
 	// AppDir is the app's bin folder the helper was installed from; when
 	// the app is removed from it, the helper removes itself.
@@ -70,7 +74,17 @@ type Settings struct {
 // AppGone reports whether the app the helper was installed from is no
 // longer there (its engine is missing).
 func (s Settings) AppGone() bool {
-	return s.AppDir != "" && !fileExists(filepath.Join(s.AppDir, exeName("kyokai-svc")))
+	dir := s.AppDir
+	if dir == "" || dir != filepath.Clean(dir) || !fsutil.SafePathComponent(filepath.Base(dir)) {
+		return false
+	}
+	// Validate the local volume and ancestors before looking up even the parent.
+	parent, err := service.UpdateSource("", filepath.Dir(dir))
+	if err != nil {
+		return false
+	}
+	st, err := os.Lstat(parent)
+	return err == nil && st.IsDir() && service.Missing(dir, manager.Spec.Executable)
 }
 
 // binaries are the files the helper runs, copied from the app: the engine
@@ -80,33 +94,67 @@ func binaries() []string {
 }
 
 // svcPath is the installed engine.
-func svcPath() string { return filepath.Join(BinDir, exeName("kyokai-svc")) }
+func svcPath() string { return manager.Spec.Path() }
+
+// manager serializes service operations and binds all privileged writes to host constants.
+var manager = newManager()
+
+// newManager binds only this platform's two binaries to Kyokai's trust anchors.
+func newManager() *service.Manager {
+	v, err := ky.Verifier()
+	v.AllowedFiles = binaries()
+	s := service.Spec{Executable: exeName("kyokai-svc"), BinDir: BinDir, StateDir: StateDir, AgentSocket: AgentSocket,
+		Required: v.AllowedFiles, Verifier: v, KeyError: err, RequireSigned: ky.RequireSigned != "", SelfDisable: true}
+	configure(&s)
+	return &service.Manager{Spec: s}
+}
 
 // ReadSettings reads what the installer recorded.
 func ReadSettings() (Settings, error) {
 	var s Settings
-	ok, err := fsutil.ReadJSON(filepath.Join(StateDir, "helper.json"), &s)
-	if err == nil && !ok {
-		err = errors.New("the helper is not installed")
+	if !filepath.IsAbs(StateDir) {
+		return s, os.ErrInvalid
 	}
+	data, err := fsutil.ReadRegularFileLimited(filepath.Join(StateDir, "helper.json"), 1<<20)
+	if err != nil {
+		return s, err
+	}
+	err = json.Unmarshal(data, &s)
 	return s, err
+}
+
+// CheckBinaries verifies that the helper runs its installed, protected program and native library.
+func CheckBinaries() error {
+	if !Elevated() || !filepath.IsAbs(BinDir) {
+		return errors.New("the helper needs its privileged installation")
+	}
+	for _, name := range binaries() {
+		if err := fsutil.VerifyAdminOnlyPath(filepath.Join(BinDir, name), false); err != nil {
+			return err
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if _, err := service.UpdateSource(BinDir, filepath.Dir(exe)); err != nil {
+		return err
+	}
+	running, err := os.Stat(exe)
+	if err != nil {
+		return err
+	}
+	installed, err := os.Stat(svcPath())
+	if err != nil || !os.SameFile(running, installed) {
+		return errors.New("run the installed helper executable")
+	}
+	return nil
 }
 
 // fileExists reports whether p exists.
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
-}
-
-// copyFile copies src to dst atomically.
-// Notes: reads src once; used by Install, where an administrator approved
-// the source.
-func copyFile(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteFileAtomic(dst, data, 0o755)
 }
 
 // exeName adds .exe on Windows.
@@ -141,61 +189,85 @@ func removeWithParent(dir string) error {
 	return nil
 }
 
-// verifiedBundle reads the signed bundle in the app folder the helper was
-// installed from (updateSource; from is the folder a request named, if
-// any) and checks that it holds every file the helper runs and is not
-// older than the running helper.
-// Returns: the verified bundle, whose Data is what SelfUpdate installs.
-func verifiedBundle(from, running string) (bundlesig.Bundle, error) {
-	key, err := bundlesig.PublicKey()
-	if err != nil {
-		return bundlesig.Bundle{}, err
-	}
-	pqKey, err := bundlesig.PublicKeyPQ()
-	if err != nil {
-		return bundlesig.Bundle{}, err
-	}
-	s, err := ReadSettings()
-	if err != nil {
-		return bundlesig.Bundle{}, err
-	}
-	dir, err := updateSource(s.AppDir, from)
-	if err != nil {
-		return bundlesig.Bundle{}, err
-	}
-	b, err := bundlesig.ReadHybrid(dir, key, pqKey)
-	if err != nil {
-		return b, err
-	}
-	for _, name := range binaries() {
-		if _, ok := b.Data[name]; !ok {
-			return b, fmt.Errorf("the signed bundle lacks %s", name)
+// checkRemoval refuses links and untrusted installation folders before any recursive cleanup.
+// Notes: an absent installation is safe to uninstall repeatedly.
+func checkRemoval(dirs ...string) error {
+	for _, dir := range dirs {
+		if dir == "" || !filepath.IsAbs(dir) || dir == filepath.Dir(dir) {
+			return os.ErrInvalid
 		}
-	}
-	if version.Older(b.Version, running) {
-		return b, fmt.Errorf("bundle %s is older than the helper %s", b.Version, running)
-	}
-	return b, nil
-}
-
-// installBundle writes a verified bundle's files into dir.
-// Side effects: replaces files in dir. A running executable cannot be
-// overwritten on Windows, so each old file is renamed aside to <name>.old
-// first and put back when its write fails.
-// Notes: writes exactly b.Data, never re-reading the app folder, so a file
-// swapped there after verification is not installed.
-func installBundle(dir string, b bundlesig.Bundle) error {
-	for _, name := range b.Names() {
-		dst := filepath.Join(dir, name)
-		old := dst + ".old"
-		_ = os.Remove(old)
-		_ = os.Rename(dst, old)
-		if err := fsutil.WriteFileAtomic(dst, b.Data[name], 0o755); err != nil {
-			_ = os.Rename(old, dst)
+		if err := fsutil.VerifyAdminOnlyPath(dir, true); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if link, err := fsutil.IsReparseOrSymlink(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		} else if link {
+			return fsutil.ErrSymlink
 		}
 	}
 	return nil
+}
+
+// validateInstall checks the native library and recorded folder before stopping an existing service.
+// Notes: Manager.Install already checked the engine. Only a Linux AppImage may omit the folder.
+func validateInstall(o InstallOptions, b bundlesig.Bundle) error {
+	if o.AppDir != "" || runtime.GOOS != "linux" {
+		if _, err := service.UpdateSource("", o.AppDir); err != nil {
+			return errors.New("invalid installed application directory")
+		}
+	}
+	if b.Version != "" && b.Version != version.Version {
+		return errors.New("signed bundle version differs from the installer")
+	}
+	return checkLibrary(b)
+}
+
+// checkLibrary rejects a mismatched native core even when the engine matches this platform.
+func checkLibrary(b bundlesig.Bundle) error {
+	if err := bundlesig.VerifyExecutablePlatform(b.Data[core.LibraryName()], runtime.GOOS, runtime.GOARCH); err != nil {
+		return fmt.Errorf("core library: %w", err)
+	}
+	return nil
+}
+
+// checkUpdate uses only verified engine bytes for the same-version rebuild exception.
+func checkUpdate(next, running string, engine []byte, runningBuild string) error {
+	var revision string
+	if info, err := buildinfo.Read(bytes.NewReader(engine)); err == nil {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" {
+				revision = s.Value
+				break
+			}
+		}
+	}
+	return service.CheckVersion(next, running, true, revision, runningBuild)
+}
+
+// signedUpdate verifies Kyokai's two files before staging their exact bytes in one transaction.
+func signedUpdate(s service.Spec, dir, running string) error {
+	if s.KeyError != nil {
+		return s.KeyError
+	}
+	b, err := s.Verifier.Read(dir)
+	if err != nil {
+		return err
+	}
+	if err := s.Validate(b); err != nil {
+		return err
+	}
+	if err := checkLibrary(b); err != nil {
+		return err
+	}
+	if err := checkUpdate(b.Version, running, b.Data[s.Executable], version.Build()); err != nil {
+		return err
+	}
+	return s.Replace(b, nil)
+}
+
+// updateFiles serializes a signed replacement and binds its source to the installed application.
+func updateFiles(from, running string) error {
+	return manager.SelfUpdate(from, running, runtime.GOOS == "linux", func(dir, current string) error { return signedUpdate(manager.Spec, dir, current) }, nil)
 }
 
 // deepestFirst lists dir and everything below it, each entry before the
@@ -213,65 +285,4 @@ func deepestFirst(dir string) []string {
 		all[i], all[j] = all[j], all[i]
 	}
 	return all
-}
-
-// dropPending leaves out of Windows' pending file operations
-// (PendingFileRenameOperations: source and destination in pairs, an empty
-// destination deleting the source) the deletions of anything under dirs,
-// which a retired helper scheduled for the next restart: a helper installed
-// again before that restart would otherwise lose its files then.
-// Returns: the pairs to keep, and whether any were left out.
-func dropPending(ops []string, dirs []string) ([]string, bool) {
-	under := func(p string) bool {
-		p = strings.ToLower(strings.TrimPrefix(p, `\??\`))
-		for _, d := range dirs {
-			d = strings.ToLower(strings.TrimRight(d, `\`))
-			if p == d || strings.HasPrefix(p, d+`\`) {
-				return true
-			}
-		}
-		return false
-	}
-	var keep []string
-	dropped := false
-	for i := 0; i+1 < len(ops); i += 2 {
-		if ops[i+1] == "" && under(ops[i]) {
-			dropped = true
-			continue
-		}
-		keep = append(keep, ops[i], ops[i+1])
-	}
-	return keep, dropped
-}
-
-// updateSource is the folder SelfUpdate reads, as SYSTEM or root: the app
-// folder recorded at install (helper.json), never one the request chooses.
-// A request may still name the folder, which must then be that one. Only a
-// helper without a recorded folder (an AppImage's, a mount that changes)
-// takes the request's, which must be an absolute local path.
-// Returns: the cleaned folder, or why it is refused.
-// Notes: a folder on a share (\server\share, or a link to one) would make
-// the service sign in to that server with the computer's account.
-func updateSource(recorded, requested string) (string, error) {
-	dir := requested
-	if recorded != "" {
-		if requested != "" && !samePath(requested, recorded) {
-			return "", errors.New("the helper updates only from the app it was installed from")
-		}
-		dir = recorded
-	}
-	if dir == "" {
-		return "", errors.New("no app folder to update from")
-	}
-	if !filepath.IsAbs(dir) || !localPath(dir) {
-		return "", fmt.Errorf("the app folder %s is not a local folder", dir)
-	}
-	return filepath.Clean(dir), nil
-}
-
-// samePath reports whether a and b name the same folder as written
-// (ignoring case on Windows).
-func samePath(a, b string) bool {
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
 }

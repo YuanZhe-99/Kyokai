@@ -15,11 +15,12 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/helper"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
+	"github.com/YuanZhe-99/MyGo-UI/forms"
 )
 
 // Run modes as the Settings card lists them (doc/en-us/run-modes.md).
@@ -43,9 +44,6 @@ func (a *App) sock() string {
 	return a.socket
 }
 
-// usesHelper reports whether this GUI talks to the helper.
-func (a *App) usesHelper() bool { return a.sock() != a.userSocket }
-
 // currentMode is the run mode the attached engine reports.
 func (a *App) currentMode() int {
 	a.mu.Lock()
@@ -66,36 +64,24 @@ func (a *App) currentMode() int {
 func (a *App) runModeSection() {
 	a.ensureSigs()
 	available := runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux"
-	a.section("run-mode", L.RunModeWhere(), nil, func(r *rows) {
-		ui.Dynamic(func() {
-			a.statusRev.Get()
-			a.uiRev.Get()
-			a.mu.Lock()
-			busy := a.busy["mode"]
-			a.mu.Unlock()
-			cur := a.currentMode()
-			for mode, m := range []struct {
-				icon         *ui.SVG
-				title, about string
-			}{
-				{rowUser, L.RunModeUser(), L.RunModeUserAbout()},
-				{navSecurity, L.RunModeFollow(), L.RunModeFollowAbout()},
-				{rowServer, L.RunModeBackground(), L.RunModeBackgroundAbout()},
-			} {
-				s := setting{title: m.title, about: m.about}
-				if mode == modeFollow {
-					s.more = L.RunModeNote()
-				}
-				r.row("mode-"+strconv.Itoa(mode), tile(m.icon), s, func() {
-					if mode == cur {
-						ui.Text(L.RunModeInUse()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Success))
-						return
-					}
-					ui.Button(L.RunModeSwitch()).Key("mode-use-" + strconv.Itoa(mode)).Disabled(busy || !available).OnClick(func() {
-						a.switchMode(cur, mode)
-					})
-				})
-			}
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		busy := a.busy["mode"] || a.cleaning
+		a.mu.Unlock()
+		cur := a.currentMode()
+		choices := []forms.ModeChoice[int]{
+			{Value: modeUser, Key: "mode-0", Icon: rowUser, Title: L.RunModeUser(), Description: L.RunModeUserAbout()},
+			{Value: modeFollow, Key: "mode-1", Icon: navSecurity, Title: L.RunModeFollow(), Description: L.RunModeFollowAbout(), Help: func() { a.howItWorks("mode-1-more", L.RunModeNote()) }},
+			{Value: modeBackground, Key: "mode-2", Icon: rowServer, Title: L.RunModeBackground(), Description: L.RunModeBackgroundAbout()},
+		}
+		forms.RunModeSection(a.formRows(), "run-mode", L.RunModeWhere(), choices, cur, func(int) {
+			ui.Text(L.RunModeInUse()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Success))
+		}, func(mode int) {
+			ui.Button(L.RunModeSwitch()).Key("mode-use-" + strconv.Itoa(mode)).Disabled(busy || !available).OnClick(func() { a.switchMode(cur, mode) })
+		}, func(group *forms.Rows) {
+			r := &rows{a: a, layout: group}
 			switch {
 			case !available:
 				r.block("mode-unavailable", func() {
@@ -118,7 +104,7 @@ func (a *App) runModeSection() {
 					})
 				})
 			}
-		})
+		}, nil)
 	})
 }
 
@@ -164,7 +150,7 @@ func (a *App) outdatedHelper() helperGap {
 // It waits while a session is open, since the helper restarts.
 // Notes: the caller holds a.mu.
 func (a *App) helperChanged(st *localapi.Status) {
-	if a.helperUpdated || !helperBehind(st, version.Build()) {
+	if a.helperUpdated || a.cleaning || a.busy["mode"] || !helperBehind(st, version.Build()) {
 		return
 	}
 	for _, s := range st.Sessions {
@@ -196,11 +182,27 @@ func (a *App) signedHelperUpdate() error {
 	return err
 }
 
+// beginMode reserves the run mode controls before dispatching any background work.
+// Returns: false if an update, migration or store cleanup already owns the controls.
+func (a *App) beginMode() bool {
+	a.mu.Lock()
+	if a.busy["mode"] || a.cleaning || a.quitting {
+		a.mu.Unlock()
+		return false
+	}
+	a.busy["mode"] = true
+	a.mu.Unlock()
+	a.later(a.bumpUI)
+	return true
+}
+
 // updateHelper brings the helper to this app's version.
 // Side effects: the helper installs the app's signed files and restarts;
 // an unsigned build is installed with one administrator prompt instead.
 func (a *App) updateHelper() {
-	a.update(func() { a.busy["mode"] = true })
+	if !a.beginMode() {
+		return
+	}
 	go func() {
 		err := a.signedHelperUpdate()
 		if err != nil {
@@ -227,7 +229,9 @@ func (a *App) updateHelper() {
 // remove it (one more); moves the whole store, so the Device ID, trusted
 // devices and settings stay; switches the GUI's socket.
 func (a *App) switchMode(from, to int) {
-	a.update(func() { a.busy["mode"] = true })
+	if !a.beginMode() {
+		return
+	}
 	go func() {
 		err := a.doSwitch(from, to)
 		a.update(func() {
@@ -241,6 +245,7 @@ func (a *App) switchMode(from, to int) {
 	}()
 }
 
+// doSwitch changes the service policy or moves the identity between engines.
 func (a *App) doSwitch(from, to int) error {
 	ctx, cancel := context.WithTimeout(a.ctx, 2*time.Minute)
 	defer cancel()
@@ -281,14 +286,7 @@ func (a *App) doSwitch(from, to int) error {
 		if err := a.move(ctx, user, hlp, "helper"); err != nil {
 			return err
 		}
-		// The GUI follows the identity before anything else can fail.
-		if err := a.useSocket(helper.SocketPath, true); err != nil {
-			a.update(func() { a.setToast(err.Error(), true) })
-		}
-		if err := background(); err != nil {
-			a.update(func() { a.setToast(err.Error(), true) })
-		}
-		return nil
+		return a.finishMove(helper.SocketPath, true, background)
 	default: // back to No privileges
 		// The user engine may be parked (its store moved out): it starts
 		// and takes the store back.
@@ -298,17 +296,42 @@ func (a *App) doSwitch(from, to int) error {
 		if err := a.move(ctx, hlp, user, "user"); err != nil {
 			return err
 		}
-		if err := a.useSocket(a.userSocket, false); err != nil {
-			a.update(func() { a.setToast(err.Error(), true) })
-		}
-		// The helper holds nothing any more: it removes itself, without a
-		// prompt; only when that fails does the administrator remove it.
-		if removeHelper(ctx, hlp) {
-			return nil
-		}
-		return runPrivileged("uninstall", "--purge")
+		return a.finishMove(a.userSocket, false, func() error {
+			// The empty helper removes itself first, with a prompt only on failure.
+			if removeHelper(ctx, hlp) {
+				return nil
+			}
+			return runPrivileged("uninstall", "--purge")
+		})
 	}
 }
+
+// finishMove follows a moved identity before changing background mode or removing the empty helper.
+func (a *App) finishMove(socket string, helperMode bool, finish func() error) error {
+	saveErr := a.useSocket(socket, helperMode)
+	serviceErr := finish()
+	if saveErr == nil && serviceErr == nil {
+		return nil
+	}
+	return &moveFailure{saveErr, serviceErr}
+}
+
+// moveFailure keeps the two independent causes private after a successful transfer.
+type moveFailure struct{ save, service error }
+
+// Error gives recovery advice without exposing paths from an OS error.
+func (e *moveFailure) Error() string {
+	if e.save != nil && e.service != nil {
+		return L.RunModeSaveFailed() + " " + L.RunModeServiceFailed()
+	}
+	if e.save != nil {
+		return L.RunModeSaveFailed()
+	}
+	return L.RunModeServiceFailed()
+}
+
+// Unwrap keeps each cause available for errors.Is and errors.As.
+func (e *moveFailure) Unwrap() error { return errors.Join(e.save, e.service) }
 
 // move moves the whole store between this device's engines; when the
 // destination holds another identity with its own settings, the person
@@ -360,24 +383,24 @@ func removeHelper(ctx context.Context, hlp *localapi.Client) bool {
 	return !helper.Installed()
 }
 
-// useSocket points the GUI at another engine and remembers the choice; the
-// pages forget what the previous engine told them.
+// useSocket follows a completed handoff even if persisting the choice fails.
+// Side effects: cancels the old attachment and invalidates credentials and pages
+// before allowing status updates from the new engine.
 // Returns: an error when the choice could not be saved (the next start
 // may then use the other engine).
 func (a *App) useSocket(socket string, helperMode bool) error {
-	a.mu.Lock()
-	a.socket = socket
-	p := a.prefs
-	reattach := a.reattach
-	a.net = netState{}
-	a.soundDevices, a.soundDevicesLoaded = nil, false
-	a.mu.Unlock()
-	p.Helper = helperMode
-	err := a.setPrefsNow(p)
-	if reattach != nil {
-		reattach()
-	}
-	return err
+	a.updatePrefs(func() {
+		if a.reattach != nil {
+			a.reattach()
+			a.reattach = nil
+		}
+		a.socket, a.prefs.Helper = socket, helperMode
+		a.prefsGen++
+		a.status, a.connected, a.engineErr = nil, false, ""
+		a.resetEngineLocked()
+	})
+	a.later(a.bumpStatus)
+	return a.writePrefs()
 }
 
 // waitFor waits until an engine answers on its socket.
@@ -541,7 +564,7 @@ func movedToHelper(stateDir string) bool {
 // over here with a new identity.
 func (a *App) movedCard() {
 	a.mu.Lock()
-	busy := a.busy["mode"]
+	busy := a.busy["mode"] || a.cleaning
 	a.mu.Unlock()
 	emptyState("moved", func() { noticeIcon(rowServer, style.Palette.Warning) }, L.RunModeMovedTitle(), L.RunModeMovedHint(), func() {
 		ui.PrimaryButton(L.RunModeMovedInstall()).Key("moved-install").Disabled(busy).OnClick(func() {
@@ -566,7 +589,9 @@ func (a *App) movedCard() {
 // reinstallHelper installs Kyokai Helper again (one administrator prompt)
 // and attaches to it.
 func (a *App) reinstallHelper() {
-	a.update(func() { a.busy["mode"] = true })
+	if !a.beginMode() {
+		return
+	}
 	go func() {
 		err := func() error {
 			bin, err := engineBinary()

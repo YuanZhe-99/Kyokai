@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/chrome"
+
 	"image"
 	"runtime"
 	"slices"
@@ -478,17 +480,14 @@ type tabDrag struct {
 // draws minimize, maximize and close itself (windowButtons). The window keeps
 // its resizing edges, shadow and corners; its material shows around the panes.
 func TitleBarOptions(o mygo.WindowOptions) mygo.WindowOptions {
-	o.TitleBarStyle = mygo.TitleBarHiddenInset
-	o.HideWindowButtons = ownWindowButtons
-	o.Vibrancy = windowMaterial()
-	return o
+	return chrome.WindowOptions(o)
 }
 
 // ownWindowButtons tells whether the view draws its windows' buttons
 // (windowButtons): on Windows and Linux, where the system's would sit on
 // the window's corner, over a pane's own controls, rather than on a pane;
 // macOS keeps its traffic lights.
-var ownWindowButtons = runtime.GOOS == "windows" || runtime.GOOS == "linux"
+var ownWindowButtons = chrome.OwnWindowButtons
 
 // windowButtons are the window's minimize, maximize or restore, and close
 // on Windows and Linux (ownWindowButtons), after a separator at the end of the
@@ -501,107 +500,7 @@ func windowButtons(key string, win *mygo.Window, onScrim bool) {
 	if !ownWindowButtons {
 		return
 	}
-	c := ui.Current()
-	maxSig := ui.NewSignal(win != nil && win.IsMaximized())
-	if win != nil {
-		ui.Watch(c.Size().Get, func(ui.Size, ui.Size) {
-			maxSig.Set(win.IsMaximized())
-		})
-	}
-	fgColor := func(hovered bool, isClose bool) style.Color {
-		if hovered {
-			if isClose {
-				return closeHoverText
-			}
-			if !onScrim {
-				return style.Palette.Text
-			}
-		}
-		if onScrim {
-			return scrimGlyph
-		}
-		return style.Palette.TextMuted
-	}
-	bgColor := func(hovered bool, isClose bool) style.Color {
-		if !hovered {
-			return style.Transparent
-		}
-		if isClose {
-			return closeHover
-		}
-		if onScrim {
-			return scrimHover
-		}
-		return style.Palette.SurfaceHover
-	}
-	button := func(name string, glyph *ui.SVG, label string, onClick func()) ui.Element {
-		isClose := name == "close"
-		hovered := ui.NewSignal(false)
-		b := ui.ButtonBase().Key(key+"-"+name).Style(
-			style.Width(winButtonW), style.Height(winButtonH), style.Radius(6),
-			style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
-			style.Background(func() style.Color { return bgColor(hovered.Get(), isClose) }),
-		).Label(label).Tooltip(label).OnHover(hovered.Set).OnClick(onClick)
-		b.Children(func() {
-			ui.Icon(glyph).Style(style.FontSize(winGlyph), style.TextColor(func() style.Color { return fgColor(hovered.Get(), isClose) }))
-		})
-		return b
-	}
-	if !onScrim {
-		ui.Box().Style(style.Width(1), style.Height(18), style.NoShrink(true), style.Margin(0, 6), style.Background(style.Palette.Border))
-	}
-	button("min", winMinimize, L.WindowMinimize(), func() {
-		if win != nil {
-			win.Minimize()
-		}
-	})
-	maxHover := ui.NewSignal(false)
-	maxBtn := ui.ButtonBase().Key(key+"-max").Style(
-		style.Width(winButtonW), style.Height(winButtonH), style.Radius(6),
-		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
-		style.Background(func() style.Color { return bgColor(maxHover.Get(), false) }),
-	).Label(func() string {
-		if maxSig.Get() {
-			return L.WindowRestore()
-		}
-		return L.WindowMaximize()
-	}).MaximizeButton().OnHover(maxHover.Set).OnClick(func() {
-		if win == nil {
-			return
-		}
-		if win.IsMaximized() {
-			win.Unmaximize()
-		} else {
-			win.Maximize()
-		}
-		maxSig.Set(win.IsMaximized())
-	})
-	maxBtn.Children(func() {
-		ui.DynamicOn(maxSig.Get, func(maximized bool) {
-			glyph := winMaximize
-			if maximized {
-				glyph = winRestore
-			}
-			ui.Icon(glyph).Style(style.FontSize(winGlyph), style.TextColor(func() style.Color { return fgColor(maxHover.Get(), false) }))
-		})
-	})
-	button("close", winClose, L.WindowClose(), func() {
-		if win != nil {
-			win.Close()
-		}
-	})
-}
-
-// windowMaterial is the material behind the panes: Mica on Windows 11, the
-// sidebar's on macOS, none elsewhere (the view then draws the base itself).
-func windowMaterial() mygo.Vibrancy {
-	switch runtime.GOOS {
-	case "windows":
-		return mygo.VibrancyMica
-	case "darwin":
-		return mygo.VibrancySidebar
-	}
-	return mygo.VibrancyNone
+	chrome.WindowButtons(key, win, onScrim, chrome.Caption[string]{Minimize: L.WindowMinimize(), Maximize: L.WindowMaximize(), Restore: L.WindowRestore(), Close: L.WindowClose()}, chrome.Caption[*ui.SVG]{Minimize: winMinimize, Maximize: winMaximize, Restore: winRestore, Close: winClose})
 }
 
 // newViewerWindow makes an empty window of its own for one pane, shown as
@@ -651,16 +550,12 @@ func (a *App) newViewerWindow() *viewerWindow {
 // watchFullScreen keeps the window's full-screen state, which shows the
 // pane in focus alone, in step with the system's.
 func (vw *viewerWindow) watchFullScreen() {
-	set := func(on bool) func() {
-		return func() {
-			vw.mu.Lock()
-			vw.full = on
-			vw.mu.Unlock()
-			vw.win.Update(vw.bump)
-		}
-	}
-	vw.win.OnEnterFullScreen(set(true))
-	vw.win.OnLeaveFullScreen(set(false))
+	chrome.WatchFullScreen(vw.win, func(on bool) {
+		vw.mu.Lock()
+		vw.full = on
+		vw.mu.Unlock()
+		vw.win.Update(vw.bump)
+	})
 }
 
 // fullScreen reports whether the window is in full screen.

@@ -46,7 +46,7 @@ func (a *App) permissionsCard() {
 		}
 		ui.Text(L.PermissionsTitle()).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold), s.Padding(14, 2, 0, 2))
 		ui.Column().Key("home-perms").Style(s.Width(s.Fill), s.Radius(cardRadius), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface), s.Overflow(s.Clip)).Children(func() {
-			a.privacyList(&rows{a: a}, "home-perm", p, helperMode)
+			a.privacyList(&rows{a: a, layout: a.formRows()}, "home-perm", p, helperMode)
 		})
 	})
 }

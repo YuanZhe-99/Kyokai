@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/tray"
+
 	"testing"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 func TestTrayClickRouter(t *testing.T) {
 	type step struct {
 		name      string
-		run       func(r *trayClickRouter, advance func(time.Duration), fireAll func(), setOpen func(bool))
+		run       func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), setOpen func(bool))
 		wantOpen  int
 		wantClose int
 		wantFocus int
@@ -22,17 +24,28 @@ func TestTrayClickRouter(t *testing.T) {
 
 	cases := []step{
 		{
-			name: "closed single click opens after 250ms delay",
-			run: func(r *trayClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
+			name: "two slow clicks while the main thread is busy are separate actions",
+			run: func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
 				r.Click()
-				advance(trayDoubleClickWindow)
+				advance(time.Second)
+				r.Click()
+				fireAll()
+			},
+			wantOpen:  1,
+			wantClose: 1,
+		},
+		{
+			name: "closed single click opens after 250ms delay",
+			run: func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
+				r.Click()
+				advance(tray.DoubleClickWindow)
 				fireAll()
 			},
 			wantOpen: 1,
 		},
 		{
 			name: "open single click closes immediately",
-			run: func(r *trayClickRouter, _ func(time.Duration), fireAll func(), setOpen func(bool)) {
+			run: func(r *tray.ClickRouter, _ func(time.Duration), fireAll func(), setOpen func(bool)) {
 				setOpen(true)
 				r.Click()
 				fireAll()
@@ -41,7 +54,7 @@ func TestTrayClickRouter(t *testing.T) {
 		},
 		{
 			name: "closed double click focuses window with zero panel flash",
-			run: func(r *trayClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
+			run: func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
 				r.Click()
 				advance(80 * time.Millisecond)
 				r.Click()
@@ -54,7 +67,7 @@ func TestTrayClickRouter(t *testing.T) {
 		},
 		{
 			name: "open double click closes panel then focuses window",
-			run: func(r *trayClickRouter, advance func(time.Duration), fireAll func(), setOpen func(bool)) {
+			run: func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), setOpen func(bool)) {
 				setOpen(true)
 				r.Click()
 				setOpen(false)
@@ -67,7 +80,7 @@ func TestTrayClickRouter(t *testing.T) {
 		},
 		{
 			name: "macOS NSPopover PanelClosed before OnClick focuses window on quick second click",
-			run: func(r *trayClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
+			run: func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), _ func(bool)) {
 				// System closed popover before delivering OnClick.
 				r.PanelClosed()
 				advance(20 * time.Millisecond)
@@ -79,7 +92,7 @@ func TestTrayClickRouter(t *testing.T) {
 		},
 		{
 			name: "right click cancels pending single click and closes open panel",
-			run: func(r *trayClickRouter, advance func(time.Duration), fireAll func(), setOpen func(bool)) {
+			run: func(r *tray.ClickRouter, advance func(time.Duration), fireAll func(), setOpen func(bool)) {
 				r.Click()
 				advance(50 * time.Millisecond)
 				r.RightClick()
@@ -99,16 +112,7 @@ func TestTrayClickRouter(t *testing.T) {
 			open := false
 			var opens, closes, focuses int
 			var timers []func()
-			r := &trayClickRouter{
-				now: func() time.Time { return now },
-				after: func(_ time.Duration, fn func()) {
-					timers = append(timers, fn)
-				},
-				openPanel:   func() { opens++; open = true },
-				closePanel:  func() { closes++; open = false },
-				focusWindow: func() { focuses++ },
-				panelOpen:   func() bool { return open },
-			}
+			r := tray.NewScheduledRouter(func() { opens++; open = true }, func() { closes++; open = false }, func() { focuses++ }, func() bool { return open }, func() time.Time { return now }, func(_ time.Duration, fn func()) func() { timers = append(timers, fn); return nil })
 			advance := func(d time.Duration) { now = now.Add(d) }
 			fireAll := func() {
 				q := timers
@@ -265,9 +269,7 @@ func TestTrayPanelDualWindowLifecycle(t *testing.T) {
 	// Closing the tray panel removes only its own signal bundle and leaves
 	// the main window completely interactive.
 	trayTT.Close()
-	a.mu.Lock()
-	remaining := len(a.traySigs)
-	a.mu.Unlock()
+	remaining := len(a.traySigs.Snapshot())
 	if remaining != 0 {
 		t.Fatalf("expected traySigs cleaned up on panel close, got %d", remaining)
 	}

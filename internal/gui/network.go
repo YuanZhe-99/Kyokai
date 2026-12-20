@@ -541,11 +541,12 @@ func (a *App) loadNetworks() {
 		return
 	}
 	a.busy["network"] = true
+	client, gen := a.engineClientLocked()
 	a.mu.Unlock()
 	a.later(a.bumpUI)
 	go func() {
-		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestNetworkProfiles})
-		a.update(func() {
+		resp, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestNetworkProfiles})
+		a.updateEngine(gen, func() {
 			delete(a.busy, "network")
 			if err != nil || resp.Networks == nil {
 				a.net.loaded = false
@@ -566,10 +567,14 @@ func (a *App) loadNetworks() {
 // so that no switch shows what was only asked.
 // Notes: takes a.mu itself, so it is never called inside a.update.
 func (a *App) changeNetworks(req localapi.Request, done func()) {
-	a.update(func() { a.busy["network"] = true })
+	a.mu.Lock()
+	client, gen := a.engineClientLocked()
+	a.busy["network"] = true
+	a.mu.Unlock()
+	a.later(a.bumpUI)
 	go func() {
-		resp, err := a.requestWith(req)
-		a.update(func() {
+		resp, err := client.Do(a.ctx, req)
+		a.updateEngine(gen, func() {
 			delete(a.busy, "network")
 			var refused *localapi.RequestError
 			switch {
@@ -803,10 +808,11 @@ func (a *App) engineSection() {
 func (a *App) loadCores() {
 	a.mu.Lock()
 	a.net.coresAsked = true
+	client, gen := a.engineClientLocked()
 	a.mu.Unlock()
 	go func() {
-		resp, err := a.requestWith(localapi.Request{Type: localapi.RequestCores})
-		a.update(func() {
+		resp, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestCores})
+		a.updateEngine(gen, func() {
 			if err == nil && resp.Cores != nil {
 				a.net.cores = resp.Cores
 			}

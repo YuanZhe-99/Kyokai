@@ -1,8 +1,39 @@
 # GUI
 
+On Android the selected device receives detailed status updates while its details are visible.
+Opening a session or leaving Devices drops that request. Returning to the details restores it.
+Navigation changes and background status reads share the app lock. Notifications and window updates
+run after unlocking.
+
+Android releases held keys and mouse buttons, cancels repeat and stops scrolling when a session is covered, the screen layout is replaced or the window loses focus. Input resumes on the active picture after dismissal or foregrounding. Canceling part of a gesture cannot turn the remaining fingers into a click. A mouse release uses the button from its press even if Android reports no buttons held. The viewer applies the Ctrl and Command swap once. Closing a tab discards its touch and keyboard targets.
+
+Returning to a tab preserves the cursor position and zoom. Both the picture and the split keyboard's touchpad use the new picture's dimensions. When Remote Desktop or VNC reconnects in the same tab, Kyokai directs outstanding releases to the previous client and sends fresh input only to the new one. A closed connection cannot guarantee delivery of a release. The viewer never replays it on the next connection.
+
+MyGo can mount a replacement picture before disposing of the old one. `bindStage` assigns each mount an ID. The first `ui.Watch` callback releases the previous picture's keys and buttons before giving focus to the new one. The keyboard can safely update its signals in this callback. A late cleanup or input callback from an earlier mount cannot act on the new picture.
+
+When the native touch bridge is unavailable, the viewer handles MyGo pointer events directly. It tracks held buttons in both input modes. Opening a menu or replacing a picture releases the button on its original connection. Lifting the button afterwards sends no second release.
+
 The interface is for people using Kyokai, not an engineering console (`internal/gui`).
 `internal/gui/gui_test.go` renders every page in each language and theme and writes screenshots
 when `SCREENSHOT_DIR` is set.
+
+Kyokai supplies all localized text, icons, session actions and screen capture rules to MyGo-UI. The shared desktop shell mounts the tabs or sidebar while Kyokai owns pane splits, drag state and focus. Each tray panel registers its own signals with `tray.FlyoutHost`. The click router checks elapsed time even when a busy UI thread delays its timer, so two clicks more than 250 ms apart remain separate actions.
+
+The shared settings sheet keeps device avatars, help popovers and separators between visible rows. Selecting a search result scrolls to it once and highlights the row for two seconds. An idle window dismisses toasts after four seconds. The window cancels both timers on unmount. `CommandPalette` respects the active remote keyboard target and other modal layers. `TourShell` keeps the language control mounted between steps and leaves a drag region on the first run.
+
+The active tab, its neighbours and the copy used to measure a label have distinct keys during a switch. Terminal and remote display preferences share the same background writer. It coalesces edits, exits when idle and retries a failed save on the next edit or exit. An earlier settings page cannot undo a completed run mode change.
+
+The GUI marks a lost status stream disconnected and waits two seconds before reconnecting. Switching engines cancels that wait. Password replies must match the current engine and password serial. A reconnect clears the previous password, key previews, pending permission choices and device caches. A late reply cannot populate a different engine's page.
+
+## Live viewer playback
+
+The delay in the toolbar measures the network path. Acknowledgements are sent when the last video chunk arrives, before the viewer decodes or displays it. A low delay can therefore accompany a stale picture.
+
+The viewer keeps decoding reference frames in order. If a newer frame is waiting, it usually skips the pixel conversion. After 100 ms without a converted picture it tries to convert the next frame, independently for each display. Once the queue drains, it converts the newest frame immediately. This interval governs conversion attempts. Decoder and rendering time can still delay the picture.
+
+The main thread takes the newest ready picture from each display in one pending update. The decoder leaves the pixels MyGo is displaying untouched until that picture is replaced, including during a stream change. When the control queue fills, the viewer retries the current quality setting and outstanding refresh requests without removing queued input. This includes returning to a hidden tab or enlarging a scaled picture. A new connection discards the old connection's pending input, including deferred moves and releases.
+
+The media reader reuses the most recently returned packet buffer first. Each connection retains at most 32 MiB of spare packet buffers. Packets still in use and decoded picture slots are separate. On Android each successful MediaCodec output resets the wait. A timeout requires at least five consecutive empty results spanning more than four seconds. Explicit decoder errors still trigger immediate recovery.
 
 ## Windows
 
@@ -234,7 +265,7 @@ when `SCREENSHOT_DIR` is set.
   helper: one administrator prompt, a failure shown beside the button until the next try).
 - The illustrations (`tourart.go`) are drawn, not pictures: this computer in perspective, seen from
   the front left — a Windows Dev Kit, a Mac mini on macOS, a small dark box with Tux on Linux — with the system's mark lying square on
-  its top (`computerModel`, the marks from `assets/logos`); data as moving dashes, the picture in
+  its top (`tour.ComputerModel`, the marks from `assets/logos`); data as moving dashes, the picture in
   the accent and the input of someone let in in orange. With Reduce Motion on, nothing moves by
   itself.
 - Skip asks first; Skip then starts in No privileges with every setting as it was, asking for no
@@ -248,6 +279,8 @@ when `SCREENSHOT_DIR` is set.
   Settings and changes nothing; only the last step may switch to the run mode looked at.
 
 ## Structure
+
+Home and the full host status view center their content within each pane. Both keep 24 points of padding on each side and share the available width up to 1120 points. On wider panes the extra space is split evenly. Resizing keeps the connection field and the scroll view mounted.
 
 - **Home** (`homeView`), no wider than 1120 points (`homeMaxW`): two cards side by side (5 to 7;
   one above the other below 640 points). **This device** — the networks' state as a pill, the
@@ -676,6 +709,21 @@ when `SCREENSHOT_DIR` is set.
   Only the pane in front — the one in focus in the Kyokai window used last; none while that is
   Home — exchanges the clipboard ([remote-desktop.md](remote-desktop.md), "Clipboard"); the panel
   says so when its pane is behind.
+- **Type the clipboard** belongs to the pane and connection selected when the action starts.
+  Stop, another paste, leaving the pane and reconnecting cancel a pending read and any unsent
+  pieces. The action uses input permission independently of automatic sharing. A transport
+  reconnect also retires pending clipboard history, even if the local stream stays open.
+- Use the adjacent **Copy** button for a temporary password or private key. Selecting part of
+  those fields for copying would bypass the [credential safeguards](security.md#clipboard).
+  The public key remains selectable and **Save** remains available for the private key.
+- Remote Desktop and VNC check for local text on focus and every 450 ms in front. Only one
+  read runs per pane. A newer remote copy, leaving the pane or closing the client invalidates
+  a slow result. Remote writes run outside the protocol reader with one waiting copy.
+- On Android, foreground clipboard sync requires an active, connected desktop with clipboard
+  permission and sharing enabled. A successful submission remembers the current text or image
+  marker. A failed submission can be retried. Switching panes or backgrounding cancels stale
+  reads. Clearing history also discards entries waiting to appear. An unchanged or unreadable
+  image never triggers a copy of its companion text. Large images may be downscaled.
 - A desktop's connection asks for viewing, input, the clipboard, files and sound.
 
 ## Terminal look
@@ -694,6 +742,10 @@ other in the files panel's Settings tab: a prompt, a listing, an error and a war
 colors a shell uses most, and the cursor (`termPreview`).
 
 ## Android controller
+
+`BackRouter.FollowStack` previews the previous page without switching remote input. Cancel keeps the current session and its touch capture. Committing a return to device details releases capture and leaves the connection available in Sessions. The top editor, sheet or custom keyboard takes Back first. On wide screens Back clears a device selection. At the empty root Android handles Back. A vertical hinge can split the layout but only a tabletop fold opens the laptop keyboard. Hidden activities keep the latest engine status and refresh once on return.
+
+The shared mobile layout uses two panes at 600 × 480 dp or larger with a width-to-height ratio of at least 0.82. A vertical half-open hinge also permits two panes at 520 dp wide. The keyboard threshold includes 120 dp. A partial system palette keeps readable foregrounds and falls back to the app's jade surface colors. Only the app's own cache is eligible for cleanup on startup. If the native host cannot provide it, the controller uses a `Kyokai` subdirectory of the user cache for received files.
 
 - **Material 3 Expressive shell and floating navigation island**: `MobileView` renders a tonal Material 3
   Expressive interface (`mobile_theme.go`), sourcing Android 12+ Material You system colors via
@@ -805,7 +857,7 @@ colors a shell uses most, and the cursor (`termPreview`).
 
 ## Tray
 
-- **Click, double-click and right-click (`tray.go`, `trayClickRouter`):** left-clicking the tray icon
+- **Click, double-click and right-click (`tray.go`, `tray.ClickRouter`):** left-clicking the tray icon
   toggles a native floating **quick panel** (`mygo.NewFlyout`, `PlacementBottom`, `FitContent`,
   anchored at the icon); left double-clicking opens and focuses the main window directly with zero
   panel flash (250 ms disambiguation window on the UI main thread with `timerGen` cancellation, and

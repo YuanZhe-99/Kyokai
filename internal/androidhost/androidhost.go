@@ -143,10 +143,10 @@ type ClipImage struct {
 	PNG  []byte
 }
 
-// Posture reports a foldable device's hinge state for laptop mode.
+// Posture reports a foldable device's hinge state for navigation and laptop mode.
 type Posture struct {
 	// HalfOpened is true when Jetpack Window reports a HALF_OPENED
-	// horizontal fold or the hinge sensor is between 30° and 150°.
+	// fold, or a non-vertical hinge sensor is between 30° and 150°.
 	HalfOpened bool
 	// HingeTop, HingeBottom are the fold's vertical bounds in window pixels
 	// (0 when reported by sensor angle alone, in which case split at 50%).

@@ -7,7 +7,58 @@
 | Linux (x64, ARM64) | Since 0.6.7; in progress (`PLAN.md`). On Debian 13 x86_64 (below): the gate, capture and input on X11 (Xvfb), capture on Wayland (headless sway), the helper, the packages built, VA-API and the keyboard grab (Xephyr). Not yet run: GNOME and KDE Wayland desktops, a session between two real Linux desktops. |
 | Android (`arm64-v8a`, Android 8.0+) | Since 0.8.0 (controller only). `arm64-v8a` and `x86_64` APKs built and 16 KB page-size verified (`zipalign -c -P 16 4`); `0.8.0` run on the Android 17 (API 37) `x86_64` emulator and Galaxy Z Fold 8 (including in-place upgrade over `Kyokai-Mobile` `0.1.3`, below). `0.8.1` UI/laptop-deck overhaul and remaining service/battery runs still to record on device (`PLAN.md`). |
 
+## Desktop pane widths (2026-12-19)
+
+On Windows ARM64 the native MyGo tester rendered Home and host status in panes from 520 to 2560 points wide. At 1440, 1920 and 2560 the content previously started 24 points from the left. Both sides now measure 160, 400 and 720 points respectively. The two top cards still stack at 687 points and sit side by side at 688. These are offscreen layouts using synthetic devices.
+
+## Long sessions and the clipboard on ARM64 (2026-12-19)
+
+A separate 30-minute VP9 session between two private X11 desktops on one Debian machine decoded all 23,333 received pictures. Both directions delivered 73 text copies each, including 72 copies of 256 KiB in total. One decoder interval reached 1,206 ms. Another 51 pictures decoded over the following five seconds without reconnecting. The run does not identify the cause of that interval.
+
+Windows and Debian under WSL exercised the actual VP8 decoder with a controlled 25 fps schedule. With one frame waiting continuously, both a single viewer and a multi-display tile previously decoded 45,000 frames over 30 simulated minutes with no bitmap update. Each now committed 15,000 updates with a maximum interval of 120 ms. The reported delay field was fixed at 8 ms. This measures bitmap submission under the stated schedule. GPU scan-out, a physical two-machine session and the cause of any individual field report remain unverified.
+
+In a separate 90,000-packet queue test, missing one read every 3,000 arrivals produced 1,160 ms of lag before the fix. With a key frame supplied on the next arrival after each request, the peak fell to 200 ms. In the recovery test the ceiling rose from 11 to 30 fps after five clean checks. A loopback QUIC test closed only the video stream and confirmed that the controller detected it even with working control traffic. These timings describe separate stages and cannot be added together.
+
+In a five-minute authenticated loopback session on Debian, two private X11 desktops used
+832 × 480 software VP9. All 5,640 frames decoded. The longest gap was 514 ms. Both directions
+delivered 25 clipboard changes in total, including twelve 256 KiB texts. With sharing off, none
+of five changes crossed in a separate minute. Two short runs using the previous core on opposite
+sides passed eight copies each. The measurements use synthetic content and development libraries.
+They cover decoding on a single machine, outside the GUI and without hardware acceleration.
+
+The five new session regressions reproduced priority inversion, overlapping multipart copies,
+head-of-line blocking during image decode, late file completion and a fragmented copy spanning
+a focus change. Windows passed 32 targeted Rust checks. Linux passed 23 session and transport
+cases and 19 clipboard cases under private Xvfb. Go passed 40 selected tests with the Linux
+race detector. The credential selection check failed for both sensitive fields before the fix
+and passed afterwards, including a positive control for copying the public key.
+
+## 1.4.5 Rev 4 on ARM64 (2026-12-19)
+
+The [acceptance record](acceptance.md) separates controller tests from sessions using real nodes. The Go runs used Go 1.27.5 and MyGo `v1.0.0-beta.14` with the workspace disabled. The three input rounds and the 61-test GUI selection used local MyGo-UI and MyGo-Helper checkouts. After integration, both systems resolved both modules at `v0.1.0` from the Go cache with no replacements. All six input tests passed again on Windows (2.843 s) and Linux with `-race` (5.486 s). Both systems passed `go vet ./internal/gui` with these versions.
+
+The first native checks in the table used existing debug libraries. A later Linux rebuild passed the ABI, raw/MJPEG viewer, store transfer, failed-clear and parked-helper cases with `-race`. The encoded desktop run below used the rebuilt core.
+
+[Initial CI](https://github.com/YuanZhe-99/Kyokai/actions/runs/50557668322) exposed the macOS temporary path alias in the helper fixtures and a Linux race between opening a mobile viewer and reading the hosts to watch. The fixtures now resolve only their temporary roots. Navigation changes hold the same lock as the worker reading the selected device, tab and active session. Six related cases passed ten Linux race runs and five Windows runs. The toolbar test also flushes preferences before reading both fold states back from disk. It passed 50 times per platform.
+
+[All twelve jobs](https://github.com/YuanZhe-99/Kyokai/actions/runs/50559853617) then passed. Apple Silicon and Intel macOS both exercised the real core with a dedicated test keychain. The ARM64 job also ran the user engine smoke test and built a 22.9 MB test DMG. The macOS Rust workspace passed 459 tests with 11 ignored. Linux amd64 ran the full Go race suite. No test here establishes a production signature, accessibility authorization or remote input between two physical Macs.
+
+| Check | Windows ARM64 | Debian ARM64 under WSL |
+|---|---|---|
+| Core ABI 11, engine and local API | 25 selected Go tests passed with `CGO_ENABLED=0`. `TestRealLibrary` loaded the DLL and passed in 1.82 s. Low-integrity and restricted child processes were denied. | 24 selected Go tests passed as UID 1000 with `-race`. `TestRealLibrary` loaded the shared object and passed in 2.13 s. A Unix socket supplied real peer credentials. |
+| Identity transfer | 30 transfer cases included lost acknowledgement, cancellation, replacement consent, changed fingerprints and same-mode endpoints. The parked helper used a harmless removal callback. | The same 30 cases passed. `TestNativeStoreRoundTrip` used two ordinary engine processes, temporary stores and private sockets for user → helper → user and restart checks (42.99 s). `TestNativeClearFailure` preserved the source identity, left serving off and allowed retry (1.24 s). |
+| Input, grants and recovery in the Rust core | Nine selected tests passed, including reconciling held input and dropping input queued across resume. | Eighteen selected tests passed under Xvfb, including user checks, refusal reasons, revocation, replacing a resumed session and preserving viewer choices. |
+| Three embedded nodes on one machine | After a silent cut, a fresh connection reached the host in 12.278 s. The old connection replied in 12.668 s. Direct connectivity returned in 204 ms. Forcibly dropping links at 2 s gave a new connection at 2.015 s. | A fresh connection reached the host in 12.131 s. The old connection ended with early EOF at 12.713 s. Direct connectivity returned in 202 ms. Dropping links at 2 s gave a new connection at 2.006 s. |
+
+The Windows Rust workspace run after integration passed 460 tests (377 in `kyokai-core`, 6 smoltcp integration tests, 2 DXGI and 75 QoS), with 15 ignored and no failures. The earlier 444-test run below is a separate snapshot. Explicit runs of ignored network cases are reported separately. The Windows user-mode smoke script passed. No privileged service was changed.
+
+The initial Xvfb run of `desktop_recovery_after_direct_cut` delivered 320 × 180 `raw-rgba` placeholders. WSL mounted the X11 socket directory read-only. The server had an abstract socket but no filesystem socket for the test display. With a private mount and IPC namespace, a writable X11 socket directory and the same rebuilt core, the authenticated view-only test delivered **1280 × 720 AV1** via relay in 2.413 s and via the backup network in 1.785 s. A frame arrived 0.202 s after restoring the direct path. This was one host and a virtual display.
+
+The still-screen VP8 test initially failed with `VPX_CODEC_ABI_MISMATCH` (3) on Linux. Temporary libvpx 1.15.0 supplied ABI 36 to bindings for ABI 39. With libvpx 1.16.0, libaom 3.15.2 and Opus 1.6.1 built from upstream sources, the VP8 key-frame request, software decoder selection, Opus round trip and X11 capture tests passed. The standard Xvfb run still produced placeholders until the socket fix above. See [development](development.md) for the distinction between transport and capture checks.
+
 ## Windows
+
+On 2026-12-19, the Windows ARM64 debug core passed `TestRealLibrary` and the Rust workspace passed 444 tests. Two explicit `threenode` tests and `desktop_recovery_after_direct_cut` ran with separate embedded nodes on this machine. The view-only 1920 × 1080 AV1 session received a relay frame in 2.45 s, a direct frame in 0.27 s after restoration and a frame via the backup network in 2.27 s. These measurements cover a single machine. Two physical desktops, remote input and the privileged service require separate checks.
 
 Verified on Windows 11 ARM64 (Snapdragon dev kit, 2026-10-16; Go 1.27.2, Rust 1.99.1, Visual
 Studio 2026 without its Clang component):

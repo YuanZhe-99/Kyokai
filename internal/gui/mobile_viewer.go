@@ -1,6 +1,8 @@
 package gui
 
 import (
+	handset "github.com/YuanZhe-99/MyGo-UI/mobile"
+
 	"context"
 	"errors"
 	"fmt"
@@ -61,6 +63,111 @@ func (ms *mobileState) autoSizeCap() string {
 	}
 }
 
+// inputBlocked checks which surface currently owns remote input.
+func (ms *mobileState) inputBlocked(key string) bool {
+	return ms.inputPaused || ms.activeSession != key || ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen || ms.arrangeSheetOpen || ms.profEditOpen
+}
+
+// releaseInput ends all gestures still owned by this stage.
+func (u *mobileViewerUI) releaseInput() {
+	if u != nil && u.release != nil {
+		u.release()
+	}
+}
+
+// bindStage couples remote input to the currently displayed picture, including layout changes.
+// Returns a guard shared by keyboard, pointer and native touch callbacks.
+func (ms *mobileState) bindStage(stage ui.Element, key string, u *mobileViewerUI, sink TouchpadSink, send func(uint32, bool, bool)) func() bool {
+	// DynamicOn can mount the replacement before disposing the old picture.
+	u.stageID++
+	id := u.stageID
+	blocked := func() bool { return u.stageID != id || ms.views[key] != u || ms.inputBlocked(key) }
+	release := func() {
+		u.pad.Reset()
+		u.kb.ReleaseAll(send)
+		for id, btn := range u.buttons {
+			delete(u.buttons, id)
+			sink.Button(btn, false)
+		}
+	}
+	stage.OnKey(func(ev ui.KeyEvent) bool { return !blocked() && u.kb.HandleHardwareKey(ev, true, send) })
+	stage.OnKeyUp(func(ev ui.KeyEvent) bool { return !blocked() && u.kb.HandleHardwareKey(ev, false, send) })
+	ui.Watch(func() bool { ms.rev.Get(); return blocked() }, func(now, _ bool) {
+		if u.stageID != id {
+			return
+		}
+		// Watch applies immediately. Release through the previous client here,
+		// where ReleaseAll can update the keyboard signals outside the view body.
+		u.releaseInput()
+		u.release = nil
+		if !now {
+			u.release = release
+			stage.Focus()
+		}
+	})
+	ui.OnCleanup(func() {
+		if u.stageID == id {
+			u.releaseInput()
+			u.release = nil
+			u.stageID++
+		}
+	})
+	return blocked
+}
+
+// trackButton pairs each press with one release, including releases sent by bindStage.
+func (u *mobileViewerUI) trackButton(id, btn int, down bool) (int, bool) {
+	if down {
+		if u.buttons == nil {
+			u.buttons = make(map[int]int)
+		}
+		u.buttons[id] = btn
+		return btn, true
+	}
+	pressed, ok := u.buttons[id]
+	delete(u.buttons, id)
+	return pressed, ok
+}
+
+// localButton handles MyGo's fallback pointer events, which identify a press by button.
+func (u *mobileViewerUI) localButton(ev ui.PointerEvent, sink TouchpadSink) {
+	btn := max(ev.Button, 0)
+	down := ev.Kind == ui.PointerPress
+	if held, ok := u.trackButton(btn, btn, down); ok {
+		sink.Button(held, down)
+	}
+}
+
+// pointerButton remembers the pressed mouse button even when Android reports an empty mask on release.
+func (u *mobileViewerUI) pointerButton(rt androidhost.RawTouch) (int, bool) {
+	btn := 0
+	if rt.Buttons&2 != 0 {
+		btn = 1
+	} else if rt.Buttons&4 != 0 {
+		btn = 2
+	}
+	switch rt.Phase {
+	case "down", "up", "cancel":
+		return u.trackButton(rt.ID, btn, rt.Phase == "down")
+	}
+	return btn, true
+}
+
+// forgetMobileViewer drops cached input targets after their tab closes on the UI thread.
+func (a *App) forgetMobileViewer(key string) {
+	ms := a.mobile
+	if ms == nil {
+		return
+	}
+	u := ms.views[key]
+	delete(ms.views, key)
+	u.releaseInput()
+	if ms.activeSession == key {
+		a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
+	}
+}
+
+// mobileEnsureViewerUI preserves the cursor and zoom while binding both pads to the new picture.
 func (a *App) mobileEnsureViewerUI(key string, sink TouchpadSink) *mobileViewerUI {
 	ms := a.mobile
 	a.mu.Lock()
@@ -86,6 +193,8 @@ func (a *App) mobileEnsureViewerUI(key string, sink TouchpadSink) *mobileViewerU
 		curInit: true,
 	}
 	u.ensureSigs()
+	u.pad.post = a.later
+	u.kb.pad.post = a.later
 	if handle != nil {
 		u.dragHandle = ui.Point{X: handle[0], Y: handle[1]}
 	} else {
@@ -203,7 +312,7 @@ func mobileLaptopGeometry(winH, topSafe, botSafe float32, posture androidhost.Po
 		insetTop = topSafe
 	}
 	avail := max(winH-insetTop, 0)
-	if botSafe > mobileKeyboardThreshold {
+	if handset.KeyboardVisible(botSafe) {
 		avail = max(avail-botSafe, 0)
 	}
 	if scale <= 0 {
@@ -218,7 +327,7 @@ func mobileLaptopGeometry(winH, topSafe, botSafe float32, posture androidhost.Po
 		stageH = hingeTopDP - insetTop
 		creaseH = max(hingeBotDP-hingeTopDP, 0)
 		deckH = winH - hingeBotDP
-		if botSafe > mobileKeyboardThreshold {
+		if handset.KeyboardVisible(botSafe) {
 			deckH = max(deckH-botSafe, 0)
 		}
 		if stageH >= 120 && deckH >= 180 {
@@ -311,7 +420,7 @@ func (a *App) mobileStageZoomResetPill(mc mobileColors, key string, u *mobileVie
 		if z.Scale <= 1.05 {
 			return
 		}
-		zb := ui.ButtonBase().Key(key).Style(style.Position(style.Absolute), style.Right(12), style.Bottom(12), style.MinWidth(52), style.Height(42), style.Padding(0, 14, 0, 14), style.Radius(21), style.Background(mc.SurfaceContainerHighest.Alpha(0.90)), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGBA(0, 0, 0, 0.30)}), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(L.MobileA11yResetZoom())
+		zb := ui.ButtonBase().Key(key).Style(style.Position(style.Absolute), style.Right(12), style.Bottom(12), style.MinWidth(52), style.Height(42), style.Padding(0, 14, 0, 14), style.Radius(21), style.Background(mc.SurfaceHighest.Alpha(0.90)), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGBA(0, 0, 0, 0.30)}), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(L.MobileA11yResetZoom())
 		mobile.Ink(zb)
 		zbSize := zb.Size()
 		if zoomRectSig != nil {
@@ -365,7 +474,7 @@ func (a *App) mobileActiveSessionView(active string) {
 		a.mobileDesktopServiceViewer(svc)
 	default:
 		a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
-		a.mobileShellLayout()
+		a.mobileShellLayout("/")
 	}
 }
 
@@ -396,17 +505,13 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					Title: v.title,
 					Leading: func() {
 						m3IconButton("mob-vc-back", mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
-							ms.activeSession = ""
-							ms.bump()
-							a.mobileSyncSessions()
+							a.selectMobileSession("")
 						})
 					},
 					Trailing: func() {
 						m3IconButton("mob-vc-disc", paneClose, L.MobileDisconnect(), mc.OnSurfaceVariant, style.Transparent).OnClick(func() {
 							v.disconnect()
-							ms.activeSession = ""
-							ms.bump()
-							a.mobileSyncSessions()
+							a.selectMobileSession("")
 						})
 					},
 				})
@@ -424,12 +529,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 			ev := inputEvent{Kind: "scan", Code: code, Down: down, Caps: caps}
 			v.mu.Lock()
 			may := v.control
-			swap := v.swapping()
 			v.mu.Unlock()
-			if swap {
-				ev = swapCtrlMeta(ev)
-			}
 			if may {
+				// queue owns Ctrl/Command mapping for every input source.
 				v.queue(ev)
 			}
 		}
@@ -500,7 +602,7 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 			winW, winH := sz.Width, sz.Height
 			topSafe, rightSafe, botSafe, leftSafe := insets.Top, insets.Right, insets.Bottom, insets.Left
 			nonIMESafeBot := botSafe
-			if nonIMESafeBot > mobileKeyboardThreshold {
+			if handset.KeyboardVisible(nonIMESafeBot) {
 				nonIMESafeBot = 0
 			}
 			a.mu.Lock()
@@ -511,10 +613,10 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 				spd = 1.6
 			}
 			u.pad.SetSpeed(spd)
-			u.kb.SetSink(sink, spd)
+			u.kb.pad.SetSpeed(spd)
 			touchMode = p.PointerMode == "touch"
 
-			laptopActive := p.LaptopMode && ms.posture.HalfOpened
+			laptopActive := p.LaptopMode && ms.posture.HalfOpened && ms.posture.Orientation != "vertical"
 			useSafe := p.LaptopSafeArea == nil || *p.LaptopSafeArea
 
 			v.mu.Lock()
@@ -609,15 +711,7 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					u.dipScale = pt.Scale()
 					v.observeScale(pt.Scale())
 				})
-				stage.OnKey(func(ev ui.KeyEvent) bool {
-					return u.kb.HandleHardwareKey(ev, true, sendScan)
-				})
-				stage.OnKeyUp(func(ev ui.KeyEvent) bool {
-					return u.kb.HandleHardwareKey(ev, false, sendScan)
-				})
-				if !ms.typeTextOpen {
-					stage.Focus()
-				}
+				blocked := ms.bindStage(stage, v.tabKey(), u, sink, sendScan)
 				stageSize := stage.Size()
 
 				stage.Children(func() {
@@ -787,7 +881,7 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					// and status buttons receive clicks without stage swallowing pointer down.
 					hitLayer := ui.Box().Key("mob-vhit-"+v.tabKey()).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0))
 					hitLayer.OnTouch(func(te ui.Touch) {
-						if touchMode {
+						if touchMode || blocked() {
 							return
 						}
 						now := time.Now()
@@ -803,60 +897,59 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 						}
 					})
 					hitLayer.OnScroll(func(ev ui.ScrollEvent) bool {
+						if blocked() {
+							return false
+						}
 						dx, dy := wheelNotches(remoteEv{kind: evScroll, dx: ev.DX, dy: ev.DY, precise: ev.Precise})
 						sink.Scroll(dx, dy)
 						return true
 					})
 					hitLayer.OnPinch(func(ev ui.Pinch) {
-						sink.Pinch(ev.Scale, ev.X, ev.Y, 0, 0)
-					})
-					hitLayer.OnPointer(func(ev ui.PointerEvent) {
-						if ms.host != nil {
+						if blocked() {
 							return
 						}
-						if touchMode {
+						sink.Pinch(ev.Scale, ev.X, ev.Y, 0, 0)
+					})
+					localPointer := func() bool {
+						if ms.host != nil || blocked() {
+							return false
+						}
+						v.mu.Lock()
+						defer v.mu.Unlock()
+						return v.control
+					}
+					hitLayer.OnPointer(func(ev ui.PointerEvent) {
+						if !localPointer() {
+							return
+						}
+						if touchMode || ev.Pointer != ui.PointerTouch {
+							if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
+								u.localButton(ev, sink)
+								return
+							}
 							if fx, fy, disp, ok := mapDirectPoint(ev.X, ev.Y); ok {
-								act := "move"
-								switch ev.Kind {
-								case ui.PointerPress:
-									act = "down"
-								case ui.PointerRelease, ui.PointerCancel:
-									act = "up"
+								if ev.Kind == ui.PointerPress {
+									u.localButton(ev, sink)
+								} else {
+									v.queue(inputEvent{Kind: "pointer", Action: "move", Button: max(ev.Button, 0), X: fx, Y: fy, Display: disp})
 								}
-								v.queue(inputEvent{Kind: "pointer", Action: act, Button: max(ev.Button, 0), X: fx, Y: fy, Display: disp})
 							}
 							return
 						}
 						now := time.Now()
-						isTouch := ev.Pointer == ui.PointerTouch
 						switch ev.Kind {
 						case ui.PointerPress:
-							if !isTouch {
-								if fx, fy, disp, ok := mapDirectPoint(ev.X, ev.Y); ok {
-									v.queue(inputEvent{Kind: "pointer", Action: "down", Button: max(ev.Button, 0), X: fx, Y: fy, Display: disp})
-								}
-								return
-							}
 							u.pad.Down(0, ev.X, ev.Y, now)
 						case ui.PointerMove:
-							if !isTouch {
-								if fx, fy, disp, ok := mapDirectPoint(ev.X, ev.Y); ok {
-									v.queue(inputEvent{Kind: "pointer", Action: "move", X: fx, Y: fy, Display: disp})
-								}
-								return
-							}
 							u.pad.Move(0, ev.X, ev.Y, now)
-						case ui.PointerRelease, ui.PointerCancel:
-							if !isTouch {
-								fx, fy, disp := sink.resolveCursor()
-								v.queue(inputEvent{Kind: "pointer", Action: "up", Button: max(ev.Button, 0), X: fx, Y: fy, Display: disp})
-								return
-							}
+						case ui.PointerRelease:
 							u.pad.Up(0, now)
+						case ui.PointerCancel:
+							u.pad.Cancel(0)
 						}
 					})
 					hitLayer.OnPointerMove(func(x, y float32) {
-						if ms.host != nil {
+						if !localPointer() {
 							return
 						}
 						if fx, fy, disp, ok := mapDirectPoint(x, y); ok {
@@ -970,19 +1063,24 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 					zoomRect := zoomRectSig.Get()
 					ms.rev.Get()
 					v.rev.Get()
+					if ms.activeSession != v.tabKey() {
+						return
+					}
 					sb := stage.LayoutBounds()
 					stageBounds = sb
 					v.mu.Lock()
 					stState := v.state
 					hasPic := (v.bm != nil && v.start.Placeholder == "") || (len(v.watched) >= 2 && (v.hasAnyStreamBitmapLocked() || len(multiTiles) > 0))
 					v.mu.Unlock()
-					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen || ms.arrangeSheetOpen || ms.profEditOpen
-					canCapture := !sheetOpen && stState == "" && hasPic && sb.W > 0 && sb.H > 0
+					canCapture := !blocked() && stState == "" && hasPic && sb.W > 0 && sb.H > 0
 					var padRect ui.Rect
 					if u.kbOpen || laptopActive {
 						padRect = u.kb.padRect
 					}
 					a.mobileUpdateTouchCapture(canCapture, sb, padRect, barRect, zoomRect, func(rt androidhost.RawTouch) {
+						if blocked() {
+							return
+						}
 						now := time.Now()
 						if rt.Zone == 2 {
 							mobileZone2Touch(u, u.kb.padRect, rt, now)
@@ -995,16 +1093,14 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 							if !ok {
 								return
 							}
-							btn := 0
-							if rt.Buttons&2 != 0 {
-								btn = 1
-							} else if rt.Buttons&4 != 0 {
-								btn = 2
-							}
 							v.mu.Lock()
 							may := v.control
 							v.mu.Unlock()
 							if may {
+								btn, ok := u.pointerButton(rt)
+								if !ok {
+									return
+								}
 								switch rt.Phase {
 								case "down":
 									v.queue(inputEvent{Kind: "pointer", Action: "down", Button: btn, X: fx, Y: fy, Display: disp})
@@ -1055,7 +1151,6 @@ func (a *App) setMobileKeyboardOS(kbKey, choice string) {
 // synchronized for TouchBridge hit exclusion.
 func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewerUI, stage ui.Element, barRectSig *ui.Signal[ui.Rect], onKB, onMenu func()) {
 	c := ui.Current()
-	ms := a.mobile
 	u.ensureSigs()
 	stageSize := stage.Size()
 
@@ -1111,7 +1206,7 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 			hb := ui.ButtonBase().Key("mob-bar-handle-"+key).Style(
 				style.Position(style.Absolute), style.Left(0), style.Top(0),
 				style.Width(44), style.Height(44), style.Radius(22),
-				style.Background(mc.SurfaceContainerHighest.Alpha(0.92)),
+				style.Background(mc.SurfaceHighest.Alpha(0.92)),
 				style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.55)),
 				style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
 				style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip),
@@ -1197,7 +1292,7 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 			barW = min(wantW, max(areaW-24, 200))
 			barLeft = max((areaW-barW)/2, 12)
 		}
-		bar := ui.Row().Key("mob-bar-"+key).Style(style.Position(style.Absolute), style.Top(10), style.Left(barLeft), style.Width(barW), style.Height(48), style.Padding(0, 8, 0, 8), style.Radius(24), style.Background(mc.SurfaceContainerHighest.Alpha(0.92)), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.55)), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}), style.Align(style.Center), style.Justify(style.SpaceBetween))
+		bar := ui.Row().Key("mob-bar-"+key).Style(style.Position(style.Absolute), style.Top(10), style.Left(barLeft), style.Width(barW), style.Height(48), style.Padding(0, 8, 0, 8), style.Radius(24), style.Background(mc.SurfaceHighest.Alpha(0.92)), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.55)), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}), style.Align(style.Center), style.Justify(style.SpaceBetween))
 		btn := func(id, label string, icon *ui.SVG, active bool, tap func()) {
 			fg := mc.OnSurface
 			bg := style.Transparent
@@ -1217,10 +1312,7 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 		}
 		bar.Children(func() {
 			btn("back", "Back", mobBackIcon, false, func() {
-				ms.activeSession = ""
-				ms.bump()
-				a.mobileSyncSessions()
-				a.homeVisibilityChanged()
+				a.selectMobileSession("")
 			})
 			btn("kb", L.MobileKeyboard(), barKeyboard, u.kbOpen, onKB)
 			btn("fold", L.MobileA11yHideToolbar(), barFold, false, func() {
@@ -1348,17 +1440,13 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 					Title: s.title,
 					Leading: func() {
 						m3IconButton("mob-sc-back", mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
-							ms.activeSession = ""
-							ms.bump()
-							a.mobileSyncSessions()
+							a.selectMobileSession("")
 						})
 					},
 					Trailing: func() {
 						m3IconButton("mob-sc-disc", paneClose, L.MobileDisconnect(), mc.OnSurfaceVariant, style.Transparent).OnClick(func() {
 							s.disconnect()
-							ms.activeSession = ""
-							ms.bump()
-							a.mobileSyncSessions()
+							a.selectMobileSession("")
 						})
 					},
 				})
@@ -1417,7 +1505,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 			winW, winH := sz.Width, sz.Height
 			topSafe, rightSafe, botSafe, leftSafe := insets.Top, insets.Right, insets.Bottom, insets.Left
 			nonIMESafeBot := botSafe
-			if nonIMESafeBot > mobileKeyboardThreshold {
+			if handset.KeyboardVisible(nonIMESafeBot) {
 				nonIMESafeBot = 0
 			}
 			a.mu.Lock()
@@ -1428,7 +1516,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 				spd = 1.6
 			}
 			u.pad.SetSpeed(spd)
-			u.kb.SetSink(sink, spd)
+			u.kb.pad.SetSpeed(spd)
 
 			sc.mu.Lock()
 			fb := sc.fb
@@ -1438,7 +1526,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 			}
 			sink.fbW, sink.fbH = fbW, fbH
 
-			laptopActive := p.LaptopMode && ms.posture.HalfOpened
+			laptopActive := p.LaptopMode && ms.posture.HalfOpened && ms.posture.Orientation != "vertical"
 			useSafe := p.LaptopSafeArea == nil || *p.LaptopSafeArea
 
 			availW := max(winW-leftSafe-rightSafe, 0)
@@ -1511,15 +1599,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 				stage := ui.Box().Key("mob-dstage-" + s.tabKey()).Style(stageAttrs...).
 					Role(ui.RoleImage).Label(L.MobileA11yRemoteScreen(s.name)).Focusable()
 				stage.Draw(func(pt *ui.Painter, _ ui.Rect) { u.dipScale = pt.Scale() })
-				stage.OnKey(func(ev ui.KeyEvent) bool {
-					return u.kb.HandleHardwareKey(ev, true, sendScan)
-				})
-				stage.OnKeyUp(func(ev ui.KeyEvent) bool {
-					return u.kb.HandleHardwareKey(ev, false, sendScan)
-				})
-				if !ms.typeTextOpen {
-					stage.Focus()
-				}
+				blocked := ms.bindStage(stage, s.tabKey(), u, sink, sendScan)
 				stageSize := stage.Size()
 
 				stage.Children(func() {
@@ -1615,7 +1695,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 
 					hitLayer := ui.Box().Key("mob-dhit-"+s.tabKey()).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0))
 					hitLayer.OnTouch(func(te ui.Touch) {
-						if p.PointerMode == "touch" {
+						if p.PointerMode == "touch" || blocked() {
 							return
 						}
 						now := time.Now()
@@ -1631,15 +1711,21 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 						}
 					})
 					hitLayer.OnScroll(func(ev ui.ScrollEvent) bool {
+						if blocked() {
+							return false
+						}
 						dx, dy := wheelNotches(remoteEv{kind: evScroll, dx: ev.DX, dy: ev.DY, precise: ev.Precise})
 						sink.Scroll(dx, dy)
 						return true
 					})
 					hitLayer.OnPinch(func(ev ui.Pinch) {
+						if blocked() {
+							return
+						}
 						sink.Pinch(ev.Scale, ev.X, ev.Y, 0, 0)
 					})
 					hitLayer.OnPointer(func(ev ui.PointerEvent) {
-						if ms.host != nil {
+						if ms.host != nil || blocked() {
 							return
 						}
 						if p.PointerMode == "touch" && dPw > 0 && dPh > 0 && sc.desk != nil {
@@ -1647,16 +1733,14 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 							ny := min(max((ev.Y-dOy)/dPh, 0), 1)
 							u.setCur(nx, ny)
 							switch ev.Kind {
-							case ui.PointerPress:
-								sink.Button(max(ev.Button, 0), true)
+							case ui.PointerPress, ui.PointerRelease, ui.PointerCancel:
+								u.localButton(ev, sink)
 							case ui.PointerMove:
 								if fbW > 0 && fbH > 0 {
 									px := int(nx * float32(fbW-1))
 									py := int(ny * float32(fbH-1))
 									_ = sc.desk.pointer(px, py, sink.btns)
 								}
-							case ui.PointerRelease, ui.PointerCancel:
-								sink.Button(max(ev.Button, 0), false)
 							}
 							return
 						}
@@ -1666,7 +1750,9 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 							u.pad.Down(0, ev.X, ev.Y, now)
 						case ui.PointerMove:
 							u.pad.Move(0, ev.X, ev.Y, now)
-						case ui.PointerRelease, ui.PointerCancel:
+						case ui.PointerCancel:
+							u.pad.Cancel(0)
+						case ui.PointerRelease:
 							u.pad.Up(0, now)
 						}
 					})
@@ -1750,18 +1836,23 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 					zoomRect := zoomRectSig.Get()
 					ms.rev.Get()
 					sc.rev.Get()
+					if ms.activeSession != s.tabKey() {
+						return
+					}
 					sb := stage.LayoutBounds()
 					dBounds = sb
 					sc.mu.Lock()
 					hasBM := sc.bm != nil
 					sc.mu.Unlock()
-					sheetOpen := ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen || ms.arrangeSheetOpen || ms.profEditOpen
-					canCapture := !sheetOpen && hasBM && sb.W > 0 && sb.H > 0
+					canCapture := !blocked() && hasBM && sb.W > 0 && sb.H > 0
 					var padRect ui.Rect
 					if u.kbOpen || laptopActive {
 						padRect = u.kb.padRect
 					}
 					a.mobileUpdateTouchCapture(canCapture, sb, padRect, barRect, zoomRect, func(rt androidhost.RawTouch) {
+						if blocked() {
+							return
+						}
 						now := time.Now()
 						if rt.Zone == 2 {
 							mobileZone2Touch(u, u.kb.padRect, rt, now)
@@ -1776,11 +1867,9 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 							nx := min(max((lx-dOx)/dPw, 0), 1)
 							ny := min(max((ly-dOy)/dPh, 0), 1)
 							u.curX, u.curY = nx, ny
-							btn := 0
-							if rt.Buttons&2 != 0 {
-								btn = 1
-							} else if rt.Buttons&4 != 0 {
-								btn = 2
+							btn, ok := u.pointerButton(rt)
+							if !ok {
+								return
 							}
 							switch rt.Phase {
 							case "down":
@@ -1847,10 +1936,10 @@ func (a *App) mobileStartSSH(device, address string) {
 		form:  credForm{method: methodKey, remember: true},
 	}
 	ts.ensureSigs()
+	a.mu.Lock()
 	ms.terms[key] = ts
-	ms.activeSession = key
-	ms.bump()
-	a.mobileSyncSessions()
+	a.mu.Unlock()
+	a.selectMobileSession(key)
 	a.mobileDialSSH(ts, nil)
 }
 
@@ -1961,7 +2050,6 @@ func (a *App) mobileDialSSH(ts *mobileTermSession, typed *credForm) {
 
 func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
 	c := ui.Current()
-	ms := a.mobile
 	ts.ensureSigs()
 	a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
 
@@ -1979,9 +2067,7 @@ func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
 					Title: ts.name + " · SSH",
 					Leading: func() {
 						m3IconButton("mob-ssh-back-"+key, mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
-							ms.activeSession = ""
-							ms.bump()
-							a.mobileSyncSessions()
+							a.selectMobileSession("")
 						})
 					},
 					Trailing: func() {
@@ -2389,31 +2475,21 @@ func (a *App) mobileSheets() {
 	ms := a.mobile
 	ms.ensureSigs()
 
-	// Keep plain boolean fields synchronized when a sheet is dismissed by drag/scrim.
-	ui.Watch(ms.menuSheetSig.Get, func(open, _ bool) {
-		if ms.menuSheetOpen != open {
-			ms.menuSheetOpen = open
-			ms.bump()
+	// Each owner dismisses only its own sheet on a drag or backdrop click.
+	closed := func(field *bool) func() {
+		return func() {
+			if *field {
+				*field = false
+				ms.bump()
+			}
 		}
-	})
-	ui.Watch(ms.typeTextSig.Get, func(open, _ bool) {
-		if ms.typeTextOpen != open {
-			ms.typeTextOpen = open
-			ms.bump()
-		}
-	})
-	ui.Watch(ms.clipSheetSig.Get, func(open, _ bool) {
-		if ms.clipSheetOpen != open {
-			ms.clipSheetOpen = open
-			ms.bump()
-		}
-	})
+	}
 
 	// 1. Session options menu sheet (⋮).
 	// ScrollView stays permanently mounted across v.rev / v.arrangeRev / prefs
 	// updates so scrolling down never snaps back to the top during live sessions.
 	menuCtx := ui.Current()
-	mobile.Sheet(ms.menuSheetSig, mobile.SheetOptions{Detents: []float32{0.62, 0.9}, Label: L.MobileMore()}, func() {
+	handset.SheetHost(ms.menuSheetSig, closed(&ms.menuSheetOpen), mobile.SheetOptions{Detents: []float32{0.62, 0.9}, Label: L.MobileMore()}, func() {
 		ui.DynamicOn(func() bool {
 			return menuCtx.Theme().Dark
 		}, func(dark bool) {
@@ -2711,9 +2787,7 @@ func (a *App) mobileSheets() {
 								m3OutlinedButton(mc, "mob-v-disc", L.MobileDisconnect(), mc.Error, false).Style(style.Width(style.Fill)).OnClick(func() {
 									v.disconnect()
 									ms.menuSheetOpen = false
-									ms.activeSession = ""
-									ms.bump()
-									a.mobileSyncSessions()
+									a.selectMobileSession("")
 								})
 							})
 						})
@@ -2721,7 +2795,7 @@ func (a *App) mobileSheets() {
 						ui.Text(svc.title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(mc.OnSurface))
 						if sc, ok := svc.running().(*screenClient); ok && sc != nil {
 							m3TonalButton(mc, "mob-svc-typeclip", L.MobileSendClipboard(), false).Style(style.Width(style.Fill)).OnClick(func() {
-								go sc.typeClipboard(svc)
+								sc.typeClipboard(svc)
 								ms.menuSheetOpen = false
 								ms.bump()
 							})
@@ -2734,9 +2808,7 @@ func (a *App) mobileSheets() {
 						m3OutlinedButton(mc, "mob-svc-disc", L.MobileDisconnect(), mc.Error, false).Style(style.Width(style.Fill)).OnClick(func() {
 							svc.disconnect()
 							ms.menuSheetOpen = false
-							ms.activeSession = ""
-							ms.bump()
-							a.mobileSyncSessions()
+							a.selectMobileSession("")
 						})
 					}
 				})
@@ -2745,7 +2817,7 @@ func (a *App) mobileSheets() {
 	})
 
 	// 2. System-IME Type Text sheet.
-	mobile.Sheet(ms.typeTextSig, mobile.SheetOptions{Detents: []float32{0.72, 0.92}, Label: L.MobileTypeText()}, func() {
+	handset.SheetHost(ms.typeTextSig, closed(&ms.typeTextOpen), mobile.SheetOptions{Detents: []float32{0.72, 0.92}, Label: L.MobileTypeText()}, func() {
 		ttCtx := ui.Current()
 		txtSig := ui.NewSignal(ms.typeTextValue)
 		ui.Watch(ms.typeTextSig.Get, func(open, _ bool) {
@@ -2786,7 +2858,16 @@ func (a *App) mobileSheets() {
 					Key("mob-typetext-in").Style(style.Width(style.Fill)).AutoFocus()
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					m3TonalButton(mc, "mob-tt-clip", L.MobileSendClipboard(), false).Style(style.Grow(1)).OnClick(func() {
-						sendNow(clipboardRead())
+						a.mu.Lock()
+						v, svc := a.viewers[ms.activeSession], a.services[ms.activeSession]
+						a.mu.Unlock()
+						if v != nil {
+							v.typeClipboard()
+						} else if svc != nil {
+							if sc, ok := svc.running().(*screenClient); ok {
+								sc.typeClipboard(svc)
+							}
+						}
 						ms.typeTextOpen = false
 						ms.bump()
 					})
@@ -2799,7 +2880,7 @@ func (a *App) mobileSheets() {
 	// 3. Clipboard History sheet (with Save & Share for received files/folders).
 	// The ScrollView stays permanently mounted across toast / ms.rev / clipRev
 	// updates so tapping Copy or receiving new entries never snaps scroll to top.
-	mobile.Sheet(ms.clipSheetSig, mobile.SheetOptions{Detents: []float32{0.6, 0.92}, Label: L.MobileClipHistory()}, func() {
+	handset.SheetHost(ms.clipSheetSig, closed(&ms.clipSheetOpen), mobile.SheetOptions{Detents: []float32{0.6, 0.92}, Label: L.MobileClipHistory()}, func() {
 		clipCtx := ui.Current()
 		collectClipEntries := func() []clipEntry {
 			var entries []clipEntry
@@ -2825,14 +2906,11 @@ func (a *App) mobileSheets() {
 							return
 						}
 						m3TonalButton(mc, "mob-clip-clear", L.MobileClipHistoryClear(), false).Style(style.Height(38)).OnClick(func() {
-							a.mu.Lock()
-							for _, v := range a.viewers {
-								v.mu.Lock()
-								v.clip.history = nil
-								v.mu.Unlock()
-								v.bumpClip()
+							for _, tab := range a.allTabs() {
+								if v, ok := tab.(*viewer); ok {
+									v.clearClipHistory()
+								}
 							}
-							a.mu.Unlock()
 						})
 					})
 				})
@@ -2852,7 +2930,7 @@ func (a *App) mobileSheets() {
 									who = "↓ Host"
 								}
 								ui.Row().Style(style.Width(style.Fill)).Children(func() {
-									ui.Text(who).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.Primary), style.Grow(1))
+									ui.Text(who).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.PrimaryText), style.Grow(1))
 									ui.Text(e.at.Local().Format("15:04:05")).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant))
 								})
 								switch {

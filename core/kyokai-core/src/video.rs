@@ -718,7 +718,8 @@ pub struct DeliveryControl {
     rtts: std::collections::VecDeque<u32>,
     ack_window: std::collections::VecDeque<(Instant, usize)>,
     goodput_kbps: Option<u32>,
-    last_frame_excess_ms: u32,
+    /// Some(0) is a fresh acknowledgement at baseline RTT. None is no sample.
+    last_frame_excess_ms: Option<u32>,
     last_probe_excess_ms: Option<u32>,
     queue_ms: u32,
     cap_kbps: Option<u32>,
@@ -782,7 +783,7 @@ impl DeliveryControl {
     pub fn clear_in_flight(&mut self) {
         self.in_flight.clear();
         self.in_flight_bytes = 0;
-        self.last_frame_excess_ms = 0;
+        self.last_frame_excess_ms = None;
     }
 
     /// Clears learned RTT baseline and capacity after a route or transport change
@@ -794,7 +795,7 @@ impl DeliveryControl {
         self.rtts.clear();
         self.ack_window.clear();
         self.goodput_kbps = None;
-        self.last_frame_excess_ms = 0;
+        self.last_frame_excess_ms = None;
         self.last_probe_excess_ms = None;
         self.queue_ms = 0;
         self.cap_kbps = None;
@@ -876,7 +877,7 @@ impl DeliveryControl {
             && let Some(base) = self.rtts.iter().copied().min()
         {
             let rtt = now.saturating_duration_since(sent_at).as_millis() as u32;
-            self.last_frame_excess_ms = rtt.saturating_sub(base);
+            self.last_frame_excess_ms = Some(rtt.saturating_sub(base));
         }
         if acked_bytes > 0 {
             self.ack_window.push_back((now, acked_bytes));
@@ -937,7 +938,7 @@ impl DeliveryControl {
             return false;
         }
         self.last_cut = Some(now);
-        self.last_frame_excess_ms = 0;
+        self.last_frame_excess_ms = None;
         self.last_probe_excess_ms = None;
         self.cap_kbps = Some(next);
         true
@@ -956,7 +957,7 @@ impl DeliveryControl {
         let age = self.flight_delay(now);
         self.queue_ms = age
             .max(self.last_probe_excess_ms.unwrap_or(0))
-            .max(self.last_frame_excess_ms);
+            .max(self.last_frame_excess_ms.unwrap_or(0));
         if self.in_flight.len() < 2 || age < 45 {
             self.fast_congested_ticks = 0;
             return false;
@@ -978,12 +979,15 @@ impl DeliveryControl {
         writer_bytes: usize,
     ) {
         let probe = self.last_probe_excess_ms.take();
-        let frame = std::mem::take(&mut self.last_frame_excess_ms);
-        self.queue_ms = self.flight_delay(now).max(frame).max(probe.unwrap_or(0));
+        let frame = self.last_frame_excess_ms.take();
+        self.queue_ms = self
+            .flight_delay(now)
+            .max(frame.unwrap_or(0))
+            .max(probe.unwrap_or(0));
         // A path delivering fewer than three pictures a second may be
         // saturated by one large frame at a time. Count a fresh, severely
         // delayed ACK even there. A pending frame alone is not a new sample.
-        if self.queue_ms >= 45 && (sent_frames >= 3 || frame >= 250) {
+        if self.queue_ms >= 45 && (sent_frames >= 3 || frame.is_some_and(|ms| ms >= 250)) {
             self.clean_ticks = 0;
             self.congested_ticks = self.congested_ticks.saturating_add(1);
             if self.congested_ticks >= 2 {
@@ -991,7 +995,9 @@ impl DeliveryControl {
             }
         } else if self.queue_ms < 35
             && writer_bytes < (32 << 10)
-            && (sent_frames >= 3 || (probe.is_some() && self.in_flight.is_empty()))
+            // A sparse stream may send the next frame just before every tick.
+            // Its previous ACK still proves delivery, even at zero excess RTT.
+            && (sent_frames >= 3 || frame.is_some() || (probe.is_some() && self.in_flight.is_empty()))
         {
             self.congested_ticks = 0;
             self.fast_congested_ticks = 0;
@@ -3898,6 +3904,82 @@ mod tests {
         }
         assert_eq!(dc.apply_cap(2_000), 2_000);
         assert!(!dc.is_congested());
+    }
+
+    /// At low frame rates, the next frame can be in flight at every tick
+    /// even though every acknowledgement arrives exactly one RTT later.
+    #[test]
+    fn long_session_clean_acks_release_the_cap_with_a_frame_in_flight() {
+        let mut dc = DeliveryControl::default();
+        let start = Instant::now();
+        let stream = VideoStart {
+            width: 1920,
+            height: 1080,
+            codec: "av1".into(),
+            ..Default::default()
+        };
+        let target = bitrate_kbps(1920, 1080, BALANCED, "av1", false);
+        dc.on_probe(20);
+        for n in 0..12 {
+            let sent = start + Duration::from_secs(n);
+            dc.on_send(n as u32, 12_000, sent);
+            dc.on_ack(n as u32, sent + Duration::from_millis(750));
+            dc.on_probe(20);
+            dc.on_tick(sent + Duration::from_secs(1), target, 1, 0);
+        }
+        let capped = dc.apply_cap(target);
+        let fps = |dc: &DeliveryControl| dc.fps_cap(30, Some(&stream), Preset::Balanced);
+        let slow = fps(&dc);
+        assert!(capped < target && slow < 30);
+        let first = start + Duration::from_millis(12_990);
+        dc.on_send(12, 1_000, first);
+        dc.on_probe(20);
+        dc.on_tick(first + Duration::from_millis(10), target, 1, 0);
+        assert_eq!(dc.apply_cap(target), capped);
+        let mut recovered = None;
+        for n in 0..240 {
+            let sent = first + Duration::from_millis(n * 500);
+            dc.on_ack(12 + n as u32, sent + Duration::from_millis(20));
+            dc.on_send(13 + n as u32, 1_000, sent + Duration::from_millis(500));
+            if n % 2 == 1 {
+                dc.on_probe(20);
+                dc.on_tick(sent + Duration::from_millis(510), target, 2, 0);
+                assert_eq!(dc.queue_ms(), 0);
+                if dc.cap_kbps().is_none() {
+                    recovered.get_or_insert(n / 2 + 1);
+                }
+            }
+        }
+        eprintln!(
+            "20 ms RTT, 120 clean seconds: {capped} -> {} kbit/s, {slow} -> {} fps, recovery at {recovered:?} s",
+            dc.apply_cap(target),
+            fps(&dc)
+        );
+        assert_eq!((dc.apply_cap(target), fps(&dc)), (target, 30));
+        assert_eq!(dc.pacing_kbps(target), 0);
+    }
+
+    /// Delayed and duplicate acknowledgements around the u32 wire counter
+    /// wrap must not release a newer frame or stall the following window.
+    #[test]
+    fn long_session_cumulative_ack_wrap_keeps_the_window_bounded() {
+        let mut dc = DeliveryControl::default();
+        let sent = Instant::now() + Duration::from_secs(60 * 86400);
+        let ack = sent + Duration::from_millis(20);
+        dc.on_probe(20);
+        for n in [u32::MAX - 1, u32::MAX, 0] {
+            dc.on_send(n, 1000, sent);
+        }
+        let room = |dc: &DeliveryControl| dc.room(30, 2_000, 0, ack);
+        dc.on_ack(u32::MAX - 2, ack);
+        assert_eq!(room(&dc), 0);
+        dc.on_ack(u32::MAX, ack);
+        assert_eq!(room(&dc), 2);
+        dc.on_ack(u32::MAX - 1, ack);
+        dc.on_ack(u32::MAX, ack);
+        assert_eq!(room(&dc), 2);
+        dc.on_ack(0, ack);
+        assert_eq!(room(&dc), IN_FLIGHT);
     }
 
     /// Multiple checks of one stalled batch can only make one cut. A fresh

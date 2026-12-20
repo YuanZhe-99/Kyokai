@@ -1,10 +1,43 @@
 package rfb
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
 	"testing"
 	"unicode/utf16"
 )
+
+// TestPasteboardExactSize checks the flushed zlib format used by Apple Screen Sharing.
+func TestPasteboardExactSize(t *testing.T) {
+	archive := buildPasteboardArchive(NewTextClipboard("copy"))
+	data, err := compressPasteboard(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []int{0, -1, 1} {
+		got, err := inflatePasteboard(data, uint32(len(archive)+delta))
+		if delta == 0 && (err != nil || !bytes.Equal(got, archive)) || delta != 0 && err == nil {
+			t.Errorf("size delta %d returned %d bytes, %v", delta, len(got), err)
+		}
+	}
+}
+
+// TestExtendedCutTextLimit refuses oversized extension bodies before waiting for their bytes.
+func TestExtendedCutTextLimit(t *testing.T) {
+	for _, n := range []int32{-2, -maximumPasteboard - 1, -1 << 31} {
+		header := binary.BigEndian.AppendUint32([]byte{0, 0, 0}, uint32(n))
+		if n == -2 {
+			header = append(header, 'o', 'k')
+		}
+		c := &Client{stream: newStream(readerConn{bytes.NewReader(header)})}
+		err := c.receiveCutText()
+		if n == -2 && err != nil || n != -2 && (err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+			t.Errorf("length %d was not checked before reading the body: %v", n, err)
+		}
+	}
+}
 
 // TestScrollWheelMessageContinuousFlag verifies that Apple 0x17 scroll events
 // set flags=2 (continuous trackpad, no forced 1-line minimum jump) when

@@ -51,6 +51,14 @@ between service and session and between session and GUI. A fast service waits fo
 A tunnel with no frame from its peer for 60 seconds ends. In the helper modes the helper relays
 the bytes and decodes nothing.
 
+Closing a tunnel locally interrupts a stalled write. The relay releases its reader even if the
+session task is cancelled. Once the service reader ends, the bridge allows up to 500 ms for
+queued writes to drain before releasing the socket.
+This also applies to the SSH connection carrying SFTP. The engine skips packet reads on an
+already cancelled stream. RDP and VNC allow one second for their final writes before closing the
+underlying connection. Closing VNC before its receive loop starts also releases any negotiated
+media. Cancelling the UDP bridge stops both video and audio readers, including idle sockets.
+
 Only a macOS `use-vnc` tunnel carries local UDP for Apple High Performance Screen Sharing, and only
 after the host's TCP bridge observes Apple Screen Sharing's plaintext `RFB 003.889\n` greeting and
 verifies that an Apple media daemon (`avconferenced`, `ScreensharingAgent`, or `screensharingd`)
@@ -144,7 +152,9 @@ is a pane like a desktop's ([gui.md](gui.md), "Connections").
   server refused it once (a Mac answers each failure about a minute late and counts it against the
   address, which for every tunnel is its own loopback). After the key exchange a refusal or a
   closed connection is a refused sign-in, and silence until the 30-second limit says the server did
-  not answer. The server's key is pinned on first use
+  not answer. The same deadline covers opening the terminal and starting the shell. Closing the
+  pane interrupts blocked writes. Moving it to another window keeps the shell and file queue.
+  The server's key is pinned on first use
   (`Credentials.HostKey`, an authorized_keys line); a different key is refused before any password
   is sent, and only the key the person chose with Trust the new key is accepted instead. Every later
   key exchange of the connection (a re-key) must show the key the first one accepted, or the
@@ -208,6 +218,14 @@ is a pane like a desktop's ([gui.md](gui.md), "Connections").
   as in a desktop's. The clipboard's text crosses while the pane is in front (polled locally while
   focused, skipping Kyokai secrets, resolving promised macOS pasteboards and supporting UTF-8 on
   standard VNC, with a brief bottom-center update bubble naming the direction and preview).
+  Local polling and refocus share one reader. A later remote copy invalidates a slow local read.
+  The GUI filters its own credential copies using [local markers](security.md#clipboard).
+  RDP discards pending text replies after the local or remote clipboard changes. VNC applies the
+  same 100 MiB limit to standard and extended cut text. An Apple pasteboard must expand to its
+  declared length. For audio, the RDP client carries fractional sample counts across packets
+  until the format changes and clears the active indicator when the session closes.
+  Apple media audio waits up to 20 ms for missing packets and holds at most 32 packets. Each
+  packet keeps its original arrival time across consecutive gaps in the sequence.
   Actions has Type the clipboard (this computer's clipboard text typed as keys: Remote Desktop by
   scan codes and Unicode key events, VNC by keysyms) and Ctrl+Alt+Del.
 - **Sign-ins kept**: see the sign-in method above; SSH also saves the server's key pinned on first
@@ -258,8 +276,18 @@ through the tunnel as it does the shell's.
 - **Transfers** run one at a time, in the order asked. Transfers lists each with its progress and
   speed: Cancel while it waits or runs, Show in folder once a download is done, Try again after
   one failed or was canceled — a new transfer the person asks for: nothing is resumed or sent
-  again on its own. A download is written to `name.kyokai-part` and renamed into place once whole;
-  an upload that ends early is removed on the server. A name taken where a file or folder goes is
+  again on its own. Canceling a queued item leaves its destination alone, even for an empty file.
+  Each download uses a unique temporary file in the destination folder. It replaces the target
+  only after the byte count matches and the file closes successfully. SCP also requires the final
+  acknowledgment and a successful command exit. SFTP uploads use a temporary file on the server
+  and check the byte count before renaming. If the server cannot rename over an existing file,
+  replacement fails and the old file stays. A lost connection can prevent cleanup on the server.
+  SFTP transfers use a separate channel on the same connection so canceling one can interrupt a
+  stalled request. If the server refuses that channel, the transfer shares the browser channel
+  and cancellation may have to wait for a reply. Replacing a folder still removes the old tree
+  before copying its contents. Canceling cannot restore that tree.
+  SCP uploads write directly to the server, which controls cleanup if interrupted.
+  A name taken where a file or folder goes is
   asked over the pane: Replace (a folder there is replaced, never merged; a file never replaces a
   folder nor a folder a file, which go beside it instead), Keep both (`name (2).ext`), or Skip, for
   this one or for the rest of what the same action started. Inside a folder downloaded, names that

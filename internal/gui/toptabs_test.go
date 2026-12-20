@@ -1,9 +1,11 @@
 package gui
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/png"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -299,8 +301,13 @@ func TestDelayLabel(t *testing.T) {
 // first frame. Regression: that frame showed the pane with its header and
 // its toolbar over the picture, and the next one moved them into the tab.
 func TestTabSwitchDrawsControlsInTabAtOnce(t *testing.T) {
+	var diagnostics bytes.Buffer
+	output := log.Writer()
+	log.SetOutput(&diagnostics)
+	defer log.SetOutput(output)
 	a, v := topTabsDesktop(t)
 	tt := ui.NewTester(a.main.view, 1600, 900)
+	defer tt.Close()
 	settleFrames(tt)
 	// Home once, so that its controls are known too.
 	a.main.showHome()
@@ -322,6 +329,10 @@ func TestTabSwitchDrawsControlsInTabAtOnce(t *testing.T) {
 			t.Errorf("switch %d: first frame's tab %q at %+v (shown %v), want laid out with the controls", i, to.name, r, ok)
 		}
 	}
+	log.SetOutput(output)
+	if bytes.Contains(diagnostics.Bytes(), []byte("ui: key top-")) {
+		t.Error("tab controls shared a key during a switch")
+	}
 }
 
 // TestTopTabEvenRoom: a tab holding its pane's controls has as much room
@@ -336,7 +347,9 @@ func TestTopTabEvenRoom(t *testing.T) {
 		t.Fatalf("the tab with the controls: %+v (shown %v)", r, ok)
 	}
 	img := tt.Image()
-	border := readableTheme(ui.LightTheme()).Border
+	// The shared theme uses a translucent divider over the pane surface.
+	theme := readableTheme(ui.LightTheme())
+	border := theme.Border.Over(theme.Background)
 	x := int(r.X + 40)
 	pane := -1
 	for y := int(r.Y + r.H); y < int(r.Y+r.H)+30; y++ {

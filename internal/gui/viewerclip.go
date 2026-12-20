@@ -5,19 +5,21 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-
 	"image"
 	"image/png"
+	"net"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
@@ -31,6 +33,12 @@ const (
 	clipKeep   = 30
 	clipThumbW = 240
 	clipThumbH = 160
+	// Match the core's wire PNG and decoded pixel limits before allocating pixels.
+	clipPNGBytes  = 3 << 20
+	clipMaxPixels = 3840 * 2160
+	// Match the engine's waiting history count, with room for two large PNGs.
+	clipWaiting    = 8
+	clipQueueBytes = 8 << 20
 	// clipPreview is how much of a text the panel shows.
 	clipPreview = 600
 	// clipBubbleTTL is how long a clipboard sync notification bubble stays visible.
@@ -45,16 +53,19 @@ type clipBubble struct {
 	msg     string
 	at      time.Time
 	seq     uint64
+	hide    *time.Timer
 	sigOnce sync.Once
 	rev     *ui.Signal[uint64]
 }
 
+// ensureSigs sets up the bubble's own revision on the main thread.
 func (b *clipBubble) ensureSigs() {
 	b.sigOnce.Do(func() {
 		b.rev = ui.NewSignal[uint64](0)
 	})
 }
 
+// bump refreshes the bubble without rebuilding the viewer.
 func (b *clipBubble) bump() {
 	b.ensureSigs()
 	bumpSignal(b.rev)
@@ -63,22 +74,37 @@ func (b *clipBubble) bump() {
 // clipPreviewText collapses whitespace into single spaces and truncates to 48
 // runes so clipboard sync bubbles stay concise and single-line.
 func clipPreviewText(text string) string {
-	fields := strings.Fields(text)
-	if len(fields) == 0 {
-		return ""
+	var preview [49]rune
+	n := 0
+	space := false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			space = n != 0
+			continue
+		}
+		if space && n < 48 {
+			preview[n] = ' '
+			n++
+			space = false
+		}
+		if n == 48 {
+			preview[n] = '…'
+			return string(preview[:])
+		}
+		preview[n] = r
+		n++
 	}
-	clean := strings.Join(fields, " ")
-	runes := []rune(clean)
-	if len(runes) > 48 {
-		return string(runes[:48]) + "…"
-	}
-	return clean
+	return string(preview[:n])
 }
 
 // show displays a directional clipboard update bubble for clipBubbleTTL and
 // schedules an automatic hide on the pane's UI thread via update.
 func (b *clipBubble) show(update func(func()), toRemote bool, summary string) {
-	summary = clipPreviewText(summary)
+	b.showPreview(update, toRemote, clipPreviewText(summary))
+}
+
+// showPreview publishes an already bounded preview and replaces the hide timer.
+func (b *clipBubble) showPreview(update func(func()), toRemote bool, summary string) {
 	if summary == "" {
 		return
 	}
@@ -93,20 +119,26 @@ func (b *clipBubble) show(update func(func()), toRemote bool, summary string) {
 	b.at = time.Now()
 	b.seq++
 	seq := b.seq
-	b.mu.Unlock()
+	if b.hide != nil {
+		b.hide.Stop()
+	}
 	if update != nil {
-		update(b.bump)
-		time.AfterFunc(clipBubbleTTL+80*time.Millisecond, func() {
+		b.hide = time.AfterFunc(clipBubbleTTL+80*time.Millisecond, func() {
 			b.mu.Lock()
 			expired := b.seq == seq && time.Since(b.at) >= clipBubbleTTL
 			if expired {
 				b.msg = ""
+				b.hide = nil
 			}
 			b.mu.Unlock()
 			if expired {
 				update(b.bump)
 			}
 		})
+	}
+	b.mu.Unlock()
+	if update != nil {
+		update(b.bump)
 	}
 }
 
@@ -159,6 +191,13 @@ type viewerClip struct {
 	// front: the tab is shown in the Kyokai window used last, so it alone
 	// exchanges the clipboard.
 	front bool
+	// A single queued retry follows the newest choice while input is backed up.
+	pendingUse []byte
+	// A pane processes one packet through UI publication at a time.
+	generation  uint64
+	working     bool
+	queue       []clipWork
+	queuedBytes int
 	// shown pulls the panel out.
 	shown   bool
 	history []clipEntry
@@ -194,60 +233,165 @@ type clipPacket struct {
 	} `json:"files"`
 }
 
-// clipPacketIn takes a clipboard packet into the history. It is read, and an
-// image decoded and shrunk, off the reader's goroutine (a copy of body: the
-// reader reuses its buffers), so video goes on while a large image's
-// base64 is parsed.
+// clipWork binds a copied media packet to the connection and sharing choice
+// that accepted it. A reconnect may keep the same session ID.
+type clipWork struct {
+	body            []byte
+	sid, generation uint64
+	conn            net.Conn
+}
+
+// current checks the source and foreground owner under v.mu.
+func (job clipWork) current(v *viewer) bool {
+	return v.pumping && v.home.Load() != nil && v.clip.may && v.clip.front && !v.clip.off &&
+		v.phase.State == "connected" && v.phase.ID == job.sid && v.session() == job.sid &&
+		v.conn == job.conn && v.clip.generation == job.generation
+}
+
+// retire discards packets waiting for an old sharing choice. The in-flight
+// decode checks generation again before publishing. The caller holds v.mu.
+func (c *viewerClip) retire() {
+	c.generation++
+	c.queue = nil
+	c.queuedBytes = 0
+}
+
+// clipPacketIn gives the pane a bounded copy of the reader's reusable buffer.
+// Video and input never wait for decoding or for a slow main thread.
 func (v *viewer) clipPacketIn(body []byte) {
-	body = bytes.Clone(body)
-	go func() {
-		var p clipPacket
-		if json.Unmarshal(body, &p) != nil {
+	if len(body) == 0 || len(body) > clipQueueBytes {
+		return
+	}
+	v.mu.Lock()
+	job := clipWork{sid: v.session(), generation: v.clip.generation, conn: v.conn}
+	active := job.current(v)
+	v.mu.Unlock()
+	if !active {
+		return
+	}
+	job.body = bytes.Clone(body)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !job.current(v) {
+		return
+	}
+	c := &v.clip
+	if !c.working {
+		c.working = true
+		go v.processClip(job)
+		return
+	}
+	for len(c.queue) >= clipWaiting || c.queuedBytes+len(body) > clipQueueBytes {
+		c.queuedBytes -= len(c.queue[0].body)
+		c.queue = slices.Delete(c.queue, 0, 1)
+	}
+	c.queue = append(c.queue, job)
+	c.queuedBytes += len(body)
+}
+
+// nextClip hands the newest bounded backlog to the decoder in arrival order.
+func (v *viewer) nextClip() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	c := &v.clip
+	for len(c.queue) > 0 {
+		job := c.queue[0]
+		c.queue = slices.Delete(c.queue, 0, 1)
+		c.queuedBytes -= len(job.body)
+		if job.current(v) {
+			go v.processClip(job)
 			return
 		}
-		e := clipEntry{host: p.From == "host", at: time.UnixMilli(p.At), text: p.Text}
-		for _, f := range p.Files {
-			if !strings.Contains(f.Path, "/") {
-				e.names = append(e.names, f.Path)
-			}
-			if !f.Dir {
-				e.files++
-				e.size += f.Size
-			}
-		}
-		if p.PNG == "" {
-			if runtime.GOOS == "android" && e.host {
-				e.paths = v.app.mobileHandleHostClipboard(p)
-			}
-			summary := e.text
-			if summary == "" && len(e.names) > 0 {
-				summary = strings.Join(e.names, ", ")
-			}
-			v.updateClip(func() { v.addClip(e) })
-			if summary != "" {
-				v.clipNote.show(v.update, !e.host, summary)
-			}
+	}
+	c.working = false
+}
+
+// permitted checks the grant specific to the item before decoding and again
+// before an Android write or UI publication. No lock spans an OS call.
+func (job clipWork) permitted(v *viewer, permission string) bool {
+	v.mu.Lock()
+	granted := job.current(v) && slices.Contains(v.phase.Granted, permission)
+	v.mu.Unlock()
+	if !granted || v.app == nil || v.app.mobile == nil {
+		return granted
+	}
+	// Navigation and blur can precede the corresponding syncFront callback.
+	a, ms := v.app, v.app.mobile
+	a.mu.Lock()
+	active := a.viewers[ms.activeSession] == v && !a.quitting
+	a.mu.Unlock()
+	ms.clipMu.Lock()
+	defer ms.clipMu.Unlock()
+	return active && ms.inFront
+}
+
+// processClip handles one entry off the reader and main threads. A slow image
+// cannot overtake later text or start unbounded simultaneous PNG decodes.
+func (v *viewer) processClip(job clipWork) {
+	var p clipPacket
+	if json.Unmarshal(job.body, &p) != nil || (p.From != "host" && p.From != "controller") {
+		v.nextClip()
+		return
+	}
+	job.body = nil
+	permission := localapi.PermClipboard
+	if len(p.Files) > 0 || len(p.Paths) > 0 {
+		if p.Text != "" || p.PNG != "" {
+			v.nextClip()
 			return
 		}
-		thumb, w, h, ok := thumbnail(p.PNG)
+		permission = localapi.PermFiles
+	}
+	if !job.permitted(v, permission) {
+		v.nextClip()
+		return
+	}
+	e := clipEntry{host: p.From == "host", at: time.UnixMilli(p.At), text: p.Text}
+	for _, f := range p.Files {
+		if !strings.Contains(f.Path, "/") {
+			e.names = append(e.names, f.Path)
+		}
+		if !f.Dir {
+			e.files++
+			e.size += f.Size
+		}
+	}
+	var thumb *image.RGBA
+	summary := e.text
+	if p.PNG != "" {
+		var ok bool
+		thumb, e.width, e.height, ok = thumbnail(p.PNG)
 		if !ok {
+			v.nextClip()
 			return
 		}
-		e.width, e.height = w, h
+		summary = fmt.Sprintf("%d×%d PNG", e.width, e.height)
 		if runtime.GOOS == "android" {
-			if raw, err := base64.StdEncoding.DecodeString(p.PNG); err == nil {
-				e.pngData = raw
-				if e.host {
-					v.app.mobileSetHostPNG(raw)
-				}
-			}
+			e.pngData, _ = base64.StdEncoding.DecodeString(p.PNG)
 		}
-		v.updateClip(func() {
+	} else if len(e.names) > 0 {
+		summary = strings.Join(e.names, ", ")
+	}
+	if runtime.GOOS == "android" && e.host && job.permitted(v, permission) {
+		if e.pngData != nil {
+			v.app.mobileSetHostPNG(e.pngData)
+		} else {
+			e.paths = v.app.mobileHandleHostClipboard(p)
+		}
+	}
+	summary = clipPreviewText(summary)
+	v.post(func() {
+		defer v.nextClip()
+		if !job.permitted(v, permission) {
+			return
+		}
+		if thumb != nil {
 			e.thumb = ui.NewBitmap(thumb)
-			v.addClip(e)
-		})
-		v.clipNote.show(v.update, !e.host, fmt.Sprintf("%d×%d PNG", w, h))
-	}()
+		}
+		v.addClip(e)
+		v.bumpClip()
+		v.clipNote.showPreview(v.post, !e.host, summary)
+	})
 }
 
 // addClip puts an entry in the history, newest first by when it crossed,
@@ -262,7 +406,7 @@ func (v *viewer) addClip(e clipEntry) {
 	}
 	h = slices.Insert(h, i, e)
 	if len(h) > clipKeep {
-		h = h[:clipKeep]
+		h = slices.Delete(h, clipKeep, len(h))
 	}
 	v.clip.history = h
 }
@@ -271,8 +415,15 @@ func (v *viewer) addClip(e clipEntry) {
 // clipThumbH, each pixel the average of the ones it covers.
 // Returns: the thumbnail and the image's own size.
 func thumbnail(b64 string) (*image.RGBA, int, int, bool) {
+	if len(b64) > base64.StdEncoding.EncodedLen(clipPNGBytes) {
+		return nil, 0, 0, false
+	}
 	data, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
+	if err != nil || len(data) > clipPNGBytes {
+		return nil, 0, 0, false
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > clipMaxPixels/cfg.Height {
 		return nil, 0, 0, false
 	}
 	src, err := png.Decode(bytes.NewReader(data))
@@ -281,9 +432,6 @@ func thumbnail(b64 string) (*image.RGBA, int, int, bool) {
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return nil, 0, 0, false
-	}
 	scale := min(1, float64(clipThumbW)/float64(w), float64(clipThumbH)/float64(h))
 	tw, th := max(int(float64(w)*scale), 1), max(int(float64(h)*scale), 1)
 	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
@@ -294,7 +442,17 @@ func thumbnail(b64 string) (*image.RGBA, int, int, bool) {
 			var r, g, bl, a, n uint64
 			for sy := y0; sy < y1; sy++ {
 				for sx := x0; sx < x1; sx++ {
-					cr, cg, cb, ca := src.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+					// At boxes one color per pixel. The core sends 8-bit RGBA,
+					// which Go decodes as NRGBA or opaque RGBA.
+					var cr, cg, cb, ca uint32
+					switch img := src.(type) {
+					case *image.NRGBA:
+						cr, cg, cb, ca = img.NRGBAAt(sx, sy).RGBA()
+					case *image.RGBA:
+						cr, cg, cb, ca = img.RGBAAt(sx, sy).RGBA()
+					default:
+						cr, cg, cb, ca = src.At(sx, sy).RGBA()
+					}
 					r, g, bl, a, n = r+uint64(cr), g+uint64(cg), bl+uint64(cb), a+uint64(ca), n+1
 				}
 			}
@@ -314,12 +472,15 @@ func (v *viewer) clipUsePacket() []byte {
 	return append([]byte{packetControl}, body...)
 }
 
-// sendClipUse delivers a clipboard-use control packet to v.out without
-// silently dropping it if v.out is momentarily saturated by pointer/video
-// traffic; if it had to wait, it re-reads the latest clipboard state so a
-// newer toggle always wins.
-func (v *viewer) sendClipUse(p []byte) {
+// sendClipUse queues the newest choice without waiting for the media writer.
+// The caller holds v.mu, so a retry cannot send an older choice after this one.
+func (v *viewer) sendClipUse() {
 	if v.out == nil {
+		return
+	}
+	p := v.clipUsePacket()
+	if v.clip.pendingUse != nil {
+		v.clip.pendingUse = p
 		return
 	}
 	select {
@@ -327,15 +488,23 @@ func (v *viewer) sendClipUse(p []byte) {
 		return
 	default:
 	}
+	v.clip.pendingUse = p
 	go func() {
-		timer := time.NewTimer(2 * time.Second)
-		defer timer.Stop()
-		v.mu.Lock()
-		latest := v.clipUsePacket()
-		v.mu.Unlock()
-		select {
-		case v.out <- latest:
-		case <-timer.C:
+		for delay := 5 * time.Millisecond; ; delay = min(2*delay, 100*time.Millisecond) {
+			time.Sleep(delay)
+			v.mu.Lock()
+			select {
+			case v.out <- v.clip.pendingUse:
+			default:
+				if v.pumping && v.home.Load() != nil {
+					v.mu.Unlock()
+					continue
+				}
+				// A new pump sends its own snapshot in choicePackets.
+			}
+			v.clip.pendingUse = nil
+			v.mu.Unlock()
+			return
 		}
 	}()
 }
@@ -348,22 +517,31 @@ func (v *viewer) setFront(on bool) {
 		return
 	}
 	v.clip.front = on
-	p := v.clipUsePacket()
+	v.clip.retire()
+	v.sendClipUse()
 	v.mu.Unlock()
+	if !on {
+		v.stopTyping()
+	}
 	v.bumpClip()
-	v.sendClipUse(p)
 }
 
 // setClipShare shares the clipboard with this device, or stops, kept for
 // the device, and tells the engine.
 func (v *viewer) setClipShare(on bool) {
-	v.mu.Lock()
-	v.clip.off = !on
-	p := v.clipUsePacket()
-	v.mu.Unlock()
-	v.bumpClip()
+	panes := []*viewer{v}
+	if v.app != nil && !v.kvm {
+		panes = v.app.desktops(v.device)
+	}
+	for _, pane := range panes {
+		pane.mu.Lock()
+		pane.clip.off = !on
+		pane.clip.retire()
+		pane.sendClipUse()
+		pane.mu.Unlock()
+		pane.bumpClip()
+	}
 	v.keepSettings()
-	v.sendClipUse(p)
 }
 
 // syncFront makes the tab shown in the Kyokai window used last the one in
@@ -371,29 +549,40 @@ func (v *viewer) setClipShare(on bool) {
 // the Kyokai tab). Notes: runs whenever a window gets the focus, a tab is
 // chosen, added, moved or closed.
 func (a *App) syncFront() {
+	var front tab
+	tabs := a.allTabs()
 	if a.mobile != nil {
 		a.mobile.clipMu.Lock()
-		front := a.mobile.inFront
+		visible := a.mobile.inFront
 		a.mobile.clipMu.Unlock()
 		a.mu.Lock()
 		active := a.mobile.activeSession
 		a.mu.Unlock()
-		for _, v := range a.allTabs() {
-			v.setFront(front && v.tabKey() == active)
+		for _, v := range tabs {
+			if visible && v.tabKey() == active {
+				front = v
+				break
+			}
 		}
-		return
+	} else {
+		a.mu.Lock()
+		w := a.lastWin
+		a.mu.Unlock()
+		if w != nil {
+			w.mu.Lock()
+			front = w.shown()
+			w.mu.Unlock()
+		}
 	}
-	a.mu.Lock()
-	w := a.lastWin
-	a.mu.Unlock()
-	var front tab
-	if w != nil {
-		w.mu.Lock()
-		front = w.shown()
-		w.mu.Unlock()
+	// Release the old pane before activating the new one, regardless of map
+	// iteration order. A closed pane is no longer in tabs.
+	for _, v := range tabs {
+		if v != front {
+			v.setFront(false)
+		}
 	}
-	for _, v := range a.allTabs() {
-		v.setFront(v == front)
+	if front != nil && slices.Contains(tabs, front) {
+		front.setFront(true)
 	}
 }
 
@@ -413,6 +602,15 @@ func (a *App) watchFocus(vw *viewerWindow) {
 		a.syncFront()
 		vw.bumpFocus()
 	})
+}
+
+// clearClipHistory retires decoded and pending entries together on the UI thread.
+func (v *viewer) clearClipHistory() {
+	v.mu.Lock()
+	v.clip.retire()
+	v.clip.history = nil
+	v.mu.Unlock()
+	v.bumpClip()
 }
 
 // clipPanel is the side panel of what crossed the clipboard with this
@@ -452,12 +650,7 @@ func (v *viewer) clipPanel() {
 				ui.Text(L.ViewerClipEmpty()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 				return
 			}
-			ui.Button(L.ViewerClipClear()).Key("clip-clear").OnClick(func() {
-				v.mu.Lock()
-				v.clip.history = nil
-				v.mu.Unlock()
-				v.bumpClip()
-			})
+			ui.Button(L.ViewerClipClear()).Key("clip-clear").OnClick(v.clearClipHistory)
 			for i, e := range history {
 				key := "clip-" + strconv.FormatInt(e.at.UnixNano(), 36) + "-" + strconv.Itoa(i)
 				ui.Column().Key(key).Style(s.Gap(6), s.Width(s.Fill), s.Padding(10), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {

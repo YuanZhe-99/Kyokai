@@ -3,7 +3,38 @@ package remotedesk
 import (
 	"encoding/binary"
 	"testing"
+
+	"github.com/YuanZhe-99/Kyokai/internal/rdp"
 )
+
+// TestRDPAudioResumesAfterShortPackets checks that small packets do not lose fractional output frames.
+func TestRDPAudioResumesAfterShortPackets(t *testing.T) {
+	for _, rate := range []int{44100, 96000, 192000} {
+		var r AudioResampler
+		r.Configure(rate, 1, 16)
+		frames := 0
+		for range rate / 100 {
+			frames += len(r.Convert([]byte{0, 64})) / 2
+		}
+		if frames != 480 {
+			t.Errorf("%d Hz, got %d frames for 10 ms, want 480", rate, frames)
+		}
+	}
+}
+
+// TestRDPClosedAudioStats checks that a finished stream is no longer advertised as live.
+func TestRDPClosedAudioStats(t *testing.T) {
+	s := &rdpSession{}
+	a := rdpAdapter{s: s}
+	a.AudioFormatChanged(rdp.AudioFormat{SampleRate: 48000, Channels: 2})
+	if !s.audioOn.Load() {
+		t.Fatal("missing active audio")
+	}
+	s.closeAudioDec()
+	if s.audioOn.Load() {
+		t.Fatal("audio still reported active after close")
+	}
+}
 
 // TestDecodeDVIADPCM verifies stereo IMA/DVI-ADPCM block decoding produces
 // 16-bit LE PCM samples with the expected initial predictor values and length.

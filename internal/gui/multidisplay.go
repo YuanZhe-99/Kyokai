@@ -1240,8 +1240,9 @@ func (v *viewer) hasAnyStreamBitmapLocked() bool {
 }
 
 // askKeyStream requests a key frame for one multiplexed display stream.
-func (v *viewer) askKeyStream(streamIdx int) {
-	v.sendControl(map[string]any{"type": "key-frame", "stream": streamIdx})
+func (v *viewer) askKeyStream(ds *displayStream) {
+	body, _ := json.Marshal(map[string]any{"type": "key-frame", "stream": ds.index})
+	ds.gate.request(v.out, append([]byte{packetControl}, body...))
 }
 
 // present uploads the newest decoded frame of ds into ds.bm on the main thread.
@@ -1294,7 +1295,7 @@ func (ds *displayStream) present() bool {
 // when its tile grows significantly larger.
 func (ds *displayStream) setFit(v *viewer, f int) {
 	if old := ds.fit.Swap(int32(f)); int32(f) < old && old > 1 {
-		v.askKeyStream(ds.index)
+		v.askKeyStream(ds)
 	}
 }
 
@@ -1306,7 +1307,11 @@ func (ds *displayStream) begin(s videoStart) {
 	ds.imgs = [3]*image.RGBA{}
 	if !codecOutputsYUV(s.Codec) || s.I444 {
 		ds.nv12s = [3][]byte{}
+	} else if ds.shown >= 0 {
+		// The old tile still borrows these planes until the next present.
+		ds.nv12s[ds.shown] = nil
 	}
+	ds.readyAt = time.Time{}
 	ds.slotNV12 = [3]bool{}
 	ds.nv12Mode, ds.shown, ds.ready, ds.decoder = false, -1, -1, codecImpl{}
 	ds.mu.Unlock()
@@ -1315,7 +1320,7 @@ func (ds *displayStream) begin(s videoStart) {
 
 // decodeStream runs the per-display decoder goroutine for one multiplexed
 // display stream inside a multi-display viewer session.
-func (v *viewer) decodeStream(lib *core.Lib, ds *displayStream, pool packetPool) {
+func (v *viewer) decodeStream(lib *core.Lib, ds *displayStream, pool *packetPool) {
 	if runtime.GOOS == "android" {
 		v.decodeStreamAndroid(lib, ds, pool)
 		return
@@ -1348,7 +1353,7 @@ func (v *viewer) decodeStream(lib *core.Lib, ds *displayStream, pool packetPool)
 			}
 			d, err := lib.OpenDecoder(p[1:])
 			if err != nil {
-				ds.gate.restart()
+				ds.gate.retryStart()
 				break
 			}
 			dec, fresh = d, true
@@ -1362,7 +1367,7 @@ func (v *viewer) decodeStream(lib *core.Lib, ds *displayStream, pool packetPool)
 			if v.showStream(ds, dec, p[11:], len(ds.ch) > 0) != nil {
 				fresh = true
 				if ds.gate.broke(time.Now()) {
-					v.askKeyStream(ds.index)
+					v.askKeyStream(ds)
 				}
 			}
 			if first {
@@ -1388,6 +1393,7 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 	}
 	start := ds.start
 	sw, sh := start.Width, start.Height
+	behind = skipConversion(behind, ds.readyAt)
 	useNV12 := wantsNV12(start, f, behind)
 	var nv12Buf []byte
 	var pic *image.RGBA
@@ -1469,8 +1475,10 @@ func (v *viewer) showStream(ds *displayStream, dec *core.Decoder, data []byte, b
 	v.mu.Lock()
 	v.frames++
 	v.bytes += len(data)
-	v.pictureAt = decoded
-	v.decodeFailed = false
+	if !behind {
+		v.pictureAt = decoded
+		v.decodeFailed = false
+	}
 	v.decoding += decoded.Sub(began)
 	statsRolled := false
 	if el := decoded.Sub(v.counted); el >= time.Second {

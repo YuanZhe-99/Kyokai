@@ -9,8 +9,7 @@ use base64::Engine;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -41,8 +40,16 @@ const WRITE_RETRY_WAIT: Duration = Duration::from_millis(20);
 /// Texts of Kyokai's own that are remembered (see [`mine`]).
 const MINE: usize = 8;
 
-/// Holds this process's system clipboard for one call at a time (see [`one`]).
-static CALLS: Mutex<()> = Mutex::new(());
+/// The last remote write to this clipboard. Other sessions must recognize it
+/// even when their own watcher never saw the incoming packet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RemoteCopy {
+    serial: Option<u32>,
+    fingerprint: u64,
+}
+
+/// Serializes access and records provenance for the process's one system clipboard.
+static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
 
 /// Runs one call on a clipboard, never two at once in this process.
 /// Notes: every session shares its clipboard on a thread of its own, so a
@@ -52,9 +59,9 @@ static CALLS: Mutex<()> = Mutex::new(());
 /// started, while another thread was in `NSPasteboard`); arboard warns that
 /// parallel calls fail, and on Windows may deadlock. The lock is held for the
 /// call only, never across the waits between retries.
-fn one<T>(call: impl FnOnce() -> T) -> T {
-    let _held = CALLS.lock().unwrap_or_else(|e| e.into_inner());
-    call()
+fn one<T>(calls: &Mutex<Option<RemoteCopy>>, call: impl FnOnce(&mut Option<RemoteCopy>) -> T) -> T {
+    let mut held = calls.lock().unwrap_or_else(|e| e.into_inner());
+    call(&mut held)
 }
 
 /// SHA-256 digests of the latest texts Kyokai put on the clipboard itself,
@@ -743,9 +750,9 @@ impl Watch {
         (!is_mine(&item)).then_some(item)
     }
 
-    /// Notes an item written from the other side.
-    pub fn wrote(&mut self, item: &Item) {
-        self.last = Some(fingerprint(item));
+    /// Records the mark of a successful remote write without hashing its pixels twice.
+    fn wrote(&mut self, mark: u64) {
+        self.last = Some(mark);
     }
 }
 
@@ -808,7 +815,7 @@ fn downscale_image(img: &Image, dst_w: u32, dst_h: u32) -> Image {
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn fit_pixels(img: Image) -> Option<Image> {
     let pixels = img.width as u64 * img.height as u64;
-    if pixels == 0 || img.rgba.len() as u64 != pixels * 4 {
+    if pixels == 0 || pixels > MAX_LOCAL_PIXELS || img.rgba.len() as u64 != pixels * 4 {
         return None;
     }
     if pixels <= MAX_PIXELS {
@@ -849,11 +856,15 @@ pub(crate) fn encode_png(image: &Image, comp: png::Compression) -> Option<Vec<u8
 }
 
 /// Encodes an image as an 8-bit RGBA PNG within [`MAX_PNG_WIRE`].
-/// Notes: uses fast compression with `Sub` filtering first, then downscales in
-/// 75 % steps (at most 2 steps) when a noisy high-DPI screenshot still exceeds
-/// the 3 MiB wire ceiling so 4K copies stay under ~40 ms instead of stalling.
+/// Notes: borrows the original pixels for the first attempt. A 4K copy saves
+/// a 31.6 MiB clone. Only downscaling needs an owned image.
 pub(crate) fn to_png_bytes(image: &Image) -> Option<Vec<u8>> {
-    let mut current = fit_pixels(image.clone())?;
+    use std::borrow::Cow;
+    let mut current = if image.width as u64 * image.height as u64 <= MAX_PIXELS {
+        Cow::Borrowed(image)
+    } else {
+        Cow::Owned(fit_pixels(image.clone())?)
+    };
     if let Some(bytes) = encode_png(&current, png::Compression::Fast)
         && bytes.len() <= MAX_PNG_WIRE
     {
@@ -865,7 +876,7 @@ pub(crate) fn to_png_bytes(image: &Image) -> Option<Vec<u8>> {
         if w == current.width && h == current.height {
             break;
         }
-        current = downscale_image(&current, w, h);
+        current = Cow::Owned(downscale_image(&current, w, h));
         if let Some(bytes) = encode_png(&current, png::Compression::Fast)
             && bytes.len() <= MAX_PNG_WIRE
         {
@@ -956,50 +967,209 @@ pub fn from_png(b64: &str) -> Option<Image> {
 /// One session's clipboard sharing, until dropped.
 pub struct Share {
     /// Local copies to offer to the other side.
-    pub offers: mpsc::Receiver<Item>,
+    pub offers: Offers,
     /// Items from the other side (or files received), to put on the local
     /// clipboard.
-    pub writes: std::sync::mpsc::Sender<Item>,
-    stop: Arc<AtomicBool>,
+    pub writes: Arc<Writes>,
+}
+
+impl Share {
+    /// Applies the viewer's local sharing and foreground choice without waiting
+    /// for the system clipboard. An OS write already entered can still finish.
+    /// Behind panes keep watching local copies. Switching sharing off forgets
+    /// them and requires a new baseline even if it is reenabled before a poll.
+    pub fn set_use(&mut self, share: bool, front: bool) {
+        let mut state = self.writes.state.lock().expect("clipboard write");
+        if (state.share, state.front) == (share, front) {
+            return;
+        }
+        state.share = share;
+        state.front = front;
+        state.generation = state.generation.wrapping_add(1);
+        self.offers.active = share && front;
+        let pending = state.pending.take();
+        if !share {
+            state.reseed = true;
+            *self.offers.latest.lock().expect("clipboard offer") = None;
+        }
+        drop(state);
+        self.writes.wake.notify_one();
+        drop(pending);
+    }
+}
+
+/// One unsent local copy. The channel carries only a wakeup, so a stalled
+/// session neither retains old images nor replays them when it catches up.
+pub struct Offers {
+    latest: Arc<Mutex<Option<Item>>>,
+    ready: mpsc::Receiver<()>,
+    active: bool,
+}
+
+impl Offers {
+    /// Takes the latest copy. A remote write can invalidate a queued wakeup.
+    pub async fn recv(&mut self) -> Option<Item> {
+        // The session selects again after set_use. Leave the wakeup in place
+        // while behind so refocusing can take the newest copy immediately.
+        if !self.active {
+            return std::future::pending().await;
+        }
+        loop {
+            self.ready.recv().await?;
+            if let Some(item) = self.latest.lock().expect("clipboard offer").take() {
+                return Some(item);
+            }
+        }
+    }
 }
 
 impl Drop for Share {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let mut state = self.writes.state.lock().expect("clipboard write");
+        state.stopped = true;
+        state.pending = None;
+        self.writes.wake.notify_one();
     }
 }
 
-/// Writes `item` to `clipboard`, retrying briefly when another process holds
-/// the clipboard open (common on Windows) and yielding immediately if a newer
-/// item arrives on `write_rx` or `stopped` is set.
-fn write_with_retry(
-    clipboard: &mut dyn Clipboard,
-    mut item: Item,
-    write_rx: &std::sync::mpsc::Receiver<Item>,
-    stopped: &AtomicBool,
-) -> Option<Item> {
-    // Keep only the newest item queued before writing.
-    while let Ok(newer) = write_rx.try_recv() {
-        item = newer;
+/// The latest item waiting behind the one in the OS. The session never waits
+/// for a slow clipboard or accumulates a channel of decoded images.
+#[derive(Default)]
+pub struct Writes {
+    state: Mutex<WriteState>,
+    wake: Condvar,
+}
+
+/// One worker owns the board. A choice change can invalidate both its
+/// current write and the next one without waiting for that board's lock.
+struct WriteState {
+    pending: Option<Item>,
+    stopped: bool,
+    share: bool,
+    front: bool,
+    generation: u64,
+    /// Set by disabling, cleared only when the worker starts a new baseline.
+    reseed: bool,
+}
+
+impl Default for WriteState {
+    /// Older viewers and hosts exchange copies until told otherwise.
+    fn default() -> Self {
+        Self {
+            pending: None,
+            stopped: false,
+            share: true,
+            front: true,
+            generation: 0,
+            reseed: true,
+        }
     }
-    for attempt in 0..WRITE_RETRIES {
-        if stopped.load(Ordering::Relaxed) {
+}
+
+impl WriteState {
+    /// A newer item, a focus change or closing the session retires a write.
+    fn current(&self, generation: u64) -> bool {
+        !self.stopped && self.generation == generation && self.pending.is_none()
+    }
+
+    /// A read spanning even a full off/on cycle belongs to the old baseline.
+    fn watching(&self) -> bool {
+        !self.stopped && self.share && !self.reseed
+    }
+}
+
+/// The next operation selected under the worker's short-lived state lock.
+enum Work {
+    Read { baseline: bool },
+    Write(Item, u64),
+}
+
+impl Writes {
+    /// Rechecks permission after a potentially blocking clipboard operation.
+    fn watching(&self) -> bool {
+        self.state.lock().expect("clipboard write").watching()
+    }
+
+    /// Replaces a pending item and wakes the clipboard thread, including during retries.
+    pub fn send(&self, item: Item) -> Result<(), std::sync::mpsc::SendError<Item>> {
+        let mut state = self.state.lock().expect("clipboard write");
+        if state.stopped || !state.share || !state.front {
+            return Err(std::sync::mpsc::SendError(item));
+        }
+        let old = state.pending.replace(item);
+        drop(state);
+        self.wake.notify_one();
+        drop(old);
+        Ok(())
+    }
+
+    /// Waits for a write or poll. Disabled watchers sleep until resumed or
+    /// stopped, and sample a fresh baseline before processing the next item.
+    fn wait(&self, timeout: Duration) -> Option<Work> {
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(self.state.lock().expect("clipboard write"), timeout, |s| {
+                !s.stopped && !s.reseed && s.pending.is_none()
+            })
+            .expect("clipboard wait");
+        let mut state = self
+            .wake
+            .wait_while(state, |s| !s.stopped && !s.share)
+            .expect("clipboard paused");
+        if state.stopped {
             return None;
         }
-        if one(|| clipboard.set(&item)) {
-            return Some(item);
+        let baseline = std::mem::take(&mut state.reseed);
+        if !baseline && let Some(item) = state.pending.take() {
+            return Some(Work::Write(item, state.generation));
         }
-        if attempt + 1 < WRITE_RETRIES {
-            match write_rx.recv_timeout(WRITE_RETRY_WAIT) {
-                Ok(mut newer) => {
-                    while let Ok(next) = write_rx.try_recv() {
-                        newer = next;
-                    }
-                    item = newer;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        Some(Work::Read { baseline })
+    }
+}
+
+/// Retries transient lock contention. Recheck the newest item and session
+/// after waiting for another session's system call, before touching the OS.
+fn write_with_retry(
+    clipboard: &mut dyn Clipboard,
+    item: Item,
+    generation: u64,
+    writes: &Writes,
+    calls: &Mutex<Option<RemoteCopy>>,
+) -> Option<RemoteCopy> {
+    let mark = fingerprint(&item);
+    for attempt in 1..=WRITE_RETRIES {
+        let written = one(calls, |last| {
+            if !writes
+                .state
+                .lock()
+                .expect("clipboard write")
+                .current(generation)
+            {
+                return None;
             }
+            if !clipboard.set(&item) {
+                return None;
+            }
+            let written = RemoteCopy {
+                serial: clipboard.serial(),
+                fingerprint: mark,
+            };
+            *last = Some(written);
+            Some(written)
+        });
+        if written.is_some() || attempt == WRITE_RETRIES {
+            return written;
+        }
+        let (state, _) = writes
+            .wake
+            .wait_timeout_while(
+                writes.state.lock().expect("clipboard write"),
+                WRITE_RETRY_WAIT,
+                |s| s.current(generation),
+            )
+            .expect("clipboard retry");
+        if !state.current(generation) {
+            return None;
         }
     }
     None
@@ -1011,54 +1181,89 @@ fn write_with_retry(
 /// Inputs: `allow_files` — whether copied file lists are read; false skips
 /// file lists so apps placing a temp file beside an image/text still share
 /// that image or text.
-pub fn share(mut clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
-    let (offer_tx, offers) = mpsc::channel(4);
-    let (writes, write_rx) = std::sync::mpsc::channel::<Item>();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
-    std::thread::spawn(move || {
-        // Sample the serial before the initial read so a copy made during
-        // startup is not missed.
-        let mut seen = one(|| clipboard.serial());
-        let mut watch = Watch::new(one(|| clipboard.item_for(allow_files)).as_ref());
-        let mut empty_retries: u8 = 0;
-        let mut pending_offer: Option<Item> = None;
-        let mut next_poll = std::time::Instant::now() + POLL;
+pub fn share(clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
+    share_on(clipboard, allow_files, &CALLS)
+}
 
-        while !stopped.load(Ordering::Relaxed) {
+/// Starts a watcher in the same serialization domain as the other users of
+/// this board. An isolated in-memory board can have its own domain in tests.
+fn share_on(
+    mut clipboard: Box<dyn Clipboard>,
+    allow_files: bool,
+    calls: &'static Mutex<Option<RemoteCopy>>,
+) -> Share {
+    let (offer_tx, ready) = mpsc::channel(1);
+    let latest = Arc::new(Mutex::new(None));
+    let offers = Offers {
+        latest: latest.clone(),
+        ready,
+        active: true,
+    };
+    let writes = Arc::new(Writes::default());
+    let worker = writes.clone();
+    std::thread::spawn(move || {
+        let mut seen = None;
+        let mut watch = Watch::new(None);
+        let mut empty_retries: u8 = 0;
+        let mut next_poll = std::time::Instant::now();
+
+        loop {
             let wait = next_poll.saturating_duration_since(std::time::Instant::now());
-            match write_rx.recv_timeout(wait) {
-                Ok(item) => {
+            let baseline = match worker.wait(wait) {
+                Some(Work::Write(item, generation)) => {
                     if let Some(written) =
-                        write_with_retry(&mut *clipboard, item, &write_rx, &stopped)
+                        write_with_retry(&mut *clipboard, item, generation, &worker, calls)
                     {
-                        watch.wrote(&written);
-                        seen = one(|| clipboard.serial());
+                        watch.wrote(written.fingerprint);
+                        seen = written.serial;
+                        *latest.lock().expect("clipboard offer") = None;
                         empty_retries = 0;
                     }
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            }
+                None => break,
+                Some(Work::Read { baseline }) => baseline,
+            };
             next_poll = std::time::Instant::now() + POLL;
 
-            // Flush any offer that found the session's channel full earlier.
-            if let Some(item) = pending_offer.take() {
-                match offer_tx.try_send(item) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(item)) => {
-                        pending_offer = Some(item);
-                        continue;
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => break,
-                }
-            }
-
             // Read only when the clipboard changed (where the system says).
-            let serial = one(|| clipboard.serial());
-            if serial.is_none() || serial != seen {
-                let now = one(|| clipboard.item_for(allow_files));
+            let sample = one(calls, |last| {
+                if !worker.watching() {
+                    return None;
+                }
+                let serial = clipboard.serial();
+                if !worker.watching() {
+                    return None;
+                }
+                if baseline {
+                    return Some((serial, clipboard.item_for(allow_files), *last));
+                }
+                if serial.is_some() && serial == seen {
+                    return None;
+                }
+                if let Some(remote) = *last
+                    && serial.is_some()
+                    && remote.serial == serial
+                {
+                    // A later local re-copy with a fresh serial must still be
+                    // shareable, including a copy from another pane's history.
+                    watch.last = None;
+                    *latest.lock().expect("clipboard offer") = None;
+                    seen = serial;
+                    empty_retries = 0;
+                    return None;
+                }
+                Some((serial, clipboard.item_for(allow_files), *last))
+            });
+            if let Some((serial, now, remote)) = sample
+                && worker.watching()
+            {
+                if baseline {
+                    seen = serial;
+                    watch = Watch::new(now.as_ref());
+                    empty_retries = 0;
+                    continue;
+                }
                 if serial.is_some() {
                     if now.is_some() {
                         seen = serial;
@@ -1075,22 +1280,37 @@ pub fn share(mut clipboard: Box<dyn Clipboard>, allow_files: bool) -> Share {
                     }
                 }
                 if let Some(item) = watch.changed(now) {
-                    match offer_tx.try_send(item) {
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Full(item)) => {
-                            pending_offer = Some(item);
+                    // Another session can see this write as well. A subsequent
+                    // local copy has its own serial where the platform supplies one.
+                    if let Some(mark) = remote {
+                        if (mark.serial.is_none() || serial.is_none())
+                            && watch.last == Some(mark.fingerprint)
+                        {
+                            *latest.lock().expect("clipboard offer") = None;
+                            continue;
                         }
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                        // Without serials, stop suppressing the old fingerprint
+                        // after a distinct local copy. Preserve a concurrent write.
+                        one(calls, |last| {
+                            if *last == remote && worker.watching() {
+                                *last = None;
+                            }
+                        });
                     }
+                    // Commit under the same lock as disabling. A read or
+                    // fingerprint that finished late must not refill the slot.
+                    let state = worker.state.lock().expect("clipboard write");
+                    if !state.watching() {
+                        continue;
+                    }
+                    *latest.lock().expect("clipboard offer") = Some(item);
+                    // A full channel already holds the required wakeup.
+                    let _ = offer_tx.try_send(());
                 }
             }
         }
     });
-    Share {
-        offers,
-        writes,
-        stop,
-    }
+    Share { offers, writes }
 }
 
 /// Writes an encoded base64 PNG to this computer's system clipboard with
@@ -1122,10 +1342,10 @@ pub(crate) mod x11 {
     //! persistent selection server that serves all advertised UTF-8 text,
     //! PNG image (with `INCR` chunking) and file-list targets (`text/uri-list`
     //! and `x-special/gnome-copied-files`), and a persistent reader that
-    //! queries `TARGETS` first and caches images by owner and timestamp.
+    //! checks the owner and timestamp before fetching a new item.
 
     use super::{
-        Clipboard, Image, Item, MAX_LOCAL_PIXELS, MAX_LOCAL_PNG, dib_to_image_limit, encode_png,
+        Clipboard, Item, MAX_LOCAL_PIXELS, MAX_LOCAL_PNG, dib_to_image_limit, encode_png,
         fit_pixels, from_local_png_bytes,
     };
     use std::ffi::OsString;
@@ -1213,8 +1433,6 @@ pub(crate) mod x11 {
         generation: u64,
         /// Server timestamp used for the latest `SetSelectionOwner` (ICCCM).
         timestamp: u32,
-        /// The item Kyokai set, while `Server::win_id` still owns `CLIPBOARD`.
-        current: Option<Item>,
         /// Target atoms and their payloads for `SelectionRequest`.
         targets: Vec<(Atom, Arc<[u8]>)>,
     }
@@ -1302,10 +1520,7 @@ pub(crate) mod x11 {
             Some(server)
         }
 
-        fn current(&self) -> Option<Item> {
-            self.state.lock().ok()?.current.clone()
-        }
-
+        /// Offers the encoded targets without retaining a second copy of the raw image.
         fn set(&self, item: &Item, ts: u32) -> bool {
             if !self.alive.load(Ordering::Acquire) {
                 return false;
@@ -1353,7 +1568,6 @@ pub(crate) mod x11 {
             };
             st.generation = st.generation.wrapping_add(1);
             st.timestamp = ts;
-            st.current = Some(item.clone());
             st.targets = targets;
             self.conn
                 .set_selection_owner(self.win_id, self.selection, ts)
@@ -1382,7 +1596,6 @@ pub(crate) mod x11 {
                                 || st.timestamp == CURRENT_TIME
                                 || ev.time >= st.timestamp)
                         {
-                            st.current = None;
                             st.targets.clear();
                         }
                     }
@@ -1559,10 +1772,6 @@ pub(crate) mod x11 {
         selection: Atom,
         pub(super) atoms: Atoms,
         server: Arc<Server>,
-        /// Last image read from another owner `(owner_win, timestamp, image)`,
-        /// so a still image on the clipboard is not transferred and decoded
-        /// again every 500 ms.
-        cached_image: Option<(u32, u32, Image)>,
     }
 
     impl Board {
@@ -1579,7 +1788,6 @@ pub(crate) mod x11 {
                 selection,
                 atoms,
                 server,
-                cached_image: None,
             })
         }
 
@@ -1689,6 +1897,18 @@ pub(crate) mod x11 {
                 .collect()
         }
 
+        /// Identifies the window that currently owns the selection.
+        fn owner(&self) -> Option<u32> {
+            Some(
+                self.conn
+                    .get_selection_owner(self.selection)
+                    .ok()?
+                    .reply()
+                    .ok()?
+                    .owner,
+            )
+        }
+
         /// The owner's selection timestamp when it reports one (`0` otherwise).
         fn read_timestamp(&self) -> u32 {
             let Some(bytes) = self.read_bytes(self.atoms.TIMESTAMP) else {
@@ -1708,8 +1928,20 @@ pub(crate) mod x11 {
     }
 
     impl Clipboard for Board {
+        /// Combines the ICCCM ownership timestamp with the owner's window ID.
+        /// Owners without TIMESTAMP still use full polling. Never use an XID
+        /// alone, as the same window can replace the selection indefinitely.
         fn serial(&mut self) -> Option<u32> {
-            None
+            let owner = self.owner()?;
+            if owner == NONE {
+                return Some(0);
+            }
+            let stamp = if owner == self.server.win_id {
+                self.server.state.lock().ok()?.generation as u32
+            } else {
+                self.read_timestamp()
+            };
+            (stamp != CURRENT_TIME).then_some(owner.rotate_left(16) ^ stamp)
         }
 
         fn item(&mut self) -> Option<Item> {
@@ -1717,18 +1949,9 @@ pub(crate) mod x11 {
         }
 
         fn item_for(&mut self, allow_files: bool) -> Option<Item> {
-            let owner = self
-                .conn
-                .get_selection_owner(self.selection)
-                .ok()?
-                .reply()
-                .ok()?
-                .owner;
-            if owner == NONE {
+            let owner = self.owner()?;
+            if owner == NONE || owner == self.server.win_id {
                 return None;
-            }
-            if owner == self.server.win_id {
-                return self.server.current();
             }
             let targets = self.read_targets();
             if allow_files
@@ -1755,31 +1978,16 @@ pub(crate) mod x11 {
             ]
             .into_iter()
             .find(|a| targets.contains(a));
-            if let Some(target) = img_target {
-                let ts = if targets.contains(&self.atoms.TIMESTAMP) {
-                    self.read_timestamp()
+            if let Some(target) = img_target
+                && let Some(bytes) = self.read_bytes(target)
+            {
+                let img = if target == self.atoms.IMAGE_PNG {
+                    from_local_png_bytes(&bytes)
                 } else {
-                    0
+                    dib_to_image_limit(&bytes, MAX_LOCAL_PIXELS).and_then(fit_pixels)
                 };
-                if ts != 0
-                    && let Some((cached_owner, cached_ts, ref img)) = self.cached_image
-                    && cached_owner == owner
-                    && cached_ts == ts
-                {
-                    return Some(Item::Image(img.clone()));
-                }
-                if let Some(bytes) = self.read_bytes(target) {
-                    let img = if target == self.atoms.IMAGE_PNG {
-                        from_local_png_bytes(&bytes)
-                    } else {
-                        dib_to_image_limit(&bytes, MAX_LOCAL_PIXELS).and_then(fit_pixels)
-                    };
-                    if let Some(img) = img {
-                        if ts != 0 {
-                            self.cached_image = Some((owner, ts, img.clone()));
-                        }
-                        return Some(Item::Image(img));
-                    }
+                if let Some(img) = img {
+                    return Some(Item::Image(img));
                 }
             }
             let text_atoms = [
@@ -1981,7 +2189,7 @@ mod tests {
         );
         assert_eq!(w.changed(text("copied")), text("copied"));
         assert_eq!(w.changed(text("copied")), None, "offered once");
-        w.wrote(&Item::Text("from the other side".into()));
+        w.wrote(fingerprint(&Item::Text("from the other side".into())));
         assert_eq!(w.changed(text("from the other side")), None, "no echo");
         assert_eq!(w.changed(None), None);
         assert_eq!(w.changed(text("")), None);
@@ -2025,6 +2233,21 @@ mod tests {
         }
         assert_eq!(w.changed(text("typed")), text("typed"));
         assert_eq!(w.changed(text(password)), text(password));
+    }
+
+    /// A complete first frame alone does not make a complete clipboard PNG.
+    #[test]
+    fn clipboard_png_needs_a_complete_end_chunk() {
+        let Item::Image(img) = image(4, 3, 128) else {
+            unreachable!()
+        };
+        let png = to_png_bytes(&img).unwrap();
+        assert_eq!(from_png_bytes(&png), Some(img));
+        assert!(
+            from_png_bytes(&png[..png.len() - 12]).is_none(),
+            "missing IEND"
+        );
+        assert!(from_png_bytes(&vec![0; MAX_PNG + 1]).is_none());
     }
 
     #[test]
@@ -2149,6 +2372,363 @@ mod tests {
         );
     }
 
+    /// A second viewer watching one clipboard must never forward a remote
+    /// write from the first. An explicit new local copy still reaches both.
+    #[test]
+    fn remote_writes_do_not_become_other_sessions_local_copies() {
+        // Two sessions share a single board, isolated from other concurrent tests.
+        static TEST_CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+        /// Reports every sample so the test can wait for actual reads instead of sleeping.
+        struct Observed(fake::Fake, std::sync::mpsc::Sender<Option<Item>>);
+        impl Clipboard for Observed {
+            fn serial(&mut self) -> Option<u32> {
+                None
+            }
+            fn item(&mut self) -> Option<Item> {
+                let value = self.0.item();
+                let _ = self.1.send(value.clone());
+                value
+            }
+            fn set(&mut self, item: &Item) -> bool {
+                self.0.set(item)
+            }
+        }
+        let board: fake::Board = Arc::default();
+        let open = || {
+            let (tx, reads) = std::sync::mpsc::channel();
+            let sh = share_on(
+                Box::new(Observed(fake::Fake(board.clone()), tx)),
+                false,
+                &TEST_CALLS,
+            );
+            assert_eq!(reads.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+            (sh, reads)
+        };
+        let (mut a, reads_a) = open();
+        let (mut b, reads_b) = open();
+        a.writes.send(Item::Text("remote-a".into())).unwrap();
+        for reads in [reads_a, reads_b] {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while reads
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap()
+                != text("remote-a")
+            {}
+        }
+        *board.lock().unwrap() = text("local-again");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for sh in [&mut a, &mut b] {
+                let next = tokio::time::timeout(Duration::from_secs(5), sh.offers.recv()).await;
+                assert_eq!(
+                    next.unwrap(),
+                    text("local-again"),
+                    "only local copies may cross"
+                );
+            }
+        });
+    }
+
+    /// A session that was unable to take offers must receive the current copy
+    /// first when it resumes. Old queued copies would replace it on the peer.
+    #[test]
+    fn a_slow_session_offers_only_the_current_copy() {
+        static TEST_CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+        /// Advances once per read, signalling after the final copy was observed.
+        struct Copies(usize, std::sync::mpsc::Sender<()>);
+        impl Clipboard for Copies {
+            fn serial(&mut self) -> Option<u32> {
+                None
+            }
+            fn item(&mut self) -> Option<Item> {
+                self.0 += 1;
+                match self.0 {
+                    1 => None,
+                    2 => text("old"),
+                    3 => text("intermediate"),
+                    4 => text("current"),
+                    _ => {
+                        let _ = self.1.send(());
+                        text("current")
+                    }
+                }
+            }
+            fn set(&mut self, _: &Item) -> bool {
+                unreachable!()
+            }
+        }
+        let (tx, seen) = std::sync::mpsc::channel();
+        let mut sh = share_on(Box::new(Copies(0, tx)), false, &TEST_CALLS);
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let next = tokio::time::timeout(Duration::from_secs(2), sh.offers.recv()).await;
+            assert_eq!(next.unwrap(), text("current"));
+        });
+    }
+
+    /// Control each OS call independently so the choice can change while it blocks.
+    mod use_tests {
+        use super::*;
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::task::{Context, Poll, Waker};
+
+        /// A sample or write waiting for the simulated clipboard to return.
+        enum Call {
+            Serial(Sender<u32>),
+            Read(Sender<Option<Item>>),
+            Write(Item, Sender<bool>),
+        }
+
+        /// An in-memory clipboard whose caller specifies when each operation finishes.
+        struct Board(Sender<Call>, bool);
+
+        impl Clipboard for Board {
+            /// Simulate either serial-based change detection or content polling.
+            fn serial(&mut self) -> Option<u32> {
+                if !self.1 {
+                    return None;
+                }
+                let (tx, rx) = channel();
+                self.0.send(Call::Serial(tx)).ok()?;
+                rx.recv().ok()
+            }
+
+            /// Signal the read before waiting for its result.
+            fn item(&mut self) -> Option<Item> {
+                let (tx, rx) = channel();
+                self.0.send(Call::Read(tx)).ok()?;
+                rx.recv().ok().flatten()
+            }
+
+            /// Signal entry into an OS write and allow a retryable failure.
+            fn set(&mut self, item: &Item) -> bool {
+                let (tx, rx) = channel();
+                self.0.send(Call::Write(item.clone(), tx)).is_ok() && rx.recv().unwrap_or(false)
+            }
+        }
+
+        /// Starts a watcher isolated from all other tests' clipboard calls.
+        fn open(calls: &'static Mutex<Option<RemoteCopy>>) -> (Share, Receiver<Call>) {
+            let (tx, rx) = channel();
+            (share_on(Box::new(Board(tx, false)), false, calls), rx)
+        }
+
+        /// Waits for a serial query without allowing an intervening content read.
+        fn serial(rx: &Receiver<Call>) -> Sender<u32> {
+            let Call::Serial(reply) = rx.recv_timeout(Duration::from_secs(4)).unwrap() else {
+                panic!("unexpected clipboard access before the next serial");
+            };
+            reply
+        }
+
+        /// Waits for the next poll, which also confirms the previous result was processed.
+        fn read(rx: &Receiver<Call>) -> Sender<Option<Item>> {
+            match rx.recv_timeout(Duration::from_secs(4)).unwrap() {
+                Call::Read(reply) => reply,
+                Call::Write(item, _) => panic!("obsolete write reached the board: {item:?}"),
+                Call::Serial(_) => panic!("missed a content read"),
+            }
+        }
+
+        /// Checks the next OS write and returns the handle for completing it.
+        fn write(rx: &Receiver<Call>, expected: &str) -> Sender<bool> {
+            let Call::Write(item, reply) = rx.recv_timeout(Duration::from_secs(4)).unwrap() else {
+                panic!("expected a write");
+            };
+            assert_eq!(Some(item), text(expected));
+            reply
+        }
+
+        /// Polls the same async receiver the session selects, without a timing assumption.
+        fn offer(sh: &mut Share) -> Poll<Option<Item>> {
+            std::pin::pin!(sh.offers.recv()).poll(&mut Context::from_waker(Waker::noop()))
+        }
+
+        /// Rapid off/on clears a waiting offer and rejects a late pre-disable read.
+        #[test]
+        fn off_on_reseeds_after_an_inflight_read() {
+            static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+            let (mut sh, rx) = open(&CALLS);
+            read(&rx).send(None).unwrap();
+            read(&rx).send(text("pending")).unwrap();
+            let late = read(&rx);
+            sh.set_use(false, true);
+            sh.set_use(true, true);
+            assert_eq!(offer(&mut sh), Poll::Pending);
+            late.send(text("stale")).unwrap();
+            let seed = read(&rx);
+            assert_eq!(offer(&mut sh), Poll::Pending);
+            seed.send(text("copied while off")).unwrap();
+            read(&rx).send(text("copied while off")).unwrap();
+            let next = read(&rx);
+            assert_eq!(offer(&mut sh), Poll::Pending);
+            next.send(text("later")).unwrap();
+            let _blocked = read(&rx);
+            assert_eq!(offer(&mut sh), Poll::Ready(text("later")));
+        }
+
+        /// A late serial query cannot trigger a stale content read. On restart
+        /// even a reused serial needs a baseline before normal polling resumes.
+        #[test]
+        fn rapid_switches_during_a_serial_query_reseed_once() {
+            static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+            let (tx, rx) = channel();
+            let mut sh = share_on(Box::new(Board(tx, true)), false, &CALLS);
+            serial(&rx).send(1).unwrap();
+            read(&rx).send(text("initial")).unwrap();
+            let late = serial(&rx);
+            for _ in 0..32 {
+                sh.set_use(false, true);
+                sh.set_use(true, true);
+            }
+            late.send(2).unwrap();
+            serial(&rx).send(1).unwrap();
+            read(&rx).send(text("off")).unwrap();
+            serial(&rx).send(1).unwrap();
+            let changed = serial(&rx);
+            assert_eq!(offer(&mut sh), Poll::Pending);
+            changed.send(2).unwrap();
+            read(&rx).send(text("new")).unwrap();
+            let _blocked = serial(&rx);
+            assert_eq!(offer(&mut sh), Poll::Ready(text("new")));
+        }
+
+        /// A disabled share stops polling, drops remote input and wakes up on close.
+        #[test]
+        fn disabled_watcher_sleeps_until_reenabled_or_dropped() {
+            static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+            let (mut sh, rx) = open(&CALLS);
+            let initial = read(&rx);
+            sh.set_use(false, false);
+            initial.send(None).unwrap();
+            sh.set_use(false, true);
+            assert!(matches!(
+                rx.recv_timeout(POLL * 2),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert!(sh.writes.send(text("off").unwrap()).is_err());
+            drop(sh);
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_secs(3)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ));
+        }
+
+        /// Focus loss keeps only the newest local item and does not permit remote writes.
+        #[test]
+        fn behind_keeps_the_latest_local_copy_for_refocus() {
+            static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+            let (mut sh, rx) = open(&CALLS);
+            read(&rx).send(None).unwrap();
+            let first = read(&rx);
+            sh.set_use(true, false);
+            first.send(text("older")).unwrap();
+            read(&rx).send(text("newest")).unwrap();
+            let _blocked = read(&rx);
+            assert_eq!(offer(&mut sh), Poll::Pending);
+            assert!(sh.writes.send(text("background").unwrap()).is_err());
+            sh.set_use(true, true);
+            sh.set_use(true, true);
+            assert_eq!(offer(&mut sh), Poll::Ready(text("newest")));
+            assert_eq!(offer(&mut sh), Poll::Pending);
+        }
+
+        /// A write already in the OS may finish, but its retries and replacement
+        /// must expire even if the same pane immediately regains ownership.
+        #[test]
+        fn delayed_write_and_retry_expire_across_quick_switches() {
+            static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+            for (share, success) in [(true, false), (false, false), (true, true), (false, true)] {
+                let (mut sh, rx) = open(&CALLS);
+                let initial = read(&rx);
+                sh.writes.send(text("entered").unwrap()).unwrap();
+                initial.send(None).unwrap();
+                let started = write(&rx, "entered");
+                sh.writes.send(text("pending").unwrap()).unwrap();
+                sh.set_use(share, false);
+                sh.set_use(true, true);
+                started.send(success).unwrap();
+                let poll = read(&rx);
+                sh.writes.send(text("fresh").unwrap()).unwrap();
+                sh.set_use(true, true);
+                poll.send(None).unwrap();
+                write(&rx, "fresh").send(true).unwrap();
+            }
+        }
+
+        /// Split dequeue from execution at the real worker boundary. The
+        /// clipboard lock cannot open until after both ownership changes.
+        #[test]
+        fn a_dequeued_write_waiting_for_the_board_cannot_outlive_ownership() {
+            static CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+            for share in [true, false] {
+                let (mut sh, rx) = open(&CALLS);
+                let _held_read = read(&rx);
+                let writes = sh.writes.clone();
+                writes.send(text("obsolete").unwrap()).unwrap();
+                let Some(Work::Write(item, generation)) = writes.wait(Duration::ZERO) else {
+                    panic!("write not ready");
+                };
+                let calls = Mutex::new(None);
+                let held = calls.lock().unwrap();
+                let mut board = fake::Fake(Arc::default());
+                std::thread::scope(|scope| {
+                    scope.spawn(|| write_with_retry(&mut board, item, generation, &writes, &calls));
+                    sh.set_use(share, false);
+                    sh.set_use(true, true);
+                    drop(held);
+                });
+                assert_eq!(board.item(), None);
+            }
+        }
+    }
+
+    /// Only the last copy waiting for a stalled system clipboard should land.
+    #[test]
+    fn stalled_clipboard_keeps_only_the_newest_waiting_write() {
+        use std::sync::mpsc::{channel, sync_channel};
+        /// A slow board reports every write and waits until its owner releases it.
+        struct Busy {
+            start: std::sync::mpsc::Sender<usize>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl Clipboard for Busy {
+            fn serial(&mut self) -> Option<u32> {
+                Some(0)
+            }
+            fn item(&mut self) -> Option<Item> {
+                None
+            }
+            fn set(&mut self, item: &Item) -> bool {
+                let Item::Text(value) = item else {
+                    return false;
+                };
+                self.start.send(value.len()).unwrap();
+                self.release.recv().is_ok()
+            }
+        }
+        let (start, written) = channel();
+        let (permit, release) = sync_channel(1);
+        static TEST_CALLS: Mutex<Option<RemoteCopy>> = Mutex::new(None);
+        let sh = share_on(Box::new(Busy { start, release }), false, &TEST_CALLS);
+        sh.writes.send(Item::Text("a".into())).unwrap();
+        assert_eq!(written.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
+        for _ in 0..64 {
+            sh.writes.send(Item::Text("x".repeat(512 << 10))).unwrap();
+        }
+        sh.writes.send(Item::Text("last".into())).unwrap();
+        permit.send(()).unwrap();
+        assert_eq!(written.recv_timeout(Duration::from_secs(3)).unwrap(), 4);
+        permit.send(()).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn x11_clipboard_serves_utf8_mimes_incr_images_and_gnome_files() {
@@ -2170,6 +2750,10 @@ mod tests {
             Some("剪贴板 Kyokai".as_bytes())
         );
         assert_eq!(b.item(), Some(Item::Text("剪贴板 Kyokai".into())));
+        let first = b
+            .serial()
+            .expect("an X11 owner with TIMESTAMP has a serial");
+        assert_eq!(b.serial(), Some(first));
 
         // A large image (> 256 KiB PNG) crosses X11 both ways through INCR.
         let (w, h) = (400u32, 300u32);
@@ -2186,7 +2770,12 @@ mod tests {
         };
         assert!(to_png_bytes(&big).unwrap().len() > 256 * 1024);
         assert!(a.set(&Item::Image(big.clone())));
+        let next = b.serial().unwrap();
+        assert_ne!(next, first, "same X11 owner changed the selection");
         assert_eq!(b.item(), Some(Item::Image(big)));
+        for _ in 0..20 {
+            assert_eq!(b.serial(), Some(next), "an idle image needs no new read");
+        }
 
         // Files: serves both `text/uri-list` and `x-special/gnome-copied-files`.
         let dir = std::env::temp_dir().canonicalize().unwrap();
@@ -2201,7 +2790,7 @@ mod tests {
     /// thread of its own, and two at once crashed a controller's engine).
     #[test]
     fn shares_call_the_clipboard_one_at_a_time() {
-        use std::sync::atomic::{AtomicU32, AtomicUsize};
+        use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
         static BUSY: AtomicUsize = AtomicUsize::new(0);
         static MOST: AtomicUsize = AtomicUsize::new(0);
@@ -2246,7 +2835,7 @@ mod tests {
     /// shadow images/text when `files` permission was not granted.
     #[test]
     fn share_writes_promptly_retries_and_skips_files_when_disallowed() {
-        use std::sync::atomic::AtomicU32;
+        use std::sync::atomic::{AtomicU32, Ordering};
         use std::time::Instant;
 
         struct MockState {

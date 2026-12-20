@@ -133,8 +133,10 @@ func (s *rdpSession) Close() error {
 	return err
 }
 
+// closeAudioDec releases the decoder and retires the session's live audio status.
 func (s *rdpSession) closeAudioDec() {
 	s.mu.Lock()
+	s.audioOn.Store(false)
 	dec := s.opusDec
 	s.opusDec = nil
 	s.mu.Unlock()
@@ -286,8 +288,8 @@ func (a *rdpAdapter) AudioFormatChanged(f rdp.AudioFormat) {
 	} else {
 		a.s.resampler.Configure(f.SampleRate, f.Channels, 16)
 	}
-	a.s.mu.Unlock()
 	a.s.audioOn.Store(true)
+	a.s.mu.Unlock()
 }
 
 func (a *rdpAdapter) AudioPacketReceived(data []byte, _ uint64) {

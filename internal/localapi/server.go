@@ -9,10 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/YuanZhe-99/MyGo-Helper/localipc"
 )
 
 // maxRequestSize bounds one request line; snapshots are responses, so
@@ -70,57 +71,9 @@ func ListenWith(o ListenOptions) (net.Listener, error) {
 	if len(path) > maxSocketPath {
 		return nil, fmt.Errorf("socket path is %d bytes, longer than the %d this system allows: %s", len(path), maxSocketPath, path)
 	}
-	mode := o.Mode
-	if mode == 0 {
-		mode = 0o600
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	// A folder someone else made first (a shared temporary directory)
-	// would let them replace the socket and receive the GUI's requests.
-	if err := checkSocketDir(dir, mode&0o077 == 0 && o.Group == 0); err != nil {
-		return nil, err
-	}
-	// A system socket lets its group traverse the directory; a per-user
-	// socket stays owner-only. DirMode widens it to others when they may
-	// read.
-	// A socket other users may reach needs a directory they can enter.
-	if mode&0o006 != 0 && o.Group == 0 && runtime.GOOS != "windows" {
-		if err := os.Chmod(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("chmod socket directory: %w", err)
-		}
-	}
-	if o.Group != 0 && runtime.GOOS != "windows" {
-		if err := os.Chown(dir, -1, o.Group); err != nil {
-			return nil, fmt.Errorf("chown socket directory: %w", err)
-		}
-		dirMode := o.DirMode
-		if dirMode == 0 {
-			dirMode = 0o750
-		}
-		if err := os.Chmod(dir, dirMode); err != nil {
-			return nil, fmt.Errorf("chmod socket directory: %w", err)
-		}
-	}
-	if _, err := os.Stat(path); err == nil {
-		// A socket file exists: is something listening?
-		conn, dialErr := net.DialTimeout("unix", path, time.Second)
-		if dialErr == nil {
-			conn.Close()
-			return nil, fmt.Errorf("the engine is already running on %s", path)
-		}
-		if err := os.Remove(path); err != nil {
-			return nil, fmt.Errorf("remove stale socket: %w", err)
-		}
-	}
-	ln, err := net.Listen("unix", path)
+	socket := localipc.Socket{Path: path, RuntimeDir: userRuntimeDir(), Mode: o.Mode, DirMode: o.DirMode, Group: o.Group, Secure: secureSocket}
+	ln, err := socket.Listen()
 	if err != nil {
-		return nil, err
-	}
-	if err := secureSocket(path, mode, o.Group); err != nil {
-		ln.Close()
 		return nil, err
 	}
 	// Closing removes the socket file only while it is still this one: an
@@ -128,7 +81,11 @@ func ListenWith(o ListenOptions) (net.Listener, error) {
 	// started after it.
 	ul := ln.(*net.UnixListener)
 	ul.SetUnlinkOnClose(false)
-	own, _ := os.Stat(path)
+	own, err := os.Lstat(path)
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
 	return &ownedListener{UnixListener: ul, path: path, own: own}, nil
 }
 
@@ -137,8 +94,7 @@ func ListenWith(o ListenOptions) (net.Listener, error) {
 type ownedListener struct {
 	*net.UnixListener
 	path string
-	// own is the socket file as created; nil when it could not be read,
-	// in which case closing removes the path as before.
+	// own is the socket file as created. Without it ListenWith refuses startup.
 	own os.FileInfo
 }
 
@@ -146,13 +102,13 @@ type ownedListener struct {
 // listener's.
 func (l *ownedListener) Close() error {
 	err := l.UnixListener.Close()
-	if now, statErr := os.Stat(l.path); statErr == nil && (l.own == nil || os.SameFile(l.own, now)) {
+	if now, statErr := os.Lstat(l.path); statErr == nil && os.SameFile(l.own, now) {
 		_ = os.Remove(l.path)
 	}
 	return err
 }
 
-// ServeWith accepts connections until ctx is cancelled, answering each
+// ServeWith accepts connections until ctx is cancelled or the listener fails, answering each
 // request on its own line. Access is decided once per connection from the
 // kernel-reported peer identity (see Authorizer); connections whose
 // identity cannot be read, or that belong to another user, are closed
@@ -161,12 +117,13 @@ func (l *ownedListener) Close() error {
 // authz decides who is served: the per-user engine's own user, or the
 // helper's operator and group.
 func ServeWith(ctx context.Context, ln net.Listener, h Handler, authz Authorizer) error {
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-	}()
+	ctx, cancel := context.WithCancel(ctx)
 	var connections sync.WaitGroup
 	defer connections.Wait()
+	// End attached sessions before waiting, including on a permanent Accept error.
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stop()
 	open := make(chan struct{}, maxConnections)
 	for {
 		conn, err := ln.Accept()
@@ -228,13 +185,13 @@ func serveConn(ctx context.Context, conn net.Conn, h Handler, authz Authorizer, 
 		case <-done:
 		}
 	}()
-	peer, err := peerCredentials(conn, accepted)
-	access := err == nil && authz.Allows(peer)
-	if !access {
+	peer, err := localipc.PeerCredentials(conn, accepted)
+	grant := authz.grant(peer)
+	if err != nil || grant < localipc.Write {
 		// No identity, or not authorized: answer nothing at all.
 		return
 	}
-	ctx = WithOwner(ctx, authz.Owner(peer))
+	ctx = WithOwner(ctx, grant == localipc.Owner)
 	reader := bufio.NewReaderSize(conn, maxRequestSize)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(requestWait))
@@ -264,6 +221,8 @@ func serveConn(ctx context.Context, conn net.Conn, h Handler, authz Authorizer, 
 		} else if req.Version != ProtocolVersion {
 			resp = Response{Version: ProtocolVersion, OK: false,
 				Error: fmt.Sprintf("protocol version mismatch: request %d, daemon %d", req.Version, ProtocolVersion)}
+		} else if !requestScopes.Allows(req.Type, grant) {
+			resp = Fail(CodeInvalid, "unknown or unauthorized request")
 		} else if req.Type == RequestSessionAttach {
 			stream(ctx, conn, reader, h, req)
 			return

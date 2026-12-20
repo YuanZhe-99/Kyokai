@@ -1412,7 +1412,7 @@ func TestVideoGate(t *testing.T) {
 			{startB, 300 * time.Millisecond, false, false},
 		}, [][]byte{startA, startB, key}, 2},
 	} {
-		video, pool := make(chan []byte, c.room), make(packetPool, 8)
+		video, pool := make(chan []byte, c.room), &packetPool{}
 		var g videoGate
 		for i, s := range c.steps {
 			var sent, ask bool
@@ -1429,13 +1429,13 @@ func TestVideoGate(t *testing.T) {
 		for len(video) > 0 {
 			got = append(got, <-video)
 		}
-		if !slices.EqualFunc(got, c.queued, bytes.Equal) || len(pool) != c.givenBack {
-			t.Errorf("%s: queued %q, %d given back", c.name, got, len(pool))
+		if !slices.EqualFunc(got, c.queued, bytes.Equal) || len(pool.spare) != c.givenBack {
+			t.Errorf("%s: queued %q, %d given back", c.name, got, len(pool.spare))
 		}
 	}
 	// A new connection's decoder starts afresh: the same description
 	// passes again.
-	video, pool := make(chan []byte, 3), make(packetPool, 8)
+	video, pool := make(chan []byte, 3), &packetPool{}
 	var g videoGate
 	g.start(startA, video, pool, t0)
 	g.restart()

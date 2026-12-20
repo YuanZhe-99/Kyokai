@@ -157,6 +157,15 @@ var requests = map[string]localapi.RequestType{
 	"route-add":       localapi.RequestRoutesSet, "route-remove": localapi.RequestRoutesSet, "route-prefer": localapi.RequestRoutesSet,
 }
 
+// move transfers the identity to the run mode named by the destination socket.
+func move(from, to string) (string, error) {
+	dest := "user"
+	if localapi.SameSocketPath(to, helper.SocketPath) {
+		dest = "helper"
+	}
+	return localapi.MoveStore(context.Background(), localapi.NewClient(from), localapi.NewClient(to), localapi.MoveOptions{To: dest})
+}
+
 // run sends one request to the user's engine and prints the answer.
 func run(args []string) error {
 	// Nothing goes to the helper's socket unless the helper listens there.
@@ -235,11 +244,7 @@ func run(args []string) error {
 	case "devices":
 		return devices(*socket)
 	case "move":
-		dest := "user"
-		if *to == helper.SocketPath {
-			dest = "helper"
-		}
-		id, err := localapi.MoveStore(context.Background(), localapi.NewClient(*socket), localapi.NewClient(*to), localapi.MoveOptions{To: dest})
+		id, err := move(*socket, *to)
 		switch {
 		case err != nil:
 			return err

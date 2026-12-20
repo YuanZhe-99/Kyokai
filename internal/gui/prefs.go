@@ -10,9 +10,9 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
 )
 
 // currentPrefsSchema is the current gui.json schema version (v0.9.0 = 2).
@@ -503,14 +503,12 @@ func (a *App) setServiceViewerPrefs(device, service string, sv ServiceViewerPref
 		return
 	}
 	a.mu.Lock()
-	p := a.prefs
-	next := make(map[string]ServiceViewerPrefs, len(p.ServiceViewers)+1)
-	maps.Copy(next, p.ServiceViewers)
+	next := make(map[string]ServiceViewerPrefs, len(a.prefs.ServiceViewers)+1)
+	maps.Copy(next, a.prefs.ServiceViewers)
 	next[device+":"+service] = sv
 	a.prefs.ServiceViewers = next
-	p = a.prefs
+	a.prefsChangedLocked()
 	a.mu.Unlock()
-	_ = prefsSaver(a.stateDir, p)
 }
 
 // prefsSaver writes gui.json for writePrefs; tests replace it.
@@ -602,6 +600,8 @@ func (a *App) setAlias(device, name string) {
 // change uses setPrefsNow.
 func (a *App) setPrefs(p Prefs) error {
 	a.updatePrefs(func() {
+		// The handoff and cleanup own these fields. An editor may have opened earlier.
+		p.Helper, p.StoresUnified = a.prefs.Helper, a.prefs.StoresUnified
 		a.prefs = p
 		a.prefsChangedLocked()
 	})
@@ -615,30 +615,35 @@ func (a *App) setPrefs(p Prefs) error {
 // run).
 func (a *App) setPrefsNow(p Prefs) error {
 	a.updatePrefs(func() {
+		p.Helper, p.StoresUnified = a.prefs.Helper, a.prefs.StoresUnified
 		a.prefs = p
 		a.prefsGen++
 	})
 	return a.writePrefs()
 }
 
-// prefsChangedLocked records a change of a.prefs and wakes the preferences'
-// writer, started here the first time: changes made while it writes
-// become one write after it, so the last change is always the one saved.
-// Notes: the caller holds a.mu; never blocks.
+// prefsChangedLocked schedules one writer for a burst of edits.
+// Notes: the caller holds a.mu. Release the writer slot under the same lock
+// as the last generation check, including on failure. Retry on edits or quit.
 func (a *App) prefsChangedLocked() {
 	a.prefsGen++
-	if a.prefsDirty == nil {
-		a.prefsDirty = make(chan struct{}, 1)
-		go func(dirty <-chan struct{}) {
-			for range dirty {
-				_ = a.writePrefs()
+	if a.prefsWriting {
+		return
+	}
+	a.prefsWriting = true
+	go func(gen uint64) {
+		for {
+			_ = a.writePrefs()
+			a.mu.Lock()
+			if gen == a.prefsGen {
+				a.prefsWriting = false
+				a.mu.Unlock()
+				return
 			}
-		}(a.prefsDirty)
-	}
-	select {
-	case a.prefsDirty <- struct{}{}:
-	default: // a write is already due, and takes this change too
-	}
+			gen = a.prefsGen
+			a.mu.Unlock()
+		}
+	}(a.prefsGen)
 }
 
 // writePrefs writes the prefs as they are now to gui.json, unless the file
@@ -656,9 +661,10 @@ func (a *App) writePrefs() error {
 		return nil
 	}
 	err := prefsSaver(a.stateDir, p)
-	a.prefsSaved = gen
 	if err != nil {
 		log.Printf("gui: saving the preferences: %v", err)
+	} else {
+		a.prefsSaved = gen
 	}
 	return err
 }

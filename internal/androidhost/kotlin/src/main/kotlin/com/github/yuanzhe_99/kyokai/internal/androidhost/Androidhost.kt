@@ -18,8 +18,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.Cursor
 import android.database.MatrixCursor
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -52,7 +50,6 @@ import dev.mygo.MyGoActivity
 import dev.mygo.Native
 import dev.mygo.NativeCloser
 import dev.mygo.NativeException
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
@@ -719,32 +716,25 @@ private object ClipSync {
 
     private fun manager(ctx: Context) = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
+    /** Reads a changed image once. An unchanged or unusable image returns only its mark. */
     fun image(ctx: Context, unless: String): ClipImage {
         return try {
             val cm = manager(ctx)
-            val clip = cm.primaryClip ?: return ClipImage("", ByteArray(0))
+            val clip = cm.primaryClip ?: return ClipImage("")
             val desc = clip.description
             if (clip.itemCount == 0 || !(0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }) {
-                return ClipImage("", ByteArray(0))
+                return ClipImage("")
             }
-            val uri = clip.getItemAt(0).uri ?: return ClipImage("", ByteArray(0))
+            val uri = clip.getItemAt(0).uri ?: return ClipImage("")
             val at = desc.timestamp
             val mark = "$uri@$at"
-            if (mark == unless) return ClipImage(mark, ByteArray(0))
-            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return ClipImage("", ByteArray(0))
-            val type = ctx.contentResolver.getType(uri) ?: ""
-            val png = if (type == "image/png") {
-                bytes
-            } else {
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return ClipImage("", ByteArray(0))
-                ByteArrayOutputStream().also {
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-                    bmp.recycle()
-                }.toByteArray()
-            }
+            if (mark == unless) return ClipImage(mark)
+            // An image with no usable bytes must not offer its companion text.
+            // Go only remembers the mark after a successful submission.
+            val png = readClipboardPng { ctx.contentResolver.openInputStream(uri) } ?: return ClipImage(mark)
             ClipImage(mark, png)
         } catch (_: Exception) {
-            ClipImage("", ByteArray(0))
+            ClipImage("")
         }
     }
 
@@ -864,7 +854,7 @@ private class PostureWatcher(
                         foldOrientation = "horizontal"
                     }
                     vert != null -> {
-                        foldHalf = false
+                        foldHalf = vert.state == FoldingFeature.State.HALF_OPENED
                         foldTop = 0L
                         foldBottom = 0L
                         foldOrientation = "vertical"

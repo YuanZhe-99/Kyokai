@@ -88,8 +88,13 @@ OPAQUE（`opaque-ke` 4：Ristretto255、使用 SHA-512 的 TripleDH、Argon2id�
 视频与输入见“媒体”。
 
 桌面会话把明文交给自己的写入器。每写完一条消息，写入器优先选紧急消息（包括输入、声音、确认和延迟探测），其次是视频，
-最后是文件内容和剪贴板图片。视频流的说明（`video-start` 与显示器消息）在视频队列中排在旧帧之后、新帧之前。
-排队的视频和批量数据明文达到 8 个或排队视频字节达到 128 KiB 时，文件内容等待。紧急消息可以先于排队的分片发出，但仍需等待正在写入的消息和已经进入有序字节流的数据。
+最后是文件内容和剪贴板数据。文本、图片和文件清单共用一条有序的批量数据流。新复制的内容不会插入正在传输的图片分片之间，
+文件取消消息排在对应清单之后。视频流的说明（`video-start` 与显示器消息）在视频队列中排在旧帧之后、新帧之前。
+开始发送复制内容或文件片段前，发送端等到排队的视频和批量数据明文少于 8 个，且排队视频少于 128 KiB。
+本地最新的复制内容会替换仍在等待空间的那一份，已开始传输的文档保持完整。关闭共享会丢弃等待中的复制内容。
+紧急消息可以先于排队的分片发出，但仍需等待正在写入的消息和已经进入有序字节流的数据。
+
+[Android 本地 API](architecture.md#本地-api) 允许控制端提交的 PNG 最大为 786,387 字节。会话层的 PNG 和文档上限仍分别为 3 MiB 和 4 MiB。
 
 ## 媒体
 
@@ -105,8 +110,11 @@ OPAQUE（`opaque-ke` 4：Ristretto255、使用 SHA-512 的 TripleDH、Argon2id�
 被控端在第一帧之前发送 `{"type": "video-start", codec, width, height, i444, encoder, hardware}`（`i444` 与 `hardware` 仅在为真时出现；`encoder`：`videotoolbox`、`media-foundation`、`libvpx` 或 `libaom`，由编码器自己报告，测试图案不带此字段；声明了 `recovery` 的被控端会在测试图案的 `video-start` 中加上 `placeholder`：`asleep`、`no-display`、`agent`、`no-encoder`、`retrying`、`no-codec`、`cannot-capture` 或 `nanokvm`；声明了 `resolution` 的被控端加上 `size`，即正在生效的分辨率选择：`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。
 每帧最后一个分片到达时，控制端就将 `{"type": "received", frame}` 排入队列，确认发生在解码和显示之前。每路流只发送等待中的最新确认。
 只有已发送且尚未确认的帧号才会推进被控端的累计确认位置。窗口满时被控端等待（每路流 3 至 48 帧，见 [remote-desktop.md](remote-desktop.md)“视频”）。
-确认迟到本身不会触发重发。失效的连接由空闲时限结束。控制端可以发送
-`{"type": "key-frame"}`（被控端随后重新说明视频流、其显示器与编码清单，并发送关键帧，除非它上一个发出的关键帧尚未确认：那时等待那一个，这个请求既不强制再发一个，也不开始计算应有画面的时间）——即其界面的请求（打开时、丢失某帧或解码失败之后，以及在关键帧到达之前每秒一次），以及控制端在其队列丢弃帧期间自己的请求
+确认迟到本身不会触发重发。重组失败或下一帧的编号跳过了前一帧时，控制端暂停交付该显示器上依赖缺失帧的画面，直到收到完整的关键帧。
+帧号从 `u32::MAX` 回绕到零。显示时间戳可随编码器重启而重新计时，不参与判断帧顺序。
+`video-start` 在单路与多路视频之间切换时，控制端清除旧模式下排队的画面和待重试的关键帧请求。连接中断后也会在恢复前清除等待交付的视频。
+失效的连接由空闲时限结束。控制端可以发送
+`{"type": "key-frame"}`（被控端随后重新说明视频流、其显示器与编码清单，并发送关键帧，除非它上一个发出的关键帧尚未确认：那时等待那一个，这个请求既不强制再发一个，也不开始计算应有画面的时间）——即其界面的请求（打开时、丢失某帧或解码失败之后，以及在关键帧到达之前每秒一次），以及控制端在其队列积压或丢弃帧期间对相应视频流发出的请求
 （最多每秒一次，用它自己的计时器，因此没有帧到达时也会请求），以及发给声明了 `recovery` 的被控端的 `{"type": "no-picture", for_ms, why}`，即其查看窗口已 5 秒没有显示画面（`why`：`decode-error`、`waiting` 或 `stale`；最多每秒一次；被控端把它视为故障，除非其上一个关键帧尚未确认，或画面应到但未满 5 秒，[remote-desktop.md](remote-desktop.md)“视频”）——在拥有 `control-input` 时还可发送 `{"type": "input", event}`；发给声明了 `input-sync` 的被控端时，事件可以是 `{"kind": "sync", held: {scans, keys, buttons}}`，即控制端在停顿或恢复之后按住的按键（按扫描码与按名称）与按钮，被控端随即松开该会话按住的其他一切（最多 64 项，且都必须是已知的，否则丢弃）。发送视频期间，被控端每秒发送一次 `{"type": "test-delay"}`，控制端以 `reply: true`
 回传；被控端还会发送 `{"type": "stats", delay_ms, fps, bitrate, encode_ms, frames, sent_bitrate?, wire_bitrate?, queue_ms?}`（`encode_ms`：上一秒各帧从画面到编码完成的平均时间；`frames`：它在这一秒发送的帧数，0.4.0 不带此字段；可选的 `sent_bitrate` 与 `wire_bitrate` 报告实际视频编码码率与加密线路流量，`queue_ms` 报告超出基线往返的排队延迟，为 0 时省略以兼容旧对端；声明了 `recovery` 的被控端加上 `video`：`live`、`dark`、`recovering` 或 `placeholder`）（[remote-desktop.md](remote-desktop.md)）；控制端可用
 `{"type": "quality", preset, fps, i444, size, custom}` 设置画质，其中 `preset` 为 `speed`、`balanced`、`best`，
@@ -115,7 +123,7 @@ OPAQUE（`opaque-ke` 4：Ristretto255、使用 SHA-512 的 TripleDH、Argon2id�
 `{"type": "lock-after", on}`：拥有 `control-input` 时，被控端在会话结束时锁定屏幕。有多个显示器时，被控端还会发送 `{"type": "displays", list, current}`（各显示器的位置与尺寸，主显示器在前），控制端可以用
 `{"type": "display", index}` 请求另一个显示器。向声明了 `dynamic-display` 的被控端，拥有 `control-input` 的控制端可发送 `{"type": "display-config", width, height, scale, restore, virtual_display}` 动态调整分辨率或创建 macOS 虚拟 Retina 显示器（`CGVirtualDisplay`），`restore` 为真时恢复原状。发送视频期间，被控端还会在指针移动时发送 `{"type": "cursor", x, y, visible}`，即以画面比例表示的指针位置；`visible` 表示它是否在所显示的显示器上。拥有 `control-input` 时，被控端在会话开始时发送
 `{"type": "actions", ctrl_alt_del, blocked, privacy}`（阻止或隐私模式变化时也会发送），控制端可以发送 `{"type": "action", action}`，其值为 `lock`、`ctrl-alt-del`、`block`、`unblock`、
-`privacy-on`、`privacy-off`，或在被控端声明了 `wake` 时为 `wake`（较旧的被控端改由控制端引擎发送一次 Shift 按下与松开）（[remote-desktop.md](remote-desktop.md)）。拥有 `clipboard` 时，任一端都会为本端复制的文本发送 `{"type": "clipboard", text}`（最大 1 MiB），为图片发送
+`privacy-on`、`privacy-off`，或在被控端声明了 `wake` 时为 `wake`（较旧的被控端改由控制端引擎发送一次 Shift 按下与松开）（[remote-desktop.md](remote-desktop.md)）。拥有 `clipboard` 时，任一端都会为本端复制的文本发送 `{"type": "clipboard", text}`（UTF-8 最大 1 MiB，转义后的完整 JSON 最大 4 MiB），为图片发送
 `{"type": "clipboard-image", png}`（8 位 RGBA PNG 的 base64，最多 3 MiB、3840×2160）。拥有 `files` 时，任一端用 `{"type": "clipboard-files", id,
 files}` 提供本端复制的文件，每个文件为 `{path, size, dir}`（名称之间用 `/` 分隔的相对路径；最多 1000 项、1 GiB）；
 另一端用 `{"type": "files-get", id}` 接受，之后可以用 `{"type": "files-stop", id}` 请发送方停止，发送方用

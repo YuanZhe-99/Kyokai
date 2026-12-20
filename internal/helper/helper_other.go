@@ -2,7 +2,10 @@
 
 package helper
 
-import "github.com/YuanZhe-99/Kyokai/internal/localapi"
+import (
+	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/MyGo-Helper/service"
+)
 
 // Other systems have no helper backend yet; these report ErrUnsupported.
 
@@ -42,5 +45,5 @@ func CheckState() error { return ErrUnsupported }
 // IsHelper reports false without a backend.
 func IsHelper(localapi.Peer) bool { return false }
 
-// localPath reports false without a backend.
-func localPath(string) bool { return false }
+// configure leaves service registration disabled without a backend.
+func configure(*service.Spec) {}

@@ -941,6 +941,8 @@
   "RunModeBackgroundAbout": "助手还能在有人登录之前让设备进入。",
   "RunModeCancelled": "管理员提示已取消。",
   "RunModeChanged": "运行方式已更改。",
+  "RunModeSaveFailed": "设备 ID 已迁移，但未能保存选择。请检查可用空间和写入权限后重试。",
+  "RunModeServiceFailed": "设备 ID 已迁移。请在设置中检查助手和当前运行方式后重试。",
   "RunModeFollow": "随界面",
   "RunModeFollowAbout": "Kyokai 运行期间，由助手同时显示并操作登录界面与管理员提示。",
   "RunModeInUse": "使用中",

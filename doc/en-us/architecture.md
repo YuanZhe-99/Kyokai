@@ -19,8 +19,8 @@ lock), socket and state directory.
 | Mode | Requirement | Engine | Status |
 |---|---|---|---|
 | No privileges | none | user-level child of the GUI | implemented |
-| Follow GUI | privileged helper installed once | in the helper while the GUI runs | the helper's install, service and authorization (Windows); the mode itself not yet |
-| Background service | the same helper | from boot | not implemented |
+| Follow GUI | privileged helper installed once | in the helper while the GUI runs | desktop |
+| Background service | the same helper | from boot | desktop |
 
 Administrator rights are never requested when the GUI starts. The helper and the modes are
 described in [run-modes.md](run-modes.md).
@@ -38,7 +38,8 @@ described in [run-modes.md](run-modes.md).
 | `internal/localapi` | Versioned NDJSON protocol over AF_UNIX, peer-credential authorization |
 | `internal/core` | purego binding to the Rust core (`libkyokai_core.so` loaded by SONAME on Android) |
 | `internal/androidhost` | Android native module (Kotlin + Cgo): Keystore `"kyokai-master"`, `SessionService` foreground service, `MediaCodec` probing & NDK `AMediaCodec` + `AImageReader` (`NV12`) decoder, Opus audio, clipboard images, foldable hinge posture |
-| `internal/fsutil` | Atomic writes and JSON documents |
+| `internal/fsutil` | GUI compatibility functions for MyGo-Helper's atomic writes and JSON documents |
+| `internal/helper`, `internal/bundlesig` | Kyokai service configuration, platform lifecycle, release keys and file allowlist for MyGo-Helper |
 | `internal/version` | The single product version |
 | `core/kyokai-core` | Rust core library: C ABI, secrets store, device identity, passwords and OPAQUE (`auth`), access decisions (`access`), sessions (`session`), multi-channel QUIC (BBR + RFC 9221 datagrams), pure-Rust KCP-Turbo ARQ and TCP transport (`transport`, `kcp`), ring-buffer streaming diagnostics and spike capture (`diag`), EasyTier node (`net`), screen capture and codecs (`video`, `mf` for Media Foundation, `vt` for VideoToolbox, `va` for VA-API's H.264 and HEVC, `ff` for the system's FFmpeg, `soft` for libvpx and libaom, `annexb` for the H.264 and HEVC framing, `convert` for the viewer's conversion of decoded pictures into the GUI's buffer), the host's sound (`audio`, `opus`), the input service (`input`), the viewer's keyboard grab (`keyboard`), the NanoKVM USB (`kvm`: its capture card, its serial keyboard and mouse), sign-in keys (`keys`), tunnels to the host's own services (`tunnel`), the host's status (`system`) and its watchers (`watch`) |
 | `core/third_party/rustdesk-codec` | RustDesk's libvpx and libaom codecs, vendored, with the static libraries vcpkg builds ([remote-desktop.md](remote-desktop.md)) |
@@ -49,6 +50,10 @@ described in [run-modes.md](run-modes.md).
 
 ## FFI
 
+The Linux root engine supplies an optional `helper_key` at startup through the in-process
+binding. `sealedkey` reads or creates the same `kyokai-master` credential in `master.cred`.
+Only sealed bytes go to disk. A failed open cannot replace an existing credential.
+
 The core is a C-ABI library (`kyokai_core.dll`, `libkyokai_core.dylib`) built with
 `crate-type = ["cdylib", "rlib"]`, loaded with purego (`CGO_ENABLED=0`). Exports take and return
 integers and pointers only:
@@ -57,7 +62,7 @@ integers and pointers only:
 |---|---|
 | `kyokai_abi_version() -> u32` | ABI version (11); hosts refuse a mismatch |
 | `kyokai_decoder_available(codec, len) -> i32` | Whether this platform has a working decoder for `"h264"`, `"hevc"`, `"opus"`, `"aac-eld"`, etc. (`1` / `0`) |
-| `kyokai_start(json, len, *out, *out_len) -> i32` | Starts the core with `{version, state_dir, profile}` |
+| `kyokai_start(json, len, *out, *out_len) -> i32` | Starts the core with `{version, state_dir, profile?, agent?, helper_key?, master_key?, cache_dir?}`. Only the Linux host supplies `helper_key`. Android uses `master_key` and `cache_dir`. |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | Answers `{method, params}`; calls run concurrently (the Go binding gives each its own response slot; `kyokai_stop` waits for them). What takes time — the networks' views (refreshed in the background every 2 s; one older than 10 s shows as connecting), exports and their key derivation, the permanent password, `protect.set`, `keys.sign`, the macOS helper's permissions, the Keychain prompt — runs without the core's lock, which is taken only to read and swap; rebuilding the core still holds it |
 | `kyokai_free(ptr, len)` | Frees a response buffer |
 | `kyokai_stop()` | Ends every session (each connected one with a goodbye, waiting up to a second), then drops the core's state, including its in-memory secrets |
@@ -109,7 +114,7 @@ status for 30 seconds, `slow` of them at the slow pace, [remote-desktop.md](remo
 (`{document, passphrase}`), `identity.reset`, `device.set_name` (`{name?, publish?}`: either or both; "" follows the
 computer's name, `publish` shows it in the networks before any login; the status carries `name`,
 `publish_name` and this device's `about`), `access.settings` (`{password_mode?: temporary|permanent|both|none, without_asking?, by_address?: {on, ranges}, service_ports?: {ssh?, rdp?, vnc?}, nanokvm?: {on, video, serial}}`; `by_address` starts or stops the listener at once; `service_ports` are the loopback ports tunnels reach, `nanokvm` the NanoKVM USB offered, [remote-services.md](remote-services.md)), `nanokvm.devices` (→ `{video, serial, suggested}`: this computer's capture cards and USB serial ports, and the pair that looks like a NanoKVM USB), `permission.request` (`{name}`: `screen` or `accessibility` on macOS, or `keychain` on macOS and Linux → `{granted}`; `keychain` reopens the store interactively and rebuilds the core when it opens; in the helper the agent asks), `store.start_over` (the saved store cannot be unlocked: it is moved aside and the core rebuilt on a new one → `{kept}`), `agent.restart` (the helper's session agent exits and its supervisor starts it again), `store.export` (`{passphrase}` → `{document}`), `store.import` (`{document,
-passphrase, replace?}`: the whole store, version 2; another identity with history only with `replace`), `store.clear` (`{to}`: a run-mode change; leaves `moved.json`, [run-modes.md](run-modes.md)), `sessions.close_controllers` (ends this engine's controller sessions), `host.serve` (`{serve}`: `all`, `unattended` or `none`, set by the engine from its run
+passphrase, replace?}`: the whole store, version 2; another identity with history only with `replace`), `store.clear` (`{to, device_id?, fingerprint?}` leaves `moved.json` on a run-mode change, [run-modes.md](run-modes.md)), `sessions.close_controllers` (ends this engine's controller sessions), `host.serve` (`{serve}`: `all`, `unattended` or `none`, set by the engine from its run
 mode), `capture.show` (`{show}`: whether captures show Kyokai's windows, as Security's Hide Kyokai
 from capture says; macOS's capture follows it, live; the helper passes it to its agent; hidden
 until a GUI says), `input.kyokai` (`{allow}`: whether a person's remote input may reach Kyokai's
@@ -137,6 +142,20 @@ library is loaded by absolute path with
 runtime statically, so nothing is resolved through the search path.
 
 ## Local API
+
+The v2 `android.clipboard` request carries text or a Base64 PNG. With `clipboard_png`, the
+JSON envelope and newline occupy 60 bytes of the 1 MiB request line. The largest PNG that fits
+is 786,387 bytes. Keep `maxLocalPngBytes` and `TestAndroidClipboardRequestLimit` aligned when
+changing the envelope. The remote protocol budget applies after local submission.
+
+`clipboard.mine` registers the native text digest before a credential copy. On Windows, the
+engine expects CRLF and MyGo reads LF. The GUI keeps the latter digest locally. See
+[Clipboard](security.md#clipboard) for confirmation and offline behavior.
+
+`localipc` verifies the socket and peer. Kyokai maps each request to a minimum scope before
+dispatch, including streams. Unknown requests are denied. The `storemove` adapter keeps the
+version 2 document and protocol. On `store.clear` the moving client supplies the expected
+`device_id` and `fingerprint`. The core checks both under the identity lock. Older clients may omit them.
 
 - Transport: an AF_UNIX socket (also on Windows) at `%TEMP%\kyokai\engine.sock` or
   `$TMPDIR/kyokai-<uid>/engine.sock` (macOS) or `$XDG_RUNTIME_DIR/kyokai/engine.sock` (Linux; the

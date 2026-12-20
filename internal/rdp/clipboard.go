@@ -31,11 +31,7 @@ const (
 	maxClipboardData            = 16 << 20
 )
 
-type clipboardResponse struct {
-	generation uint64
-	accepted   chan error
-}
-
+// clipboardChannel coordinates format ownership, replies and explicit paste requests.
 type clipboardChannel struct {
 	events  Events
 	changed func()
@@ -52,7 +48,11 @@ type clipboardChannel struct {
 	pendingManual bool
 	stale         bool
 	generation    uint64
-	responses     []clipboardResponse
+	// Format-list acknowledgements arrive in order without IDs. Only the
+	// current generation can have a paste waiting on its first response.
+	obsolete uint64
+	awaiting uint64
+	accepted chan error
 }
 
 func clipboardPDU(kind, flags uint16, data []byte) []byte {
@@ -69,13 +69,16 @@ func (c *clipboardChannel) OnOpen(send func([]byte) error) error {
 	return nil
 }
 
+// OnClose cancels a waiting paste and retires reads and replies from this connection.
 func (c *clipboardChannel) OnClose() {
 	c.access.Lock()
 	ready := c.ready
 	c.send, c.ready = nil, false
 	c.localText, c.localOwned = "", false
+	c.remoteText, c.longNames = false, false
+	c.pending, c.pendingManual, c.stale = false, false, false
 	c.supersede(E.New("rdp: the clipboard channel closed before pasting"))
-	c.responses = nil
+	c.obsolete = 0
 	c.access.Unlock()
 	if ready {
 		c.changed()
@@ -104,19 +107,21 @@ func (c *clipboardChannel) setText(text string, accepted chan error) (uint64, er
 	c.supersede(E.New("rdp: the clipboard changed before pasting"))
 	c.localText, c.localOwned = text, text != ""
 	c.remoteText = false
+	c.stale = c.pending
 	if !c.ready {
 		return c.generation, nil
 	}
 	return c.generation, c.sendFormatList(accepted)
 }
 
+// supersede retires all unanswered announcements in constant space and time.
 func (c *clipboardChannel) supersede(err error) {
 	c.generation++
-	for i := range c.responses {
-		if accepted := c.responses[i].accepted; accepted != nil {
-			accepted <- err
-			c.responses[i].accepted = nil
-		}
+	c.obsolete += c.awaiting
+	c.awaiting = 0
+	if c.accepted != nil {
+		c.accepted <- err
+		c.accepted = nil
 	}
 }
 
@@ -155,6 +160,7 @@ func (c *clipboardChannel) sendRequest(manual bool) error {
 	return nil
 }
 
+// sendFormatList advertises the local formats and records an optional paste gate.
 func (c *clipboardChannel) sendFormatList(accepted chan error) error {
 	var data []byte
 	if c.localOwned {
@@ -169,7 +175,10 @@ func (c *clipboardChannel) sendFormatList(accepted chan error) error {
 	if err != nil {
 		return err
 	}
-	c.responses = append(c.responses, clipboardResponse{generation: c.generation, accepted: accepted})
+	c.awaiting++
+	if accepted != nil {
+		c.accepted = accepted
+	}
 	return nil
 }
 
@@ -200,6 +209,7 @@ func (c *clipboardChannel) OnData(data []byte) error {
 	return err
 }
 
+// receive processes a channel message and reports any current remote text to deliver.
 func (c *clipboardChannel) receive(kind, flags uint16, body []byte) (string, bool, error) {
 	r := &reader{data: body}
 	switch kind {
@@ -242,6 +252,7 @@ func (c *clipboardChannel) receive(kind, flags uint16, body []byte) (string, boo
 		}
 		c.ready = true
 		c.remoteText = remoteText
+		c.stale = c.pending
 		c.supersede(E.New("rdp: the remote clipboard changed before pasting"))
 		c.localText, c.localOwned = "", false
 		err = c.send(clipboardPDU(clipboardFormatListResponse, clipboardResponseOK, nil))
@@ -249,7 +260,6 @@ func (c *clipboardChannel) receive(kind, flags uint16, body []byte) (string, boo
 			return "", false, err
 		}
 		if c.pending {
-			c.stale = true
 			return "", false, nil
 		}
 		if c.shared {
@@ -257,21 +267,20 @@ func (c *clipboardChannel) receive(kind, flags uint16, body []byte) (string, boo
 		}
 		return "", false, nil
 	case clipboardFormatListResponse:
-		if len(c.responses) == 0 {
+		if c.obsolete != 0 {
+			c.obsolete--
 			return "", false, nil
 		}
-		response := c.responses[0]
-		c.responses = c.responses[1:]
-		var result error
-		if flags&clipboardResponseFail != 0 || flags&clipboardResponseOK == 0 {
-			result = E.New("rdp: the server rejected the clipboard")
-			if response.generation == c.generation {
-				c.localText, c.localOwned = "", false
-				c.supersede(result)
-			}
+		if c.awaiting == 0 {
+			return "", false, nil
 		}
-		if response.accepted != nil {
-			response.accepted <- result
+		c.awaiting--
+		if flags&clipboardResponseFail != 0 || flags&clipboardResponseOK == 0 {
+			c.localText, c.localOwned = "", false
+			c.supersede(E.New("rdp: the server rejected the clipboard"))
+		} else if c.accepted != nil {
+			c.accepted <- nil
+			c.accepted = nil
 		}
 		return "", false, nil
 	case clipboardFormatDataRequest:
@@ -290,8 +299,11 @@ func (c *clipboardChannel) receive(kind, flags uint16, body []byte) (string, boo
 		}
 		manual := c.pendingManual
 		c.pending, c.pendingManual = false, false
-		if c.stale && c.remoteText && (manual || c.shared) {
-			return "", false, c.sendRequest(manual)
+		if c.stale {
+			if c.remoteText && (manual || c.shared) {
+				return "", false, c.sendRequest(manual)
+			}
+			return "", false, nil
 		}
 		if flags&clipboardResponseOK == 0 || !(manual || c.shared) {
 			return "", false, nil

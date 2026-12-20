@@ -483,8 +483,8 @@ pub enum Step {
 enum Report {
     Listed(u64, Option<Listing>),
     ReadFailed(u64),
-    /// An offer was written: its folder, and the copied items in it.
-    Written(u64, std::io::Result<(PathBuf, Vec<PathBuf>)>),
+    /// The local writer number, its folder and the copied items in it.
+    Written(u32, std::io::Result<(PathBuf, Vec<PathBuf>)>),
 }
 
 /// An offer being sent: its pieces, until dropped.
@@ -637,7 +637,7 @@ impl Transfers {
                 }
             })
             .unwrap_or_else(|| Err(std::io::ErrorKind::PermissionDenied.into()));
-            let _ = reports.send(Report::Written(id, written));
+            let _ = reports.send(Report::Written(n, written));
         });
         self.receiving = Some((id, tx));
         true
@@ -716,10 +716,15 @@ impl Transfers {
                     self.sending = None;
                     return Step::Cancel(id);
                 }
-                Report::Written(id, r) => {
-                    let current = self.receiving.as_ref().is_some_and(|(i, _)| *i == id);
-                    match r {
-                        Ok((dir, roots)) if current => {
+                Report::Written(n, r) => {
+                    // Wire ids can repeat. Only the current local writer owns the offer.
+                    let active = self
+                        .receiving
+                        .as_ref()
+                        .filter(|_| n == self.received)
+                        .map(|(id, _)| *id);
+                    match (active, r) {
+                        (Some(_), Ok((dir, roots))) => {
                             self.receiving = None;
                             // The older offer leaves the clipboard: its
                             // folder goes.
@@ -728,14 +733,14 @@ impl Transfers {
                             }
                             return Step::Received(roots);
                         }
-                        Err(_) if current => {
+                        (Some(id), Err(_)) => {
                             self.receiving = None;
                             return Step::Stop(id);
                         }
                         // Written whole, but replaced by a newer offer:
                         // never on the clipboard.
-                        Ok((dir, _)) => discard(dir),
-                        Err(_) => {}
+                        (None, Ok((dir, _))) => discard(dir),
+                        (None, Err(_)) => {}
                     }
                 }
                 _ => {}
@@ -1173,6 +1178,39 @@ mod tests {
             assert!(!read_all(1, &l.sources, 1000, &tx, &AtomicBool::new(false)));
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A completed writer can still have a pending report when a peer reuses an offer id.
+    #[tokio::test]
+    async fn replacing_a_file_offer_with_the_same_id_ignores_old_completion() {
+        if !available() {
+            return;
+        }
+        let mut t = Transfers::new(1000);
+        assert!(t.offered(7, vec![file("previous.txt", 0)]));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while t.reports.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(t.offered(7, vec![file("current.txt", 3)]));
+        let mut piece = vec![TAG];
+        piece.extend_from_slice(&7u64.to_be_bytes());
+        piece.extend_from_slice(b"new");
+        t.piece(&piece).await;
+        let next = tokio::time::timeout(std::time::Duration::from_secs(5), t.next())
+            .await
+            .unwrap();
+        let Step::Received(roots) = next else {
+            panic!("replacement failed")
+        };
+        assert!(
+            roots[0].ends_with("current.txt"),
+            "retired file offered to clipboard"
+        );
+        assert_eq!(std::fs::read(&roots[0]).unwrap(), b"new");
     }
 
     /// Regression: every offer received kept its folder until the session

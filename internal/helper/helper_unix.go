@@ -5,10 +5,10 @@ package helper
 import (
 	"fmt"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
 )
 
 // prepareDir makes dir a folder of root's that only root may change, with
@@ -38,25 +38,41 @@ func prepareDir(dir string, mode os.FileMode) error {
 // symbolic link or not a folder, it belongs to another user, or its group
 // or others may write to it.
 func checkTrusted(dir string) error {
-	fi, err := os.Lstat(dir)
-	if err != nil {
+	if link, err := fsutil.IsReparseOrSymlink(dir); err != nil {
 		return err
+	} else if link {
+		return fsutil.ErrSymlink
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	switch {
-	case !fi.IsDir():
-		return fmt.Errorf("%s is a link or not a folder", dir)
-	case !ok || st.Uid != 0:
-		return fmt.Errorf("%s does not belong to root", dir)
-	case fi.Mode().Perm()&0o022 != 0:
-		return fmt.Errorf("%s may be changed by others (mode %o)", dir, fi.Mode().Perm())
-	}
-	return nil
+	return fsutil.VerifyAdminOnlyPath(dir, true)
 }
 
-// localPath reports true: a path here cannot lead the helper to sign in to
-// another computer (Windows' shares).
-func localPath(string) bool { return true }
+// Inspect uses the registered unit or label and runs the trusted service's version command.
+func Inspect() Status {
+	if !Installed() {
+		return Status{}
+	}
+	if fsutil.VerifyAdminOnlyPath(svcPath(), false) != nil {
+		return Status{Installed: true}
+	}
+	q := manager.Spec.Inspect()
+	return Status{Installed: q.Installed, Active: q.Active, Version: q.Version}
+}
+
+// Uninstall serializes explicit removal with signed updates.
+func Uninstall(purge bool) error { return manager.Uninstall(purge, uninstall) }
+
+// Retire removes the registered helper from its own service process after the host checks.
+func Retire() error {
+	return manager.Uninstall(true, func(bool) error {
+		if err := CheckState(); err != nil {
+			return err
+		}
+		if err := checkRemoval(BinDir); err != nil {
+			return err
+		}
+		return retire()
+	})
+}
 
 // IsHelper reports whether p, the process listening on SocketPath as a
 // client sees it, is the helper itself: root. The GUI checks it before

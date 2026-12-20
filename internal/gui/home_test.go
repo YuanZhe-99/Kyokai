@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -271,6 +272,64 @@ func demoHome(a *App) {
 		s.Net.RxBps = uint64(200_000 + (i*130_000)%1_500_000)
 		w.Sample, w.ReceivedAt = &s, at.UnixMilli()
 		a.recordSamples(&localapi.Status{Watching: []localapi.Watched{w}}, at)
+	}
+}
+
+// TestHomePaneWidths tracks the same controls through wide, narrow and split-pane sizes.
+func TestHomePaneWidths(t *testing.T) {
+	for _, name := range []string{"home", "status"} {
+		t.Run(name, func(t *testing.T) {
+			a := demoApp(t)
+			demoHome(a)
+			view := func() { a.pageView(pageHome) }
+			anchor := L.HomeThisDevice()
+			if name == "status" {
+				view = (&statusTab{app: a, device: "657365333"}).view
+				anchor = "Studio Mac"
+			}
+			const fit = homeMaxW + 48
+			tt := ui.NewTester(view, fit, 900)
+			defer tt.Close()
+			settleFrames(tt)
+			base, ok := tt.Find(anchor)
+			if !ok {
+				t.Fatalf("missing %q", anchor)
+			}
+			for _, w := range []float32{1920, 2560, 820, 688, 687, 520, 1440} {
+				tt.Resize(w, 900)
+				settleFrames(tt)
+				r, ok := tt.Find(anchor)
+				want := base.X + max(0, (w-fit)/2)
+				if !ok || abs32(r.X-want) > 1 {
+					t.Errorf("pane %v, heading x=%v, want %v", w, r.X, want)
+				}
+				if name == "home" {
+					other, found := tt.Find(L.SidebarNew())
+					if !found || (other.X > r.X+1) != (w-48 >= homeTwoColumnsW) {
+						t.Errorf("pane %v, headings %+v and %+v", w, r, other)
+					}
+				}
+				shot(t, tt, fmt.Sprintf("%s-pane-%.0f", name, w))
+			}
+			if name == "home" {
+				if err := tt.Click(L.ConnectPlaceholder()); err != nil {
+					t.Fatal(err)
+				}
+				tt.Type("studio")
+				tt.Resize(520, 900)
+				settleFrames(tt)
+				tt.Type(".example")
+				a.mu.Lock()
+				draft := a.connect.target
+				a.mu.Unlock()
+				if !tt.Focused(L.ConnectPlaceholder()) || draft != "studio.example" {
+					t.Errorf("connection field lost focus or draft on resize, got %q", draft)
+				}
+			}
+			if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
+				t.Fatalf("untracked %v, static effects %v", tt.Untracked(), tt.StaticEffects())
+			}
+		})
 	}
 }
 

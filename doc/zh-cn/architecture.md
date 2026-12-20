@@ -17,8 +17,8 @@
 | 运行方式 | 前提 | 引擎 | 状态 |
 |---|---|---|---|
 | 免授权 | 无 | 界面的用户级子进程 | 已实现 |
-| 随界面 | 安装一次特权助手 | 界面运行期间在助手中 | 助手的安装、服务与授权（Windows）；运行方式本身尚未实现 |
-| 后台服务 | 同一个助手 | 开机即运行 | 未实现 |
+| 随界面 | 安装一次特权助手 | 界面运行期间在助手中 | 桌面端 |
+| 后台服务 | 同一个助手 | 开机即运行 | 桌面端 |
 
 界面启动时从不请求管理员权限。助手与各运行方式见 [run-modes.md](run-modes.md)。
 
@@ -35,7 +35,8 @@
 | `internal/localapi` | 基于 AF_UNIX 的带版本 NDJSON 协议、对端凭据授权 |
 | `internal/core` | 通过 purego 绑定 Rust 核心（在 Android 上按 SONAME 加载 `libkyokai_core.so`） |
 | `internal/androidhost` | Android 原生模块（Kotlin + Cgo）：Keystore `"kyokai-master"`、`SessionService` 前台服务、`MediaCodec` 探测与 NDK `AMediaCodec` + `AImageReader`（`NV12`）解码器、Opus 声音、剪贴板图片、折叠屏铰链姿态 |
-| `internal/fsutil` | 原子写入与 JSON 文档 |
+| `internal/fsutil` | 供界面调用 MyGo-Helper 原子写入与 JSON 文档的兼容函数 |
+| `internal/helper`、`internal/bundlesig` | 为 MyGo-Helper 提供 Kyokai 服务配置、平台生命周期、发布公钥与文件白名单 |
 | `internal/version` | 唯一的产品版本 |
 | `core/kyokai-core` | Rust 核心库：C ABI、机密存储、设备身份、密码与 OPAQUE（`auth`）、访问决定（`access`）、会话（`session`）、多通道 QUIC（BBR 与 RFC 9221 数据报）、纯 Rust KCP-Turbo ARQ 与 TCP 传输（`transport`、`kcp`）、环形缓冲流式诊断与尖峰捕获（`diag`）、EasyTier 节点（`net`）、屏幕采集与编解码器（`video`；Media Foundation 为 `mf`，VideoToolbox 为 `vt`，VA-API 的 H.264 与 HEVC 为 `va`，系统的 FFmpeg 为 `ff`，libvpx 与 libaom 为 `soft`，H.264 与 HEVC 的封装格式为 `annexb`，查看窗口把解码后的画面转换进界面缓冲区为 `convert`）、被控端的声音（`audio`、`opus`）、输入服务（`input`）、查看窗口的键盘抓取（`keyboard`）、NanoKVM USB（`kvm`：它的采集卡、经串口的键盘和鼠标）、登录密钥（`keys`）、通往被控端自身服务的隧道（`tunnel`）、被控端的状态（`system`）及其查看者（`watch`） |
 | `core/third_party/rustdesk-codec` | 复用的 RustDesk libvpx 与 libaom 编解码器，以及 vcpkg 构建的静态库（[remote-desktop.md](remote-desktop.md)） |
@@ -46,6 +47,9 @@
 
 ## FFI
 
+Linux 的 root 引擎在启动时通过进程内绑定传入可选的 `helper_key`。`sealedkey` 在 `master.cred` 中读取或创建原有名称为 `kyokai-master` 的凭据。
+只有封装后的字节会写入磁盘，打开失败不会替换已有凭据。
+
 核心是一个 C ABI 库（`kyokai_core.dll`、`libkyokai_core.dylib`），以 `crate-type = ["cdylib", "rlib"]` 构建，通过 purego
 加载（`CGO_ENABLED=0`）。导出函数只收发整数与指针：
 
@@ -53,7 +57,7 @@
 |---|---|
 | `kyokai_abi_version() -> u32` | ABI 版本（11）；不一致时宿主拒绝加载 |
 | `kyokai_decoder_available(codec, len) -> i32` | 本平台是否存在可用的 `"h264"`、`"hevc"`、`"opus"`、`"aac-eld"` 等解码器（`1` / `0`） |
-| `kyokai_start(json, len, *out, *out_len) -> i32` | 以 `{version, state_dir, profile}` 启动核心 |
+| `kyokai_start(json, len, *out, *out_len) -> i32` | 以 `{version, state_dir, profile?, agent?, helper_key?, master_key?, cache_dir?}` 启动核心。只有 Linux 宿主提供 `helper_key`。Android 使用 `master_key` 和 `cache_dir`。 |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | 应答 `{method, params}`；调用可并发进行（Go 绑定为每个调用提供自己的响应槽；`kyokai_stop` 会等待它们）。耗时的工作——各网络的视图（每 2 秒在后台刷新；超过 10 秒的视图显示为正在连接）、导出及其密钥派生、固定密码、`protect.set`、`keys.sign`、macOS 助手的权限、钥匙串提示——都不持有核心的锁，只在读取与替换时才取锁；重建核心仍持有它 |
 | `kyokai_free(ptr, len)` | 释放响应缓冲区 |
 | `kyokai_stop()` | 结束所有会话（已连接的会话各发送告别，最多等待一秒），然后丢弃核心的状态，包括内存中的机密 |
@@ -82,13 +86,25 @@
 （`{direct}`：在每个网络中尝试直接路径，[networking.md](networking.md)）、`network.latency_first`、`network.transport`（`{transport}`：`auto`、`quic`、`kcp` 或 `tcp`）、`network.udp_fec`（`{udp_fec}`：`auto`、`on` 或 `off`）、`network.restart`（`{id}`：重启一个已加入网络的节点，它会重新公布本设备；答复所有网络；[networking.md](networking.md)，“单向路由”）、`password.set_permanent`（`{password}`，null 表示移除）、
 `session.connect`（`{device_id, password, want, remember, address?, route?, nanokvm?}`；空密码使用为该被控端保存的密码；`nanokvm` 表示请求经其 NanoKVM USB 有线连接的电脑，此时 `want` 只有 `use-nanokvm`——对本机自己的设备 ID 则是本机自己的 NanoKVM，在本引擎中打开，`take_over` 会结束控制端对它的会话，否则答复 `nanokvm-in-use`；`address` 表示只拨打该 IP 地址或域名，并把它加入该被控端的路径，`route`（`auto`、`network` 或它的某个地址）覆盖为它选定的路径（[networking.md](networking.md)，“路径”）；立即返回会话 id，进度见状态）、`session.identify`（`{address}` → `{device_id}` 或 `{failure}`：`unreachable`、`incompatible`、`broken` 或 `self`；拨号时不持有核心的锁）、`device.remove`（`{device_id}`：结束本机与该被控端的会话，并把它们移出列表，忘记其固定的密钥与为它保存的一切）、`protect.set`（`{on, password?}`：保护模式，设置了固定密码时才能打开，用它关闭，[identity-and-access.md](identity-and-access.md)）、`access.history`（`{keep}`：连接记录保存在机密存储中，或在完全无日志时只保存在内存中，[security.md](security.md)）、`password.forget_saved`（`{device_id}`：它的密码与为它保存的其他一切）、`session.close`、`request.decide`
 （`{id, allow, permissions}`）、`trusted.list`、`trusted.remove`、`host.forget`、登录密钥（[identity-and-access.md](identity-and-access.md)，“密钥”）：`keys.list`（只有公开部分）、`keys.add`（`{name, private}`）、`keys.remove`（`{id}`）、`keys.sign`（`{key_id, algorithm, data}` → `{signature}`）、`authorized.list`、`authorized.add`（`{name, public}`）、`authorized.set`（`{id, off}`：关闭或打开一个密钥，并保留它）、`authorized.remove`（`{id}`）、隧道与保存的服务登录信息（[remote-services.md](remote-services.md)）：`tunnel.open`（`{device_id, address?, route?, service}` → `{id}`）、`tunnel.wait`（`{id, timeout_ms}` → `{state, failure}`，等待时不持有核心的锁）、`credentials.get`、`credentials.set`、`credentials.forget`、路径（[networking.md](networking.md)，“路径”）：`routes.set`（`{device_id, add?, remove?, prefer?}`）、`routes.probe`（`{devices}`：在后台探测它们的地址，最多 16 台）、`watch.set`（`{devices, slow?}`：在 30 秒内查看这些被控端的状态，`slow` 为其中以慢速查看的，[remote-desktop.md](remote-desktop.md)，“被控端状态”）、`identity.export`（`{passphrase}` → `{document}`）、`identity.import`
-（`{document, passphrase}`）、`identity.reset`、`device.set_name`（`{name?, publish?}`：二者之一或都有；"" 表示使用电脑的名称，`publish` 让它在登录之前就显示在网络中；状态中带有 `name`、`publish_name` 与本机的 `about`）、`access.settings`（`{password_mode?: temporary|permanent|both|none, without_asking?, by_address?: {on, ranges}, service_ports?: {ssh?, rdp?, vnc?}, nanokvm?: {on, video, serial}}`；`by_address` 立即启动或停止监听；`service_ports` 是隧道到达的回环端口，`nanokvm` 是提供的 NanoKVM USB，[remote-services.md](remote-services.md)）、`nanokvm.devices`（→ `{video, serial, suggested}`：本机的采集卡与 USB 串口，以及看起来属于同一台 NanoKVM USB 的那一对）、`permission.request`（`{name}`：macOS 上的 `screen`、`accessibility`，或 macOS 与 Linux 上的 `keychain` → `{granted}`；`keychain` 会交互式重新打开存储，打开后重建核心；在助手中由代理请求）、`store.start_over`（已保存的存储无法解锁：把它移到一旁，在新存储上重建核心 → `{kept}`）、`agent.restart`（助手的会话代理退出，由其监管者再次启动）、`store.export`（`{passphrase}` → `{document}`）、`store.import`（`{document, passphrase, replace?}`：整个存储，版本 2；带有历史记录的另一个身份只有在 `replace` 时才会被替换）、`store.clear`（`{to}`：切换运行方式时使用；留下 `moved.json`，[run-modes.md](run-modes.md)）、`sessions.close_controllers`（结束本引擎的控制端会话）、`host.serve`（`{serve}`：`all`、`unattended` 或 `none`，由引擎依据运行方式设定）、`capture.show`（`{show}`：采集中是否显示 Kyokai 的窗口，依“安全”中的“在屏幕采集中隐藏 Kyokai”；macOS 的采集即时跟随；助手会转告其代理；在界面说明之前保持隐藏）、`input.kyokai`（`{allow}`：人的远程输入能否到达 Kyokai 的窗口，依同一个开关，界面与 `capture.show` 一起发送；每个会话按事件判断，有确认在等待时也不能，并随事件告知助手的代理；在界面说明之前拒绝；旧引擎会拒绝这个请求并继续保护）、`kyokai.shown`（`{shown}`：Kyokai 的某个窗口显示在 Wayland 桌面上，而 Wayland 既不能把它排除在画面之外，也不能让输入避开它，因此在它显示期间画面保持不动，除非关闭了“对采集隐藏 Kyokai”，否则不注入任何远程输入；其他系统忽略）、`sound.source`（`{source}`：共享的声音，"" 为本机正在播放的声音，否则为输入设备的 id；正在进行的流随之切换；助手会转告其代理）、`sound.devices`（→ `[{id, name}]`，输入设备；助手模式下为代理的），以及 `ai.legacy.clear`（清理旧版本遗留的已停止支持的本地 AI 配置文件与密钥）。
+（`{document, passphrase}`）、`identity.reset`、`device.set_name`（`{name?, publish?}`：二者之一或都有；"" 表示使用电脑的名称，`publish` 让它在登录之前就显示在网络中；状态中带有 `name`、`publish_name` 与本机的 `about`）、`access.settings`（`{password_mode?: temporary|permanent|both|none, without_asking?, by_address?: {on, ranges}, service_ports?: {ssh?, rdp?, vnc?}, nanokvm?: {on, video, serial}}`；`by_address` 立即启动或停止监听；`service_ports` 是隧道到达的回环端口，`nanokvm` 是提供的 NanoKVM USB，[remote-services.md](remote-services.md)）、`nanokvm.devices`（→ `{video, serial, suggested}`：本机的采集卡与 USB 串口，以及看起来属于同一台 NanoKVM USB 的那一对）、`permission.request`（`{name}`：macOS 上的 `screen`、`accessibility`，或 macOS 与 Linux 上的 `keychain` → `{granted}`；`keychain` 会交互式重新打开存储，打开后重建核心；在助手中由代理请求）、`store.start_over`（已保存的存储无法解锁：把它移到一旁，在新存储上重建核心 → `{kept}`）、`agent.restart`（助手的会话代理退出，由其监管者再次启动）、`store.export`（`{passphrase}` → `{document}`）、`store.import`（`{document, passphrase, replace?}`：整个存储，版本 2；带有历史记录的另一个身份只有在 `replace` 时才会被替换）、
+`store.clear`（`{to, device_id?, fingerprint?}` 在切换运行方式时留下 `moved.json`，见 [run-modes.md](run-modes.md)）、
+`sessions.close_controllers`（结束本引擎的控制端会话）、`host.serve`（`{serve}`：`all`、`unattended` 或 `none`，由引擎依据运行方式设定）、`capture.show`（`{show}`：采集中是否显示 Kyokai 的窗口，依“安全”中的“在屏幕采集中隐藏 Kyokai”；macOS 的采集即时跟随；助手会转告其代理；在界面说明之前保持隐藏）、`input.kyokai`（`{allow}`：人的远程输入能否到达 Kyokai 的窗口，依同一个开关，界面与 `capture.show` 一起发送；每个会话按事件判断，有确认在等待时也不能，并随事件告知助手的代理；在界面说明之前拒绝；旧引擎会拒绝这个请求并继续保护）、`kyokai.shown`（`{shown}`：Kyokai 的某个窗口显示在 Wayland 桌面上，而 Wayland 既不能把它排除在画面之外，也不能让输入避开它，因此在它显示期间画面保持不动，除非关闭了“对采集隐藏 Kyokai”，否则不注入任何远程输入；其他系统忽略）、`sound.source`（`{source}`：共享的声音，"" 为本机正在播放的声音，否则为输入设备的 id；正在进行的流随之切换；助手会转告其代理）、`sound.devices`（→ `[{id, name}]`，输入设备；助手模式下为代理的），以及 `ai.legacy.clear`（清理旧版本遗留的已停止支持的本地 AI 配置文件与密钥）。
 状态中还包含 `permanent_password`、`password_mode` 与 `without_asking`（访问设置）、`service_ports`（实际使用的 `{ssh, rdp, vnc}`）、`nanokvm`（`{on, video, serial}`）、`by_address`（`{on, ranges, port, error}`：地址直接连接，[networking.md](networking.md)）、`keeps_history`、`protected`、`legacy_ai`（本机是否存在旧版 AI 遗留数据）、`permissions`（macOS 上为 `{screen, accessibility, keychain}`，在助手中为代理的权限；其他系统为 null）、`password_grants`（正确密码无需确认即可授予的权限；用 `access.password_grants` `{grants}` 设置）、`requests`（待处理的被控端确认，各带 `password`：控制端是否给出了密码或密钥，以及 `key`：该密钥的名称）、`sessions`（隧道的带有其 `service`；控制端的带有其 `route`）、`recent`（连接过的被控端，最新的在前，各带其 `routes`（`{address, added, last_ok, rtt_ms, kbps, fails, probe}`）、`network_route`、`prefer`（手动选择的路径）、被控端声明的 `features`，以及 `saved`：为它保存的每种登录方式一个标志），以及 `watching` 与 `watchers`（本机发起的与针对本机的状态查看）。Go 绑定把传给核心的响应槽放在堆内存中，从不放在
 goroutine 栈上，因为栈可能在取地址与调用之间移动。Windows 上以绝对路径、
 `LoadLibraryEx(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` 加载该库，并静态链接 C 运行时，
 因此不会经由搜索路径解析任何文件。
 
 ## 本地 API
+
+第 2 版 `android.clipboard` 请求携带文本或 Base64 图片。使用 `clipboard_png` 时，JSON 外层与换行在 1 MiB 的请求行中占 60 字节，
+最多容纳 786,387 字节的 PNG。修改封装时需同步核对 `maxLocalPngBytes` 和 `TestAndroidClipboardRequestLimit`。
+本地提交成功后才会应用远程协议中较大的图片限制。
+
+复制凭据前，`clipboard.mine` 会登记系统原生文本的摘要。Windows 引擎按 CRLF 换行计算，MyGo 读取的是 LF，界面在本地保留后者的摘要。
+确认流程和离线行为见[剪贴板](security.md#剪贴板)。
+
+`localipc` 校验套接字与对端。Kyokai 在分发前检查每个请求所需的最低权限，包括流式请求，拒绝未知请求。
+`storemove` 适配层保留第 2 版文档和协议。迁移客户端在 `store.clear` 中附上预期的 `device_id` 与 `fingerprint`，核心在持有身份锁时核对两者。旧客户端可省略这两个字段。
 
 - 传输：AF_UNIX 套接字（Windows 上也是），位于 `%TEMP%\kyokai\engine.sock`、`$TMPDIR/kyokai-<uid>/engine.sock`（macOS）
   或 `$XDG_RUNTIME_DIR/kyokai/engine.sock`（Linux；未设置时为用户的缓存目录，绝不用共享的 `/tmp`）（开发配置为 `engine-<profile>.sock`；`KYOKAI_SOCKET` 可覆盖）；以换行分隔的 JSON，带 `version` 字段（2）。每个连接一个

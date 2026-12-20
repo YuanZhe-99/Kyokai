@@ -7,10 +7,9 @@ import (
 	"encoding/hex"
 	"image"
 	"image/color"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -181,6 +180,21 @@ func TestHiddenTabPictures(t *testing.T) {
 	}
 }
 
+// TestIdlePrefsWriter checks that a completed save releases the writer and its app.
+func TestIdlePrefsWriter(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		a := &App{stateDir: dir, syncLater: true}
+		for _, theme := range []string{"dark", "light"} {
+			_ = a.setPrefs(Prefs{Theme: theme})
+			synctest.Wait()
+			if got := loadPrefs(dir).Theme; got != theme {
+				t.Fatalf("got %s, want %s", got, theme)
+			}
+		}
+	})
+}
+
 // Preferences are written off the main thread by one writer: changes made
 // while it writes become one write after it, the last change is the one
 // saved, and quitting writes what is still due (regression: every setting
@@ -245,6 +259,7 @@ type mineEngine struct {
 	order *[]string
 }
 
+// Handle records the request type and the synthetic marker before answering.
 func (e mineEngine) Handle(ctx context.Context, req localapi.Request) localapi.Response {
 	e.mu.Lock()
 	*e.order = append(*e.order, string(req.Type)+" "+req.Digest)
@@ -252,31 +267,12 @@ func (e mineEngine) Handle(ctx context.Context, req localapi.Request) localapi.R
 	return e.okEngine.Handle(ctx, req)
 }
 
-// Text Kyokai copies itself is announced to the engine by its SHA-256
-// (clipboard.mine) before it reaches the clipboard, so that the engine
-// does not offer it to this device's controllers (regression: the
-// temporary password was).
+// TestCopyTextMarksMine checks the order of the engine marker and ordinary write.
 func TestCopyTextMarksMine(t *testing.T) {
-	dir, err := os.MkdirTemp("", "ky")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "e.sock")
-	ln, err := localapi.ListenWith(localapi.ListenOptions{Path: path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	var mu sync.Mutex
 	var order []string
-	go localapi.ServeWith(ctx, ln, mineEngine{mu: &mu, order: &order}, localapi.Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: localapi.CurrentSID()})
-	a := demoApp(t)
-	a.socket = path
+	a := ownClipboardApp(t, mineEngine{mu: &mu, order: &order})
 	done := make(chan struct{})
-	write := clipboardWrite
-	t.Cleanup(func() { clipboardWrite = write })
 	clipboardWrite = func(text string) {
 		mu.Lock()
 		order = append(order, "write "+text)
@@ -294,6 +290,6 @@ func TestCopyTextMarksMine(t *testing.T) {
 	defer mu.Unlock()
 	want := []string{"clipboard.mine " + hex.EncodeToString(sum[:]), "write k7mq2xpa"}
 	if len(order) != 2 || order[0] != want[0] || order[1] != want[1] {
-		t.Errorf("%q, want %q", order, want)
+		t.Error("expected the engine marker followed by the original text write")
 	}
 }

@@ -375,15 +375,21 @@ func (v *viewer) qualityPacket() []byte {
 	return append([]byte{packetControl}, body...)
 }
 
-// sendQuality sends the viewer's quality message; a full queue leaves it
-// out, as other control messages.
+// sendQuality queues the current settings in the same order they are read.
 func (v *viewer) sendQuality() {
 	v.mu.Lock()
-	p := v.qualityPacket()
-	v.mu.Unlock()
+	defer v.mu.Unlock()
+	v.queueQualityLocked()
+}
+
+// queueQualityLocked retries the latest settings on the next watchdog tick
+// if input fills the queue. The caller holds v.mu.
+func (v *viewer) queueQualityLocked() {
 	select {
-	case v.out <- p:
+	case v.out <- v.qualityPacket():
+		v.qualityPending = false
 	default:
+		v.qualityPending = true
 	}
 }
 
@@ -1109,6 +1115,9 @@ func (v *viewer) writer(w io.Writer, done <-chan struct{}) {
 		case p := <-v.out:
 			if err = localapi.WritePacket(w, p); err == nil {
 				err = sendReleases()
+				if err == nil && len(v.out) == 0 {
+					v.typer.resume()
+				}
 			}
 		case <-v.moved:
 			if err = sendReleases(); err != nil {
@@ -2027,70 +2036,101 @@ const screenClipPiece = 64
 // automatic cancellation on disconnect/close so nothing replays on reconnect.
 type clipTyper struct {
 	mu     sync.Mutex
-	active bool
 	done   int
 	total  int
-	gen    uint64
 	stopCh chan struct{}
+	room   chan struct{} // one waiter, only while a full input queue drains
 }
 
-// start cancels any earlier typing job and begins a new one of total pieces.
-// Returns: a channel closed when stopped, and the job's generation ID.
-func (ct *clipTyper) start(total int) (<-chan struct{}, uint64) {
+// start reserves the job before dispatching a potentially slow clipboard read.
+// Its cancellation channel also identifies this particular paste.
+func (ct *clipTyper) start() <-chan struct{} {
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
 	if ct.stopCh != nil {
 		close(ct.stopCh)
 	}
-	ct.gen++
 	ct.stopCh = make(chan struct{})
-	ct.active = true
-	ct.done = 0
-	ct.total = total
-	return ct.stopCh, ct.gen
+	ct.room = nil
+	ct.done, ct.total = 0, 0
+	return ct.stopCh
 }
 
-// progress records how many pieces of job gen have been handed off.
-func (ct *clipTyper) progress(gen uint64, done int) {
-	ct.mu.Lock()
-	if ct.gen == gen && ct.active {
-		ct.done = done
-	}
-	ct.mu.Unlock()
-}
-
-// finish clears active state when job gen completes normally.
-func (ct *clipTyper) finish(gen uint64) {
-	ct.mu.Lock()
-	if ct.gen == gen {
-		if ct.stopCh != nil {
-			close(ct.stopCh)
-			ct.stopCh = nil
-		}
-		ct.active = false
-	}
-	ct.mu.Unlock()
-}
-
-// stop cancels any active typing job immediately.
-func (ct *clipTyper) stop() bool {
+// owns reports whether a worker may start another operation on this pane.
+func (ct *clipTyper) owns(job <-chan struct{}) bool {
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
-	was := ct.active
-	if ct.stopCh != nil {
-		close(ct.stopCh)
-		ct.stopCh = nil
+	return ct.stopCh == job
+}
+
+// progress records completed pieces only for the job that still owns the pane.
+func (ct *clipTyper) progress(job <-chan struct{}, done, total int) bool {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	if ct.stopCh != job {
+		return false
 	}
-	ct.active = false
-	return was
+	ct.done, ct.total = done, total
+	return true
+}
+
+// finish cancels the current job for Stop (nil) or retires its own completion.
+func (ct *clipTyper) finish(job <-chan struct{}) bool {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	if ct.stopCh == nil || job != nil && ct.stopCh != job {
+		return false
+	}
+	close(ct.stopCh)
+	ct.stopCh = nil
+	ct.room = nil
+	return true
+}
+
+// resume wakes a paste once the writer has delivered earlier input and any
+// deferred releases. A blocked paste never needs a polling timer.
+func (ct *clipTyper) resume() {
+	ct.mu.Lock()
+	if ct.room != nil {
+		close(ct.room)
+		ct.room = nil
+	}
+	ct.mu.Unlock()
+}
+
+// enqueue checks cancellation and queues a piece under the same lock. Waiting
+// for space happens outside the lock. Stop wins even if both wakeups are ready.
+func (ct *clipTyper) enqueue(job <-chan struct{}, out chan<- []byte, packet []byte) bool {
+	for {
+		ct.mu.Lock()
+		if ct.stopCh != job {
+			ct.mu.Unlock()
+			return false
+		}
+		select {
+		case out <- packet:
+			ct.done++
+			ct.mu.Unlock()
+			return true
+		default:
+			room := make(chan struct{})
+			ct.room = room
+			ct.mu.Unlock()
+			select {
+			case <-job:
+				return false
+			case <-room:
+			}
+		}
+	}
 }
 
 // state reports whether typing is active and its completion percentage (0..100).
 func (ct *clipTyper) state() (active bool, pct int) {
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
-	if !ct.active || ct.total <= 0 {
-		return false, 0
+	if ct.stopCh == nil || ct.total == 0 {
+		return ct.stopCh != nil, 0
 	}
 	pct = min(max(ct.done*100/ct.total, 0), 100)
 	return true, pct
@@ -2150,12 +2190,13 @@ func textPieces(text string, max int) []string {
 	return out
 }
 
-// drainOut drops any stale packets buffered in v.out before a new connection's
-// writer begins, enforcing the no-replay contract across reconnects.
+// drainOut retires queued input and the previous writer's out-of-band
+// move and releases. The new connection sends its own current quality.
 func (v *viewer) drainOut() {
-	if v.out == nil {
-		return
-	}
+	v.stopTyping()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.move, v.releases, v.qualityPending = nil, nil, false
 	for {
 		select {
 		case <-v.out:
@@ -2167,7 +2208,7 @@ func (v *viewer) drainOut() {
 
 // stopTyping cancels any active Type the clipboard job and refreshes the pill.
 func (v *viewer) stopTyping() {
-	if v.typer.stop() {
+	if v.typer.finish(nil) {
 		v.updateStats(func() {})
 	}
 }
@@ -2179,37 +2220,68 @@ func (v *viewer) stopTyping() {
 // Sends each piece with back-pressure on v.out (never dropping pieces),
 // updates progress with a Stop control, and stops immediately on Stop,
 // disconnect, or reconnect (never replaying after a reconnect).
-// Notes: reads the clipboard, so call it off the main thread.
+// Notes: reserve synchronously on the UI thread. Read the clipboard on a worker.
 func (v *viewer) typeClipboard() {
-	text := clipboardRead()
-	if text == "" {
-		v.update(func() { v.app.setToast(L.ViewerClipboardNoText(), true) })
+	v.mu.Lock()
+	if !v.canTypeClipboard() {
+		v.mu.Unlock()
 		return
 	}
-	v.typeText(text, typeClipPiece)
-}
-
-// typeText sends text in UTF-8 pieces of at most pieceMax bytes with
-// back-pressure on v.out until all pieces are queued or the job is stopped.
-func (v *viewer) typeText(text string, pieceMax int) {
-	pieces := textPieces(text, min(pieceMax, maxTextEvent))
-	if len(pieces) == 0 || v.out == nil {
-		return
-	}
-	stop, gen := v.typer.start(len(pieces))
+	job, sid, conn := v.typer.start(), v.session(), v.conn
+	v.mu.Unlock()
+	read := clipboardRead
 	v.updateStats(func() {})
-	defer func() {
-		v.typer.finish(gen)
-		v.updateStats(func() {})
-	}()
-	for i, piece := range pieces {
-		pkt := controlPacket(inputEvent{Kind: "text", Text: piece})
-		select {
-		case v.out <- pkt:
-		case <-stop:
+	go func() {
+		if !v.typer.owns(job) {
 			return
 		}
-		v.typer.progress(gen, i+1)
-		v.updateStats(func() {})
+		text := read()
+		v.mu.Lock()
+		current := v.session() == sid && v.conn == conn && v.canTypeClipboard()
+		v.mu.Unlock()
+		if !current || text == "" {
+			if v.typer.finish(job) {
+				v.updateStats(func() {
+					if current && text == "" {
+						v.app.setToast(L.ViewerClipboardNoText(), true)
+					}
+				})
+			}
+			return
+		}
+		v.typeText(job, text, typeClipPiece)
+	}()
+}
+
+// canTypeClipboard checks an explicit input action independently of sharing.
+// The caller holds v.mu. A wired NanoKVM also supports typing.
+func (v *viewer) canTypeClipboard() bool {
+	return v.control && v.pumping && v.clip.front && v.phase.State == "connected" &&
+		v.phase.ID == v.session() && v.home.Load() != nil
+}
+
+// typeText queues UTF-8 pieces in order. The final cancellation check and
+// nonblocking enqueue share a lock with Stop, including when a writer stalls.
+func (v *viewer) typeText(job <-chan struct{}, text string, pieceMax int) {
+	defer func() {
+		if v.typer.finish(job) {
+			v.updateStats(func() {})
+		}
+	}()
+	if !v.typer.owns(job) {
+		return
+	}
+	pieces := textPieces(text, min(pieceMax, maxTextEvent))
+	if v.out == nil || !v.typer.progress(job, 0, len(pieces)) {
+		return
+	}
+	for i, piece := range pieces {
+		pkt := controlPacket(inputEvent{Kind: "text", Text: piece})
+		if !v.typer.enqueue(job, v.out, pkt) {
+			return
+		}
+		if (i+1)*100/len(pieces) != i*100/len(pieces) {
+			v.updateStats(func() {})
+		}
 	}
 }

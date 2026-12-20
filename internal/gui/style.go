@@ -1,6 +1,10 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/chrome"
+	"github.com/YuanZhe-99/MyGo-UI/reactive"
+	"github.com/YuanZhe-99/MyGo-UI/theme"
+
 	_ "embed"
 	"runtime"
 	"time"
@@ -303,44 +307,23 @@ var (
 // paneShadow is a pane's shadow over the window's base.
 var paneShadow = s.RGBA(16, 24, 40, 0.07)
 
-// Words against WCAG AA's 4.5:1: in the light appearance MyGo's muted text
-// (#71717a) reaches 4.4:1 on the surface Home's cards use, so a shade
-// darker (5.2:1 there); a status colour or the accent as words moves this
-// far toward black, or toward white in the dark appearance (textTone).
-var (
-	mygoMuted  = s.Hex("#71717a")
-	mutedLight = s.Hex("#66666e")
-)
-
-const statusTextMix = 0.3
-
-// readableTheme is a window's theme with the light appearance's muted text
-// a shade darker, unless the system chose its own colours.
+// readableTheme applies the shared desktop surfaces and the host application's jade accent.
 func readableTheme(t *ui.Theme) *ui.Theme {
-	if t.Dark || t.TextMuted != mygoMuted {
-		return t
-	}
-	r := *t
-	r.TextMuted = mutedLight
-	return &r
+	p := theme.Desktop(runtime.GOOS, t.Dark, theme.AccentSpec{Light: s.Hex("#04342C"), Dark: s.Hex("#7FD8C5")})
+	return p.Theme(t.Dark)
 }
 
-// textTone is a status colour — warning, success, danger — or the accent
-// as the colour of words: 30% of the way toward black in the light
-// appearance, toward white in the dark one, which reaches 4.5:1 on the
-// page, on the surface and on the colour's own tint (a pill, a chosen
-// tile); any other colour as it is.
+// textTone ensures foreground labels remain readable on a tinted surface.
 func textTone(t *ui.Theme, col s.Color) s.Color {
-	resolved := t.Resolve(col)
-	if resolved != t.Warning && resolved != t.Success && resolved != t.Danger && resolved != t.Accent {
+	v := t.Resolve(col)
+	if v != t.Warning && v != t.Success && v != t.Danger && v != t.Accent {
 		return col
 	}
-	var to float32 // black
-	if t.Dark {
-		to = 255
+	tint := v.Alpha(.15).Over(t.Surface)
+	for i := 0; i < 20 && (theme.Contrast(v, tint) < 4.5 || theme.Contrast(v, t.Surface) < 4.5 || theme.Contrast(v, t.Background) < 4.5); i++ {
+		v = v.Mix(t.Text, .15)
 	}
-	mix := func(v uint8) uint8 { return uint8(float32(v)*(1-statusTextMix) + to*statusTextMix) }
-	return s.RGBA(mix(resolved.R), mix(resolved.G), mix(resolved.B), float32(resolved.A)/255)
+	return v
 }
 
 // toneTextColor returns a dynamic text-color attribute that resolves col
@@ -362,44 +345,28 @@ func bumpSignal(sig *ui.Signal[uint64]) {
 // syncedSignal creates a signal seeded from get() that tracks updates whenever
 // any of revs changes, writing sig only when the value actually differs.
 func syncedSignal[T comparable](get func() T, revs ...*ui.Signal[uint64]) *ui.Signal[T] {
-	sig := ui.NewSignal(get())
-	if len(revs) > 0 {
-		ui.WatchFunc(func() T {
-			for _, r := range revs {
-				if r != nil {
-					r.Get()
-				}
-			}
-			return get()
-		}, func(v, _ T) {
-			if sig.Peek() != v {
-				sig.Set(v)
-			}
-		}, nil)
+	if len(revs) == 0 {
+		return ui.NewSignal(ui.Untrack(get))
 	}
-	return sig
+	return reactive.SyncedSignal(func() T {
+		for _, r := range revs {
+			if r != nil {
+				r.Get()
+			}
+		}
+		return get()
+	})
 }
 
-// The Settings sheet's dimming over the window, its shadow, and the
-// window's buttons on the dimming: their glyphs and their face under the
-// pointer.
+// Settings sheet backdrop and shadow.
 var (
-	sheetScrim  = s.RGBA(0, 0, 0, 0.4)
-	sheetShadow = s.RGBA(0, 0, 0, 0.3)
-	scrimGlyph  = s.RGB(244, 245, 247)
-	scrimHover  = s.RGBA(255, 255, 255, 0.14)
+	sheetScrim  = s.RGBA(0, 0, 0, .4)
+	sheetShadow = s.RGBA(0, 0, 0, .3)
 )
 
 // paletteScrim is the search palette's dimming, lighter than the Settings
 // sheet's: the palette is gone with the next choice.
 var paletteScrim = s.RGBA(0, 0, 0, 0.18)
-
-// closeHover is the window's close button under the pointer, white on
-// Windows' red.
-var (
-	closeHover     = s.RGB(196, 43, 28)
-	closeHoverText = s.RGB(255, 255, 255)
-)
 
 // A host's status tiles: their icons, in the same style, and their
 // colours, one per metric, the second part of a history in its own.
@@ -500,7 +467,7 @@ const (
 	paneButton      float32 = 28  // a button in a pane's header or the sidebar
 	winButtonW      float32 = 40  // a window button the view draws on Windows
 	winButtonH      float32 = 30
-	winGlyph        float32 = 10      // its glyph
+
 	settingsNavW    float32 = 240     // the Settings sheet's sections
 	sheetX          float32 = 64      // the Settings sheet, from the window's sides
 	sheetTop        float32 = 48      // and from its top
@@ -606,15 +573,7 @@ const (
 // the centerline from tb.Bottom aligns controls dead-on with the traffic
 // lights without dead vertical whitespace.
 func titleBarMetrics(tb ui.TitleBar, baseH, controlH float32) (height, topPad, bottomPad float32) {
-	if tb.Bottom <= 0 {
-		pad := max((baseH-controlH)/2, 0)
-		return baseH, pad, pad
-	}
-	centerY := tb.Bottom - macTrafficLightDia/2
-	topPad = max(centerY-controlH/2, 4)
-	bottomPad = 4
-	height = max(baseH, topPad+controlH+bottomPad)
-	return height, topPad, bottomPad
+	return chrome.TitleBarMetrics(tb, baseH, controlH)
 }
 
 // railMacWidth returns the folded rail width clearing macOS traffic lights
@@ -646,10 +605,7 @@ func railTopSpacerH(tb ui.TitleBar) float32 {
 // meeting the window's never bulges past its curve and the left and right
 // corners match.
 func paneCorner(goos string) float32 {
-	if goos == "darwin" {
-		return paneRadius
-	}
-	return paneTightRadius
+	return chrome.PaneCorner(goos, false)
 }
 
 // sbDoubleClick is how soon a second click on the sidebar's button hides

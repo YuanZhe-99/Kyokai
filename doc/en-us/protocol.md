@@ -138,10 +138,17 @@ session with no frame for 15 seconds is closed. Video and input follow under Med
 
 A desktop session hands plaintexts to its own writer. At each message boundary the writer picks
 urgent messages first (including input, audio, acknowledgements and delay probes), then video,
-then file contents and clipboard images. A stream's description (`video-start` and the displays
-message) stays between the old and new frames in the video queue. File contents wait while 8 or
-more video and bulk plaintexts or 128 KiB of video chunks are queued. An urgent message can pass
+then file contents and clipboard data. Text, images and file offers share one ordered bulk stream.
+A newer copy cannot start a second multipart document in the middle of an image. Cancellation
+follows its file offer. A stream's description (`video-start` and the displays message) stays
+between the old and new frames in the video queue. Before starting a copy or file piece, the
+sender waits for fewer than 8 video and bulk plaintexts and less than 128 KiB of queued video.
+The newest local copy replaces one still waiting for room. A document already started stays
+complete. Turning sharing off discards a waiting copy. An urgent message can pass
 waiting chunks but has to wait for an ongoing write and bytes already in the ordered stream.
+
+The [Android local API](architecture.md#local-api) limits a PNG submitted by the controller to
+786,387 bytes. This leaves the session's 3 MiB PNG and 4 MiB document limits unchanged.
 
 ## Media
 
@@ -171,12 +178,18 @@ At each last chunk the controller queues `{"type": "received", frame}`. This ack
 before decoding or display. Only the latest pending acknowledgement per stream is sent. It advances
 the host's cumulative count only within the range sent and still outstanding. A host waits when
 its window is full (3 to 48 frames per stream, [remote-desktop.md](remote-desktop.md), "Video").
-A late acknowledgement alone never triggers a resend. The idle limit ends a dead connection.
+A late acknowledgement alone never triggers a resend. If reassembly fails or the next frame
+number skips a predecessor, the controller withholds dependent frames on that display until
+a complete key frame arrives. Frame numbers wrap from `u32::MAX` to zero. The presentation
+timestamp can restart with the encoder and does not determine frame order.
+When `video-start` switches between single and multiplexed video, the controller retires the
+old mode's queued pictures and key-frame requests. It also discards pending video on a broken
+connection before resuming. The idle limit ends a dead connection.
 The controller may send `{"type":
 "key-frame"}` (the host then describes the stream, its displays and the codec offer again and
 sends a key frame, unless the last key frame it sent is not acknowledged yet: that one is waited for, and the request neither forces another nor makes a picture due) — its GUI's requests (as it opens, after a frame it lost or failed to decode,
-each second until a key frame comes), and the controller's own while its queue leaves frames out
-(at most once a second, on a timer of its own, so also while no frame comes), and to a host that announced `recovery`, `{"type": "no-picture", for_ms, why}` when its viewer has shown no picture for 5 seconds (`why`: `decode-error`, `waiting` or `stale`; at most once a second; the host takes it as trouble unless its last key frame is not acknowledged yet or a picture has been due for less than 5 seconds, [remote-desktop.md](remote-desktop.md), "Video") — and,
+each second until a key frame comes), and the controller's own while its queue falls behind or leaves frames out
+(at most once a second per stream, on a timer of its own, so also while no frame comes), and to a host that announced `recovery`, `{"type": "no-picture", for_ms, why}` when its viewer has shown no picture for 5 seconds (`why`: `decode-error`, `waiting` or `stale`; at most once a second; the host takes it as trouble unless its last key frame is not acknowledged yet or a picture has been due for less than 5 seconds, [remote-desktop.md](remote-desktop.md), "Video") — and,
 with `control-input`, `{"type": "input", event}`; to a host that announced `input-sync` an
 event may be `{"kind": "sync", held: {scans, keys, buttons}}`, the keys (by scan code and by
 name) and buttons the controller holds after a stall or a resume, and the host lets go of
@@ -201,7 +214,7 @@ fractions of the picture, when it moves; `visible` says whether it is on the dis
 `{"type": "actions", ctrl_alt_del, blocked, privacy}` as the session starts and whenever the block
 or privacy mode changes, and the controller may send `{"type": "action", action}` with `lock`,
 `ctrl-alt-del`, `block`, `unblock`, `privacy-on`, `privacy-off` or, to a host that announced `wake`, `wake` (an older host gets a Shift press and release from the controller's engine instead) ([remote-desktop.md](remote-desktop.md)). With `clipboard`, either side sends
-`{"type": "clipboard", text}` for text copied on its side (at most 1 MiB) and
+`{"type": "clipboard", text}` for text copied on its side (at most 1 MiB of UTF-8, with the complete escaped JSON fitting in 4 MiB) and
 `{"type": "clipboard-image", png}` for an image (base64 of an 8-bit RGBA PNG, at most 3 MiB and
 3840×2160). With `files`, either side offers files it copied with `{"type": "clipboard-files", id,
 files}`, each file `{path, size, dir}` (a relative path with `/` between names; at most 1000

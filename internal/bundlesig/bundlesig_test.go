@@ -3,12 +3,45 @@ package bundlesig
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
 
+	shared "github.com/YuanZhe-99/MyGo-Helper/bundlesig"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
+
+// testVerifier changes only the trust anchors for temporary test bundles.
+func testVerifier(pub ed25519.PublicKey, pq *mldsa65.PublicKey) shared.Verifier {
+	return shared.Verifier{AllowedFiles: Files, MaxFile: MaxFile, Key: pub, PQ: pq}
+}
+
+// TestSignedManifestAllowlist uses a valid signature over a historically formatted manifest.
+func TestSignedManifestAllowlist(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	dir := t.TempDir()
+	for _, name := range []string{"kyokai-svc.exe", "unexpected.exe", ""} {
+		files := `{}`
+		if name != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			files = `{"` + name + `":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}`
+		}
+		manifest := []byte(`{"version":"0.8.4","files":` + files + `}`)
+		sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifest)) + "\n"
+		for file, data := range map[string][]byte{"bundle.json": manifest, "bundle.sig": []byte(sig)} {
+			if err := os.WriteFile(filepath.Join(dir, file), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := testVerifier(pub, nil).Read(dir); (err == nil) != (name == "kyokai-svc.exe") {
+			t.Errorf("manifest entry %q, err=%v", name, err)
+		}
+	}
+}
 
 // TestBundles: a signed bundle reads back as the exact bytes that were
 // signed; a changed file, a foreign key, a bad name or a missing signature
@@ -21,15 +54,15 @@ func TestBundles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Read(dir, pub); err == nil {
+	if _, err := testVerifier(pub, nil).Read(dir); err == nil {
 		t.Fatal("an unsigned folder was accepted")
 	}
 	write("kyokai-svc.exe", "engine")
 	write("kyokai_core.dll", "core")
-	if err := Sign(dir, "0.2.0", priv); err != nil {
+	if err := shared.Sign(dir, "0.2.0", Files, priv, nil); err != nil {
 		t.Fatal(err)
 	}
-	b, err := Read(dir, pub)
+	b, err := testVerifier(pub, nil).Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,11 +70,11 @@ func TestBundles(t *testing.T) {
 		t.Fatalf("bundle %+v", b.Manifest)
 	}
 	other, _, _ := ed25519.GenerateKey(nil)
-	if _, err := Read(dir, other); err == nil {
+	if _, err := testVerifier(other, nil).Read(dir); err == nil {
 		t.Error("a foreign key verified the bundle")
 	}
 	write("kyokai_core.dll", "swapped")
-	if _, err := Read(dir, pub); err == nil {
+	if _, err := testVerifier(pub, nil).Read(dir); err == nil {
 		t.Error("a changed file was accepted")
 	}
 }
@@ -49,10 +82,7 @@ func TestBundles(t *testing.T) {
 // TestReleaseKey: the embedded release key parses (and optional PQ release key
 // parses when embedded).
 func TestReleaseKey(t *testing.T) {
-	if _, err := PublicKey(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := PublicKeyPQ(); err != nil {
+	if _, err := Verifier(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -72,10 +102,10 @@ func TestHybridBundles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := SignHybrid(dir, "0.8.4", priv, pqPriv); err != nil {
+	if err := shared.Sign(dir, "0.8.4", Files, priv, pqPriv); err != nil {
 		t.Fatal(err)
 	}
-	b, err := ReadHybrid(dir, pub, pqPub)
+	b, err := testVerifier(pub, pqPub).Read(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,21 +116,21 @@ func TestHybridBundles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadHybrid(dir, pub, otherPQ); err == nil {
+	if _, err := testVerifier(pub, otherPQ).Read(dir); err == nil {
 		t.Error("a foreign ML-DSA-65 key verified the bundle")
 	}
 	otherEd, _, _ := ed25519.GenerateKey(rand.Reader)
-	if _, err := ReadHybrid(dir, otherEd, pqPub); err == nil {
+	if _, err := testVerifier(otherEd, pqPub).Read(dir); err == nil {
 		t.Error("a foreign Ed25519 key verified the hybrid bundle")
 	}
 	if err := os.Remove(filepath.Join(dir, "bundle.pqsig")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadHybrid(dir, pub, pqPub); err == nil {
+	if _, err := testVerifier(pub, pqPub).Read(dir); err == nil {
 		t.Error("missing bundle.pqsig was accepted when PQ key was required")
 	}
 	// Classical-only verifier still reads the Ed25519 signature.
-	if _, err := Read(dir, pub); err != nil {
+	if _, err := testVerifier(pub, nil).Read(dir); err != nil {
 		t.Fatalf("classical Read failed: %v", err)
 	}
 }
@@ -109,6 +139,7 @@ func TestHybridBundles(t *testing.T) {
 // (regression: a manifest linked to /dev/zero exhausted the helper's
 // memory).
 func TestReadRegular(t *testing.T) {
+	readRegular := fsutil.ReadRegularFileLimited
 	dir := t.TempDir()
 	p := filepath.Join(dir, "f")
 	if err := os.WriteFile(p, []byte("12345"), 0o644); err != nil {

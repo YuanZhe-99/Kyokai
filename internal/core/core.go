@@ -95,6 +95,8 @@ type Config struct {
 	// MasterKey, set on Android, is the base64 32-byte key wrapped by the
 	// Android Keystore; empty keeps secrets in memory only.
 	MasterKey string `json:"master_key,omitempty"`
+	// HelperKey is the unsealed Linux service key, encoded only for the in-process call.
+	HelperKey []byte `json:"helper_key,omitempty"`
 	// CacheDir, set on Android, is the app's cache folder where received
 	// clipboard files are written.
 	CacheDir string `json:"cache_dir,omitempty"`
@@ -239,6 +241,9 @@ func (l *Lib) exchange(fn uintptr, req, out any) error {
 	in, err := json.Marshal(req)
 	if err != nil {
 		return err
+	}
+	if fn == l.start {
+		defer clear(in)
 	}
 	slot := outSlots.Get().(*outSlot)
 	slot.ptr, slot.len = nil, 0

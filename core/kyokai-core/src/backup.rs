@@ -112,6 +112,25 @@ const MOVE_VERSION: u32 = 2;
 /// The marker a moved-out engine leaves in its state folder.
 pub const MOVED_MARKER: &str = "moved.json";
 
+/// Distinguishes a missing move file from a link, a directory or a failed lookup.
+fn move_file(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(format!("not a regular file: {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("inspect {}: {e}", path.display())),
+    }
+}
+
+/// Removes an optional file, propagating errors that would leave stale state after import.
+fn remove_move_file(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove {}: {e}", path.display())),
+    }
+}
+
 /// Seals this engine's whole store for another engine of the same device
 /// (a run-mode change, doc/en-us/run-modes.md): every secret (the identity,
 /// networks, passwords and settings, saved sign-ins, keys, AI keys), the
@@ -134,7 +153,9 @@ pub fn export_store(
         return Err("there is no identity to move".into());
     }
     for f in MOVE_FILES {
-        if let Ok(text) = std::fs::read_to_string(state_dir.join(f)) {
+        let path = state_dir.join(f);
+        if move_file(&path)? {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("read {f}: {e}"))?;
             entries.insert(format!("file:{f}"), Zeroizing::new(text));
         }
     }
@@ -165,7 +186,7 @@ pub fn has_history(secrets: &Secrets) -> bool {
 /// engine that differs from the document's and has history.
 /// Side effects: a version 2 document replaces the whole store in one
 /// write and every state file (absent ones are removed); version 1 replaces
-/// what it carried. The caller restarts the core.
+/// what it carried. The caller reopens the store before `finish_import` releases the marker.
 /// Notes: the document is checked completely before anything is written;
 /// another identity with history is refused unless `replace`.
 pub fn import_store(
@@ -175,7 +196,7 @@ pub fn import_store(
     passphrase: &str,
     replace: bool,
 ) -> Result<(), String> {
-    let (version, entries) = open_versioned(
+    let (version, mut entries) = open_versioned(
         document,
         passphrase,
         MOVE_FORMAT,
@@ -205,37 +226,31 @@ pub fn import_store(
     {
         return Err("another identity with its own settings is here".into());
     }
-    let secret = |(k, v): (&String, &Zeroizing<String>)| {
-        (!k.starts_with("file:")).then(|| (k.clone(), v.clone()))
-    };
-    if version == MOVE_VERSION {
-        secrets.replace_all(entries.iter().filter_map(secret).collect())?;
-    } else {
-        // Version 1: what this engine held of the moved names and the
-        // document lacks is removed, the rest stays.
+    move_file(&state_dir.join(MOVED_MARKER))?;
+    if version == 1 {
+        // Keep the names the old format never carried, committing the merged map once.
         for name in secrets.names() {
             let carried = IDENTITY_SECRETS.contains(&name.as_str())
                 || MOVE_SECRETS_V1.contains(&name.as_str())
                 || is_ai_key(&name);
-            if carried && !entries.contains_key(&name) {
-                secrets.remove(&name)?;
-            }
-        }
-        for (name, v) in entries.iter().filter_map(secret) {
-            secrets.set(&name, &v)?;
-        }
-    }
-    for f in files {
-        let path = state_dir.join(f);
-        match entries.get(&format!("file:{f}")) {
-            Some(text) => crate::store::write_atomic(&path, text.as_bytes())?,
-            None => {
-                let _ = std::fs::remove_file(&path);
+            if !carried && let Some(value) = secrets.get(&name) {
+                entries.insert(name, value);
             }
         }
     }
-    let _ = std::fs::remove_file(state_dir.join(MOVED_MARKER));
-    Ok(())
+    commit_move(secrets, state_dir, files, entries, None)
+}
+
+/// Releases a parked destination only after the encrypted store reopens with the imported identity.
+pub fn finish_import(secrets: &Secrets, dir: &Path, expected: &str) -> Result<(), String> {
+    if !secrets.persistent()
+        || secrets
+            .get("device_key")
+            .is_none_or(|key| key.as_str() != expected)
+    {
+        return Err("could not reopen the imported identity".into());
+    }
+    remove_move_file(&dir.join(MOVED_MARKER))
 }
 
 /// Forgets everything once the other engine holds it, so one identity is
@@ -249,6 +264,10 @@ pub fn clear_store(
     to: &str,
     device_id: &str,
 ) -> Result<(), String> {
+    let marker_path = state_dir.join(MOVED_MARKER);
+    if move_file(&marker_path)? {
+        return Err("source already parked".into());
+    }
     let marker = serde_json::json!({
         "to": to,
         "device_id": device_id,
@@ -257,10 +276,71 @@ pub fn clear_store(
             .map(|d| d.as_secs())
             .unwrap_or(0),
     });
-    crate::store::write_atomic(&state_dir.join(MOVED_MARKER), marker.to_string().as_bytes())?;
-    secrets.replace_all(BTreeMap::new())?;
-    for f in MOVE_FILES {
-        let _ = std::fs::remove_file(state_dir.join(f));
+    commit_move(
+        secrets,
+        state_dir,
+        MOVE_FILES,
+        BTreeMap::new(),
+        Some(&marker.to_string()),
+    )
+}
+
+/// Commits the encrypted identity last and restores earlier state files on an I/O error.
+/// Inputs: a marker is supplied only when clearing the source. A parked import keeps its own.
+fn commit_move(
+    secrets: &Secrets,
+    state_dir: &Path,
+    files: &[&str],
+    mut entries: BTreeMap<String, Zeroizing<String>>,
+    marker: Option<&str>,
+) -> Result<(), String> {
+    let mut saved = Vec::new();
+    for name in files {
+        let path = state_dir.join(name);
+        let old = if move_file(&path)? {
+            Some(std::fs::read(&path).map_err(|e| format!("read {name}: {e}"))?)
+        } else {
+            None
+        };
+        let new = entries.remove(&format!("file:{name}"));
+        if old.is_some() || new.is_some() {
+            saved.push((path, old, new));
+        }
+    }
+    let marker_path = state_dir.join(MOVED_MARKER);
+    if let Some(marker) = marker {
+        crate::store::write_atomic(&marker_path, marker.as_bytes())?;
+    }
+    let mut changed = 0;
+    let result = saved
+        .iter()
+        .try_for_each(|(path, _, new)| {
+            match new {
+                Some(text) => crate::store::write_atomic(path, text.as_bytes())?,
+                None => remove_move_file(path)?,
+            }
+            changed += 1;
+            Ok(())
+        })
+        .and_then(|()| secrets.replace_all(entries));
+    if let Err(err) = result {
+        let mut failures = Vec::new();
+        for (path, old, _) in saved[..changed].iter().rev() {
+            let restored = match old {
+                Some(data) => crate::store::write_atomic(path, data),
+                None => remove_move_file(path),
+            };
+            if let Err(e) = restored {
+                failures.push(e);
+            }
+        }
+        if !failures.is_empty() {
+            return Err(format!("{err}. Restore failed: {}", failures.join(", ")));
+        }
+        if marker.is_some() {
+            remove_move_file(&marker_path)?;
+        }
+        return Err(err);
     }
     Ok(())
 }
@@ -456,6 +536,89 @@ mod tests {
         d
     }
 
+    /// A bad source file discovered after export prevents the clear.
+    #[test]
+    fn move_refuses_clear_with_invalid_source_file() {
+        let src = dir("clear-invalid");
+        let secrets = Secrets::memory();
+        secrets.set("device_key", "original").unwrap();
+        std::fs::create_dir(src.join("device.json")).unwrap();
+        let result = clear_store(&secrets, &src, "user", "1");
+        std::fs::remove_dir_all(src).unwrap();
+        assert!(result.is_err() && secrets.get("device_key").is_some());
+    }
+
+    /// Unreadable files abort export before the source can be parked.
+    #[test]
+    fn move_refuses_unreadable_state() {
+        let state = dir("read-error");
+        let from = Secrets::memory();
+        Identity::load_or_create(&from).unwrap();
+        std::fs::write(state.join("device.json"), [0xff]).unwrap();
+        let result = export_store(&from, vec![], &state, "one-time passphrase");
+        std::fs::remove_dir_all(state).unwrap();
+        assert!(result.is_err(), "an unreadable state file was omitted");
+    }
+
+    /// A blocked marker removal must not acknowledge a destination that will stay parked.
+    #[test]
+    fn move_refuses_stuck_marker() {
+        let state = dir("marker-error");
+        let from = Secrets::memory();
+        Identity::load_or_create(&from).unwrap();
+        let doc = export_store(&from, vec![], &state, "one-time passphrase").unwrap();
+        std::fs::create_dir(state.join(MOVED_MARKER)).unwrap();
+        let to = Secrets::memory();
+        let result = import_store(&to, &state, &doc, "one-time passphrase", false);
+        std::fs::remove_dir_all(state).unwrap();
+        assert!(result.is_err(), "import acknowledged a stuck marker");
+        assert!(to.get("device_key").is_none());
+    }
+
+    /// An I/O failure on a later file leaves an existing destination intact, even with consent.
+    #[test]
+    fn move_rolls_back_destination_on_io_error() {
+        let from = dir("rollback-src");
+        let to = dir("rollback-dst");
+        let src = Secrets::memory();
+        Identity::load_or_create(&src).unwrap();
+        let open = || crate::store::open_helper(&to, &STANDARD.encode([1u8; 32])).0;
+        let dst = open();
+        let original = Identity::load_or_create(&dst).unwrap().device_id();
+        for name in MOVE_FILES {
+            std::fs::write(from.join(name), "replacement").unwrap();
+            std::fs::write(to.join(name), "original").unwrap();
+        }
+        dst.set("known_hosts", "original").unwrap();
+        let doc = export_store(&src, vec![], &from, "test").unwrap();
+        std::fs::create_dir(to.join("ai.tmp")).unwrap();
+        let result = import_store(&dst, &to, &doc, "test", true);
+        let files_ok = MOVE_FILES
+            .iter()
+            .all(|name| std::fs::read(to.join(name)).unwrap() == b"original");
+        let disk_id = Identity::load_or_create(&open()).unwrap().device_id();
+        std::fs::remove_dir_all(from).unwrap();
+        std::fs::remove_dir_all(to).unwrap();
+        assert!(result.is_err());
+        assert!(
+            files_ok && disk_id == original && dst.get("known_hosts").is_some(),
+            "a failed import replaced destination data"
+        );
+    }
+
+    /// A previous temporary path must never redirect a state write into another file.
+    #[test]
+    fn move_preserves_linked_temporary_file() {
+        let state = dir("linked-temp");
+        let existing = state.join("existing");
+        std::fs::write(&existing, b"unchanged").unwrap();
+        std::fs::hard_link(&existing, state.join("moved.tmp")).unwrap();
+        let _ = crate::store::write_atomic(&state.join(MOVED_MARKER), b"new");
+        let preserved = std::fs::read(existing).unwrap() == b"unchanged";
+        std::fs::remove_dir_all(state).unwrap();
+        assert!(preserved, "temporary file write modified another file");
+    }
+
     #[test]
     fn a_v2_move_carries_every_secret_and_file() {
         // Regression (0.4.0): networks, saved passwords, access settings and
@@ -516,9 +679,9 @@ mod tests {
             (marker["to"].as_str(), marker["device_id"].as_str()),
             (Some("helper"), Some(id.as_str()))
         );
-        // Taking a store in again clears the marker.
+        // The original marker survives until a durable store can be reopened.
         import_store(&from, &from_dir, &doc, "one-time passphrase", false).unwrap();
-        assert!(!from_dir.join(MOVED_MARKER).exists());
+        assert!(from_dir.join(MOVED_MARKER).exists());
         let _ = (
             std::fs::remove_dir_all(&from_dir),
             std::fs::remove_dir_all(&to_dir),

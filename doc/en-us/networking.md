@@ -193,6 +193,10 @@ EasyTier nor TCP notices quickly, so a session watches for silence itself.
   runs new probes in parallel ([Routes](#routes)). At the same timeout a host
   drops its direct link to the controller, once per silent spell, so the
   resume finds the relay already in place.
+- **Video stream failure.** On QUIC and KCP the control stream can keep answering after the
+  video stream fails. A failed host video writer or a controller that reaches the end of that
+  stream reports a broken connection. The usual authentication and resume rules apply. A still
+  screen, a late frame acknowledgement or a lost datagram alone does not trigger this recovery.
 - **Dropping a direct link.** On Kyokai Network, dropping means closing this node's direct
   EasyTier connections to that peer (`net::drop_direct`, `close_direct`), at most once in
   30 seconds per peer, so a path that keeps failing is not fought over with EasyTier's own

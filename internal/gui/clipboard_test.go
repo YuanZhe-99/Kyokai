@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"image"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,31 +427,40 @@ func TestTypeClipboardBackpressureStopAndNoReplay(t *testing.T) {
 	// Tiny queue (2 slots) to force back-pressure across 10 pieces.
 	v.out = make(chan []byte, 2)
 	want := strings.Repeat("abcdefghij", 10) // 100 bytes -> 10 pieces of 10 bytes
+	writer, reader := net.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	if err := reader.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	stopWriter, joined := make(chan struct{}), make(chan struct{})
+	go func() { defer close(joined); v.writer(writer, stopWriter) }()
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		v.typeText(want, 10)
+		v.typeText(v.typer.start(), want, 10)
 	}()
 
 	var got strings.Builder
 	for range 10 {
-		select {
-		case pkt := <-v.out:
-			var ev struct {
-				Event struct {
-					Text string `json:"text"`
-				} `json:"event"`
-			}
-			if err := json.Unmarshal(pkt[1:], &ev); err != nil {
-				t.Fatalf("unmarshal text packet: %v", err)
-			}
-			got.WriteString(ev.Event.Text)
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out draining back-pressured text pieces")
+		pkt, err := localapi.ReadPacket(reader, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
+		var ev struct {
+			Event struct {
+				Text string `json:"text"`
+			} `json:"event"`
+		}
+		if err := json.Unmarshal(pkt[1:], &ev); err != nil {
+			t.Fatalf("unmarshal text packet: %v", err)
+		}
+		got.WriteString(ev.Event.Text)
 	}
 	<-done
+	close(stopWriter)
+	<-joined
 	if got.String() != want {
 		t.Fatalf("got %d bytes, want %d bytes (dropped pieces under full queue)", got.Len(), len(want))
 	}
@@ -461,7 +471,7 @@ func TestTypeClipboardBackpressureStopAndNoReplay(t *testing.T) {
 	doneStop := make(chan struct{})
 	go func() {
 		defer close(doneStop)
-		v.typeText(strings.Repeat("x", 100), 10)
+		v.typeText(v.typer.start(), strings.Repeat("x", 100), 10)
 	}()
 	// Wait until typer becomes active.
 	deadline := time.Now().Add(2 * time.Second)

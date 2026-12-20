@@ -1,6 +1,8 @@
 package gui
 
 import (
+	handset "github.com/YuanZhe-99/MyGo-UI/mobile"
+
 	"context"
 	"strconv"
 	"strings"
@@ -454,6 +456,9 @@ func (kb *MobileKeyboard) HandleHardwareKey(ev ui.KeyEvent, down bool, send func
 	if down {
 		kb.hwDown[code] = true
 	} else {
+		if !kb.hwDown[code] {
+			return true
+		}
 		delete(kb.hwDown, code)
 	}
 	send(code, down, kb.caps)
@@ -709,7 +714,7 @@ func (kb *MobileKeyboard) View(keyPrefix string, width float32, o MobileKeyboard
 		split := wide && o.Split
 		mac := o.HostOS == "macos"
 		kbBot := insets.Bottom
-		if kbBot > mobileKeyboardThreshold {
+		if handset.KeyboardVisible(kbBot) {
 			kbBot = 0
 		}
 		// Guarantee generous Android edge-to-edge gesture clearance beneath
@@ -781,7 +786,7 @@ func (kb *MobileKeyboard) View(keyPrefix string, width float32, o MobileKeyboard
 			}
 			py := max(pop.rect.Y-56, 4)
 			ui.Overlay(func() {
-				ui.Box().Key(keyPrefix+"-key-popup").Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(46), style.Height(50), style.Radius(14), style.Background(mc.SurfaceContainerHighest), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: 0, Color: mc.KbKeyShadow}), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Box().Key(keyPrefix+"-key-popup").Style(style.Position(style.Absolute), style.Left(px), style.Top(py), style.Width(46), style.Height(50), style.Radius(14), style.Background(mc.SurfaceHighest), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: 0, Color: mc.KbKeyShadow}), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					ui.Text(pop.char).Style(style.FontSize(22), style.FontWeight(700), style.TextColor(mc.OnSurface), style.NoWrap(true))
 				})
 			})
@@ -815,7 +820,7 @@ func (kb *MobileKeyboard) renderBottomChin(mc mobileColors, keyPrefix string, wi
 }
 
 func (kb *MobileKeyboard) renderLaptopDeck(mc mobileColors, keyPrefix string, width, safeBot float32, o MobileKeyboardOptions) {
-	if safeBot > mobileKeyboardThreshold {
+	if handset.KeyboardVisible(safeBot) {
 		safeBot = 0
 	}
 	deckH := o.DeckHeight
@@ -855,7 +860,7 @@ func (kb *MobileKeyboard) renderLaptopDeck(mc mobileColors, keyPrefix string, wi
 		// Bottom 38%: wide centered palmrest touchpad + integrated Left/Right click bar.
 		padW := min(max(width*0.66, 280), 540)
 		ui.Column().Key(keyPrefix+"-lap-pad").Style(style.Width(padW), style.Height(padH), style.AlignSelf(style.Center), style.Gap(6), style.Padding(2, 0, 0, 0)).Children(func() {
-			pad := ui.Box().Key(keyPrefix+"-lap-pad-area").Style(style.Grow(1), style.Basis(0), style.MinHeight(52), style.Width(style.Fill), style.Radius(18), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.55)), style.Align(style.Center), style.Justify(style.Center))
+			pad := ui.Box().Key(keyPrefix+"-lap-pad-area").Style(style.Grow(1), style.Basis(0), style.MinHeight(52), style.Width(style.Fill), style.Radius(18), style.Background(mc.SurfaceLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.55)), style.Align(style.Center), style.Justify(style.Center))
 			kb.bindTouchpadBox(pad, o)
 			pad.Children(func() {
 				ui.Text(L.MobileTouchpad()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mc.OnSurfaceVariant.Alpha(0.75)))
@@ -1028,7 +1033,7 @@ func (kb *MobileKeyboard) renderPadClickButtons(mc mobileColors, key string, hei
 
 func (kb *MobileKeyboard) renderCenterPad(mc mobileColors, key string, height float32, o MobileKeyboardOptions) {
 	ui.Column().Key(key).Style(style.Grow(1), style.Basis(0), style.Height(height), style.Padding(2, 4), style.Gap(6)).Children(func() {
-		pad := ui.Box().Key(key+"-area").Style(style.Grow(1), style.Width(style.Fill), style.Radius(16), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Background(mc.SurfaceContainerLow), style.Align(style.Center), style.Justify(style.Center))
+		pad := ui.Box().Key(key+"-area").Style(style.Grow(1), style.Width(style.Fill), style.Radius(16), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Background(mc.SurfaceLow), style.Align(style.Center), style.Justify(style.Center))
 		kb.bindTouchpadBox(pad, o)
 		pad.Children(func() {
 			ui.Text(L.MobileTouchpad()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mc.OnSurfaceVariant.Alpha(0.75)))

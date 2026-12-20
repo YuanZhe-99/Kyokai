@@ -1,6 +1,8 @@
 package gui
 
 import (
+	handset "github.com/YuanZhe-99/MyGo-UI/mobile"
+
 	"cmp"
 	"fmt"
 	"os"
@@ -45,27 +47,43 @@ func (a *App) MobileView() {
 		}
 	})
 
-	// Handle Android system Back / Escape in priority order:
-	// open sheets/keyboard -> full-screen session -> detail/sub-page -> root.
-	ui.Show(func() bool {
+	// Route guards take priority over a committed pop. Previews never change
+	// the active input destination or stop a session.
+	prevent := func() bool {
 		ms.rev.Get()
 		a.uiRev.Get()
-		wide := c.Size().Get().Width >= mobileWideMinW
-		canPop := ms.profEditOpen || ms.arrangeSheetOpen || ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen ||
-			ms.activeSession != "" || (ms.navTab == 0 && ms.selectedDev != "") ||
-			(ms.navTab == 2 && !wide && ms.settingsOpen)
-		if vUI := ms.views[ms.activeSession]; vUI != nil {
-			vUI.ensureSigs()
-			vUI.rev.Get()
-			if vUI.kbOpen {
-				canPop = true
+		if ms.profEditOpen || ms.arrangeSheetOpen || ms.clipSheetOpen || ms.typeTextOpen || ms.menuSheetOpen {
+			return true
+		}
+		if u := ms.views[ms.activeSession]; u != nil {
+			u.ensureSigs()
+			u.rev.Get()
+			if u.kbOpen {
+				return true
 			}
 		}
-		return canPop
-	}, func() {
-		ui.Shortcut(0, ui.KeyBack, a.mobileBack)
-		ui.Shortcut(0, ui.KeyEscape, a.mobileBack)
+		return false
+	}
+	// A selection in a split pane has no route of its own. Register Back only
+	// while this selection is visible, leaving an empty root to Android.
+	ui.Show(func() bool {
+		ms.rev.Get()
+		return ms.activeSession == "" && ms.navTab == 0 && ms.selectedDev != "" && a.mobileWide(c) && !prevent()
+	}, func() { handset.BackRouter{func() bool { a.mobileBack(); return true }}.Bind() })
+	back := handset.BackRouter{func() bool {
+		if !prevent() && len(a.mobilePaths(c)) == 1 {
+			return false
+		}
+		a.mobileBack()
+		return true
+	}}
+	release := func() { a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil) }
+	ui.Watch(func() string { ms.rev.Get(); a.uiRev.Get(); return ms.activeSession }, func(active, old string) {
+		if active == "" || active != old {
+			release()
+		}
 	})
+	ui.OnCleanup(func() { ms.router = nil; release() })
 
 	c.Root().Style(style.Background(func() style.Color {
 		ms.rev.Get()
@@ -81,20 +99,23 @@ func (a *App) MobileView() {
 	}))
 
 	ui.Column().Key("mob-root").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.DynamicOn(func() string {
-			ms.rev.Get()
-			a.uiRev.Get()
-			a.mu.Lock()
-			active := ms.activeSession
-			a.mu.Unlock()
-			return active
-		}, func(active string) {
-			if active != "" {
-				a.mobileActiveSessionView(active)
+		ms.router = back.FollowStack(func() []string { return a.mobilePaths(c) }, prevent, func(route *ui.Route) {
+			path := route.Path()
+			route.Page().Style(style.Background(func() style.Color {
+				if path == "/session" && ms.activeSession != "" && a.mobileSessionCanvasDark(ms.activeSession) {
+					return style.RGB(0, 0, 0)
+				}
+				return a.mobilePaletteForCtx(c).Surface
+			}))
+			if path == "/session" {
+				ui.DynamicOn(func() string { ms.rev.Get(); a.uiRev.Get(); return ms.activeSession }, func(active string) {
+					if active != "" {
+						a.mobileActiveSessionView(active)
+					}
+				})
 				return
 			}
-			a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
-			a.mobileShellLayout()
+			a.mobileShellLayout(path)
 		})
 		a.toastView()
 		a.mobileSheets()
@@ -112,59 +133,54 @@ type mobileShellMode struct {
 	dark      bool
 }
 
-// mobileNavInset returns the bottom scroll padding needed so content scrolls
-// cleanly above the floating navigation island (or clears comfortably when the
-// side rail is active or the system keyboard hides the island).
-// Notes: MyGo's root container and ScrollView extendUnderBottom already reserve
-// SafeArea().Bottom, so safeBottom must not be added a second time here.
-func (a *App) mobileNavInset(c *ui.Context) float32 {
-	a.prefsRev.Get()
-	if a.mobile != nil {
-		a.mobile.rev.Get()
+// mobilePaths identifies the previous screen without putting device IDs in routes.
+func (a *App) mobilePaths(c *ui.Context) []string {
+	ms := a.mobile
+	ms.rev.Get()
+	a.uiRev.Get()
+	paths := []string{"/"}
+	if !a.mobileWide(c) {
+		switch {
+		case ms.navTab == 0 && ms.selectedDev != "":
+			paths = append(paths, "/device")
+		case ms.navTab == 2 && ms.settingsOpen:
+			paths = append(paths, "/settings")
+		}
 	}
-	winW := c.Size().Get().Width
-	safeBottom := c.SafeArea().Get().Bottom
-	if safeBottom > mobileKeyboardThreshold {
-		return 16
+	if ms.activeSession != "" {
+		paths = append(paths, "/session")
 	}
-	wide := winW >= mobileWideMinW
-	a.mu.Lock()
-	navPlacement := a.prefs.NavPlacement
-	a.mu.Unlock()
-	if navPlacement == "" {
-		navPlacement = "side_on_wide"
-	}
-	useSide := navPlacement == "side" || (navPlacement == "side_on_wide" && wide)
-	if useSide {
-		return 20
-	}
-	return mobileIslandH + mobileIslandBottom + 16
+	return paths
 }
 
-func (a *App) mobileShellLayout() {
+// mobileWide uses one geometry rule for content, Back, navigation and toasts.
+func (a *App) mobileWide(c *ui.Context) bool {
+	ms := a.mobile
+	ms.rev.Get()
+	sz := c.Size().Get()
+	return handset.CanSplit(sz.Width, sz.Height, handset.Posture{HalfOpened: ms.posture.HalfOpened, Vertical: ms.posture.Orientation == "vertical"})
+}
+
+// mobileLayout resolves the user's rail choice in the current window.
+func (a *App) mobileLayout(c *ui.Context) mobileShellMode {
+	a.prefsRev.Get()
+	wide := a.mobileWide(c)
+	a.mu.Lock()
+	placement, right := a.prefs.NavPlacement, a.prefs.RailOnRight
+	a.mu.Unlock()
+	side, right := handset.Placement(cmp.Or(placement, string(handset.SideOnWide))).Rail(wide, right)
+	return mobileShellMode{useSide: side, railRight: right, wide: wide, dark: c.Theme().Dark}
+}
+
+// mobileNavInset reserves scroll space inside MyGo's already inset root.
+func (a *App) mobileNavInset(c *ui.Context) float32 {
+	return handset.NavInset(a.mobileLayout(c).useSide, c.SafeArea().Get().Bottom)
+}
+
+// mobileShellLayout keeps the outer shell stable during status updates.
+func (a *App) mobileShellLayout(path string) {
 	c := ui.Current()
-	modeFn := func() mobileShellMode {
-		a.prefsRev.Get()
-		if a.mobile != nil {
-			a.mobile.rev.Get()
-		}
-		winW := c.Size().Get().Width
-		wide := winW >= mobileWideMinW
-		a.mu.Lock()
-		navPlacement := a.prefs.NavPlacement
-		railRight := a.prefs.RailOnRight
-		a.mu.Unlock()
-		if navPlacement == "" {
-			navPlacement = "side_on_wide"
-		}
-		useSide := navPlacement == "side" || (navPlacement == "side_on_wide" && wide)
-		return mobileShellMode{
-			useSide:   useSide,
-			railRight: railRight,
-			wide:      wide,
-			dark:      c.Theme().Dark,
-		}
-	}
+	modeFn := func() mobileShellMode { return a.mobileLayout(c) }
 	ui.DynamicOn(modeFn, func(mode mobileShellMode) {
 		mc := a.mobilePaletteForDark(mode.dark)
 		if mode.useSide {
@@ -174,7 +190,7 @@ func (a *App) mobileShellLayout() {
 					ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
 				}
 				ui.Column().Key("mob-body").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-					a.mobileTabBody(mc, mode.wide)
+					a.mobileTabBody(mc, mode.wide, path)
 				})
 				if mode.railRight {
 					ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
@@ -185,7 +201,7 @@ func (a *App) mobileShellLayout() {
 		}
 		ui.Box().Key("mob-compact-layout").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Key("mob-body").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-				a.mobileTabBody(mc, mode.wide)
+				a.mobileTabBody(mc, mode.wide, path)
 			})
 			a.mobileIsland(mc)
 		})
@@ -252,16 +268,11 @@ func (a *App) mobileBack() {
 			ms.bump()
 			return
 		}
-		ms.activeSession = ""
-		ms.bump()
-		a.mobileSyncSessions()
-		a.homeVisibilityChanged()
+		a.selectMobileSession("")
 		return
 	}
 	if ms.navTab == 0 && ms.selectedDev != "" {
-		ms.selectedDev = ""
-		ms.bump()
-		a.homeVisibilityChanged()
+		a.selectMobileDevice("")
 		return
 	}
 	if ms.navTab == 2 && ms.settingsOpen {
@@ -270,26 +281,46 @@ func (a *App) mobileBack() {
 	}
 }
 
-type mobileNavItem struct {
-	label string
-	icon  *ui.SVG
-	badge string
-}
-
-func mobileNavItems(sessionsBadge string) []mobileNavItem {
-	return []mobileNavItem{
-		{L.MobileNavDevices(), navHome, ""},
-		{L.MobileNavSessions(), barDisplay, sessionsBadge},
-		{L.MobileNavSettings(), shellGear, ""},
+// mobileNavItems supplies the same localized destinations for the rail and island.
+func mobileNavItems() []handset.Destination {
+	return []handset.Destination{
+		{Label: L.MobileNavDevices(), Icon: navHome},
+		{Label: L.MobileNavSessions(), Icon: barDisplay},
+		{Label: L.MobileNavSettings(), Icon: shellGear},
 	}
 }
 
+// selectMobileSession publishes the active viewer before refreshing its
+// keyboard, clipboard, foreground service and host watch. An empty key leaves it.
+func (a *App) selectMobileSession(key string) {
+	a.mu.Lock()
+	ms := a.mobile
+	ms.activeSession = key
+	a.mu.Unlock()
+	ms.bump()
+	a.mobileSyncSessions()
+	a.homeVisibilityChanged()
+}
+
+// selectMobileDevice opens or clears the detail pane and refreshes its watch.
+func (a *App) selectMobileDevice(id string) {
+	a.mu.Lock()
+	ms := a.mobile
+	ms.selectedDev = id
+	a.mu.Unlock()
+	ms.bump()
+	a.homeVisibilityChanged()
+}
+
+// selectMobileNavTab updates the visible destination for the watch worker.
 func (a *App) selectMobileNavTab(idx int) {
 	ms := a.mobile
 	if idx == 2 && ms.navTab == 2 {
 		ms.settingsOpen = false
 	}
+	a.mu.Lock()
 	ms.navTab = idx
+	a.mu.Unlock()
 	ms.bump()
 	a.homeVisibilityChanged()
 }
@@ -301,101 +332,34 @@ func (a *App) selectMobileNavTab(idx int) {
 func (a *App) mobileIsland(mc mobileColors) {
 	c := ui.Current()
 	ms := a.mobile
-	animOpts := ui.Animation{Duration: 250 * time.Millisecond, Ease: ui.EaseInOut}
-	ui.Show(func() bool {
-		return c.SafeArea().Get().Bottom <= mobileKeyboardThreshold
-	}, func() {
-		ui.Row().Key("mob-island-wrap").Style(
-			style.Position(style.Absolute), style.Left(16), style.Right(16),
-			style.Bottom(mobileIslandBottom),
-			style.Justify(style.Center),
-		).Children(func() {
-			ui.Row().Key("mob-nav-island").Style(
-				style.Height(mobileIslandH), style.Padding(8), style.Gap(4), style.Radius(mobileIslandH/2),
-				style.Background(mc.SurfaceContainerHigh),
-				style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.38)),
-				style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: 0, Color: mobileIslandShadow}),
-			).Role(ui.RoleTabList).Children(func() {
-				items := mobileNavItems("")
-				for i, it := range items {
-					idx := i
-					dest := it
-					onFn := func() bool {
-						ms.rev.Get()
-						return ms.navTab == idx
-					}
-					pad := ui.AnimateTo(func() float32 {
-						if onFn() {
-							return 20
-						}
-						return 16
-					}, animOpts)
-					tint := ui.AnimateTo(func() float32 {
-						if onFn() {
-							return 1
-						}
-						return 0
-					}, animOpts)
-					fgFn := func() style.Color {
-						if onFn() {
-							return mc.OnSecondaryContainer
-						}
-						return mc.OnSurfaceVariant
-					}
-					bgFn := func() style.Color {
-						if v := tint.Get(); v > 0.01 {
-							return mc.SecondaryContainer.Alpha(v)
-						}
-						return style.Transparent
-					}
-					tab := ui.Row().Key("mob-nav-"+strconv.Itoa(idx)).Style(
-						style.Height(mobileIslandH-16), style.Gap(8), style.Radius((mobileIslandH-16)/2),
-						style.PaddingLeft(pad.Get), style.PaddingRight(pad.Get),
-						style.Background(bgFn),
-						style.Align(style.Center), style.Overflow(style.Clip),
-					).Role(ui.RoleTab).Label(dest.label).Checked(onFn).Tooltip(func() string {
-						if !onFn() {
-							return dest.label
-						}
-						return ""
-					}).OnClick(func() {
-						a.selectMobileNavTab(idx)
-					})
-					mobile.Ink(tab)
-					tab.Children(func() {
-						ui.Icon(dest.icon).Style(style.Width(24), style.Height(24), style.TextColor(fgFn))
-						ui.Show(onFn, func() {
-							ui.Text(dest.label).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSecondaryContainer), style.NoWrap(true))
-						})
-						if idx == 1 {
-							ui.Show(func() bool {
-								ms.rev.Get()
-								a.statusRev.Get()
-								return a.mobileOpenSessionCount() > 0
-							}, func() {
-								ui.Text(func() string {
-									ms.rev.Get()
-									a.statusRev.Get()
-									return strconv.Itoa(a.mobileOpenSessionCount())
-								}).Style(style.FontSize(10), style.FontWeight(700), style.Padding(1, 5), style.Radius(8), style.Background(mc.Primary), style.TextColor(mc.OnPrimary))
-							})
-						}
-					})
-				}
-			})
-		})
+	ui.Show(func() bool { return !handset.KeyboardVisible(c.SafeArea().Get().Bottom) }, func() {
+		items := mobileNavItems()
+		items[1].Badge = func() { a.mobileSessionBadge(mc, false) }
+		colors := handset.IslandColors{SurfaceContainer: mc.SurfaceHigh, SecondaryContainer: mc.SecondaryContainer, OnSecondaryContainer: mc.OnSecondaryContainer, OnSurfaceVariant: mc.OnSurfaceVariant, Outline: mc.OutlineVariant.Alpha(.38)}
+		handset.FloatingIsland("mob", colors, 16, items, func() int { ms.rev.Get(); return ms.navTab }, a.selectMobileNavTab, func() float32 { return 0 })
+	})
+}
+
+// mobileSessionBadge keeps both navigation layouts in sync with open sessions.
+func (a *App) mobileSessionBadge(mc mobileColors, rail bool) {
+	count := func() int { a.mobile.rev.Get(); a.statusRev.Get(); return a.mobileOpenSessionCount() }
+	ui.Show(func() bool { return count() > 0 }, func() {
+		label := ui.Text(func() string { return strconv.Itoa(count()) }).Style(style.FontSize(10), style.FontWeight(700), style.Padding(1, 5), style.Radius(8), style.Background(mc.Primary), style.TextColor(mc.OnPrimary))
+		if rail {
+			label.Style(style.Position(style.Absolute), style.Top(-2), style.Right(4))
+		}
 	})
 }
 
 func (a *App) mobileRailView(mc mobileColors, onRight bool) {
 	c := ui.Current()
 	ms := a.mobile
-	items := mobileNavItems("")
+	items := mobileNavItems()
 	safe := c.SafeArea()
 	railEdges := func() (top, right, railBot, left float32) {
 		insets := safe.Get()
 		top, right, railBot, left = insets.Top, insets.Right, insets.Bottom, insets.Left
-		if railBot > mobileKeyboardThreshold {
+		if handset.KeyboardVisible(railBot) {
 			railBot = 0
 		}
 		return
@@ -445,7 +409,7 @@ func (a *App) mobileRailView(mc mobileColors, onRight bool) {
 				return mc.OnSurfaceVariant
 			}
 			tab := ui.Column().Key("mob-rail-"+strconv.Itoa(idx)).Style(style.Width(style.Fill), style.Height(60), style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.Overflow(style.Clip), m3Morph(mobileNavPillRadius)).
-				Role(ui.RoleTab).Label(dest.label).Checked(onFn)
+				Role(ui.RoleTab).Label(dest.Label).Checked(onFn)
 			mobile.Ink(tab)
 			tab.Children(func() {
 				pill := ui.Box().Key("mob-rail-pill-"+strconv.Itoa(idx)).Style(
@@ -460,22 +424,12 @@ func (a *App) mobileRailView(mc mobileColors, onRight bool) {
 					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
 				)
 				pill.Children(func() {
-					ui.Icon(dest.icon).Style(style.FontSize(20), style.TextColor(fgFn))
+					ui.Icon(dest.Icon).Style(style.FontSize(20), style.TextColor(fgFn))
 					if idx == 1 {
-						ui.Show(func() bool {
-							ms.rev.Get()
-							a.statusRev.Get()
-							return a.mobileOpenSessionCount() > 0
-						}, func() {
-							ui.Text(func() string {
-								ms.rev.Get()
-								a.statusRev.Get()
-								return strconv.Itoa(a.mobileOpenSessionCount())
-							}).Style(style.Position(style.Absolute), style.Top(-2), style.Right(4), style.FontSize(10), style.FontWeight(700), style.Padding(1, 5), style.Radius(8), style.Background(mc.Primary), style.TextColor(mc.OnPrimary))
-						})
+						a.mobileSessionBadge(mc, true)
 					}
 				})
-				ui.Text(dest.label).Style(style.FontSize(11), style.FontWeight(func() style.Weight {
+				ui.Text(dest.Label).Style(style.FontSize(11), style.FontWeight(func() style.Weight {
 					if onFn() {
 						return 600
 					}
@@ -489,7 +443,7 @@ func (a *App) mobileRailView(mc mobileColors, onRight bool) {
 	})
 }
 
-func (a *App) mobileTabBody(mc mobileColors, wide bool) {
+func (a *App) mobileTabBody(mc mobileColors, wide bool, path string) {
 	ms := a.mobile
 	ui.Column().Key("mob-safe-top").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		a.withEngineReady(func() {
@@ -499,11 +453,11 @@ func (a *App) mobileTabBody(mc mobileColors, wide bool) {
 			}, func(tab int) {
 				switch tab {
 				case 0:
-					a.mobileDevicesTab(mc, wide)
+					a.mobileDevicesTab(mc, wide, path == "/device")
 				case 1:
 					a.mobileSessionsTab(mc)
 				case 2:
-					a.mobileSettingsTab(mc, wide)
+					a.mobileSettingsTab(mc, wide, path == "/settings")
 				}
 			})
 		})
@@ -512,11 +466,11 @@ func (a *App) mobileTabBody(mc mobileColors, wide bool) {
 
 // ---- Tab 0: Devices & Device Detail -----------------------------------------
 
-func (a *App) mobileDevicesTab(mc mobileColors, wide bool) {
+func (a *App) mobileDevicesTab(mc mobileColors, wide, detail bool) {
 	ms := a.mobile
 	if wide {
 		ui.Row().Key("mob-dev-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			ui.Column().Key("mob-dev-left").Style(style.Width(372), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("mob-dev-left").Style(style.Width(372), style.MaxWidth(style.Percent(44)), style.Height(style.Fill)).Children(func() {
 				a.mobileDevicesList(mc, true)
 			})
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
@@ -540,6 +494,10 @@ func (a *App) mobileDevicesTab(mc mobileColors, wide bool) {
 				})
 			})
 		})
+		return
+	}
+	if !detail {
+		a.mobileDevicesList(mc, false)
 		return
 	}
 	ui.DynamicOn(func() string {
@@ -570,7 +528,9 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 				word, col := a.networkState()
 				pill := m3StatusChip(mc, "mob-net-chip", word, col, true)
 				pill.OnClick(func() {
+					a.mu.Lock()
 					ms.navTab = 2
+					a.mu.Unlock()
 					ms.settingsPage = mobSetNetworks
 					ms.settingsOpen = true
 					ms.bump()
@@ -581,7 +541,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 	})
 
 	devCtx := ui.Current()
-	ui.ScrollView().Key("mob-dev-scroll").TrackScroll(ms.devListScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+	ms.scroll.Track(ui.ScrollView().Key("mob-dev-scroll"), "mob-dev-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 		return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(devCtx), Left: 16}
 	}), style.Gap(12)).Children(func() {
 		// Legacy AI discontinued notice (only shown when leftover AI files/prefs remain).
@@ -662,7 +622,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 			a.addMobileRecentTarget(raw)
 			a.mobileConnectTarget(devID, addr)
 		}
-		ui.Column().Key("mob-connect-box").Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerHigh), style.Gap(10)).Children(func() {
+		ui.Column().Key("mob-connect-box").Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(mobileCardRadius), style.Background(mc.SurfaceHigh), style.Gap(10)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.TextInput(targetSig).Placeholder(L.MobileConnectHint()).
 					OnSubmit(connectNow).OnChange(func() {
@@ -671,7 +631,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 					a.mu.Unlock()
 				}).
 					Key("mob-conn-in").Label(L.MobileConnectHint()).
-					Style(style.Grow(1), style.MinWidth(0), style.Radius(mobileBtnRadius), style.Background(mc.SurfaceContainerLowest), style.BorderWidth(0), style.BorderColor(style.Transparent), style.FontFeatures("tnum"))
+					Style(style.Grow(1), style.MinWidth(0), style.Radius(mobileBtnRadius), style.Background(mc.SurfaceLowest), style.BorderWidth(0), style.BorderColor(style.Transparent), style.FontFeatures("tnum"))
 				ui.Dynamic(func() {
 					raw := targetSig.Get()
 					a.statusRev.Get()
@@ -696,7 +656,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(6)).Key("mob-recent-targets").Children(func() {
 					for i, rt := range recentTargets {
 						rt := rt
-						ch := ui.ButtonBase().Key("mob-rt-"+strconv.Itoa(i)).Style(style.Height(32), style.Padding(0, 12), style.Radius(mobileChipRadius), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(rt)
+						ch := ui.ButtonBase().Key("mob-rt-"+strconv.Itoa(i)).Style(style.Height(32), style.Padding(0, 12), style.Radius(mobileChipRadius), style.Background(mc.SurfaceLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.5)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(rt)
 						mobile.Ink(ch)
 						ch.Children(func() {
 							ui.Text(rt).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(mc.OnSurfaceVariant), style.NoWrap(true))
@@ -777,7 +737,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 				r := r
 				path, on := onlineMap[r.id]
 				selected := masterPane && ms.selectedDev == r.id
-				cardBg := mc.SurfaceContainerLow
+				cardBg := mc.SurfaceLow
 				borderCol := mc.OutlineVariant.Alpha(0.45)
 				var borderW float32 = 1
 				if selected {
@@ -816,7 +776,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 							ui.Text(sub).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
 						})
 						if slices.Contains(r.features, "wake") {
-							m3IconButton("mob-wake-"+r.id, shellSun, L.MobileActionWake(), mc.OnSurfaceVariant, mc.SurfaceContainerHigh).OnClick(func() {
+							m3IconButton("mob-wake-"+r.id, shellSun, L.MobileActionWake(), mc.OnSurfaceVariant, mc.SurfaceHigh).OnClick(func() {
 								a.wakeHost(r.id)
 							})
 						}
@@ -848,9 +808,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 					})
 				})
 				card.OnClick(func() {
-					ms.selectedDev = r.id
-					ms.bump()
-					a.homeVisibilityChanged()
+					a.selectMobileDevice(r.id)
 				})
 			}
 
@@ -861,9 +819,9 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 					ui.Text(L.MobileOthersTitle()).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant), style.Margin(8, 0, 0, 2))
 					for _, o := range others {
 						o := o
-						row := ui.Row().Key("mob-other-"+o.id).Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(12, 14), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant), style.BorderStyle(style.Dashed), style.Align(style.Center), style.Gap(12))
+						row := ui.Row().Key("mob-other-"+o.id).Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(12, 14), style.Radius(mobileCardRadius), style.Background(mc.SurfaceLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant), style.BorderStyle(style.Dashed), style.Align(style.Center), style.Gap(12))
 						row.Children(func() {
-							ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19), style.Background(mc.SurfaceContainerHigh), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19), style.Background(mc.SurfaceHigh), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 								ui.Icon(kindDesktop).Style(style.FontSize(18), style.TextColor(mc.OnSurfaceVariant))
 							})
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -911,7 +869,7 @@ func (a *App) mobileCompactStatusStrip(mc mobileColors, devID string, w *localap
 						ui.Text(f.value).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.SingleLine(true))
 						ui.Text(f.unit).Style(style.FontSize(10), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true), style.Padding(0, 0, 1, 0))
 					})
-					ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(mc.SurfaceContainerHighest)).Children(func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(mc.SurfaceHighest)).Children(func() {
 						ui.Box().Style(style.Height(4), style.Width(style.Percent(f.fill*100)), style.Radius(2), style.Background(f.col))
 					})
 				})
@@ -943,10 +901,7 @@ func (a *App) mobileOpenDesktop(device, address string) {
 func (a *App) mobileOpenNanokvm(device, address string) {
 	key := a.connectNanokvm(device, address)
 	if a.mobile != nil {
-		a.mobile.activeSession = key
-		a.mobile.bump()
-		a.mobileSyncSessions()
-		a.homeVisibilityChanged()
+		a.selectMobileSession(key)
 	}
 }
 
@@ -957,10 +912,7 @@ func (a *App) mobileOpenService(device, address, service string) {
 	}
 	key := a.openService(device, address, service)
 	if a.mobile != nil {
-		a.mobile.activeSession = key
-		a.mobile.bump()
-		a.mobileSyncSessions()
-		a.homeVisibilityChanged()
+		a.selectMobileSession(key)
 	}
 }
 
@@ -1039,9 +991,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				Leading: func() {
 					if showBack {
 						m3IconButton("mob-det-back", mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
-							ms.selectedDev = ""
-							ms.bump()
-							a.homeVisibilityChanged()
+							a.selectMobileDevice("")
 						})
 					}
 				},
@@ -1069,9 +1019,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				Leading: func() {
 					if showBack {
 						m3IconButton("mob-det-back", mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
-							ms.selectedDev = ""
-							ms.bump()
-							a.homeVisibilityChanged()
+							a.selectMobileDevice("")
 						})
 					}
 				},
@@ -1081,7 +1029,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 		// ScrollView stays permanently mounted across periodic status refreshes so
 		// the user's scroll position is never reset to the top.
 		detCtx := ui.Current()
-		ui.ScrollView().Key("mob-det-scroll-"+device).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+		ms.scroll.Track(ui.ScrollView().Key("mob-det-scroll-"+device), "mob-det-scroll-"+device).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 			return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(detCtx), Left: 16}
 		}), style.Gap(14)).Children(func() {
 			// 1. Hero identity & summary card (live online chip, latency, uptime).
@@ -1408,9 +1356,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 				rm.OnClick(func() {
 					if a.confirm(L.MobileRemoveDeviceHint(titleFn()), L.MobileRemove()) {
 						a.removeDevice(device)
-						ms.selectedDev = ""
-						ms.bump()
-						a.homeVisibilityChanged()
+						a.selectMobileDevice("")
 					}
 				})
 			})
@@ -1531,7 +1477,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 	})
 
 	sessCtx := ui.Current()
-	ui.ScrollView().Key("mob-sess-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+	ms.scroll.Track(ui.ScrollView().Key("mob-sess-scroll"), "mob-sess-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 		return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(sessCtx), Left: 16}
 	}), style.Gap(10)).Children(func() {
 		ui.Dynamic(func() {
@@ -1569,7 +1515,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 			}
 
 			sessRow := func(key, title, kind, state string, icon *ui.SVG, onOpen, onClose func()) {
-				row := ui.Row().Key("mob-srow-"+key).Style(style.Width(style.Fill), style.MinHeight(70), style.Padding(12, 16), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip))
+				row := ui.Row().Key("mob-srow-"+key).Style(style.Width(style.Fill), style.MinHeight(70), style.Padding(12, 16), style.Radius(mobileCardRadius), style.Background(mc.SurfaceLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip))
 				mobile.Ink(row)
 				row.Children(func() {
 					badge := ui.Box().Style(style.Width(44), style.Height(44), style.Radius(22), style.Background(mc.PrimaryContainer), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
@@ -1589,7 +1535,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 							m3StatusChip(mc, "sr-"+key, state, col, false)
 						})
 					})
-					m3IconButton("mob-sclose-"+key, paneClose, L.MobileDisconnect(), mc.OnSurfaceVariant, mc.SurfaceContainerHigh).OnClick(func() {
+					m3IconButton("mob-sclose-"+key, paneClose, L.MobileDisconnect(), mc.OnSurfaceVariant, mc.SurfaceHigh).OnClick(func() {
 						onClose()
 					})
 				})
@@ -1610,9 +1556,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 				st := v.phase.State
 				v.mu.Unlock()
 				sessRow(v.tabKey(), v.title, kind, st, ic, func() {
-					ms.activeSession = v.tabKey()
-					ms.bump()
-					a.mobileSyncSessions()
+					a.selectMobileSession(v.tabKey())
 				}, func() {
 					v.disconnect()
 					ms.bump()
@@ -1626,9 +1570,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 				st := ts.state
 				ts.mu.Unlock()
 				sessRow(key, ts.name, L.MobileServiceSsh(), st, kindSSH, func() {
-					ms.activeSession = key
-					ms.bump()
-					a.mobileSyncSessions()
+					a.selectMobileSession(key)
 				}, func() {
 					a.mobileCloseSSH(key)
 					ms.bump()
@@ -1646,9 +1588,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 					ic = kindVNC
 				}
 				sessRow(s.tabKey(), s.name, s.kind, st, ic, func() {
-					ms.activeSession = s.tabKey()
-					ms.bump()
-					a.mobileSyncSessions()
+					a.selectMobileSession(s.tabKey())
 				}, func() {
 					s.disconnect()
 					ms.bump()
@@ -1666,16 +1606,16 @@ type mobileSettingsKey struct {
 	pg   mobileSettingsPage
 }
 
-func (a *App) mobileSettingsTab(mc mobileColors, wide bool) {
+func (a *App) mobileSettingsTab(mc mobileColors, wide, detail bool) {
 	ms := a.mobile
 	if wide {
 		// Keep the wide split and left category ScrollView permanently mounted
 		// across page switches so tapping a lower category never snaps scroll to top.
 		catsCtx := ui.Current()
 		ui.Row().Key("mob-set-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			ui.Column().Key("mob-set-left").Style(style.Width(296), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("mob-set-left").Style(style.Width(296), style.MaxWidth(style.Percent(43)), style.Height(style.Fill)).Children(func() {
 				m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
-				ui.ScrollView().Key("mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+				ms.scroll.Track(ui.ScrollView().Key("mob-set-cats"), "mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 					return style.Edges{Top: 8, Right: 12, Bottom: a.mobileNavInset(catsCtx), Left: 12}
 				}), style.Gap(4)).Children(func() {
 					ui.Dynamic(func() {
@@ -1730,7 +1670,7 @@ func (a *App) mobileSettingsTab(mc mobileColors, wide bool) {
 
 	ui.DynamicOn(func() mobileSettingsKey {
 		ms.rev.Get()
-		return mobileSettingsKey{open: ms.settingsOpen, pg: ms.settingsPage}
+		return mobileSettingsKey{open: detail, pg: ms.settingsPage}
 	}, func(k mobileSettingsKey) {
 		a.mobileSettingsCompactBody(mc, k.open, k.pg)
 	})
@@ -1801,7 +1741,7 @@ func (a *App) mobileSettingsCompactBody(mc mobileColors, open bool, pg mobileSet
 	if !open {
 		m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
 		setCtx := ui.Current()
-		ui.ScrollView().Key("mob-set-menu").TrackScroll(ms.setMenuScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
+		ms.scroll.Track(ui.ScrollView().Key("mob-set-menu"), "mob-set-menu").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
 			return style.Edges{Top: 10, Right: 16, Bottom: a.mobileNavInset(setCtx), Left: 16}
 		}), style.Gap(8)).Children(func() {
 			ui.Dynamic(func() {
@@ -1811,7 +1751,7 @@ func (a *App) mobileSettingsCompactBody(mc mobileColors, open bool, pg mobileSet
 				a.uiRev.Get()
 				for _, cat := range a.mobileSettingsCats() {
 					cat := cat
-					row := ui.Row().Key("mob-smenu-"+strconv.Itoa(int(cat.p))).Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(12, 16), style.Radius(mobileCardRadius), style.Background(mc.SurfaceContainerLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip))
+					row := ui.Row().Key("mob-smenu-"+strconv.Itoa(int(cat.p))).Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(12, 16), style.Radius(mobileCardRadius), style.Background(mc.SurfaceLow), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)), style.Align(style.Center), style.Gap(12), style.Overflow(style.Clip))
 					mobile.Ink(row)
 					row.Children(func() {
 						badge := ui.Box().Style(style.Width(40), style.Height(40), style.Radius(20), style.Background(mc.PrimaryContainer), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
@@ -1882,13 +1822,13 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		if !loaded && !busy {
 			a.loadNetworks()
 		}
-		ui.ScrollView().Key("mob-pg-net").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-net"), "mob-pg-net").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
 			a.networkSummary()
 			a.networksSection()
 			a.advancedSection()
 		})
 	case mobSetKeys:
-		ui.ScrollView().Key("mob-pg-keys").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-keys"), "mob-pg-keys").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
 			a.keysSettings()
 		})
 	case mobSetDevice:
@@ -1904,7 +1844,7 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 				_, _ = a.requestWith(localapi.Request{Type: localapi.RequestNameSet, Name: &nm})
 			}()
 		}
-		ui.ScrollView().Key("mob-pg-dev").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-dev"), "mob-pg-dev").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-id-box").Children(func() {
 				ui.Text(L.MobileDeviceId()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
 				ui.Dynamic(func() {
@@ -2006,7 +1946,7 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		}
 		cszSig := ui.NewSignal(csz64)
 
-		ui.ScrollView().Key("mob-pg-input").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-input"), "mob-pg-input").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-in-card").Style(style.Gap(14)).Children(func() {
 				ui.Text(L.ViewerPointer()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
 				ui.Dynamic(func() {
@@ -2151,7 +2091,7 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		})
 
 	case mobSetAppearance:
-		ui.ScrollView().Key("mob-pg-app").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-app"), "mob-pg-app").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-app-card").Style(style.Gap(14)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.MinHeight(48), style.Align(style.Center)).Children(func() {
 					ui.Text(L.MobileLanguage()).Style(style.FontWeight(500), style.TextColor(mc.OnSurface), style.Grow(1))
@@ -2239,7 +2179,7 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		})
 
 	case mobSetDiagnostics:
-		ui.ScrollView().Key("mob-pg-diag").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-diag"), "mob-pg-diag").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			m3Card(mc, "mob-diag-card").Style(style.Gap(10)).Children(func() {
 				ui.Dynamic(func() {
 					a.prefsRev.Get()
@@ -2314,7 +2254,7 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		})
 
 	case mobSetAbout:
-		ui.ScrollView().Key("mob-pg-about").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-pg-about"), "mob-pg-about").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(14)).Children(func() {
 			a.aboutView()
 		})
 	}

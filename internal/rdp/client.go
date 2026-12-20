@@ -427,7 +427,10 @@ func (c *Client) Close() error {
 	return c.writeErr
 }
 
+// shutdown drains the disconnect and interrupts stalled writes, including TLS shutdown.
 func (c *Client) shutdown() {
+	force := time.AfterFunc(time.Second, func() { _ = c.transport.tcp.Close() })
+	defer force.Stop()
 	c.outbox.Close(net.ErrClosed)
 	<-c.writerDone
 	_ = c.transport.conn.Close()

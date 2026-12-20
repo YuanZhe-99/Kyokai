@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"io"
 	"strconv"
 	"unicode/utf16"
@@ -180,17 +181,23 @@ func swapUTF16Order(data []byte) []byte {
 	return swapped
 }
 
+// inflatePasteboard verifies the declared length, including sync-flushed Apple streams.
 func inflatePasteboard(compressed []byte, size uint32) ([]byte, error) {
-	if size == 0 {
+	if size == 0 && len(compressed) == 0 {
 		return nil, nil
 	}
 	reader, err := zlib.NewReader(bytes.NewReader(compressed))
 	if err != nil {
 		return nil, err
 	}
-	archive, err := io.ReadAll(io.LimitReader(reader, int64(size)))
-	if err == nil && len(archive) != int(size) {
-		err = io.ErrUnexpectedEOF
+	defer reader.Close()
+	archive, err := io.ReadAll(io.LimitReader(reader, int64(size)+1))
+	if len(archive) != int(size) {
+		return nil, E.New("rfb: pasteboard does not match declared length ", size)
+	}
+	// The sender may use Z_SYNC_FLUSH without a final zlib checksum.
+	if errors.Is(err, io.ErrUnexpectedEOF) && bytes.HasSuffix(compressed, []byte{0, 0, 0xff, 0xff}) {
+		err = nil
 	}
 	return archive, err
 }
@@ -347,11 +354,11 @@ func (c *Client) receiveCutText() error {
 		return err
 	}
 	length := int32(binary.BigEndian.Uint32(header[3:]))
+	if length < -maximumPasteboard || length > maximumPasteboard {
+		return E.New("rfb: cut text length ", length, " is outside the 100 MiB limit")
+	}
 	if length < 0 {
 		return c.stream.discard(int(-length))
-	}
-	if length > maximumPasteboard {
-		return E.New("rfb: cut text of ", length, " bytes is over the 100 MiB limit")
 	}
 	text, err := c.stream.bytes(int(length))
 	if err != nil {

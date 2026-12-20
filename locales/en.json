@@ -1444,6 +1444,8 @@
   "RunModeBackgroundAbout": "The helper also lets devices in before anyone signs in.",
   "RunModeCancelled": "The administrator prompt was cancelled.",
   "RunModeChanged": "Run mode changed.",
+  "RunModeSaveFailed": "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again.",
+  "RunModeServiceFailed": "Your Device ID moved. Check the helper and the active mode in Settings before retrying.",
   "RunModeFollow": "Follow Kyokai",
   "RunModeFollowAbout": "While Kyokai runs, a helper that can also show and use sign-in and administrator prompts.",
   "RunModeInUse": "In use",

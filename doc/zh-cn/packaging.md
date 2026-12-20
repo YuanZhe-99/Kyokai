@@ -21,6 +21,10 @@ x64）；macOS 目标需要 Mac；Linux 目标需要同架构的 Linux 主机，
 
 ## 签名
 
+Windows 和 Linux 在配置 `KYOKAI_SIGNING_KEY` 时由 `scripts/build.sh` 在链接阶段设置 `internal/bundlesig.RequireSigned`。
+此时移除清单与签名会使安装失败。只有显式提权安装且无任何签名文件的开发构建可使用未签名二进制文件。
+`tools/sign` 保留 `keygen` 和 `bundle`，向 `signcli` 提供 Kyokai 的密钥变量名与文件清单。可选的 `release.pqpub` 目前为空。
+
 - **更新：** Ed25519（MyGo 更新器）；归档覆盖整个应用，包括核心库。
 - **macOS 代码签名：** 发布版本使用维护者的 Apple Development 证书（免费的 Personal Team，因此带 Team ID），在 runner 上导入临时钥匙串；工作流按该身份的 SHA-1 签名（在本地由 `MYGO_SIGN` 指定它）。有 Team ID 时，屏幕录制与辅助功能的授权以及钥匙串的“始终允许”都会跨构建与更新保留（已在 macOS 27 上确认）。应用未经公证，因此首次启动时 Gatekeeper 仍会要求“仍要打开”。证书有效期一年：在 Xcode 中续期，导出 `.p12` 并替换两个密钥。`packaging/macos/app.entitlements` 与
   `packaging/macos/engine.entitlements`（`bin/kyokai-svc` 与 `bin/Kyokai Helper.app` 的 `macos.helperEntitlements`）在 hardened runtime 下关闭库验证，并允许麦克风与摄像头（NanoKVM USB 的采集卡，`mygo.json` 与

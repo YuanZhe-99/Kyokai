@@ -3,6 +3,7 @@ package localapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -117,8 +118,95 @@ func TestStopEndsIdleConnections(t *testing.T) {
 	}
 }
 
+// attachedSession holds a status subscription open until the server or client cancels it.
+type attachedSession struct {
+	ownerTier
+	ready chan struct{}
+}
+
+// Stream signals that the listener may close with an attached client.
+func (s attachedSession) Stream(ctx context.Context, _ Request, _ func(Response) error) {
+	close(s.ready)
+	<-ctx.Done()
+}
+
+// TestListenerFailureEndsSessions verifies that an unexpected listener error releases the engine.
+func TestListenerFailureEndsSessions(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ky")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "a.sock")
+	ln, err := ListenWith(ListenOptions{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	h := attachedSession{ready: make(chan struct{})}
+	go func() {
+		ended <- ServeWith(ctx, ln, h, Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: CurrentSID()})
+	}()
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := writeRequest(conn, Request{Type: RequestSessionAttach}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-h.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not attach")
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("listener error lost: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed listener still waiting for the attached session")
+	}
+}
+
 // served counts the requests that reached it.
 type served struct{ n *atomic.Int32 }
+
+// TestUnknownRequestNeverReachesHandler checks the protocol boundary even with a permissive handler.
+func TestUnknownRequestNeverReachesHandler(t *testing.T) {
+	var calls atomic.Int32
+	c := NewClient(serve(t, served{&calls}))
+	if _, err := c.Do(t.Context(), Request{Type: "unregistered"}); err == nil || calls.Load() != 0 {
+		t.Fatal("unregistered request reached the handler")
+	}
+}
+
+// TestListenPreservesNonSocket checks the contents of a pre-existing regular file.
+func TestListenPreservesNonSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ky")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "e.sock")
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := ListenWith(ListenOptions{Path: path}); err == nil {
+		ln.Close()
+		t.Error("replaced a non-socket")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
+		t.Error("original file lost")
+	}
+}
 
 func (s served) Handle(context.Context, Request) Response { s.n.Add(1); return Response{OK: true} }
 
@@ -146,6 +234,22 @@ func serve(t *testing.T, h Handler) string {
 	}()
 	t.Cleanup(func() { cancel(); <-done; os.RemoveAll(dir) })
 	return path
+}
+
+// TestAndroidClipboardRequestLimit checks the Android image encoder's byte
+// budget against the v2 request writer and a real bounded local socket.
+func TestAndroidClipboardRequestLimit(t *testing.T) {
+	const maxLocalPngBytes = 786387 // ClipImageReader.kt
+	var accepted atomic.Int32
+	client := NewClient(serve(t, served{&accepted}))
+	client.Timeout = 10 * time.Second
+	for _, size := range []int{maxLocalPngBytes, maxLocalPngBytes + 1} {
+		data := base64.StdEncoding.EncodeToString(make([]byte, size))
+		_, err := client.Do(t.Context(), Request{Type: RequestAndroidClipboard, ClipboardPNG: data})
+		if (err == nil) != (size == maxLocalPngBytes) || accepted.Load() != 1 {
+			t.Fatalf("%d byte clipboard request, dispatches %d, error %v", size, accepted.Load(), err)
+		}
+	}
 }
 
 // A client of a socket RequireServer names sends nothing to a program that

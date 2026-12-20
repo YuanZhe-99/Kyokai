@@ -14,11 +14,13 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
-	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/Kyokai/internal/version"
+	"github.com/YuanZhe-99/MyGo-Helper/bundlesig"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
+	"github.com/YuanZhe-99/MyGo-Helper/service"
 )
 
 // ServiceName is the Windows service of the helper.
@@ -30,24 +32,40 @@ const FirewallRule = "Kyokai helper"
 
 // removeFirewallRule deletes the helper's firewall rule, if there is one.
 func removeFirewallRule() {
-	_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+FirewallRule).Run()
+	_ = exec.Command(netsh, "advfirewall", "firewall", "delete", "rule", "name="+FirewallRule).Run()
 }
 
-// BinDir holds the helper's administrator-owned copies of the app's files,
-// so a user cannot swap what the service runs.
-var BinDir = filepath.Join(os.Getenv("ProgramFiles"), "Kyokai", "helper")
+// BinDir and StateDir are fixed administrator-controlled paths. No environment fallback is safe.
+var BinDir, root, StateDir, SocketPath, netsh, folderErr = servicePaths()
 
-// root is the helper's data folder: SYSTEM and Administrators only, except
-// that users may open it to reach the socket.
-var root = filepath.Join(os.Getenv("ProgramData"), "Kyokai")
+// servicePaths resolves the Windows deployment and firewall tool paths through native APIs.
+func servicePaths() (bin, data, state, socket, tool string, err error) {
+	files, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return
+	}
+	common, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return
+	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return
+	}
+	if !filepath.IsAbs(files) || !filepath.IsAbs(common) || !filepath.IsAbs(sys) {
+		err = errors.New("invalid Windows system folder")
+		return
+	}
+	bin = filepath.Join(files, "Kyokai", "helper")
+	data = filepath.Join(common, "Kyokai")
+	return bin, data, filepath.Join(data, "state"), filepath.Join(data, "ctl.sock"), filepath.Join(sys, "netsh.exe"), nil
+}
 
-// StateDir is the helper's state: identity, secrets (DPAPI as SYSTEM),
-// trusted devices, logs.
-var StateDir = filepath.Join(root, "state")
-
-// SocketPath is the helper's local API socket. Every local user can
-// connect; the helper serves only the operator and the group.
-var SocketPath = filepath.Join(root, "ctl.sock")
+// configure preserves Kyokai's SCM registration and recovery identity.
+func configure(s *service.Spec) {
+	s.Name, s.DisplayName, s.FirewallRule = ServiceName, "Kyokai helper", FirewallRule
+	s.Description = "Lets Kyokai show and operate this computer's sign-in and administrator prompts."
+}
 
 // Elevated reports whether this process has administrator rights (an
 // elevated token; the service runs as SYSTEM).
@@ -87,22 +105,38 @@ func Install(o InstallOptions) error {
 	if !Elevated() {
 		return errors.New("installing the helper needs administrator rights")
 	}
+	if folderErr != nil {
+		return folderErr
+	}
 	if _, err := windows.StringToSid(o.OperatorSID); err != nil {
 		return fmt.Errorf("operator %q: %w", o.OperatorSID, err)
 	}
-	stopService()
-	keepPending()
-	if err := os.MkdirAll(BinDir, 0o755); err != nil {
+	return manager.Install(o.From, true, func(_ string, b bundlesig.Bundle) error {
+		if err := validateInstall(o, b); err != nil {
+			return err
+		}
+		return registerWindows(o, b)
+	})
+}
+
+// registerWindows protects the destination before staging verified bytes and starting SCM.
+func registerWindows(o InstallOptions, b bundlesig.Bundle) error {
+	if err := manager.Spec.StopWindows(false); err != nil {
 		return err
 	}
-	for _, name := range binaries() {
-		src := filepath.Join(o.From, name)
-		if !fileExists(src) {
-			return fmt.Errorf("install %s: missing in %s", name, o.From)
+	if err := keepPending(); err != nil {
+		return err
+	}
+	for _, dir := range []string{filepath.Dir(BinDir), BinDir} {
+		if err := os.Mkdir(dir, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
 		}
-		if err := copyFile(src, filepath.Join(BinDir, name)); err != nil {
-			return fmt.Errorf("install %s: %w", name, err)
+		if err := fsutil.VerifyAdminOnlyPath(dir, true); err != nil {
+			return err
 		}
+	}
+	if err := fsutil.LockDownAdminDir(BinDir, []string{"S-1-5-32-545"}, true, false); err != nil {
+		return err
 	}
 	// A folder someone else made (users may create folders in ProgramData)
 	// is moved aside, never adopted.
@@ -112,56 +146,24 @@ func Install(o InstallOptions) error {
 	if err := prepareDir(StateDir, stateSDDL); err != nil {
 		return err
 	}
+	if err := CheckState(); err != nil {
+		return err
+	}
+	b.Version = version.Version
+	if err := manager.Spec.Replace(b, nil); err != nil {
+		return err
+	}
 	if err := fsutil.WriteJSON(filepath.Join(StateDir, "helper.json"), Settings{OperatorSID: o.OperatorSID, AppDir: o.AppDir}); err != nil {
 		return err
 	}
 	// The helper always tries direct paths, whose UDP sockets Windows
 	// Firewall would otherwise ask about.
 	removeFirewallRule()
-	if out, err := exec.Command("netsh", "advfirewall", "firewall", "add", "rule", "name="+FirewallRule,
+	if out, err := exec.Command(netsh, "advfirewall", "firewall", "add", "rule", "name="+FirewallRule,
 		"dir=in", "action=allow", "program="+svcPath(), "enable=yes", "profile=any").CombinedOutput(); err != nil {
 		return fmt.Errorf("firewall rule: %v: %s", err, out)
 	}
-	m, err := mgr.Connect()
-	if err != nil {
-		return err
-	}
-	defer m.Disconnect()
-	s, err := m.OpenService(ServiceName)
-	if err != nil {
-		s, err = m.CreateService(ServiceName, svcPath(), mgr.Config{
-			DisplayName: "Kyokai helper",
-			Description: "Lets Kyokai show and operate this computer's sign-in and administrator prompts.",
-			StartType:   mgr.StartAutomatic,
-		}, "run", "--host", "helper")
-		if err != nil {
-			return err
-		}
-	}
-	defer s.Close()
-	// Restart after a failure, and after a self-update (which exits).
-	_ = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 2 * time.Second}}, 60)
-	return s.Start()
-}
-
-// stopService stops the helper service if it runs, waiting up to 10 s.
-func stopService() {
-	m, err := mgr.Connect()
-	if err != nil {
-		return
-	}
-	defer m.Disconnect()
-	s, err := m.OpenService(ServiceName)
-	if err != nil {
-		return
-	}
-	defer s.Close()
-	if st, err := s.Control(svc.Stop); err == nil {
-		for i := 0; i < 50 && st.State != svc.Stopped; i++ {
-			time.Sleep(200 * time.Millisecond)
-			st, _ = s.Query()
-		}
-	}
+	return manager.Spec.RegisterWindows(nil)
 }
 
 // Uninstall stops and deletes the service and its files, and with purge
@@ -169,16 +171,22 @@ func stopService() {
 // Side effects: removes the Kyokai folders under Program Files and
 // ProgramData once they are empty.
 func Uninstall(purge bool) error {
+	return manager.Uninstall(purge, uninstallWindows)
+}
+
+// uninstallWindows stops the registered service before removing its private files.
+func uninstallWindows(purge bool) error {
 	if !Elevated() {
 		return errors.New("removing the helper needs administrator rights")
 	}
-	stopService()
-	if m, err := mgr.Connect(); err == nil {
-		if s, err := m.OpenService(ServiceName); err == nil {
-			_ = s.Delete()
-			s.Close()
-		}
-		m.Disconnect()
+	if folderErr != nil {
+		return folderErr
+	}
+	if err := checkRemoval(BinDir, root, StateDir); err != nil {
+		return err
+	}
+	if err := manager.Spec.StopWindows(true); err != nil {
+		return err
 	}
 	removeFirewallRule()
 	if err := removeWithParent(BinDir); err != nil {
@@ -191,55 +199,27 @@ func Uninstall(purge bool) error {
 	return nil
 }
 
-// openService opens the helper's service for queries, which needs no
-// administrator rights.
-// Returns: the service manager's and the service's handles, which the
-// caller closes; an error when either does not open (no helper).
-func openService() (scm, h windows.Handle, err error) {
-	scm, err = windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
-	if err != nil {
-		return 0, 0, err
-	}
-	name, _ := windows.UTF16PtrFromString(ServiceName)
-	h, err = windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
-	if err != nil {
-		windows.CloseServiceHandle(scm)
-		return 0, 0, err
-	}
-	return scm, h, nil
-}
-
 // Installed reports whether the helper's service exists, from the service
 // manager alone: unlike Inspect it starts no process, so the GUI asks it
 // as it starts.
 func Installed() bool {
-	scm, h, err := openService()
-	if err != nil {
-		return false
-	}
-	windows.CloseServiceHandle(h)
-	windows.CloseServiceHandle(scm)
-	return true
+	_, err := service.QueryService(ServiceName)
+	return folderErr == nil && err == nil
 }
 
 // Inspect reports the installed helper with its state and version (`helper
 // status`). It asks only for query rights, so it needs no administrator.
-// Side effects: runs the installed engine for its version, with no window.
+// Side effects: only older installations without metadata need a hidden version command.
 func Inspect() Status {
-	var st Status
-	scm, h, err := openService()
-	if err != nil {
-		return st
+	if folderErr != nil {
+		return Status{}
 	}
-	defer windows.CloseServiceHandle(scm)
-	defer windows.CloseServiceHandle(h)
-	st.Installed = true
-	var q windows.SERVICE_STATUS
-	if windows.QueryServiceStatus(h, &q) == nil {
-		st.Active = q.CurrentState == windows.SERVICE_RUNNING
-	}
-	if out, err := versionCmd().Output(); err == nil {
-		st.Version = strings.TrimSpace(string(out))
+	q := manager.Spec.Inspect()
+	st := Status{Installed: q.Installed, Active: q.Active, Version: q.Version}
+	if st.Installed && st.Version == "" && fsutil.VerifyAdminOnlyPath(svcPath(), false) == nil {
+		if out, err := versionCmd().Output(); err == nil {
+			st.Version = strings.TrimSpace(string(out))
+		}
 	}
 	return st
 }
@@ -260,13 +240,12 @@ func versionCmd() *exec.Cmd {
 // Inputs: from, the app folder a request named (empty: the recorded one;
 // another is refused, updateSource); running, this helper's version.
 // Side effects: writes into BinDir; ends this process a second later.
-// Notes: installs the bytes that were verified, read once (installBundle).
+// Notes: installs the bytes that were verified, read once.
 func SelfUpdate(from, running string) error {
-	b, err := verifiedBundle(from, running)
-	if err != nil {
-		return err
+	if folderErr != nil {
+		return folderErr
 	}
-	if err := installBundle(BinDir, b); err != nil {
+	if err := updateFiles(from, running); err != nil {
 		return err
 	}
 	go func() {
@@ -282,6 +261,17 @@ func SelfUpdate(from, running string) error {
 // Side effects: deletes the KyokaiHelper service and the helper's state;
 // the caller exits right after.
 func Retire() error {
+	return manager.Uninstall(true, retireWindows)
+}
+
+// retireWindows removes the registration from inside the running service.
+func retireWindows(_ bool) error {
+	if err := CheckState(); err != nil {
+		return err
+	}
+	if err := fsutil.VerifyAdminOnlyPath(BinDir, true); err != nil {
+		return err
+	}
 	if m, err := mgr.Connect(); err == nil {
 		if s, err := m.OpenService(ServiceName); err == nil {
 			_ = s.Delete()
@@ -294,7 +284,7 @@ func Retire() error {
 	// its executables) goes when Windows next starts, children before
 	// their folders.
 	_ = os.RemoveAll(root)
-	for _, dir := range []string{root, filepath.Dir(BinDir)} {
+	for _, dir := range []string{root, BinDir} {
 		for _, p := range deepestFirst(dir) {
 			if name, err := windows.UTF16PtrFromString(p); err == nil {
 				_ = windows.MoveFileEx(name, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
@@ -308,23 +298,27 @@ func Retire() error {
 // restart of Windows under the helper's folders (dropPending), so a helper
 // installed again before that restart keeps its files.
 // Side effects: rewrites PendingFileRenameOperations when it held some.
-func keepPending() {
+func keepPending() error {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager`, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
-		return
+		return err
 	}
 	defer k.Close()
 	ops, _, err := k.GetStringsValue("PendingFileRenameOperations")
-	if err != nil {
-		return
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
 	}
-	keep, dropped := dropPending(ops, []string{root, filepath.Dir(BinDir)})
+	if err != nil {
+		return err
+	}
+	keep, dropped := service.DropPending(ops, []string{root, filepath.Dir(BinDir)})
 	switch {
 	case !dropped:
+		return nil
 	case len(keep) == 0:
-		_ = k.DeleteValue("PendingFileRenameOperations")
+		return k.DeleteValue("PendingFileRenameOperations")
 	default:
-		_ = k.SetStringsValue("PendingFileRenameOperations", keep)
+		return k.SetStringsValue("PendingFileRenameOperations", keep)
 	}
 }
 
@@ -404,7 +398,13 @@ func prepareDir(dir, sddl string) error {
 // owned by SYSTEM or Administrators, which no one else may change.
 // Returns: why not, naming the folder.
 func CheckState() error {
+	if folderErr != nil {
+		return folderErr
+	}
 	for _, dir := range []string{root, StateDir} {
+		if err := fsutil.VerifyAdminOnlyPath(dir, true); err != nil {
+			return err
+		}
 		if err := checkTrusted(dir); err != nil {
 			return err
 		}
@@ -422,7 +422,7 @@ func checkTrusted(dir string) error {
 	if err != nil {
 		return err
 	}
-	if !fi.IsDir() || isReparse(fi) {
+	if link, err := fsutil.IsReparseOrSymlink(dir); err != nil || link || !fi.IsDir() {
 		return fmt.Errorf("%s is a link or not a folder", dir)
 	}
 	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
@@ -469,52 +469,17 @@ func trustedSID(sid *windows.SID) bool {
 	return s == sidSystem || s == sidAdmins
 }
 
-// isReparse reports whether fi (from Lstat) is a reparse point: a symbolic
-// link, a junction or a mount point, which could lead anywhere.
-func isReparse(fi fs.FileInfo) bool {
-	d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
-	return fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || ok && d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-// localPath reports whether p is on a local drive (C:\…, not a share or a
-// device path) and no folder on the way is a reparse point that could lead
-// to a share.
-func localPath(p string) bool {
-	vol := filepath.VolumeName(p)
-	if len(vol) != 2 || vol[1] != ':' {
-		return false
-	}
-	for q := filepath.Clean(p); ; {
-		fi, err := os.Lstat(q)
-		if err != nil || isReparse(fi) {
-			return false
-		}
-		up := filepath.Dir(q)
-		if up == q {
-			return true
-		}
-		q = up
-	}
-}
-
 // IsHelper reports whether p, the process listening on SocketPath as a
 // client sees it, is the helper itself: SYSTEM, or (a user cannot read a
 // SYSTEM process's token) the KyokaiHelper service's own process. The GUI
 // checks it before sending anything to the helper (localapi.RequireServer).
 func IsHelper(p localapi.Peer) bool {
-	if p.SID == sidSystem {
-		return true
+	if p.Known || p.SID != "" {
+		return p.SID == sidSystem && p.TrustedToken() && p.Elevated
 	}
-	scm, h, err := openService()
-	if err != nil {
+	if p.PID == 0 || p.Restricted || p.ElevationChecked || p.IntegrityLevel != 0 {
 		return false
 	}
-	defer windows.CloseServiceHandle(scm)
-	defer windows.CloseServiceHandle(h)
-	var st windows.SERVICE_STATUS_PROCESS
-	var need uint32
-	if err := windows.QueryServiceStatusEx(h, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&st)), uint32(unsafe.Sizeof(st)), &need); err != nil {
-		return false
-	}
-	return st.ProcessId != 0 && st.ProcessId == p.PID
+	st, err := service.QueryService(ServiceName)
+	return err == nil && st.ProcessId == p.PID && (st.CurrentState == windows.SERVICE_RUNNING || st.CurrentState == windows.SERVICE_START_PENDING)
 }

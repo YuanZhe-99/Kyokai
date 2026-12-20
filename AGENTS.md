@@ -48,6 +48,41 @@ about to change, verify against the code, then fix the docs in the same commit.
 | English→Chinese terminology | `doc/en-us/translation-guide.md` |
 | Past releases and pinned upstream versions | `doc/en-us/version-history.md` |
 | Per-package and per-crate roles | `doc/en-us/functions/INDEX.md` |
+| Shared controls and helper libraries | [Working with shared Go modules](#working-with-shared-go-modules), `doc/en-us/gui.md`, `doc/en-us/run-modes.md` |
+
+## Working with shared Go modules
+
+Use the versions in `go.mod`. Import public packages from `github.com/YuanZhe-99/MyGo-UI` and
+`github.com/YuanZhe-99/MyGo-Helper`. Read `doc/en-us/architecture.md` and `doc/en-us/functions/INDEX.md`
+under each resolved module directory before extending a component. Keep the module cache read-only.
+
+- **MyGo-UI**. Follow `internal/gui/shell.go` for `chrome.DesktopShell`, `settings.go` for `forms`,
+  `tour.go` for `tour` and `tray.go` for `tray`. Use `mobile`, `reactive` and `theme` from the
+  window that owns the viewer. Keep strings, marks, destinations, permissions and session actions
+  here. Release held input on the old target before rebinding both touchpads. Never replay it.
+- **MyGo-Helper**. Follow `internal/localapi` for `localipc` and `storemove`, `internal/helper` for
+  `service` and `fsutil`, `internal/engine/start_linux.go` for `sealedkey`, and `cmd/kyokai-svc/agent.go`
+  for `sessionagent`. Keep request scopes, service identity, the native agent protocol and the
+  conditions for parking a store in Kyokai. Keep `internal/bundlesig` and `tools/sign` as adapters
+  that supply Kyokai's file list and trust anchors. Never share another product's keys.
+
+For a clean checkout run the following from the module root. To upgrade, first run
+`go get github.com/YuanZhe-99/MyGo-UI@vX.Y.Z` or the equivalent for `MyGo-Helper` with the
+chosen published tag and `GOWORK=off`, then `go mod tidy`. Review both manifest diffs.
+
+```bash
+export GOWORK=off GOFLAGS=
+go mod download
+go mod verify
+go list -m -f '{{.Path}} {{.Version}} {{.Dir}} {{.Replace}}' github.com/YuanZhe-99/MyGo-UI github.com/YuanZhe-99/MyGo-Helper
+go test -mod=readonly -count=1 ./internal/gui ./internal/localapi ./internal/helper ./internal/engine ./internal/bundlesig ./tools/sign
+```
+
+Fix reusable behavior in the library with a regression test. Keep adapters thin. Use an external
+`go.work` only for local integration. With release authorization publish the library on both remotes
+and verify branch and tag CI before recording the dependency bump here. Require both replacements
+to be `<nil>`, run [Verification](#verification), and exercise the real core on the affected platform.
+Check Android bindings after mobile changes. Keep both MIT notices in `THIRD_PARTY_NOTICES.md`.
 
 New concept docs are added with the code they describe; add their rows here in the same commit.
 

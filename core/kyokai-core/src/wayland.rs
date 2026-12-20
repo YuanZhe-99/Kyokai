@@ -1367,6 +1367,39 @@ fn wayland_text_slices(text: &str, max_chars: usize) -> Vec<&str> {
 mod tests {
     use super::*;
 
+    /// A pointer request must return even while the host decides whether to share a screen.
+    #[test]
+    fn pointer_does_not_wait_for_portal_consent() {
+        // A parallel capture test can already be holding STATE while asking the real desktop.
+        const CHILD: &str = "KYOKAI_TEST_WAYLAND_POINTER";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wayland::tests::pointer_does_not_wait_for_portal_consent",
+                ])
+                .env(CHILD, "1")
+                .env("XDG_SESSION_TYPE", "wayland")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        }
+        assert_eq!(crate::linux::session(), crate::linux::Session::Wayland);
+        let consent = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::linux::pointer());
+        });
+        let reply = rx.recv_timeout(Duration::from_secs(2));
+        drop(consent);
+        assert_eq!(reply, Ok(None));
+    }
+
     #[test]
     fn wayland_text_slices_respect_char_boundaries() {
         assert!(wayland_text_slices("", 4).is_empty());

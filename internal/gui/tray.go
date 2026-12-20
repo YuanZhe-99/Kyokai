@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/tray"
+
 	_ "embed"
 	"runtime"
 	"slices"
@@ -25,9 +27,6 @@ var trayGlyph []byte
 var trayGlyphBlack []byte
 
 const (
-	// trayDoubleClickWindow is the disambiguation window separating a single
-	// left click (toggle quick panel) from a double click (focus main window).
-	trayDoubleClickWindow = 250 * time.Millisecond
 	// trayPanelW and trayPanelMaxH bound the native tray quick panel flyout.
 	trayPanelW    float32 = 340
 	trayPanelMaxH float32 = 540
@@ -45,110 +44,6 @@ func trayIcon(light bool) []byte {
 	return trayGlyph
 }
 
-// trayClickRouter is a main-thread-only state machine that disambiguates
-// single left-clicks (toggle quick panel), double left-clicks (focus main
-// window with zero panel flash), and right-clicks (cancel timer, close panel,
-// open native menu).
-type trayClickRouter struct {
-	now         func() time.Time
-	after       func(time.Duration, func())
-	openPanel   func()
-	closePanel  func()
-	focusWindow func()
-	panelOpen   func() bool
-
-	timerGen uint64
-	pending  bool
-	closedAt time.Time
-}
-
-// newTrayClickRouter wires a trayClickRouter onto the main thread using
-// mygo.RunOnMain for delayed single-click callbacks.
-func newTrayClickRouter(openPanel, closePanel, focusWindow func(), panelOpen func() bool) *trayClickRouter {
-	return &trayClickRouter{
-		now: time.Now,
-		after: func(d time.Duration, fn func()) {
-			time.AfterFunc(d, func() { mygo.RunOnMain(fn) })
-		},
-		openPanel:   openPanel,
-		closePanel:  closePanel,
-		focusWindow: focusWindow,
-		panelOpen:   panelOpen,
-	}
-}
-
-// Click handles one left click on the tray icon (main thread only).
-func (r *trayClickRouter) Click() {
-	if r == nil {
-		return
-	}
-	now := r.now()
-	if r.panelOpen() {
-		r.Cancel()
-		r.closedAt = now
-		r.closePanel()
-		return
-	}
-	if r.pending {
-		r.Cancel()
-		r.closedAt = time.Time{}
-		r.focusWindow()
-		return
-	}
-	if !r.closedAt.IsZero() && now.Sub(r.closedAt) <= trayDoubleClickWindow {
-		r.closedAt = time.Time{}
-		r.focusWindow()
-		return
-	}
-	r.pending = true
-	r.timerGen++
-	gen := r.timerGen
-	r.after(trayDoubleClickWindow, func() { r.fire(gen) })
-}
-
-// fire runs when the single-click timer expires on the main thread. A stale
-// timer generation (already cancelled or superseded) is ignored.
-func (r *trayClickRouter) fire(gen uint64) {
-	if !r.pending || gen != r.timerGen {
-		return
-	}
-	r.pending = false
-	if !r.panelOpen() {
-		r.openPanel()
-	}
-}
-
-// PanelClosed records that the quick panel closed (including macOS NSPopover
-// dismissing before OnClick fires when clicking the menu bar icon).
-func (r *trayClickRouter) PanelClosed() {
-	if r == nil {
-		return
-	}
-	r.closedAt = r.now()
-}
-
-// RightClick cancels any pending single-click timer and closes an open quick
-// panel before the native context menu pops up.
-func (r *trayClickRouter) RightClick() {
-	if r == nil {
-		return
-	}
-	r.Cancel()
-	r.closedAt = time.Time{}
-	if r.panelOpen() {
-		r.closePanel()
-	}
-}
-
-// Cancel invalidates any pending single-click timer without changing closedAt.
-func (r *trayClickRouter) Cancel() {
-	if r == nil || !r.pending {
-		return
-	}
-	r.pending = false
-	r.timerGen++
-}
-
 // trayPanelSignals isolates a mounted quick panel's reactive subscriptions
 // from the main window's signal tree so closing the panel never disturbs main
 // window updates or cleanup.
@@ -160,26 +55,14 @@ type trayPanelSignals struct {
 // panel and removes only itself in ui.OnCleanup (never touching App.uiRev,
 // App.statusRev, App.prefsRev, App.toastRev, or App.window).
 func (a *App) initTraySignals() *trayPanelSignals {
-	ts := &trayPanelSignals{rev: ui.NewSignal(uint64(0))}
-	a.mu.Lock()
-	a.traySigs = append(a.traySigs, ts)
-	a.mu.Unlock()
-	ui.OnCleanup(func() {
-		a.mu.Lock()
-		a.traySigs = slices.DeleteFunc(a.traySigs, func(x *trayPanelSignals) bool { return x == ts })
-		a.mu.Unlock()
+	return a.traySigs.Mount(func() *trayPanelSignals {
+		return &trayPanelSignals{rev: ui.NewSignal(uint64(0))}
 	})
-	return ts
 }
 
-// bumpTrayPanels notifies every mounted quick panel instance.
+// bumpTrayPanels notifies only mounted panels on the main thread.
 func (a *App) bumpTrayPanels() {
-	a.mu.Lock()
-	sigs := slices.Clone(a.traySigs)
-	a.mu.Unlock()
-	for _, ts := range sigs {
-		bumpSignal(ts.rev)
-	}
+	a.traySigs.Update(func(ts *trayPanelSignals) { bumpSignal(ts.rev) })
 }
 
 // Tray owns the status icon, its click/double-click router, its native
@@ -188,7 +71,7 @@ func (a *App) bumpTrayPanels() {
 type Tray struct {
 	app    *App
 	tray   *mygo.Tray
-	router *trayClickRouter
+	router *tray.ClickRouter
 	panel  *mygo.Window
 	last   string
 	// light is whether the black glyph is shown (a light taskbar).
@@ -213,7 +96,7 @@ func (a *App) NewTray() *Tray {
 		return nil
 	}
 	tr := &Tray{app: a, tray: t, last: "-", light: light}
-	tr.router = newTrayClickRouter(tr.openPanel, tr.ClosePanel, a.Focus, tr.isPanelOpen)
+	tr.router = tray.NewClickRouter(tr.openPanel, tr.ClosePanel, a.Focus, tr.isPanelOpen)
 	t.OnClick(func() { tr.router.Click() })
 	if !trayUsesPersistentMenu(runtime.GOOS) {
 		t.OnRightClick(tr.onRightClick)
@@ -420,25 +303,9 @@ func trayPanelSurface(c *ui.Context, body func()) {
 		ui.Column().Key("tray-panel-surface").Style(
 			style.Width(style.Fill),
 			style.Overflow(style.Clip),
-			style.Background(func() style.Color {
-				if c.Vibrancy().Get() {
-					return style.Transparent
-				}
-				return c.Theme().Surface
+			style.Dynamic(func() style.Attr {
+				return tray.PanelChrome(c.Vibrancy().Get(), runtime.GOOS, cardRadius)
 			}),
-			style.Radius(func() float32 {
-				if c.Vibrancy().Get() || runtime.GOOS == "windows" {
-					return 0
-				}
-				return cardRadius
-			}),
-			style.BorderWidth(func() float32 {
-				if c.Vibrancy().Get() || runtime.GOOS == "windows" {
-					return 0
-				}
-				return 1
-			}),
-			style.BorderColor(style.Palette.Border),
 		).Children(body)
 	})
 }

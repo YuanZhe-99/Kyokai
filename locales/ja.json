@@ -941,6 +941,8 @@
   "RunModeBackgroundAbout": "ヘルパーが、誰かがサインインする前でもデバイスを受け入れます。",
   "RunModeCancelled": "管理者の確認がキャンセルされました。",
   "RunModeChanged": "実行モードを変更しました。",
+  "RunModeSaveFailed": "デバイス ID を移行しましたが、選択を保存できませんでした。空き容量と書き込み権限を確認してから再試行してください。",
+  "RunModeServiceFailed": "デバイス ID を移行しました。設定でヘルパーと現在の実行モードを確認してから再試行してください。",
   "RunModeFollow": "Kyokai と連動",
   "RunModeFollowAbout": "Kyokai の実行中、サインイン画面や管理者の確認も表示して操作できるヘルパー。",
   "RunModeInUse": "使用中",

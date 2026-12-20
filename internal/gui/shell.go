@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"github.com/YuanZhe-99/MyGo-UI/chrome"
+
 	"image"
 	"runtime"
 	"slices"
@@ -116,55 +118,23 @@ func (a *App) shellView(vw *viewerWindow) {
 				})
 			})
 		default:
-			navMode := func() string {
-				a.prefsRev.Get()
-				return a.effectiveNavLayout()
-			}
-			ui.DynamicOn(navMode, func(layout string) {
-				if layout == "top" {
-					ui.Column().Key("shell-top").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-						a.topTabsView(vw)
-						ui.Column().Key("main").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, paneMargin/2, paneMargin/2, paneMargin/2)).Children(func() {
-							a.bannersView()
-							vw.panesView()
-							a.toastView()
-						})
-					})
-					return
-				}
-				ui.Row().Key("shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-					a.sidebarView(vw)
-					ui.Column().Key("main").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(func() s.Edges {
-						a.prefsRev.Get()
-						a.mu.Lock()
-						hidden := a.prefs.SidebarHidden
-						a.mu.Unlock()
-						left := float32(0)
-						if hidden {
-							left = paneMargin / 2
-						}
-						return s.Edges{Top: paneMargin / 2, Right: paneMargin / 2, Bottom: paneMargin / 2, Left: left}
-					})).Children(func() {
-						a.bannersView()
-						vw.panesView()
-						a.toastView()
-					})
-				})
+			chrome.DesktopShell(chrome.Shell{
+				Layout:  func() chrome.Layout { a.prefsRev.Get(); return chrome.Layout(a.effectiveNavLayout()) },
+				Sidebar: func() { a.sidebarView(vw) }, TopTabs: func() { a.topTabsView(vw) }, Margin: paneMargin / 2,
+				PaneLeft: func() float32 {
+					a.prefsRev.Get()
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					if a.prefs.SidebarHidden {
+						return paneMargin / 2
+					}
+					return 0
+				},
+				Page: func() { a.bannersView(); vw.panesView(); a.toastView() },
 			})
 			a.settingsSheet(vw.win)
 			a.tourSheet(vw.win)
-			// Ctrl+K (⌘K) opens search and closes it, unless the keys go to
-			// another computer.
-			ui.Shortcut(ui.Cmd, ui.KeyK, func() {
-				if vw.keysAway() {
-					return
-				}
-				a.mu.Lock()
-				a.palette = paletteState{open: !a.palette.open}
-				a.mu.Unlock()
-				a.bumpUI()
-			})
-			a.paletteView()
+			a.paletteView(vw)
 		}
 	})
 }
@@ -462,7 +432,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 					kept := keptTabs(len(others), at, fit)
 					for j, o := range others[:at] {
 						if kept[j] {
-							vw.otherPill(o, fit.form, false)
+							vw.otherPill(o, fit.form, "top-before-")
 						}
 					}
 				})
@@ -487,7 +457,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 					}
 					for i, e := range vw.entries() {
 						if e.shown {
-							vw.entryPill(i, e, vw.ctlCandidate(), tabsFull, false)
+							vw.entryPill(i, e, vw.ctlCandidate(), tabsFull, "top-")
 							return
 						}
 					}
@@ -505,7 +475,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 						case !kept[j]:
 							hidden = append(hidden, o)
 						case j >= at:
-							vw.otherPill(o, fit.form, false)
+							vw.otherPill(o, fit.form, "top-after-")
 						}
 					}
 					if len(hidden) > 0 {
@@ -551,7 +521,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 				a.uiRev.Get()
 				others, _ := vw.otherTabs()
 				for _, o := range others {
-					vw.otherPill(o, tabsFull, true)
+					vw.otherPill(o, tabsFull, ghostPrefix)
 				}
 			})
 		})
@@ -700,22 +670,24 @@ func (vw *viewerWindow) otherTabs() (out []otherTab, at int) {
 	return out, at
 }
 
-// otherPill draws o's top tab in form; a ghost is drawn only to be measured.
-func (vw *viewerWindow) otherPill(o otherTab, form tabForm, ghost bool) {
+// ghostPrefix marks the inert copy measured for the tab strip.
+const ghostPrefix = "top-ghost-"
+
+// otherPill draws a top tab in one of the independently updated strip regions.
+// A tab can briefly exist in two regions while a new selection mounts.
+func (vw *viewerWindow) otherPill(o otherTab, form tabForm, prefix string) {
 	if o.own == nil {
-		vw.entryPill(o.i, o.e, nil, form, ghost)
+		vw.entryPill(o.i, o.e, nil, form, prefix)
 		return
 	}
 	a := vw.app
 	w := *o.own
 	h := w.tab.head()
 	tk := w.tab.tabKey()
-	key := "top-own-" + tk
+	key := prefix + "own-" + tk
 	var onClick func()
 	var wire func(pill, grab ui.Element, dropSide *ui.Signal[int])
-	if ghost {
-		key = "top-ghost-own-" + tk
-	} else {
+	if prefix != ghostPrefix {
 		onClick = func() {
 			if w.win.win != nil {
 				w.win.win.Show()
@@ -1075,15 +1047,12 @@ func (vw *viewerWindow) topTabPill(ctl tab, key string, mark tabMark, title stri
 // devices' names; Home's has a tab of its own. ctl is the pane whose controls
 // it may hold (the shown entry's), or nil; form how much of it shows; a
 // ghost is drawn only to be measured, and does nothing.
-func (vw *viewerWindow) entryPill(i int, e sbEntry, ctl tab, form tabForm, ghost bool) {
+func (vw *viewerWindow) entryPill(i int, e sbEntry, ctl tab, form tabForm, prefix string) {
 	a := vw.app
 	if e.homeAlone() {
 		return
 	}
-	prefix := "top-"
-	if ghost {
-		prefix = "top-ghost-"
-	}
+	ghost := prefix == ghostPrefix
 	act := func(f func()) func() {
 		if ghost {
 			return nil

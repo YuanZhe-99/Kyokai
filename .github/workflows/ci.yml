@@ -388,10 +388,10 @@ jobs:
         run: scripts/build-android-core.sh arm64-v8a
       - name: APK
         env:
-          KEYSTORE_B64: ${{ secrets.KYOKAI_ANDROID_KEYSTORE }}
-          KEYSTORE_PASSWORD: ${{ secrets.KYOKAI_ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KYOKAI_ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KYOKAI_ANDROID_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEYSTORE || '' }}
+          KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEYSTORE_PASSWORD || '' }}
+          KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEY_ALIAS || '' }}
+          KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEY_PASSWORD || '' }}
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           ndk=$(ls -d "$sdk"/ndk/* | sort -V | tail -1)
@@ -430,7 +430,7 @@ jobs:
             [ "$rc" -eq 0 ] || exit "$rc"
           else
             for attempt in 1 2 3; do
-              if go tool mygo build -platform android/arm64 .; then
+              if go tool mygo build -platform android/arm64 -debug .; then
                 break
               fi
               [ "$attempt" -eq 3 ] && exit 1

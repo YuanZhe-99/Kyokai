@@ -69,8 +69,12 @@ without it the tunnel is standard input and output, as OpenSSH's `ProxyCommand` 
 carries files: `sftp` and `scp` with `-o ProxyCommand="kyokai tunnel --device ID --service ssh"`.
 `legacy-ai-clear` removes leftover local files and secrets from versions that included the discontinued AI feature.
 
-`watch` is for testing the stream (frames per second, gaps, the host's reports, injected input); the
-others are what the GUI does, one request each.
+`move --socket SOURCE --to DESTINATION` uses the same path rules as server authentication.
+It cleans both socket paths and ignores case on Windows. Before exporting it checks that
+one socket belongs to a user engine and the other to a helper. It confirms the imported
+identity before clearing the source ([run-modes.md](run-modes.md)).
+
+`watch` tests the stream, including frame rates, gaps, host reports and injected input.
 
 `access -require-pq true|false` sets Require post-quantum encryption
 ([identity-and-access.md](identity-and-access.md), "Post-quantum policy"). `keys-generate` creates a

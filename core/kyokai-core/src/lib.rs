@@ -274,6 +274,10 @@ struct StartConfig {
     /// its LaunchAgent connects to (macOS).
     #[serde(default)]
     agent: Option<PathBuf>,
+    /// Linux root engine's key, unsealed in-process by the Go host.
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    helper_key: Option<zeroize::Zeroizing<String>>,
     /// Android: the secrets store's key (base64 of 32 bytes), which the app
     /// keeps under the Android Keystore; without it secrets stay in memory.
     #[cfg(target_os = "android")]
@@ -1055,8 +1059,20 @@ fn build(cfg: StartConfig) -> Result<Core, String> {
     if let Some(dir) = &cfg.cache_dir {
         android::set_cache_dir(dir.clone());
     }
-    let (secrets, persistence) = store::open_startup(&cfg.state_dir, &cfg.profile);
+    let (secrets, persistence) = configured_store(&cfg, store::open_startup);
     build_on(cfg, secrets, persistence)
+}
+
+/// Reuses the Linux service credential during identity rebuilds and explicit recovery.
+fn configured_store(
+    cfg: &StartConfig,
+    opener: fn(&Path, &str) -> (store::Secrets, store::Persistence),
+) -> (store::Secrets, store::Persistence) {
+    #[cfg(target_os = "linux")]
+    if let Some(key) = &cfg.helper_key {
+        return store::open_helper(&cfg.state_dir, key);
+    }
+    opener(&cfg.state_dir, &cfg.profile)
 }
 
 /// `build` on a store already opened.
@@ -1070,7 +1086,7 @@ fn build_on(
     let ctx = Arc::new(session::Ctx {
         clipboard: Arc::new(clipboard::system),
         identity,
-        access: Arc::new(access::Access::load(secrets.clone())?),
+        access: Arc::new(initial_access(&cfg, secrets.clone())?),
         sessions: Arc::default(),
         watching: Arc::default(),
         version: cfg.version.clone(),
@@ -1102,17 +1118,65 @@ fn build_on(
     Ok(core)
 }
 
+/// Loads the session policy before the network can accept callers.
+fn initial_access(
+    cfg: &StartConfig,
+    secrets: Arc<store::Secrets>,
+) -> Result<access::Access, String> {
+    let access = access::Access::load(secrets)?;
+    if cfg.agent.is_some()
+        || cfg
+            .state_dir
+            .join(backup::MOVED_MARKER)
+            .try_exists()
+            .unwrap_or(true)
+    {
+        access.set_serve(access::Serve::None);
+    }
+    Ok(access)
+}
+
+/// Imports a store into the engine that will be reopened after the handoff.
+fn import_core_store(
+    secrets: &store::Secrets,
+    dir: &Path,
+    document: &str,
+    passphrase: &str,
+    replace: bool,
+) -> Result<(), String> {
+    if !secrets.persistent() {
+        return Err("cannot import a store without durable storage".into());
+    }
+    backup::import_store(secrets, dir, document, passphrase, replace)
+}
+
 /// Changes the identity's secrets, then rebuilds the core so every part
 /// uses the new identity.
 /// Side effects: ends every session and reconnects the network.
 /// Notes: the change (a backup's Argon2id key, say) runs without the core's
 /// lock; only the rebuild holds it. Both run under REBUILD, so no other
-/// rebuild comes between them and drops the change.
+/// rebuild comes between them and drops the change. For a store move the marker stays
+/// in place until the new core reopens the same device key from disk.
 fn replace_identity(
     change: impl FnOnce(&store::Secrets) -> Result<(), String>,
+    move_dir: Option<&Path>,
 ) -> Result<Value, String> {
     let _rebuilding = rebuilding();
-    change(core_ctx()?.access.secrets())?;
+    let imported = {
+        let ctx = core_ctx()?;
+        let secrets = ctx.access.secrets();
+        change(secrets)?;
+        if let Some(dir) = move_dir {
+            Some((
+                dir,
+                secrets
+                    .get("device_key")
+                    .ok_or("missing imported identity")?,
+            ))
+        } else {
+            None
+        }
+    };
     let mut guard = CORE.lock().map_err(|_| "core state poisoned")?;
     let core = guard.as_ref().ok_or("the core is not started")?;
     let cfg = core.cfg.clone();
@@ -1122,6 +1186,9 @@ fn replace_identity(
     set_media(None);
     *guard = None; // stops the network and drops the old identity
     let core = build(cfg)?;
+    if let Some((dir, expected)) = imported {
+        backup::finish_import(core.ctx.access.secrets(), dir, &expected)?;
+    }
     core.ctx.access.set_serve(serve);
     let id = core.ctx.identity.device_id();
     set_media(Some(&core));
@@ -1222,7 +1289,7 @@ fn rebuild_on_store(
         core.cfg.clone()
     };
     // Still locked/unavailable: this run goes on with what it keeps in memory.
-    let (secrets, persistence) = opener(&cfg.state_dir, &cfg.profile);
+    let (secrets, persistence) = configured_store(&cfg, opener);
     if !accept(persistence) {
         return Ok(false);
     }
@@ -1330,9 +1397,9 @@ fn call(input: &[u8]) -> Result<Value, String> {
             let passphrase: zeroize::Zeroizing<String> =
                 serde_json::from_value(req.params["passphrase"].take())
                     .map_err(|e| format!("bad passphrase: {e}"))?;
-            replace_identity(|s| backup::import(s, &document, &passphrase))
+            replace_identity(|s| backup::import(s, &document, &passphrase), None)
         }
-        "identity.reset" => replace_identity(backup::reset),
+        "identity.reset" => replace_identity(backup::reset, None),
         // A run-mode change moves the whole store between this device's
         // engines (doc/en-us/run-modes.md).
         "store.export" => {
@@ -1364,19 +1431,31 @@ fn call(input: &[u8]) -> Result<Value, String> {
             let replace = req.params["replace"].as_bool().unwrap_or(false);
             let dir = try_core(|c| Ok(json!(c.state_dir)))?;
             let dir = PathBuf::from(dir.as_str().unwrap_or_default());
-            replace_identity(|s| backup::import_store(s, &dir, &document, &passphrase, replace))
+            replace_identity(
+                |s| import_core_store(s, &dir, &document, &passphrase, replace),
+                Some(&dir),
+            )
         }
         "store.clear" => {
             let to = match req.params["to"].as_str() {
                 Some(to @ ("helper" | "user")) => to.to_owned(),
                 _ => return Err("bad destination".into()),
             };
+            let _rebuilding = rebuilding();
             try_core(|c| {
+                let id = c.ctx.identity.device_id();
+                if req.params.get("device_id").is_some_and(|v| v != &id)
+                    || req
+                        .params
+                        .get("fingerprint")
+                        .is_some_and(|v| v != &c.ctx.identity.fingerprint())
+                {
+                    return Err("the source identity changed during the move".into());
+                }
                 // The caller stops this engine next: it must not serve the
                 // identity the other engine now holds.
                 c.ctx.access.set_serve(access::Serve::None);
                 c.ctx.sessions.close_hosts();
-                let id = c.ctx.identity.device_id();
                 let res = backup::clear_store(c.ctx.access.secrets(), &c.state_dir, &to, &id);
                 c.legacy_ai.store(
                     detect_legacy_ai(&c.state_dir, c.ctx.access.secrets()),
@@ -2346,6 +2425,37 @@ mod tests {
         );
     }
 
+    /// No session may be accepted during temporary startup of a parked store.
+    #[test]
+    fn move_refuses_sessions_before_activation() {
+        let dir = std::env::temp_dir().join(format!("kyokai-inactive-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(backup::MOVED_MARKER), r#"{"to":"helper"}"#).unwrap();
+        let cfg: StartConfig =
+            serde_json::from_value(json!({"state_dir":dir,"version":"1.4.5","profile":""}))
+                .unwrap();
+        let access = initial_access(&cfg, Arc::new(store::Secrets::memory())).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(access.serve(), access::Serve::None);
+    }
+
+    /// A destination with no usable OS key must keep the parked marker intact.
+    #[test]
+    fn move_refuses_volatile_import() {
+        let dir = std::env::temp_dir().join(format!("kyokai-volatile-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let src = store::Secrets::memory();
+        identity::Identity::load_or_create(&src).unwrap();
+        let doc = backup::export_store(&src, Vec::new(), &dir, "test").unwrap();
+        let marker = dir.join(backup::MOVED_MARKER);
+        std::fs::write(&marker, r#"{"to":"user"}"#).unwrap();
+        let dst = store::Secrets::memory();
+        let result = import_core_store(&dst, &dir, &doc, "test", false);
+        let parked = marker.exists();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_err() && parked && dst.get("device_key").is_none());
+    }
+
     /// Regression: a change to the core's secrets and a rebuild of the core
     /// could interleave, and the rebuild dropped the change that reported
     /// success. A change waits for REBUILD (this one changes nothing: it
@@ -2355,7 +2465,7 @@ mod tests {
         let held = rebuilding();
         let (done_tx, done) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || {
-            let r = replace_identity(|_| Err("unchanged".into()));
+            let r = replace_identity(|_| Err("unchanged".into()), None);
             let _ = done_tx.send(());
             r
         });

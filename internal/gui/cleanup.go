@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/YuanZhe-99/Kyokai/internal/fsutil"
 	"github.com/YuanZhe-99/Kyokai/internal/helper"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
 )
 
 // cleanup is what the first start of this version does about the store of
@@ -34,15 +34,20 @@ const (
 // userSetFiles are the No privileges engine's store and state files.
 var userSetFiles = []string{"secrets.bin", "master.key", "device.json", "ai.json", "ai-tasks.json"}
 
+// durableIdentity requires a readable, saved identity before retiring another copy.
+func durableIdentity(st *localapi.Status) bool {
+	return st != nil && st.Moved == "" && st.Persistence == "os-store" && st.DeviceID != ""
+}
+
 // cleanupAction decides the cleanup from the engine the GUI attached to.
 // Inputs: st — its status; installed — whether Kyokai Helper is installed
 // for this profile (only the installed app's, never a development one);
 // userSet — whether this profile's state folder still holds a store.
 func cleanupAction(st *localapi.Status, installed, userSet bool) cleanup {
 	switch {
-	case st == nil || st.Moved != "" || st.Persistence == "denied" || st.Persistence == "unreadable":
+	case !durableIdentity(st):
 		return cleanupNone
-	case st.RunMode == "helper" && st.DeviceID != "" && userSet:
+	case st.RunMode == "helper" && userSet:
 		return cleanupUserSet
 	case st.RunMode == "user" && installed:
 		return cleanupHelper
@@ -59,10 +64,13 @@ func hasHistory(st *localapi.Status) bool {
 // storesChanged runs the cleanup once, the first time this version attaches
 // to an engine. Notes: the caller holds a.mu.
 func (a *App) storesChanged(st *localapi.Status) {
-	if a.cleaning || a.prefs.StoresUnified == version.Version || st == nil || st.Moved != "" || st.Persistence == "denied" || st.Persistence == "unreadable" || helperBehind(st, version.Build()) {
+	if a.cleaning || a.busy["mode"] || a.prefs.StoresUnified == version.Version || !durableIdentity(st) || helperBehind(st, version.Build()) {
 		return
 	}
 	_, err := os.Stat(filepath.Join(a.stateDir, "secrets.bin"))
+	if err != nil && !os.IsNotExist(err) {
+		return
+	}
 	// Kyokai Helper serves the installed app's profile: a development
 	// profile (KYOKAI_PROFILE) never removes it (regression: one in No
 	// privileges offered to).
@@ -74,9 +82,8 @@ func (a *App) storesChanged(st *localapi.Status) {
 		a.update(func() {
 			a.cleaning = false
 			if done {
-				p := a.prefs
-				p.StoresUnified = version.Version
-				go a.setPrefs(p)
+				a.prefs.StoresUnified = version.Version
+				a.prefsChangedLocked()
 			}
 		})
 	}()
@@ -102,14 +109,16 @@ func (a *App) cleanUp(act cleanup, st *localapi.Status) bool {
 			var re *localapi.RequestError
 			return errors.As(err, &re)
 		}
+		if resp.Status == nil || resp.Status.RunMode != "helper" || (!durableIdentity(resp.Status) && resp.Status.Moved != "user") {
+			return false
+		}
 		// The helper holds what this run mode lacks (a lost choice of run
 		// mode): the person decides which set stays.
 		if hasHistory(resp.Status) && !hasHistory(st) && a.confirm(L.CleanupHelperHasMore(), L.CleanupUseHelper()) {
 			if err := a.useSocket(helper.SocketPath, true); err != nil {
 				return false
 			}
-			_ = a.dropUserSet(resp.Status.DeviceID)
-			return true
+			return a.dropUserSet(resp.Status.DeviceID) == nil
 		}
 		if helperBehind(resp.Status, version.Build()) {
 			// Only a signed update, never a prompt at start; an unsigned

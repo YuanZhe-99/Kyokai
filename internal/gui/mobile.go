@@ -26,6 +26,7 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-UI/reactive"
 )
 
 // mobileSettingsPage enumerates the sub-pages inside the mobile Settings tab.
@@ -58,7 +59,8 @@ type mobileState struct {
 	engineStartErr error
 	engineDone     chan struct{}
 
-	// Navigation shell.
+	// The UI owns navigation. Publish writes to navTab, selectedDev and
+	// activeSession under App.mu for the background status and clipboard readers.
 	navTab        int    // 0 Devices, 1 Sessions, 2 Settings
 	selectedDev   string // Device ID open in Device detail
 	settingsPage  mobileSettingsPage
@@ -68,6 +70,7 @@ type mobileState struct {
 
 	// Active viewer interaction state (per session key) & native touch routing.
 	views        map[string]*mobileViewerUI
+	inputPaused  bool // owned by the UI thread, including window blur while a session stays open
 	terms        map[string]*mobileTermSession
 	touchMu      sync.Mutex
 	touchHandler func(androidhost.RawTouch)
@@ -95,6 +98,10 @@ type mobileState struct {
 	lastClipText string
 	lastClipMark string
 	inFront      bool
+	clipEpoch    uint64
+	clipWriting  uint64 // outstanding native write, zero while idle
+	clipReading  bool
+	clipNext     *mobileClipRead
 	lastSvcText  string
 	awakeRelease func()
 
@@ -105,8 +112,9 @@ type mobileState struct {
 	menuSheetSig    *ui.Signal[bool]
 	arrangeSheetSig *ui.Signal[bool]
 	profEditSig     *ui.Signal[bool]
-	devListScroll   *ui.ScrollState
-	setMenuScroll   *ui.ScrollState
+	scroll          reactive.ScrollRegistry
+	router          *ui.Router
+	statusGate      reactive.VisibilityGate // serialized by App.mu, including engine pushes
 }
 
 // ensureSigs initializes the reactive signals backing the mobile shell and
@@ -119,8 +127,7 @@ func (ms *mobileState) ensureSigs() {
 		ms.menuSheetSig = ui.NewSignal(ms.menuSheetOpen)
 		ms.arrangeSheetSig = ui.NewSignal(ms.arrangeSheetOpen)
 		ms.profEditSig = ui.NewSignal(ms.profEditOpen)
-		ms.devListScroll = ui.NewScrollState()
-		ms.setMenuScroll = ui.NewScrollState()
+		ms.scroll = make(reactive.ScrollRegistry)
 	})
 }
 
@@ -157,6 +164,9 @@ func (ms *mobileState) bump() {
 type mobileViewerUI struct {
 	pad           *Touchpad
 	kb            *MobileKeyboard
+	stageID       uint64      // distinguishes overlapping mounts of the same tab
+	buttons       map[int]int // native pointer ID or MyGo button to button at press time
+	release       func()
 	kbOpen        bool
 	kbAutoOpened  bool
 	autoKBGeom    string
@@ -226,12 +236,26 @@ func (u *mobileViewerUI) setCur(x, y float32) {
 	u.curSig.Set([2]float32{x, y})
 }
 
+// mobileCacheDir confines received files and engine scratch data to an application directory.
+// Notes: the native cache already belongs to this app. The OS fallback belongs to the user.
+func mobileCacheDir(native string) string {
+	if filepath.IsAbs(native) && filepath.Dir(filepath.Clean(native)) != filepath.Clean(native) {
+		return filepath.Clean(native)
+	}
+	if root, err := os.UserCacheDir(); err == nil && filepath.IsAbs(root) {
+		return filepath.Join(root, "Kyokai")
+	}
+	return ""
+}
+
+// initMobile creates the controller state and subscribes to the native host once.
 func (a *App) initMobile() {
 	ms := &mobileState{
 		views: map[string]*mobileViewerUI{},
 		terms: map[string]*mobileTermSession{},
 	}
 	ms.ensureSigs()
+	ms.statusGate.SetVisible(true, nil)
 	if h, err := androidhost.NewHost(); err == nil {
 		ms.host = h
 		if info, err := h.Info(); err == nil {
@@ -240,10 +264,10 @@ func (a *App) initMobile() {
 		ms.palette = h.DynamicPalette()
 		ms.decoders = h.Decoders()
 		ms.postureSub = h.WatchPosture(func(p androidhost.Posture) {
-			a.update(func() {
+			a.later(func() {
 				ms.posture = p
+				ms.bump()
 			})
-			a.later(func() { ms.bump() })
 		})
 		ms.touchSub = h.WatchTouch(func(rt androidhost.RawTouch) {
 			ms.touchMu.Lock()
@@ -258,12 +282,9 @@ func (a *App) initMobile() {
 		})
 	}
 	// Wipe stale received clipboard files from previous cold starts.
-	cacheDir := ms.info.CacheDir
-	if cacheDir == "" {
-		cacheDir, _ = os.UserCacheDir()
-	}
-	if cacheDir != "" {
-		_ = os.RemoveAll(filepath.Join(cacheDir, "received"))
+	ms.info.CacheDir = mobileCacheDir(ms.info.CacheDir)
+	if ms.host != nil && ms.info.CacheDir != "" {
+		_ = os.RemoveAll(filepath.Join(ms.info.CacheDir, "received"))
 	}
 	a.mobile = ms
 }
@@ -283,11 +304,10 @@ func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 		ms.engineStartErr = nil
 		done := make(chan struct{})
 		ms.engineDone = done
-		var masterKey, cacheDir, defaultName string
+		var masterKey, defaultName string
 		var decNames []string
 		if ms.host != nil {
 			masterKey = ms.host.MasterKey()
-			cacheDir = ms.info.CacheDir
 			defaultName = strings.TrimSpace(ms.info.Manufacturer + " " + ms.info.Model)
 			for _, d := range ms.decoders {
 				decNames = append(decNames, d.Codec)
@@ -295,9 +315,6 @@ func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 		}
 		if len(decNames) == 0 {
 			decNames = []string{"h264"}
-		}
-		if cacheDir == "" {
-			cacheDir, _ = os.UserCacheDir()
 		}
 		if len([]rune(defaultName)) > 64 {
 			defaultName = string([]rune(defaultName)[:64])
@@ -310,7 +327,7 @@ func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 			CoreLib:        core.LibraryName(),
 			Logf:           engine.Logger(filepath.Join(a.stateDir, "logs", "engine.log")),
 			MasterKey:      masterKey,
-			CacheDir:       cacheDir,
+			CacheDir:       ms.info.CacheDir,
 			Decoders:       decNames,
 			DefaultName:    defaultName,
 			ControllerOnly: true,
@@ -495,61 +512,187 @@ func (a *App) mobileOnTaskRemoved() {
 	}
 }
 
+// mobileForeground changes clipboard and input ownership before dispatching a read.
 func (a *App) mobileForeground(front bool) {
 	if a.mobile == nil {
 		return
 	}
 	a.mobile.clipMu.Lock()
 	a.mobile.inFront = front
+	if !front {
+		a.mobile.clipEpoch++
+		a.mobile.clipNext = nil
+	}
 	a.mobile.clipMu.Unlock()
+	ms := a.mobile
+	if ms.inputPaused == front {
+		ms.inputPaused = !front
+		if !front {
+			if u := ms.views[ms.activeSession]; u != nil {
+				u.releaseInput()
+			}
+			a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
+		}
+		ms.bump()
+	}
 
 	// Update front status on the active viewer.
 	a.syncFront()
 	if front {
-		go a.mobileSyncClipboardToCore()
+		a.mobileSyncClipboardToCore()
 	}
 }
 
+// mobileClipRead identifies the viewer, engine and foreground interval that
+// requested a phone copy. The native read can finish after any of them changes.
+type mobileClipRead struct {
+	viewer        *viewer
+	source        clipWork
+	engine, epoch uint64
+	read          func() string
+	send          func(localapi.Request) error
+}
+
+// mobileSyncClipboardToCore captures the current desktop before starting OS work.
 func (a *App) mobileSyncClipboardToCore() {
-	if a.mobile == nil {
+	a.mu.Lock()
+	client, engine := a.engineClientLocked()
+	a.mu.Unlock()
+	a.queueMobileClipboard(engine, func(req localapi.Request) error {
+		_, err := client.Do(a.ctx, req)
+		return err
+	})
+}
+
+// queueMobileClipboard coalesces focus, show and resume notifications. No
+// application or viewer lock is held during a clipboard call or engine request.
+func (a *App) queueMobileClipboard(engine uint64, send func(localapi.Request) error) {
+	ms := a.mobile
+	if ms == nil {
 		return
 	}
-	// Check image first, then text.
-	if a.mobile.host != nil {
-		a.mobile.clipMu.Lock()
-		unless := a.mobile.lastClipMark
-		a.mobile.clipMu.Unlock()
-		ci := a.mobile.host.ClipboardImage(unless)
-		if ci.Mark != "" && len(ci.PNG) > 0 {
-			a.mobile.clipMu.Lock()
-			a.mobile.lastClipMark = ci.Mark
-			a.mobile.clipMu.Unlock()
-			b64 := base64.StdEncoding.EncodeToString(ci.PNG)
-			_, _ = a.requestWith(localapi.Request{Type: localapi.RequestAndroidClipboard, ClipboardPNG: b64})
+	a.mu.Lock()
+	v := a.viewers[ms.activeSession]
+	a.mu.Unlock()
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	source := clipWork{sid: v.session(), generation: v.clip.generation, conn: v.conn}
+	v.mu.Unlock()
+	if !source.permitted(v, localapi.PermClipboard) {
+		return
+	}
+	ms.clipMu.Lock()
+	defer ms.clipMu.Unlock()
+	if !ms.inFront || ms.clipWriting != 0 {
+		return
+	}
+	job := &mobileClipRead{viewer: v, source: source, engine: engine, epoch: ms.clipEpoch, read: clipboardRead, send: send}
+	if ms.clipReading {
+		ms.clipNext = job
+		return
+	}
+	ms.clipReading = true
+	go func() {
+		for {
+			job.sync(a)
+			ms.clipMu.Lock()
+			job, ms.clipNext = ms.clipNext, nil
+			ms.clipReading = job != nil
+			ms.clipMu.Unlock()
+			if job == nil {
+				return
+			}
+		}
+	}()
+}
+
+// current rejects a late read after a new copy, tab switch or reconnect.
+func (job *mobileClipRead) current(a *App) bool {
+	ms := a.mobile
+	a.mu.Lock()
+	active := a.connected && !a.quitting && a.engineGen == job.engine
+	a.mu.Unlock()
+	if !active || !job.source.permitted(job.viewer, localapi.PermClipboard) {
+		return false
+	}
+	ms.clipMu.Lock()
+	defer ms.clipMu.Unlock()
+	return ms.inFront && ms.clipWriting == 0 && ms.clipEpoch == job.epoch
+}
+
+// sync offers one image or text. Only an acknowledged request replaces the
+// marker. An unchanged native image has a mark but no bytes or text fallback.
+func (job *mobileClipRead) sync(a *App) {
+	if !job.current(a) {
+		return
+	}
+	ms := a.mobile
+	ms.clipMu.Lock()
+	unless, previous := ms.lastClipMark, ms.lastClipText
+	ms.clipMu.Unlock()
+	var image androidhost.ClipImage
+	if ms.host != nil {
+		image = ms.host.ClipboardImage(unless)
+		if !job.current(a) {
 			return
 		}
 	}
-	txt := clipboardRead()
-	if txt == "" {
+	req := localapi.Request{Type: localapi.RequestAndroidClipboard}
+	var text string
+	if image.Mark != "" {
+		if image.Mark == unless || len(image.PNG) == 0 || len(image.PNG) > clipPNGBytes {
+			return
+		}
+		req.ClipboardPNG = base64.StdEncoding.EncodeToString(image.PNG)
+	} else {
+		text = job.read()
+		if text == "" || text == previous || len(text) > 1<<20 || isMineClip(text) {
+			return
+		}
+		req.ClipboardText = &text
+	}
+	if !job.current(a) || job.send(req) != nil || !job.current(a) {
 		return
 	}
-	a.mobile.clipMu.Lock()
-	same := txt == a.mobile.lastClipText
-	a.mobile.lastClipText = txt
-	a.mobile.clipMu.Unlock()
-	if !same {
-		_, _ = a.requestWith(localapi.Request{Type: localapi.RequestAndroidClipboard, ClipboardText: &txt})
+	ms.clipMu.Lock()
+	if ms.clipEpoch == job.epoch {
+		ms.lastClipText, ms.lastClipMark = text, image.Mark
+	}
+	ms.clipMu.Unlock()
+}
+
+// beginClipWrite invalidates earlier foreground reads and keeps a focus event
+// during a slow native write from reading the value being replaced.
+func (ms *mobileState) beginClipWrite() uint64 {
+	ms.clipMu.Lock()
+	defer ms.clipMu.Unlock()
+	ms.clipEpoch++
+	ms.clipWriting = ms.clipEpoch
+	ms.clipNext = nil
+	return ms.clipWriting
+}
+
+// finishClipWrite remembers the format that actually reached the phone. Only
+// the newest writer can publish a marker or reopen foreground polling.
+func (ms *mobileState) finishClipWrite(epoch uint64, text, mark string) {
+	ms.clipMu.Lock()
+	defer ms.clipMu.Unlock()
+	if ms.clipWriting == epoch {
+		ms.clipWriting = 0
+		if text != "" || mark != "" {
+			ms.lastClipText, ms.lastClipMark = text, mark
+		}
 	}
 }
 
+// mobileHandleHostClipboard applies host text or keeps received files for Android.
 func (a *App) mobileHandleHostClipboard(p clipPacket) []string {
-	if p.Text != "" {
-		if a.mobile != nil {
-			a.mobile.clipMu.Lock()
-			a.mobile.lastClipText = p.Text
-			a.mobile.clipMu.Unlock()
-		}
+	if ms := a.mobile; ms != nil && p.Text != "" {
+		epoch := ms.beginClipWrite()
 		clipboardWrite(p.Text)
+		ms.finishClipWrite(epoch, p.Text, "")
 	}
 	if len(p.Paths) == 0 {
 		return nil
@@ -558,9 +701,7 @@ func (a *App) mobileHandleHostClipboard(p clipPacket) []string {
 	if a.mobile != nil {
 		cacheDir = a.mobile.info.CacheDir
 	}
-	if cacheDir == "" {
-		cacheDir, _ = os.UserCacheDir()
-	}
+	cacheDir = mobileCacheDir(cacheDir)
 	if cacheDir == "" {
 		return p.Paths
 	}
@@ -580,14 +721,14 @@ func (a *App) mobileHandleHostClipboard(p clipPacket) []string {
 	return kept
 }
 
+// mobileSetHostPNG suppresses a reflected host image only if Android accepted it.
 func (a *App) mobileSetHostPNG(png []byte) {
 	if a.mobile == nil || a.mobile.host == nil || len(png) == 0 {
 		return
 	}
+	epoch := a.mobile.beginClipWrite()
 	mark := a.mobile.host.SetClipboardImage(png)
-	a.mobile.clipMu.Lock()
-	a.mobile.lastClipMark = mark
-	a.mobile.clipMu.Unlock()
+	a.mobile.finishClipWrite(epoch, "", mark)
 }
 
 // collectShareFiles recursively collects regular files from paths so folders

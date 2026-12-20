@@ -10141,6 +10141,30 @@ func (msgs Messages) RunModeChanged() string {
 	return Catalog.Format(msgs.locale, "RunModeChanged", nil)
 }
 
+// RunModeSaveFailed says "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again."
+// in the language the app shows.
+func RunModeSaveFailed() string {
+	return Catalog.Say("RunModeSaveFailed", nil)
+}
+
+// RunModeSaveFailed says "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again."
+// in the language of msgs.
+func (msgs Messages) RunModeSaveFailed() string {
+	return Catalog.Format(msgs.locale, "RunModeSaveFailed", nil)
+}
+
+// RunModeServiceFailed says "Your Device ID moved. Check the helper and the active mode in Settings before retrying."
+// in the language the app shows.
+func RunModeServiceFailed() string {
+	return Catalog.Say("RunModeServiceFailed", nil)
+}
+
+// RunModeServiceFailed says "Your Device ID moved. Check the helper and the active mode in Settings before retrying."
+// in the language of msgs.
+func (msgs Messages) RunModeServiceFailed() string {
+	return Catalog.Format(msgs.locale, "RunModeServiceFailed", nil)
+}
+
 // RunModeFollow says "Follow Kyokai"
 // in the language the app shows.
 func RunModeFollow() string {

@@ -603,10 +603,14 @@ func (s *serviceTab) disconnect() {
 	s.endGrab()
 	s.home.Store(nil)
 	s.app.mu.Lock()
-	if s.app.services[s.tabKey()] == s {
+	removed := s.app.services[s.tabKey()] == s
+	if removed {
 		delete(s.app.services, s.tabKey())
 	}
 	s.app.mu.Unlock()
+	if removed {
+		s.app.forgetMobileViewer(s.tabKey())
+	}
 	s.mu.Lock()
 	s.try++
 	cancel, client := s.cancel, s.client

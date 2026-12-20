@@ -16,7 +16,7 @@ import (
 // Notes: keys.sign and credentials.get are served only to the engine's
 // owner or the helper's operator (localapi.IsOwner), never to the kyokai
 // group.
-func (h *handler) services(ctx context.Context, req localapi.Request) (localapi.Response, bool) {
+func (h *handler) services(req localapi.Request) (localapi.Response, bool) {
 	switch req.Type {
 	case localapi.RequestKeysList:
 		var keys []localapi.LoginKey
@@ -44,9 +44,6 @@ func (h *handler) services(ctx context.Context, req localapi.Request) (localapi.
 		}
 		return h.command("keys.remove", map[string]string{"id": req.LoginKey.ID}), true
 	case localapi.RequestKeysSign:
-		if !localapi.IsOwner(ctx) {
-			return localapi.Fail(localapi.CodeInvalid, "only this computer's owner signs with its keys"), true
-		}
 		if req.Sign == nil {
 			return localapi.Fail(localapi.CodeInvalid, "signing request missing"), true
 		}
@@ -83,9 +80,6 @@ func (h *handler) services(ctx context.Context, req localapi.Request) (localapi.
 		}
 		return h.command("authorized.remove", map[string]string{"id": req.Authorized.ID}), true
 	case localapi.RequestCredentialsGet:
-		if !localapi.IsOwner(ctx) {
-			return localapi.Fail(localapi.CodeInvalid, "only this computer's owner reads saved passwords"), true
-		}
 		var creds localapi.Credentials
 		params := map[string]string{"device_id": req.DeviceID, "service": req.Service}
 		if err := h.lib.Call("credentials.get", params, &creds); err != nil {

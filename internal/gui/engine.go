@@ -78,6 +78,10 @@ func (e *engineChild) ensure(ctx context.Context, socket string) error {
 		return nil
 	}
 	e.mu.Lock()
+	if ctx.Err() != nil {
+		e.mu.Unlock()
+		return ctx.Err()
+	}
 	if e.cmd != nil && e.done != nil {
 		select {
 		case <-e.done:
@@ -224,37 +228,39 @@ func (e *engineChild) stop(socket string) {
 // when needed, until the GUI stops.
 func (a *App) connectLoop() {
 	for a.ctx.Err() == nil {
-		socket := a.sock()
+		attach, stop := context.WithCancel(a.ctx)
+		a.mu.Lock()
+		socket := a.socket
+		a.reattach = stop
+		a.mu.Unlock()
 		client := localapi.NewClient(socket)
 		// The helper is a service: only the GUI's own engine is started.
 		var err error
 		if runtime.GOOS == "android" {
-			err = a.ensureInProcessEngine(a.ctx, socket)
-		} else if !a.usesHelper() {
-			err = a.engine.ensure(a.ctx, socket)
+			err = a.ensureInProcessEngine(attach, socket)
+		} else if socket == a.userSocket {
+			err = a.engine.ensure(attach, socket)
 		}
-		if err != nil {
-			a.updateStatus(func() { a.connected, a.engineErr = false, err.Error() })
-		} else {
-			attach, stop := context.WithCancel(a.ctx)
-			a.mu.Lock()
-			a.reattach = stop
-			a.mu.Unlock()
-			err := client.Attach(attach, a.attachedStatus(attach))
-			stop()
-			if a.ctx.Err() != nil {
-				return
-			}
-			if attach.Err() != nil {
-				continue // switched to another engine
-			}
-			a.updateStatus(func() { a.connected, a.engineErr = false, fmt.Sprint(err) })
+		if err == nil {
+			stream, end := context.WithCancel(attach)
+			err = client.Attach(stream, a.attachedStatus(stream))
+			end()
 		}
+		// Only a handoff or shutdown skips the reconnect delay. Cancelling our
+		// own context first would turn every stream failure into a handoff.
+		a.updateStatus(func() {
+			if attach.Err() == nil {
+				if a.connected {
+					a.resetEngineLocked()
+				}
+				a.connected, a.engineErr = false, fmt.Sprint(err)
+			}
+		})
 		select {
-		case <-a.ctx.Done():
-			return
+		case <-attach.Done():
 		case <-time.After(2 * time.Second):
 		}
+		stop()
 	}
 }
 
@@ -269,11 +275,13 @@ func (a *App) connectLoop() {
 func (a *App) attachedStatus(ctx context.Context) func(*localapi.Status) error {
 	sent := false
 	return func(st *localapi.Status) error {
-		a.statusPushed(st)
+		if !a.acceptStatus(ctx, st) {
+			return ctx.Err()
+		}
 		if !sent && st.Moved == "" {
 			sent = true
 			go func() {
-				for !a.sendSettings() {
+				for ctx.Err() == nil && !a.sendSettings() {
 					select {
 					case <-ctx.Done():
 						return
@@ -295,29 +303,38 @@ func (a *App) attachedStatus(ctx context.Context) func(*localapi.Status) error {
 // (the first connection to a Mac host, where the first notification of a
 // run waits for macOS to answer whether Kyokai may show them).
 func (a *App) statusPushed(st *localapi.Status) {
+	a.acceptStatus(a.ctx, st)
+}
+
+// acceptStatus checks the attachment under the same lock as a socket handoff.
+// Returns: false for late events, before any notification or settings request.
+func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 	var asking string
 	var reloadNets bool
+	var accepted bool
 	a.updateStatus(func() {
-		if a.status == nil || a.status.PasswordSerial != st.PasswordSerial {
-			a.password, a.showPassword = "", false
+		if ctx.Err() != nil {
+			return
 		}
-		if fresh := newRequests(a.status, st); len(fresh) > 0 {
-			asking = fresh[0].DeviceID
-		}
+		accepted = true
 		// If the engine restarted, rebuilt its core in place (for example when
 		// a locked credential store unlocked), or an earlier network.profiles
 		// fetch failed, clear stale caches so Networks and Keys re-fetch.
 		identityChanged := a.status != nil && (a.status.DeviceID != st.DeviceID || a.status.Persistence != st.Persistence)
 		reconnected := !a.connected || (a.status != nil && !st.Started.IsZero() && !a.status.Started.Equal(st.Started)) || identityChanged
+		prev := a.status
+		if reconnected {
+			a.resetEngineLocked()
+			prev = nil
+		} else if prev == nil || prev.PasswordSerial != st.PasswordSerial {
+			a.password, a.passwordFor, a.showPassword = "", 0, false
+		}
+		if fresh := newRequests(prev, st); len(fresh) > 0 {
+			asking = fresh[0].DeviceID
+		}
 		if !a.busy["network"] && (reconnected || a.net.loadErr || (a.net.loaded && len(a.net.profiles) == 0 && len(st.Network.Networks) > 0)) {
 			a.net.loaded = false
 			a.net.loadErr = false
-			reloadNets = true
-		}
-		if identityChanged {
-			a.keys.loaded = false
-			a.keys.mine = nil
-			a.keys.authorized = nil
 			reloadNets = true
 		}
 		a.permissionsChanged(st)
@@ -326,6 +343,9 @@ func (a *App) statusPushed(st *localapi.Status) {
 		a.recordSamples(st, time.Now())
 		a.status, a.connected, a.engineErr = st, true, ""
 	})
+	if !accepted {
+		return false
+	}
 	if asking != "" {
 		go a.notify("request", L.RequestTitle(groupDigits(asking)), L.RequestNotify())
 		go a.Focus()
@@ -339,6 +359,33 @@ func (a *App) statusPushed(st *localapi.Status) {
 		a.syncViewers()
 		if runtime.GOOS == "android" {
 			a.mobileSyncSessions()
+		}
+	})
+	return true
+}
+
+// resetEngineLocked retires requests and private UI state owned by an old engine.
+// Notes: callers hold a.mu. A password serial and request IDs can repeat across engines.
+func (a *App) resetEngineLocked() {
+	a.engineGen++
+	a.password, a.passwordFor, a.showPassword = "", 0, false
+	a.net, a.keys, a.access = netState{}, keysState{}, accessForm{}
+	a.grants = make(map[uint64][]string)
+	a.soundDevices, a.soundDevicesLoaded = nil, false
+	delete(a.busy, "access")
+	delete(a.busy, "network")
+}
+
+// engineClientLocked binds a page request to the current socket and reply generation.
+func (a *App) engineClientLocked() (*localapi.Client, uint64) {
+	return localapi.NewClient(a.socket), a.engineGen
+}
+
+// updateEngine publishes a page result only while the originating engine is current.
+func (a *App) updateEngine(gen uint64, fn func()) {
+	a.update(func() {
+		if gen == a.engineGen && a.ctx.Err() == nil {
+			fn()
 		}
 	})
 }
@@ -359,18 +406,26 @@ func (a *App) requestWith(req localapi.Request) (*localapi.Response, error) {
 // MyGo, which waits for the main thread (regression: Copy wrote the
 // clipboard under the lock and could freeze the app).
 func (a *App) revealPassword(then func(pw string)) {
+	a.mu.Lock()
+	if !a.connected || a.status == nil {
+		a.mu.Unlock()
+		return
+	}
+	client, gen := a.engineClientLocked()
+	serial := a.status.PasswordSerial
+	a.mu.Unlock()
 	go func() {
-		resp, err := a.request(localapi.RequestPasswordReveal)
+		resp, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestPasswordReveal})
 		ok := false
-		a.update(func() {
+		a.updateEngine(gen, func() {
+			if !a.connected || a.status == nil || serial != a.status.PasswordSerial {
+				return
+			}
 			if err != nil {
 				a.setToast(L.EngineDown(), true)
 				return
 			}
-			a.password = resp.Password
-			if a.status != nil {
-				a.passwordFor = a.status.PasswordSerial
-			}
+			a.password, a.passwordFor = resp.Password, serial
 			ok = true
 		})
 		if ok && then != nil {

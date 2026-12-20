@@ -17,7 +17,7 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 )
 
-// sshTimeout bounds the SSH handshake and sign-in (tests shorten it).
+// sshTimeout bounds the SSH handshake, sign-in and shell startup (tests shorten it).
 var sshTimeout = 30 * time.Second
 
 // sshTerm is an SSH shell as the terminal's Conn: what the shell writes is
@@ -42,9 +42,10 @@ func (t *sshTerm) Resize(cols, rows int) error { return t.sess.WindowChange(rows
 // Close ends the shell, the SSH connection and the tunnel.
 func (t *sshTerm) Close() error {
 	t.once.Do(func() {
-		_ = t.sess.Close()
-		_ = t.client.Close()
+		// Closing a session writes a channel message. A stalled tunnel must
+		// release that writer before any channel can finish closing.
 		_ = t.tunnel.Close()
+		_ = t.client.Close()
 	})
 	return nil
 }
@@ -133,16 +134,17 @@ func sshDial(ctx context.Context, link serviceLink, device, address string, plan
 	if err != nil {
 		return nil, "", err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = tunnel.Close() })
+	startup, cancel := context.WithTimeoutCause(ctx, sshTimeout, errNoAnswer)
+	defer cancel()
+	stop := context.AfterFunc(startup, func() { _ = tunnel.Close() })
 	defer stop()
-	_ = tunnel.SetDeadline(time.Now().Add(sshTimeout))
 	var auth []ssh.AuthMethod
 	// The password lives only until the sign-in ends: the client keeps its
 	// methods for the whole connection.
 	password := plan.password
 	defer func() { password = "" }()
 	if plan.method == methodKey {
-		auth = []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return engineSigners(ctx, link), nil })}
+		auth = []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return engineSigners(startup, link), nil })}
 	} else {
 		// One password, tried once: a server that refused it by "password"
 		// is not given it again by "keyboard-interactive", a second failure
@@ -170,14 +172,20 @@ func sshDial(ctx context.Context, link serviceLink, device, address string, plan
 	seen, refused := keys.shown()
 	if err != nil {
 		_ = tunnel.Close()
+		if cause := context.Cause(startup); cause != nil {
+			return nil, "", cause
+		}
 		if errors.Is(err, errHostKeyChanged) {
 			return nil, refused, errHostKeyChanged
 		}
 		return nil, "", sshSignInError(err, seen != "")
 	}
-	_ = tunnel.SetDeadline(time.Time{})
 	client := ssh.NewClient(conn, chans, reqs)
 	t, err := sshShell(client, tunnel)
+	stop()
+	if cause := context.Cause(startup); cause != nil {
+		err = cause
+	}
 	if err != nil {
 		_ = client.Close()
 		_ = tunnel.Close()
@@ -192,6 +200,10 @@ func sshDial(ctx context.Context, link serviceLink, device, address string, plan
 	if cr != nil {
 		cr.HostKey = seen
 		_ = link.SaveCredential(ctx, device, serviceSSH, *cr)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = t.Close()
+		return nil, "", err
 	}
 	return t, "", nil
 }

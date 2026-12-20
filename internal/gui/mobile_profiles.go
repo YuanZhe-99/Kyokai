@@ -163,8 +163,10 @@ func (a *App) openMobileProfilesSettings() {
 	ms := a.mobile
 	ms.menuSheetOpen = false
 	ms.arrangeSheetOpen = false
+	a.mu.Lock()
 	ms.activeSession = ""
 	ms.navTab = 2
+	a.mu.Unlock()
 	ms.settingsPage = mobSetProfiles
 	ms.settingsOpen = true
 	ms.bump()
@@ -566,7 +568,7 @@ func (a *App) mobileArrangeOverlay() {
 						sa := safe.Get()
 						return style.Edges{Top: sa.Top, Right: sa.Right, Bottom: sa.Bottom, Left: sa.Left}
 					}),
-				).Modal().Role(ui.RoleDialog).Label(L.ViewerArrangeDisplays()).Children(func() {
+				).Modal().OverlayShortcut(0, ui.KeyEscape, a.mobileBack).Role(ui.RoleDialog).Label(L.ViewerArrangeDisplays()).Children(func() {
 					// Sticky top app bar (never scrolls away).
 					ui.Row().Key("mob-arr-topbar").Style(
 						style.Width(style.Fill), style.Height(mobileTopBarH),
@@ -648,7 +650,7 @@ func (a *App) mobileArrangeViewerLayout(mc mobileColors, v *viewer, landscape bo
 		}
 		cardAttrs := []style.Attr{
 			style.Padding(12, 16), style.Gap(8),
-			style.Background(mc.SurfaceContainerLow),
+			style.Background(mc.SurfaceLow),
 		}
 		if landscape {
 			cardAttrs = append(cardAttrs, style.Grow(1), style.Basis(0), style.Height(style.Fill))
@@ -773,7 +775,7 @@ func (a *App) mobileArrangeViewerLayout(mc mobileColors, v *viewer, landscape bo
 					v.arrangeRev.Get()
 					infos, _, _, _, _, tiles, _, dragIdx := previewLayout(previewSize.Get())
 					for _, tile := range tiles {
-						bg := mc.SurfaceContainerHigh
+						bg := mc.SurfaceHigh
 						border := mc.OutlineVariant
 						var bw float32 = 1.5
 						if tile.Index == dragIdx {
@@ -793,7 +795,7 @@ func (a *App) mobileArrangeViewerLayout(mc mobileColors, v *viewer, landscape bo
 							ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 								ui.Text(strconv.Itoa(tile.Index+1)).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(mc.OnSurface))
 								if info.Primary {
-									ui.Text("★").Style(style.FontSize(12), style.TextColor(mc.Primary))
+									ui.Text("★").Style(style.FontSize(12), style.TextColor(mc.PrimaryText))
 								}
 							})
 							if tile.W >= 68 && tile.H >= 46 {
@@ -998,7 +1000,7 @@ func (a *App) mobileProfileEditorOverlay() {
 						sa := safe.Get()
 						return style.Edges{Top: sa.Top, Right: sa.Right, Bottom: sa.Bottom, Left: sa.Left}
 					}),
-				).Modal().Role(ui.RoleDialog).Label(L.SettingsDisplayProfiles()).Children(func() {
+				).Modal().OverlayShortcut(0, ui.KeyEscape, a.closeMobileProfileEditor).Role(ui.RoleDialog).Label(L.SettingsDisplayProfiles()).Children(func() {
 					// Sticky top bar: Cancel · Title · Done.
 					ui.Row().Key("mob-pe-topbar").Style(
 						style.Width(style.Fill), style.Height(mobileTopBarH),
@@ -1043,7 +1045,7 @@ func (ed *mobileProfileEditor) mobileEditorLayout(mc mobileColors, landscape boo
 	canvasPanel := func() {
 		cardAttrs := []style.Attr{
 			style.Padding(10, 16), style.Gap(6),
-			style.Background(mc.SurfaceContainerLow),
+			style.Background(mc.SurfaceLow),
 		}
 		if landscape {
 			cardAttrs = append(cardAttrs, style.Grow(1), style.Basis(0), style.Height(style.Fill))
@@ -1170,7 +1172,7 @@ func (ed *mobileProfileEditor) mobileEditorLayout(mc mobileColors, landscape boo
 					draft, _, _, tiles, _, dragIdx := layoutFor(canvasSz.Get())
 					for _, tile := range tiles {
 						d := draft.Displays[tile.Index]
-						bg := mc.SurfaceContainerHigh
+						bg := mc.SurfaceHigh
 						border := mc.Primary
 						var bw float32 = 1.5
 						if tile.Index == dragIdx {

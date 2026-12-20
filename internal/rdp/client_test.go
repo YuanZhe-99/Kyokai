@@ -2,12 +2,103 @@ package rdp
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/YuanZhe-99/Kyokai/internal/outbox"
 )
+
+// TestCloseDrainsOrStopsWriter checks both the final disconnect and a stalled peer.
+func TestCloseDrainsOrStopsWriter(t *testing.T) {
+	for _, stalled := range []bool{false, true} {
+		conn, peer := net.Pipe()
+		defer peer.Close()
+		ctx, cancel := context.WithCancelCause(t.Context())
+		c := &Client{transport: newTransport(conn), ctx: ctx, cancel: cancel, outbox: outbox.New(),
+			writer: outbox.NewWriter(conn), writerDone: make(chan struct{}), channels: &channelRegistry{}, graphics: &graphics{}}
+		go func() {
+			c.writeErr = c.writer.Run(ctx, c.outbox)
+			close(c.writerDone)
+		}()
+		done := make(chan error, 1)
+		go func() { done <- c.Close() }()
+		if !stalled {
+			_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+			data, err := io.ReadAll(peer)
+			if err != nil || len(data) != tpktHeaderLength+x224DataLength+2 || data[0] != tpktVersion {
+				t.Fatalf("disconnect = %x, %v", data, err)
+			}
+		}
+		select {
+		case err := <-done:
+			if !stalled && err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			_ = peer.Close()
+			<-done
+			t.Fatal("Close blocked on a peer that stopped reading")
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestClipboardSupersededRead discards remote replies after a new local or empty copy.
+func TestClipboardSupersededRead(t *testing.T) {
+	for _, newer := range []string{"local", "empty", "remote"} {
+		t.Run(newer, func(t *testing.T) {
+			c := clipboardChannel{ready: true, shared: true, remoteText: true, send: func([]byte) error { return nil }}
+			if err := c.request(); err != nil {
+				t.Fatal(err)
+			}
+			if newer == "local" {
+				if _, err := c.setText("latest", nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var formats []byte
+				if newer == "remote" {
+					formats = make([]byte, 4+clipboardShortNameLength)
+					formats[0] = clipboardUnicodeText
+				}
+				if err := c.OnData(clipboardPDU(clipboardFormatList, 0, formats)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reply := func(text string) bool {
+				got, deliver, err := c.receive(clipboardFormatDataResponse, clipboardResponseOK, utf16le(text))
+				if err != nil || deliver && got != text {
+					t.Fatalf("clipboard = %q, %v", got, err)
+				}
+				return deliver
+			}
+			if reply("obsolete") || reply("latest") != (newer == "remote") {
+				t.Fatal("clipboard response did not follow the newest owner")
+			}
+		})
+	}
+}
+
+// TestClipboardTextBounds checks the outgoing and incoming size checks before request dispatch.
+func TestClipboardTextBounds(t *testing.T) {
+	c := clipboardChannel{send: func([]byte) error { return nil }}
+	if _, err := c.setText(strings.Repeat("a", maxClipboardData/4+1), nil); err == nil {
+		t.Fatal("large local text accepted")
+	}
+	header := clipboardPDU(clipboardFormatDataResponse, clipboardResponseOK, nil)
+	binary.LittleEndian.PutUint32(header[4:], maxClipboardData+1)
+	if err := c.OnData(header); err == nil {
+		t.Fatal("large reply accepted")
+	}
+}
 
 // TestNormalizeOptions checks the defaults Kyokai relies on: a supplied stream needs no address,
 // the client name is Kyokai's, and a certificate check is mandatory.
