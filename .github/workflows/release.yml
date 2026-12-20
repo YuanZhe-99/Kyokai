@@ -28,7 +28,9 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Pinned protoc
         shell: bash
-        run: echo "PROTOC=$(scripts/protoc.sh)" >> "$GITHUB_ENV"
+        run: |
+          protoc=$(scripts/protoc.sh)
+          echo "PROTOC=$protoc" >> "$GITHUB_ENV"
       # ring (EasyTier's QUIC and WireGuard) needs clang on Windows ARM64.
       - name: Clang (Windows ARM64)
         if: matrix.os == 'windows-11-arm'

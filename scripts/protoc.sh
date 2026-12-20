@@ -27,7 +27,15 @@ if [ ! -x "$dir/bin/$exe" ]; then
     exit 1
   fi
   rm -rf "$dir" && mkdir -p "$dir"
-  unzip -q "$zip" -d "$dir"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$zip" -d "$dir"
+  elif [ "$asset" = win64 ] && command -v tar >/dev/null 2>&1; then
+    # GitHub's Windows runners provide tar but do not provide unzip.
+    tar -xf "$zip" -C "$dir"
+  else
+    echo "protoc.sh: unzip is required to extract protoc-$version-$asset.zip" >&2
+    exit 1
+  fi
   rm -f "$zip"
   chmod +x "$dir/bin/$exe"
 fi

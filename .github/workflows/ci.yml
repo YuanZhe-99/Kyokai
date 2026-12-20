@@ -147,7 +147,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Pinned protoc
         shell: bash
-        run: echo "PROTOC=$(scripts/protoc.sh)" >> "$GITHUB_ENV"
+        run: |
+          protoc=$(scripts/protoc.sh)
+          echo "PROTOC=$protoc" >> "$GITHUB_ENV"
       # The core links with libpipewire and libva, whose bindings are
       # generated as it builds (libclang); cros-codecs links libgbm.
       - name: Linux libraries
@@ -218,7 +220,9 @@ jobs:
       # checksum-verified protoc replaces its unverified download.
       - name: Pinned protoc
         shell: bash
-        run: echo "PROTOC=$(scripts/protoc.sh)" >> "$GITHUB_ENV"
+        run: |
+          protoc=$(scripts/protoc.sh)
+          echo "PROTOC=$protoc" >> "$GITHUB_ENV"
       # ring (EasyTier's QUIC and WireGuard) needs clang on Windows ARM64.
       # The core links with libpipewire and libva, whose bindings are
       # generated as it builds (libclang); cros-codecs links libgbm.
