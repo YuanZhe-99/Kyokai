@@ -188,8 +188,11 @@ EasyTier nor TCP notices quickly, so a session watches for silence itself.
   A multi-stream desktop pings after 500 ms without a round trip. If all traffic stops it
   allows ten measured round trips for a response, bounded to 1–2 seconds. With one-way traffic
   or no RTT estimate it allows 2 seconds. A single stream pings after a second and allows 2
-  seconds for a confirmed control reply, or 6 for an older host without `move`. Inbound media and
-  queued control messages do not satisfy this check. When it expires, the controller redials at once. The first redial after a drop skips the
+  seconds for a confirmed control reply, or 6 for an older host without `move`. When media keeps
+  arriving, one missed control window gets one additional probe window because TCP can have a
+  control reply queued behind video. A second missed window reconnects. Inbound media and queued
+  control messages never confirm the return path, and input stays paused until a control reply
+  arrives. When the check expires, the controller redials at once. The first redial after a drop skips the
   3-second wait between later attempts. Auto ranks routes using the last address probes and
   runs new probes in parallel ([Routes](#routes)). At the same timeout a host
   drops its direct link to the controller, once per silent spell, so the

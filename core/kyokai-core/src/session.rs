@@ -5433,6 +5433,9 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // replies are stuck. Watch the return path separately from idle expiry.
     let mut last_return = heard;
     let mut ping_out: Option<Instant> = None;
+    // One delayed control reply is allowed while other traffic still arrives.
+    // A second missed reply ends the path.
+    let mut missed_returns = 0u8;
     let mut dropped_link = false;
     let mut watch = tokio::time::interval(WATCH_EVERY);
     // Whether this session holds the block or privacy mode; checked every
@@ -5978,6 +5981,16 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if let Some(sent) = ping_out
                     && sent.elapsed() >= ping_timeout(silent_after, out.transport_rtt_ms(), heard > sent)
                 {
+                    // A live media stream can put one control reply behind
+                    // queued TCP data. Give that reply one more probe window,
+                    // while still ending a path that misses two confirmed
+                    // control round trips in a row. InputGate remains closed
+                    // until one of those round trips is actually confirmed.
+                    if !has_aux && heard > sent && missed_returns == 0 {
+                        missed_returns = 1;
+                        ping_out = None;
+                        continue;
+                    }
                     if let Some(m) = &meter {
                         // The controller's dialer drops the link and redials.
                         m.silent.store(true, Ordering::Relaxed);
@@ -6633,6 +6646,7 @@ async fn run_with_media<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if is_cipher {
                         last_return = heard;
                         (ping_out, dropped_link) = (None, false);
+                        missed_returns = 0;
                         if host_sends_video && let Some((g, _)) = &gate {
                             g.heard(heard);
                         }
@@ -14178,6 +14192,94 @@ mod hardening_tests {
             meter.silent.load(Ordering::Relaxed),
             "dialer must drop the failed TCP link"
         );
+    }
+
+    /// A delayed TCP control reply must not make a healthy video stream
+    /// reconnect to a slower route. The input gate still pauses until the
+    /// delayed pong confirms the return path.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tcp_queued_video_does_not_trigger_a_false_reconnect() {
+        let (ch, mut peer) = super::tests::raw_channels();
+        let (_tx, rx) = mpsc::channel(4);
+        let input = Arc::new(InputGate::default());
+        let side = Side::controller(
+            Arc::default(),
+            Arc::new(tokio::sync::Mutex::new(rx)),
+            Arc::default(),
+            input.clone(),
+            Peer {
+                features: vec![feature::MOVE.into()],
+            },
+            Arc::default(),
+        );
+        peer.send(&Message::Stats {
+            delay_ms: 0,
+            fps: 30,
+            bitrate: 1_000_000,
+            encode_ms: 1,
+            frames: 1,
+            video: "live".into(),
+            sent_bitrate: 1_000_000,
+            wire_bitrate: 1_000_000,
+            queue_ms: 0,
+            transport: "tcp".into(),
+            underlay: "direct-ip".into(),
+            loss_pct: 0.0,
+            fec_active: false,
+            pacing_kbps: 0,
+        })
+        .await
+        .unwrap();
+        let (mut peer_read, mut peer_write) = tokio::io::split(peer.stream);
+        let mut peer_noise = peer.noise;
+        let ping_seen = Arc::new(Notify::new());
+        let ping_seen_peer = ping_seen.clone();
+        let peer_task = tokio::spawn(async move {
+            let mut read_buf = vec![0u8; MAX_FRAME];
+            let mut write_buf = vec![0u8; MAX_FRAME];
+            let mut pings = 0;
+            loop {
+                let incoming = read_frame(&mut peer_read).await.unwrap();
+                let n = peer_noise.read_message(&incoming, &mut read_buf).unwrap();
+                if matches!(
+                    serde_json::from_slice::<Message>(&read_buf[..n]).unwrap(),
+                    Message::Ping
+                ) {
+                    pings += 1;
+                    if pings == 1 {
+                        continue;
+                    }
+                    ping_seen_peer.notify_one();
+                    for chunk in media::chunks(1, media::KEY_FRAME, 0, b"picture", MAX_PLAINTEXT) {
+                        let n = peer_noise.write_message(&chunk, &mut write_buf).unwrap();
+                        write_frame(&mut peer_write, &write_buf[..n]).await.unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                    let pong = serde_json::to_vec(&Message::Pong).unwrap();
+                    let n = peer_noise.write_message(&pong, &mut write_buf).unwrap();
+                    write_frame(&mut peer_write, &write_buf[..n]).await.unwrap();
+                }
+            }
+        });
+        let stop = Notify::new();
+        let session = run(ch, &stop, side, None);
+        tokio::pin!(session);
+        tokio::select! {
+            _ = ping_seen.notified() => {}
+            result = &mut session => panic!("session ended before the delayed control reply: {result:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(1700)).await;
+        assert!(input.paused(), "input stayed open before the delayed pong");
+        tokio::select! {
+            result = &mut session => panic!("queued video caused a reconnect: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
+        }
+        stop.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(2), &mut session)
+            .await
+            .expect("session did not stop after the test");
+        assert!(result.is_ok(), "session ended with {result:?}");
+        peer_task.abort();
     }
 
     /// Full end-to-end authenticated PQ Kyokai sessions running over both QUIC

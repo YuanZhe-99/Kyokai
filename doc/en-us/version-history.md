@@ -1,5 +1,11 @@
 # Version history
 
+## 1.5.3 (2026-12-20)
+
+- Single-stream TCP silence recovery now allows one delayed control probe when video is still arriving. This prevents a queued control reply from causing a false reconnect and a higher-latency route switch. Input remains paused until a control reply is confirmed.
+- Added regression coverage for delayed TCP control replies during inbound video. Android uses `versionCode = 10503`.
+- Upstreams checked, unchanged on 2026-12-20. MyGo v1.0.0-beta.14, EasyTier v2.7.1, RustDesk 1.5.5, Rust 1.100.1, vcpkg 2026.10.16 and smoltcp 0.14.0.
+
 ## 1.5.2 (2026-12-20)
 
 - Remote desktop recovery now ends a hardware encoder source after a runtime failure and opens a fresh source. Hardware is retried, automatic software fallback uses a safe size, and the next stream description reports the encoder actually in use.
