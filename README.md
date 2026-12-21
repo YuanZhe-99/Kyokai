@@ -1,192 +1,129 @@
 # Kyokai (鏡界)
 
-**Remote desktop and encrypted service tunnels across devices.**
+**Kyokai (鏡界)** is a native cross-platform remote desktop and encrypted service-tunnel application for **Windows, macOS, Linux, and Android (controller)**, built in Go with [MyGo](https://github.com/egoist/mygo) and a shared Rust core library.
 
-Kyokai lets you view and control another computer over standard
-[EasyTier](https://github.com/EasyTier/EasyTier) networks or direct addresses. Devices find each
-other by a persistent Device ID, every connection is end-to-end encrypted and authorized by the
-host, and one desktop app handles both sides (let others in, and reach your other machines); on
-Android it acts as a controller.
+It lets you view and control remote computers over standard [EasyTier](https://github.com/EasyTier/EasyTier) peer-to-peer networks or direct IP/domain addresses without a virtual network adapter or custom coordination server, and open built-in SSH, Remote Desktop (RDP), VNC / Apple Screen Sharing, and NanoKVM USB sessions through end-to-end encrypted tunnels.
 
-[Download](https://github.com/YuanZhe-99/Kyokai/releases/latest) ·
-[User guide](doc/en-us/user-guide.md) · [Documentation](doc/en-us/README.md) ·
-[中文文档](doc/zh-cn/README.md)
+**[English Documentation](doc/en-us/README.md)** · **[中文文档](doc/zh-cn/README.md)** · **[User Guide](doc/en-us/user-guide.md)** · **[用户指南](doc/zh-cn/user-guide.md)** · **[Changelog](doc/en-us/version-history.md)**
 
-> **1.2.0** — Windows (x64, ARM64), macOS 14+ (Apple silicon, Intel), Linux (x64, ARM64; X11
-> and Wayland) and Android 8.0+ (`arm64-v8a`, controller only; merged from the archived
-> [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) repository in `0.8.0`). Since
-> `1.0.0`: sound and quality presets for Apple Screen Sharing, upgraded VNC, RDP and SSH/SFTP
-> clients, a choice of sidebar or top tabs, and a Virtual Retina display with Dynamic resize for
-> Mac hosts. `1.1.x` kept sessions smooth on lossy paths, fixed macOS helper subprocess exits and
-> Windows loopback sound crackling, folded pane headers into top tabs, and recovered one-way
-> EasyTier routes. `1.2.0` removes AI computer use and its Bun/Pi sidecar to focus on remote
-> desktop and encrypted service tunnels (offering a **Clean up** action for leftover local AI
-> files), overhauls the Android interface with a Material 3 Expressive floating bottom dock and
-> icon actions (fixing Device Detail scrolling during status updates), and adds OS-specific release
-> shortcut hints (`Ctrl+Alt+Shift+M` / `Control+Option+Shift+M`) plus a customizable release
-> shortcut for Relative mouse (3D games). What was verified where, and how, is in the
-> [platform notes](doc/en-us/platform-notes.md).
+---
 
-## What it does
+## Supported Platforms
+
+| Platform | Architectures | Role | Package Formats | Notes |
+|---|---|---|---|---|
+| **Windows** | x64, ARM64 | Host & Controller | Per-user NSIS installer (`.exe`), portable `.zip` | DXGI/GDI capture, Media Foundation hardware H.264/HEVC/VP9, WASAPI loopback audio, optional `KyokaiHelper` Windows Service |
+| **macOS** | Apple silicon (`arm64`), Intel (`x64`) | Host & Controller | Signed `.dmg` (`Kyokai.app`) | macOS 14+, ScreenCaptureKit capture, VideoToolbox hardware H.264/HEVC, Virtual Retina Display, optional `Kyokai Helper` LaunchDaemon |
+| **Linux** | x64, ARM64 | Host & Controller | `.deb`, `.tar.gz` (`install.sh`), `.AppImage` | X11 & Wayland (PipeWire / XDG Desktop Portal), VA-API H.264/HEVC encode, FFmpeg decode, PipeWire audio, optional `systemd` helper |
+| **Android** | ARM64 (`arm64-v8a`) | Controller only | Signed `.apk` (16 KB aligned) | Android 8.0+ (API 26+), Material 3 Expressive UI, NDK `AMediaCodec` hardware decode, Foldable Laptop Mode, in-process engine |
+
+## Key Features
 
 ### Remote Desktop
+- **Hardware-accelerated, full-colour streaming**: Streams in H.264, HEVC, VP9, AV1, and VP8 using hardware acceleration where available (Media Foundation, VideoToolbox, VA-API, and Android `AMediaCodec`), with optional 4:4:4 full colour (VP9/AV1), up to 240 fps, adaptive quality presets (**Faster**, **Balanced**, **Sharper**, and **Custom**), and automatic recovery on dark displays or lossy paths.
+- **Multi-display & Virtual Retina**: View individual displays in separate panes with cross-pane dragging, combine multiple displays on one canvas with custom layouts, save and switch **Multi-display profiles** across desktop and Android, and use **Dynamic resize** with a macOS **Virtual Retina display** (`CGVirtualDisplay`) on Mac hosts.
+- **Accurate input & keyboard modes**: Supports **Map** (scan-code position, letting the host's own layout and IME type Chinese/Japanese and forwarding system shortcuts), **Translate**, and **Legacy** modes; **Swap Ctrl and Cmd** enabled by default between macOS and Windows/Linux; and **Relative mouse (3D games)** with customizable release shortcuts.
+- **Audio, clipboard, files & host status**: 48 kHz low-latency Opus audio, bidirectional clipboard sharing (text, images, and file/folder copy up to 1,000 items / 1 GiB) scoped to the active pane, live host telemetry cards and status views on Home, and Windows host session actions (Lock screen, Lock when the session ends, Ctrl+Alt+Del, Block host input, and Privacy mode).
 
-- The host's screen in H.264, HEVC, VP9, AV1 or VP8, in hardware where the system has it (Media
-  Foundation, VideoToolbox, VA-API and Android `MediaCodec`), full colour 4:4:4, with adaptive
-  quality that recovers on slow and lossy paths.
-- Mouse and keyboard in RustDesk's modes: **Map** sends every key by its place, so the host's own
-  input method types Chinese or Japanese and every shortcut reaches the host; **Translate** types
-  with your layout; **Legacy**. **Swap Ctrl and Cmd** is enabled by default between macOS and
-  Windows or Linux.
-- Clipboard text, images and files; sound; the remote pointer; several displays, each in a pane of
-  its own; waking a dark display, on the lock screen too; Virtual Retina display with Dynamic
-  resize for Mac hosts.
-- Session actions on Windows hosts: lock, Ctrl+Alt+Del, block the host's input, privacy mode, lock
-  when the session ends.
+### Built-in Remote Services & NanoKVM USB
+- **Zero-exposed-port service tunnels**: Reach a host's loopback **SSH**, **Remote Desktop (RDP)**, and **VNC / Apple Screen Sharing** (including Apple High Performance Screen Sharing over verified macOS loopback UDP) through built-in clients inside Kyokai's encrypted session—nothing listens on the public network, and each service requires explicit host permission.
+- **SSH terminal & file manager**: Native GPU terminal (`libghostty-vt`) with customizable themes, fonts, and search, paired with a built-in **Files** panel supporting **SFTP** (tree browse, drag-and-drop upload, download, rename, delete, transfer queue) with automatic **SCP** fallback, plus saved sign-in keys whose private halves never leave the engine.
+- **Sipeed NanoKVM USB**: Capture HDMI video (encoded or low-overhead Raw MJPEG) and forward USB keyboard/mouse input to a separate computer wired to a host's NanoKVM USB—including BIOS/firmware setup—with zero software installed on that target computer.
 
-### The device's own services
+### Networking & Multi-Route Transport
+- **Embedded EasyTier networking without TUN**: Join up to 8 standard, unmodified EasyTier networks simultaneously using a single persistent 9-digit **Device ID**, with no virtual network adapter, no administrator rights, and no custom Kyokai server. Optionally switch to an official EasyTier release core (`2.6`/`2.7`) with custom TOML options.
+- **Direct address & multi-route failover**: Connect directly by LAN, Tailscale, or public IP/domain name (when enabled on the host), combine EasyTier networks with up to 8 saved addresses per device, automatically pick and switch to better routes, and recover dropped desktop sessions and resumable service tunnels seamlessly.
+- **Resilient streaming transport**: Negotiates multi-stream **QUIC** (BBR + RFC 9221 unreliable datagrams for audio, cursor, and RTT probes), **KCP-Turbo** ARQ, or **TCP** (vendored `smoltcp` with CUBIC, SACK, 200 ms minimum RTO, and Tail Loss Probe) with configurable UDP Forward Error Correction (FEC).
 
-- SSH, Remote Desktop and VNC (Apple Screen Sharing too) through tunnels inside Kyokai's encrypted
-  sessions, in built-in clients: nothing listens on the network, and each is a permission the host
-  turns on.
-- SSH signs in with your Kyokai keys, whose private parts never leave the engine; a files panel
-  copies over SFTP, or SCP where there is none.
-- A Sipeed NanoKVM USB wired to a host reaches the computer behind it, its firmware setup too,
-  with nothing installed on that computer ([remote-services.md](doc/en-us/remote-services.md)).
+### Security & Post-Quantum Encryption
+- **Hybrid post-quantum cryptography**: End-to-end Noise XX (`X25519`) paired with hybrid **ML-KEM-1024** key encapsulation and **ML-DSA-65** device signatures, host key pinning with anti-downgrade checks, optional **Require post-quantum encryption** policy, OPAQUE password authentication (passwords never cross the wire), and ML-DSA-65 sign-in keys.
+- **Strict isolation & host control**: Network membership grants zero access; permissions (`view-screen`, `control-input`, `clipboard`, `files`, `hear-sound`, `see-status`, `use-ssh`, `use-rdp`, `use-vnc`, `use-nanokvm`) are independent and never imply each other. Local input always wins (`Ctrl+Alt+Shift+Esc` lifts host input block and privacy mode).
+- **Safe defaults & privacy**: No autostart, no background service, no TUN, and no unattended access by default. The GUI never runs elevated; an optional privileged helper handles UAC/lock screens and unattended access after a single install prompt. Kyokai's own windows are excluded from capture and remote input by default. **Protected mode** locks settings behind the permanent password, and **No logs** disables log/crash files and disk connection history.
 
-### Android controller
+### Native Desktop & Android Experience
+- **Flexible workspace**: Choose **Top tabs** or **Sidebar** navigation, split windows into up to 4 panes, tear panes into independent windows, use `Ctrl+K` / `⌘K` quick search, and control active sessions from a floating tray / menu-bar **Quick panel**.
+- **Adaptive Android controller**: Material Design 3 Expressive interface with Android 12+ Material You dynamic colors, floating navigation island on phones and side rail on tablets/foldables, multi-touch on-screen touchpad, computer keyboard with `Shift` and macOS `Option` layers, **Foldable Laptop Mode** for half-folded horizontal hinges, and battery-conscious background disconnect by default.
+- **Four languages**: English, Simplified Chinese (简体中文), Traditional Chinese (繁體中文), and Japanese (日本語).
 
-- Controller-only Android app (`com.yuanzhe.kyokai`, Android 8.0+, `arm64-v8a`, 16 KB page-size
-  aligned) built from the same Go/MyGo UI and embedded Rust core (`libkyokai_core.so`), replacing
-  the archived [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile) Flutter repository and
-  upgrading in place over `0.1.3` with your Device ID, networks and saved credentials preserved.
-- Adaptive Material Design 3 Expressive interface with Android 12+ Material You dynamic colors
-  (falling back to Kyokai's jade-teal theme): floating stadium navigation island on phones, side
-  rail with two-pane master-detail on tablets and unfolded foldables, icon-backed device actions,
-  and live host status telemetry cards and charts.
-- Hardware H.264/HEVC decoding (`AMediaCodec`), 48 kHz Opus sound, foreground session service,
-  multi-touch on-screen touchpad (tap, double-tap, two-finger right-click, three-finger
-  middle-click, inertia scroll, tap-hold drag), and a computer keyboard with `Shift` and macOS
-  `Option` layers, auto-open on generous portrait letterbox space and haptic feedback.
-- **Foldable Laptop Mode**: half-folded horizontal hinge posture puts the remote display above the
-  hinge and a full 5-row ANSI keyboard above a centered palmrest touchpad below it across Kyokai
-  desktops, NanoKVM, RDP and VNC.
-- Bidirectional clipboard (text, images and received files with Save and Share), and built-in SSH,
-  SFTP/SCP, Remote Desktop, VNC and NanoKVM USB.
+## Installation & Quick Start
 
-### Getting there
+Download the latest release for your platform from [GitHub Releases](https://github.com/YuanZhe-99/Kyokai/releases/latest) (`SHA256SUMS.txt` lists checksums for every file):
 
-- A persistent Device ID such as `482 916 735`, derived from a device key that stays on the device,
-  plus a friendly name and an encrypted identity backup.
-- Up to 8 EasyTier networks at once, on standard, unmodified EasyTier servers, with no TUN device,
-  no administrator rights and no Kyokai server; or by IP address or domain name. At every
-  connection Kyokai picks the best route by latency and past throughput, and moves a healthy
-  session to a clearly better one, tunnels included.
-- Sessions hold up on lossy Wi-Fi and long paths: Kyokai's transport repairs lost packets within a
-  round trip or two, tells random loss from a full queue, and asks EasyTier for forward error
-  correction, still with any standard server. In Kyokai's link tests at 40 ms and 0.5 % loss, about
-  twice the video frames arrive and bulk copies run three times as fast as in `1.0`.
-- Sign-in by a temporary password, a permanent password (both checked with OPAQUE, so neither is
-  ever sent) or an SSH-style Ed25519 key, each chosen on its own; trusted devices, saved
-  passwords and keys, and unattended access.
-- Home shows your devices as cards with their live status: CPU, memory, GPU, disk, network and
-  battery.
+- **Windows**: Run `kyokai-setup-<version>-amd64.exe` or `-arm64.exe` (installs per user without administrator rights), or extract the portable `.zip`. Windows builds are currently unsigned, so SmartScreen may prompt on first launch.
+- **macOS**: Open `kyokai-<version>-arm64.dmg` (Apple silicon) or `-amd64.dmg` (Intel) and drag **Kyokai** into `/Applications`. Because builds are signed with an Apple Development certificate rather than Apple-notarized, clear quarantine once after downloading via a browser:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/Kyokai.app
+  ```
+- **Linux**: Install `kyokai_<version>_amd64.deb` / `_arm64.deb` (`sudo apt install ./kyokai_<version>_<arch>.deb`), run `install.sh` from the `.tar.gz` archive for a rootless per-user install in `~/.local`, or run the `.AppImage`. GNOME requires an AppIndicator extension to display the system tray icon.
+- **Android**: Install `Kyokai-<version>-android-arm64.apk` on an ARM64 device running Android 8.0 or newer.
 
-### Around it
+Desktop installs (except `.deb` and AppImage) support signed in-app updates under **Settings › About & updates**. On first launch, an interactive onboarding tour walks through joining a network, connecting, permissions, and run modes. For complete step-by-step instructions, see the **[User Guide](doc/en-us/user-guide.md)** ([中文用户指南](doc/zh-cn/user-guide.md)).
 
-- The desktop viewer: tabs that tear out into windows or split one window into up to four panes, a
-  floating toolbar, full screen, codec, resolution, quality and frame rate, the route in use.
-- The `kyokai` command line: status, devices, sessions, screenshots and tunnels on a local port
-  (OpenSSH's `sftp` and `scp` go through them), with `--json` and exit codes.
-- An optional privileged helper for UAC prompts, the lock and sign-in screens and unattended
-  access; run modes switch both ways and keep everything.
-- English, Simplified Chinese, Traditional Chinese and Japanese.
+### Command-Line Control (`kyokai`)
 
-## Security and privacy
-
-- **Network membership grants nothing.** Every connection is authenticated, and each permission
-  stands alone: viewing does not imply control, control does not imply SSH or Remote Desktop.
-- **Secrets never travel.** The device key, passwords, private keys and the network secret live
-  encrypted in the system's credential store; they are never logged or sent.
-- **Kyokai's own windows stay out of the picture**, and remote input never reaches them, unless
-  the host user turns that off.
-- **Protected mode** locks settings and outgoing connections behind the permanent password while
-  keeping host safety controls (connection requests and disconnect) available.
-- **Nothing by default:** no autostart, no service, no elevation. The privileged helper asks for
-  administrator rights once, when you install it.
-- **Logs hold no secrets**, and **No logs** (Security) keeps none at all: no log, no crash trace,
-  the connection history in memory only.
-
-A computer that sleeps leaves the network; waking it needs Wake-on-LAN or hardware.
-
-## Install
-
-Download from the [latest release](https://github.com/YuanZhe-99/Kyokai/releases/latest);
-`SHA256SUMS.txt` lists every file's checksum.
-
-| System | Download |
-|---|---|
-| Windows | `kyokai-setup-<version>-amd64.exe` or `-arm64.exe`: installs for your user, no administrator rights. `Kyokai-<version>-windows-amd64.zip` or `-arm64.zip` is portable. Not code signed, so SmartScreen warns on first launch |
-| macOS | `kyokai-<version>-arm64.dmg` (Apple silicon) or `-amd64.dmg` (Intel). Signed but not notarized: if macOS calls the app damaged, run `xattr -dr com.apple.quarantine /Applications/Kyokai.app` once |
-| Linux | `kyokai_<version>_amd64.deb` or `_arm64.deb`; `install.sh`, which installs for your user into `~/.local` and keeps Kyokai up to date; or `Kyokai-<version>-x86_64.AppImage` or `-aarch64.AppImage`. GNOME shows the tray icon only with its AppIndicator extension |
-| Android | `Kyokai-<version>-android-arm64.apk` (Android 8.0+, `arm64-v8a`, 16 KB page-size aligned, controller only). Signed with the same release key and package ID (`com.yuanzhe.kyokai`) as the archived [Kyokai-Mobile](https://github.com/YuanZhe-99/Kyokai-Mobile): installs directly over `0.1.3` while keeping your Device ID, networks and saved sign-ins |
-
-Desktop builds update themselves from **Settings › About & updates**, except the Debian package
-and the AppImage; Android updates by installing the newer APK from Releases. Then follow the
-[user guide](doc/en-us/user-guide.md).
-
-## Build from source
-
-Go 1.27.5 and Rust 1.100.1 (`rust-toolchain.toml`), plus `cargo-about` for desktop packages:
-
-- **Windows:** Visual Studio 2026 with the C++ tools for your architecture and the "C++ Clang
-  Compiler for Windows" component.
-- **macOS:** the Xcode command line tools.
-- **Linux:** `libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev`, `libclang-dev` and NASM.
-- **Android:** Android SDK (platform 36, build-tools), Android NDK and Java 17
-  (`scripts/build-android-core.sh` adds `aarch64-linux-android`).
+Desktop packages bundle the `kyokai` command-line client (`kyokai-svc ctl` is an alias) for interactive and scripted control over the local API (all commands support `--json` where applicable; secrets are read from environment variables or `--secret-stdin`, never command-line arguments):
 
 ```bash
-# Desktop (this platform)
-scripts/codecs.sh   # once: libvpx, libaom and Opus through vcpkg
-scripts/build.sh    # the Rust core, the engine, the CLI, then `mygo build`
+kyokai status --json                                           # Device ID, networks, sessions, and PQ status
+KYOKAI_NETWORK_SECRET=… kyokai network-set --server tcp://host:11010 --name mynet
+kyokai devices                                                 # List known hosts and routes
+KYOKAI_PASSWORD=… kyokai connect --device 482916735            # Open a remote desktop session
+kyokai screenshot --id 1 --out screen.png                      # Capture a single PNG frame from session 1
+ssh -o ProxyCommand="kyokai tunnel --device 482916735 --service ssh" user@kyokai
+kyokai tunnel --device 482916735 --service rdp --listen 13389  # Expose a host's RDP on 127.0.0.1:13389
+kyokai keys-generate --name laptop                             # Generate a post-quantum ML-DSA-65 sign-in key
+KYOKAI_BACKUP_PASSPHRASE=… kyokai backup --file identity.json  # Export encrypted device identity
+```
+
+## Build from Source
+
+### Prerequisites
+
+- **Go 1.27.5+** (`go.mod`; `mygo` is invoked automatically via `go tool mygo`) and **Rust 1.100.1** (`rust-toolchain.toml`).
+- **`cargo-about`** (`cargo install cargo-about --locked --features cli`) for desktop packages, and **`cargo-deny`** for local verification.
+- **Windows**: Visual Studio 2026 (or Build Tools) with C++ tools for the target architecture, Windows SDK, and the "C++ Clang Compiler for Windows" component.
+- **macOS**: Xcode Command Line Tools, plus `pkgconf` and `nasm` (e.g. via Homebrew) when building native codecs.
+- **Linux**: `build-essential`, `cmake`, `ninja-build`, `pkg-config`, `nasm`, `libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev`, and `libclang-dev`.
+- **Android**: JDK 17, Android SDK (platform 36, build-tools), and Android NDK.
+
+### Build Commands
+
+```bash
+# Desktop (current host platform)
+scripts/codecs.sh                        # Once per target: build static libvpx, libaom, and Opus via vcpkg
+scripts/build.sh                         # Build Rust core, engine, CLI, and native desktop package
 
 # Android (arm64-v8a)
-scripts/build-android-core.sh arm64-v8a
+scripts/build-android-core.sh arm64-v8a  # Build 16 KB-aligned libkyokai_core.so
 go tool mygo build -platform android/arm64 .
 ```
 
-Details, the test gate and the dev loop: [development.md](doc/en-us/development.md). Continuous
-integration and releases run on GitHub Actions: [ci-cd.md](doc/en-us/ci-cd.md).
+Build outputs are written to `build/`. See [doc/en-us/development.md](doc/en-us/development.md) for local development workflows, full verification commands, and live integration tests.
 
-## Architecture
+## Network Access & Privacy
 
-A Go GUI on [MyGo](https://github.com/egoist/mygo), a headless engine (`kyokai-svc`), the `kyokai`
-command line and a Rust core library that the GUI and the engine both load, which embeds EasyTier
-and RustDesk's capture, codecs and input. On Android, the app runs `internal/engine` in-process
-(`host.serve = "none"`), loads `libkyokai_core.so` directly and bridges Keystore, `AMediaCodec`,
-foreground sessions and foldable posture through `internal/androidhost`. See
-[architecture.md](doc/en-us/architecture.md).
+Kyokai contacts external hosts only when explicitly configured or requested:
+- **EasyTier servers** that you add in **Settings › Network** (plus STUN servers when **Try direct connections** is on).
+- **GitHub** (`api.github.com`, `github.com`) when checking for or downloading signed desktop app updates (daily checks can be turned off in **Settings › About & updates**) or downloading an optional official EasyTier core release.
+
+Device vendor logos are embedded offline and never fetched over the network. Secrets, passwords, private keys, and network secrets live encrypted in your OS credential store (DPAPI on Windows, Keychain on macOS, Secret Service or `systemd-creds` on Linux, Android Keystore on Android) and are never logged, cached in API snapshots, or written to disk unencrypted. A sleeping computer leaves the network; waking a powered-off or sleeping host requires Wake-on-LAN or dedicated hardware outside Kyokai.
+
+## Documentation
+
+- **For Users**: [User Guide](doc/en-us/user-guide.md) · [Run Modes](doc/en-us/run-modes.md) · [Remote Desktop](doc/en-us/remote-desktop.md) · [Remote Services & NanoKVM](doc/en-us/remote-services.md) · [Command Line](doc/en-us/cli.md) · [Security](doc/en-us/security.md)
+- **For Developers**: [Architecture](doc/en-us/architecture.md) · [Package & Crate Index](doc/en-us/functions/INDEX.md) · [Networking](doc/en-us/networking.md) · [Wire Protocol](doc/en-us/protocol.md) · [Identity & Access](doc/en-us/identity-and-access.md) · [GUI Design](doc/en-us/gui.md) · [Platform Notes](doc/en-us/platform-notes.md) · [Acceptance](doc/en-us/acceptance.md) · [Development](doc/en-us/development.md) · [Packaging](doc/en-us/packaging.md) · [CI/CD](doc/en-us/ci-cd.md)
+- **References**: [Upstream Contracts](doc/en-us/upstream.md) · [Third-Party Code](doc/en-us/third-party.md) · [Translation Guide](doc/en-us/translation-guide.md) · [Version History](doc/en-us/version-history.md)
+- **中文文档**: [文档首页](doc/zh-cn/README.md) · [用户指南](doc/zh-cn/user-guide.md) · [架构设计](doc/zh-cn/architecture.md) · [开发指南](doc/zh-cn/development.md)
 
 ## Acknowledgements
 
-- **[Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing)** (by `nekohasekai`
-  and contributors): Kyokai's Remote Desktop (RDP), Apple High Performance Screen Sharing
-  (`RFB 003.889`, SRTP/SRTCP media, virtual displays, MVS), and VNC (`RSA-AES`, `VeNCrypt`)
-  protocol engines are vendored from and informed by Open Screen Sharing (commit `5137abb`,
-  `GPL-3.0-or-later`, with modifications for Kyokai's encrypted session tunnels and zero-cgo
-  `kyokai_core` decoders).
-- **[RustDesk](https://github.com/rustdesk/rustdesk)**: its mature open-source desktop capture,
-  input control, video processing and cross-platform desktop technologies.
-- **[EasyTier](https://github.com/EasyTier/EasyTier)**: its open-source peer-to-peer networking,
-  NAT traversal and connectivity.
-- **[MyGo](https://github.com/egoist/mygo)**: its cross-platform desktop and mobile application
-  framework and application integration.
-- **[Arion](https://github.com/AstraFoundry/Arion)**: the design of Kyokai's first-run tour draws
-  on Arion's onboarding; no code from Arion is used.
+- **[Open Screen Sharing](https://github.com/nekohasekai/open-screen-sharing)** — Kyokai's Remote Desktop (RDP), Apple High Performance Screen Sharing (`RFB 003.889`, SRTP/SRTCP media, virtual displays, MVS), and VNC (`RSA-AES`, `VeNCrypt`) protocol clients are vendored from and informed by Open Screen Sharing (commit `5137abb`, GPL-3.0-or-later, adapted for Kyokai's encrypted session tunnels and zero-cgo `kyokai_core` decoders).
+- **[RustDesk](https://github.com/rustdesk/rustdesk)** — Desktop capture, software codec wrappers, video QoS, and cross-platform input/session design (AGPL-3.0).
+- **[EasyTier](https://github.com/EasyTier/EasyTier)** — Embedded peer-to-peer mesh networking, NAT traversal, and connectivity (LGPL-3.0).
+- **[MyGo](https://github.com/egoist/mygo)** — Native cross-platform desktop and mobile UI framework, packaging, and updater (MIT).
+- **[Arion](https://github.com/AstraFoundry/Arion)** — Layout inspiration for the first-run onboarding tour (no code copied).
+- **Vendor logos** — Monochrome device marks sourced from [Simple Icons](https://simpleicons.org/) (CC0 1.0) and Wikimedia Commons (public domain); see [SOURCES.md](internal/gui/assets/logos/SOURCES.md).
 
 ## License
 
-Kyokai is licensed under [AGPL-3.0-only](LICENSE). Third-party components and their licenses are
-listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
-[third-party.md](doc/en-us/third-party.md).
+Kyokai is licensed under [AGPL-3.0-only](LICENSE). Third-party components, notices, and license obligations are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [doc/en-us/third-party.md](doc/en-us/third-party.md).

@@ -1,53 +1,42 @@
 # Command line
 
-`kyokai` is Kyokai's command line for people and scripts (package `internal/ctl`). Each command is
-one request to the user's own engine over the local API ([architecture.md](architecture.md#local-api))
-and prints its answer; it is a client like the GUI, with no trust of its own and nothing it may do
-that the GUI may not.
+`kyokai` is Kyokai's command-line client for interactive use and automation (package `internal/ctl`). Each command sends one request to the local engine over the local API ([architecture.md](architecture.md#local-api)) and prints the response. It holds no extra trust beyond the GUI and obeys the same peer-credential and protected-mode boundaries.
 
 ## Running it
 
 | Platform | Path |
 |---|---|
-| Windows | `bin\kyokai.exe` in the app's folder (`%LOCALAPPDATA%\Programs\Kyokai\bin\kyokai.exe` when installed) |
-| macOS | `Kyokai.app/Contents/Resources/bin/kyokai` |
-| Linux | `bin/kyokai` in the app's folder (`/opt/kyokai/bin/kyokai` from the Debian package) |
+| Windows | `bin\kyokai.exe` inside the application folder (`%LOCALAPPDATA%\Programs\Kyokai\bin\kyokai.exe` for standard installs) |
+| macOS | `/Applications/Kyokai.app/Contents/Resources/bin/kyokai` |
+| Linux | `bin/kyokai` inside the application folder (`/opt/kyokai/bin/kyokai` for `.deb`, `~/.local/share/kyokai/bin/kyokai` for `install.sh`) |
 
-It is not put on `PATH`; people who want it there add the folder or a link themselves.
-`kyokai-svc ctl COMMAND …` is another name for the same commands. A command talks to the engine
-the GUI started (`--socket` names another; `KYOKAI_PROFILE` picks a development instance's), and
-to the privileged helper's socket only when the helper listens there.
+The installer does not modify `PATH`; add the binary folder or create a symlink if you want `kyokai` available globally. `kyokai-svc ctl COMMAND …` is an alias for the exact same commands.
 
-`kyokai help` lists the commands; `kyokai help COMMAND` and `kyokai COMMAND --help` explain one
-and the flags it takes. Flags come after the command.
+By default, commands connect to the active user engine (or to the privileged helper socket when the helper is installed). Use `--socket PATH` to target another socket directly, or set `KYOKAI_PROFILE` to target a separate development profile.
+
+Run `kyokai help` to list commands, and `kyokai help COMMAND` or `kyokai COMMAND --help` for per-command flags. Flags are placed after the subcommand name.
 
 ## Output and exit codes
 
-Output is for people by default. `--json` prints the engine's answer as the local API's JSON
-response instead (`screenshot`: the file and its size; `move`: the device and the socket); the
-commands that print as things arrive (`watch`, `watch-status`, `tunnel`, `logs`) do not take it.
-`backup --json` still writes the identity only to its file. The JSON is the local API's, which changes only by
-adding fields within version 2.
+Output is formatted for human reading by default. Pass `--json` to print the raw local API JSON response instead (`screenshot` prints the file path and size; `move` prints the device ID and destination socket). Streaming commands (`watch`, `watch-status`, `tunnel`, `logs`) do not accept `--json`, and `backup --json` still writes the encrypted identity only to its target file. JSON output follows local API version 2, evolving only by adding optional fields.
 
 | Code | Meaning |
 |---|---|
-| 0 | done (also: help shown) |
-| 1 | anything else went wrong |
-| 2 | an unknown command or a wrong flag |
-| 3 | no engine listens on the socket |
-| 4 | the engine refused the request; the message says why |
+| 0 | Succeeded (including `help`) |
+| 1 | Runtime or operation failure |
+| 2 | Unknown command or invalid flags |
+| 3 | No engine listening on the target socket |
+| 4 | Engine refused the request (message explains why) |
 
 ## Secrets
 
-Secrets come only from the environment or standard input, never from arguments, where other
-processes could read them: `--secret-stdin` reads the command's secret from the first line of
-standard input instead of its variable.
+Secrets are read strictly from environment variables or standard input, never from command-line flags (which other local processes could inspect). Pass `--secret-stdin` to read the command's secret from the first line of `stdin` instead of its environment variable.
 
 | Variable | Read by |
 |---|---|
-| `KYOKAI_PASSWORD` | `connect`: the host's password (empty asks without one) |
-| `KYOKAI_PERMANENT_PASSWORD` | `permanent`; `protect` when turning protected mode off |
-| `KYOKAI_NETWORK_SECRET` | `network-set`, `network-profile` (unset keeps the stored one) |
+| `KYOKAI_PASSWORD` | `connect`: host password (leave unset or empty to request confirmation without a password) |
+| `KYOKAI_PERMANENT_PASSWORD` | `permanent`; `protect` when disabling Protected mode |
+| `KYOKAI_NETWORK_SECRET` | `network-set`, `network-profile` (unset preserves the stored secret) |
 | `KYOKAI_BACKUP_PASSPHRASE` | `backup`, `restore` |
 | `KYOKAI_SERVICE_PASSWORD` | `credentials-set` |
 
@@ -58,37 +47,21 @@ standard input instead of its variable.
 | This device | `status`, `password`, `regenerate`, `permanent`, `name-set`, `access`, `password-grants`, `trusted`, `untrust`, `backup`, `restore`, `reset-identity` |
 | Networks | `network`, `network-set`, `networks`, `network-profile`, `network-remove`, `network-direct`, `network-transport`, `network-fec`, `network-restart`, `network-backend`, `cores`, `core-install` |
 | Sessions and devices | `connect`, `identify`, `close`, `allow`, `deny`, `forget`, `remove`, `devices`, `route-add`, `route-remove`, `route-prefer`, `screenshot`, `watch`, `watch-status` |
-| Keys, tunnels and sign-ins | `keys`, `keys-generate`, `keys-remove`, `authorized`, `authorized-add`, `authorized-remove`, `tunnel`, `credentials-set`, `credentials-get`, `credentials-forget` |
-| The engine | `background`, `helper-update`, `move`, `capture-show`, `no-logs`, `protect`, `clipboard-mine`, `legacy-ai-clear`, `logs`, `shutdown` |
-| Itself | `help`, `version` |
+| Keys, tunnels, and sign-ins | `keys`, `keys-generate`, `keys-remove`, `authorized`, `authorized-add`, `authorized-remove`, `tunnel`, `credentials-set`, `credentials-get`, `credentials-forget` |
+| Engine and helper | `background`, `helper-update`, `move`, `capture-show`, `no-logs`, `protect`, `clipboard-mine`, `legacy-ai-clear`, `logs`, `shutdown` |
+| Help and version | `help`, `version` |
 
-`devices` lists the devices this one connected to with their kept addresses; the names the GUI
-gives devices are the GUI's own and stay there. `tunnel --listen PORT` serves a host's SSH, Remote
-Desktop or VNC on this computer's loopback (never another address), a tunnel per connection;
-without it the tunnel is standard input and output, as OpenSSH's `ProxyCommand` wants, which also
-carries files: `sftp` and `scp` with `-o ProxyCommand="kyokai tunnel --device ID --service ssh"`.
-`legacy-ai-clear` removes leftover local files and secrets from versions that included the discontinued AI feature.
-
-`move --socket SOURCE --to DESTINATION` uses the same path rules as server authentication.
-It cleans both socket paths and ignores case on Windows. Before exporting it checks that
-one socket belongs to a user engine and the other to a helper. It confirms the imported
-identity before clearing the source ([run-modes.md](run-modes.md)).
-
-`watch` tests the stream, including frame rates, gaps, host reports and injected input.
-
-`access -require-pq true|false` sets Require post-quantum encryption
-([identity-and-access.md](identity-and-access.md), "Post-quantum policy"). `keys-generate` creates a
-new ML-DSA-65 Kyokai sign-in key and prints its public key line (`authorized-add` accepts
-`kyokai-mldsa65` lines and refuses new `ssh-ed25519` keys). `status` prints the
-post-quantum fingerprint and whether it is required, and marks each session that negotiated it
-`pq`; with `--json` these are `pq_fingerprint`, `require_pq` and the sessions' `pq` and
-`pq_identity`.
+Notable behaviors:
+- `devices` lists known hosts and their saved routes (local GUI aliases stay in `gui.json`).
+- `tunnel --listen PORT` binds a host's SSH, Remote Desktop, or VNC service on local loopback (`127.0.0.1`), opening one encrypted tunnel per accepted connection. Without `--listen`, `tunnel` bridges stdin/stdout for OpenSSH `ProxyCommand` (including `sftp` and `scp`):
+  ```bash
+  sftp -o ProxyCommand="kyokai tunnel --device 482916735 --service ssh" user@kyokai
+  ```
+- `access -require-pq true|false` configures **Require post-quantum encryption** ([identity-and-access.md](identity-and-access.md)). `keys-generate` creates a post-quantum ML-DSA-65 sign-in key and prints its `kyokai-mldsa65` public line; `authorized-add` accepts `kyokai-mldsa65` public keys and refuses new `ssh-ed25519` keys. `status` displays the post-quantum fingerprint (`pq_fingerprint`), policy (`require_pq`), and per-session `pq` / `pq_identity` flags.
+- `move --socket SOURCE --to DESTINATION` migrates the encrypted store between user and helper engines using the same normalized path checks as server authorization (case-insensitive on Windows), verifying opposite run modes and confirming the imported Device ID and fingerprint before clearing the source ([run-modes.md](run-modes.md)).
+- `watch` monitors a live desktop session's frame rate, inter-frame gaps, host stats, and optional scripted input.
+- `legacy-ai-clear` removes leftover local files and secrets from earlier installations that included the discontinued AI feature.
 
 ## Screenshots
 
-`kyokai screenshot --id N --out FILE.png [--display D]` saves the first whole picture of
-controller session N (the number `connect` printed) as a PNG file. It is the only way the command
-line shows a host's screen: nothing is followed or written unless a command asks, and only to the
-path it names. It needs the session's `view-screen` grant, as the viewer does; it asks the host
-for a key frame and decodes it with the viewer's decoder, so a still screen still gives a picture,
-and ten seconds without one is a failure.
+`kyokai screenshot --id N --out FILE.png [--display D]` captures the next complete frame from controller session `N` (printed by `connect`) and saves it as a PNG. It requires the session's `view-screen` permission, requests a fresh key frame from the host, and decodes it with the local viewer decoder so even a completely still screen produces an image. If no frame arrives within 10 seconds, the command fails.

@@ -1,136 +1,76 @@
 # 运行方式
 
-Kyokai 沿用 Easytier-MyGo 的做法：管理员授权只在安装特权助手时进行**一次**，界面启动时从不请求。界面本身从不以提升的权限运行。
+Kyokai 始终保持图形界面无特权运行。管理员授权仅在安装或卸载可选特权助手（或更新未签名开发版助手）时出现**一次**，启动图形界面绝不请求提权。
 
 ## 三种运行方式
 
-| 运行方式 | 前提 | 引擎 | 增加的能力 |
+| 运行方式 | 前提条件 | 引擎位置 | 额外能力 |
 |---|---|---|---|
-| 免授权（默认） | 无 | 界面的用户级子进程 | 已登录用户的普通桌面 |
-| 随界面 | 安装一次助手 | 在助手中，有界面连接时才服务会话 | Windows：提升权限的窗口、UAC 安全桌面、锁屏 |
-| 后台服务 | 同一个助手 | 开机起就在助手中 | 登录前即可连接，仅限固定密码 |
+| **免授权**（默认） | 无 | 图形界面的用户级子进程 | 当前已登录用户的普通桌面 |
+| **随界面** | 安装一次特权助手 | 运行于特权助手内，仅界面附着期间提供被控服务 | Windows：管理员提权窗口（UIPI）、UAC 安全桌面与锁屏；macOS/Linux：系统托管交互式控制台会话 |
+| **后台服务** | 同一特权助手 | 随系统开机常驻特权助手 | 系统登录前即可连接（无人值守时仅允许固定密码或授权密钥） |
 
-助手把运行方式保存在 `state\mode.json` 中（`helper.background`）。有界面连接时（一个打开的状态流）它服务所有人；没有界面时，后台服务只服务固定密码（“无需确认即可连接”开启时），
-随界面不服务任何人，并结束其被控会话（[identity-and-access.md](identity-and-access.md) 的“无人值守访问”）。
+特权助手在 `state/mode.json` 中记录模式开关（`helper.background`）。只要有图形界面维持 `session.attach` 流连接，助手即受理所有已启用登录方式；无界面附着时，**后台服务**仅受理固定密码与授权密钥的无人值守登录，**随界面**则停止被控服务并结束活动被控会话（[identity-and-access.md](identity-and-access.md)）。
 
-## 切换
+## 模式切换
 
-“通用”中的“运行方式”在三种方式之间切换。离开免授权时，若尚未安装助手则先安装（那一次管理员提示），等待它启动；助手落后于应用的构建时，先用签名更新把它带到同一构建（[更新](#更新)），
-然后**迁移存储**（`localapi.MoveStore`）：用户引擎用一次性口令封存整个存储——所有密钥项（身份、受信任设备与已知被控端、固定密码、网络及其密钥、访问设置、
-已保存的密码与登录信息、密钥、AI 密钥）以及状态文件 `device.json`、`ai.json` 与 `ai-tasks.json`，外加“不留日志”时只在内存中保留的连接记录
-（`store.export`，文档版本 2）；助手一次写入，用它替换自己的整个存储（`store.import`）；只有在助手报告相同的设备 ID 之后，用户引擎才忘记全部内容，
-在状态文件夹中留下记录身份去向的 `moved.json` 并停止（`store.clear`）。导出前必须确认一端是用户引擎，另一端是助手。源端也会拒绝让标记指向自身运行方式的直接 `store.clear` 请求。
-导入后目标必须确认所请求的运行方式、版本、构建、非空设备 ID 和持久化状态。
-客户端还会核对两端报告的完整公钥指纹与源端原始指纹是否一致。应答丢失、状态文件不可读或源端发生变化时停止迁移，保留源存储。迁移中断可能在目标端留下副本，重试前应核对两个引擎。
-标记损坏或不可读会阻止正常启动。目标确认副本且源端核实身份后，源端先结束被控会话，再清理文件。如果写入失败，源端保留存储，仍然拒绝传入会话，因为目标可能已在用该身份提供服务。
-驻留引擎接回存储时拒绝传入会话，核心在导入前检查目标能否持久保存存储。引擎最后才提交加密存储，文件操作失败时恢复已经改动的状态文件。
-驻留的目标引擎重新打开加密存储并确认导入的设备密钥后，才移除标记并接受会话。重新开始失败时保留标记。
-两个引擎必须是同一构建：0.4.0 的引擎会拒绝版本 2 的文档，且不写入任何内容。`MoveStore` 还会拒绝迁移处于 `denied` 或 `unreadable` 状态的源存储（避免把已锁定的真实存储困在 `moved.json` 之后），并拒绝持久化状态不是 `os-store` 的目标引擎（避免把已保存的身份迁入无法封存的助手）。
+在**设置 › 运行方式**中可在三种模式间无缝切换：
 
-迁移从不在未经询问的情况下替换另一个带有历史记录的身份（受信任设备、已知被控端、网络、固定密码、AI 密钥、已保存的登录信息或密钥）：界面会询问本人，
-本人也可以选择让两种运行方式各自保留自己的身份。在状态文件夹中发现 `moved.json` 的引擎处于**驻留**状态。等待时它不启动核心，也不生成自己的身份。它报告自身状态（`moved`），
-接受取回存储（`store.import`）或本人确认后重新开始（`store.forget_move`）。驻留的助手仍接受获准的更新和操作者的移除请求。0.4.1 之前，这样的引擎会生成一个新身份，之后的切换可能把它迁移过去覆盖真正的身份。
-`gui.json` 指明（`helper`，按配置文件保存）或自身引擎的标记表明身份已迁往助手时，界面使用助手的套接字；若助手已不在，主页提供重新安装助手或在此重新开始。
-随界面与后台服务之间用 `helper.background` 切换，此时界面已经在使用助手。
+1. **迁入特权助手模式**：从**免授权**切换出去时，若未安装助手则执行一次管理员安装提示，若助手版本落后于当前应用则先触发[签名自动更新](#更新)，随后通过 `localapi.MoveStore` 迁移加密存储：
+   - 双方校验运行模式相反（用户端对助手端）且版本与构建号一致；`MoveStore` 拒绝迁出 `denied` 或 `unreadable` 源存储，也拒绝迁入非 `os-store` 目标，避免锁定或临时身份被滞留。
+   - 源端使用一次性口令将全部机密（`secrets.bin`）、`device.json`（及若仍残留的旧版 AI 状态文件）以及**完全无日志**模式下的内存连接历史打包加密导出（`store.export`，版本 2 文档）。
+   - 目标端先确认具备持久化存储，暂存状态文件，最后原子提交 `secrets.bin`（`store.import`），重新打开存储核验已导入的设备密钥，随后才移除既有 `moved.json` 标记并开放服务。任一文件操作失败都会回滚已改文件。
+   - 仅当目标端确认了预期运行模式、版本、构建号、持久化 `os-store`、非空设备 ID 以及与源端完全一致的公钥指纹后，源端才会结束被控会话、写入指向目标模式的 `moved.json`、清空自身副本并退出（`store.clear`）。若复制确认后清空失败，源端保留文件但禁用入站被控服务，确保不会双端同时以同一身份提供服务。
+2. **驻留引擎与冲突保护**：迁移绝不未经确认覆盖已有历史记录（受信任设备、已知主机、网络、固定密码、密钥或已保存凭据）的另一份身份，界面会提示用户二选一。目录中存在 `moved.json` 的引擎启动后进入**驻留**状态——不新建身份、拒绝入站会话，仅接受恢复操作（`store.import` 或经用户确认的 `store.forget_move`）、合法更新与操作者卸载请求。损坏的 `moved.json` 会阻止正常启动，防止静默生成重复身份。
+3. **随界面与后台服务互切**：直接通过 `helper.background` 切换，无需迁移存储。
+4. **切回免授权**：先将存储反向迁回用户引擎，再通知助手免弹窗自卸载（`helper.remove`，仅在必要时回退管理员提示）。命令行亦可通过 `kyokai move --socket SOURCE --to DESTINATION` 执行相同迁移。
 
-切回时把存储反向迁移，然后助手无需提示即自行移除（`helper.remove`：在 Windows 上走与自行停用相同的路径，在 macOS 上与此前相同；在服务管理器重新启动交出存储的引擎期间会重试），
-只有失败时才回退到管理员提示。`ctl move --to SOCKET` 可在命令行中完成同样的迁移。界面退出时只停止它自己的引擎；助手继续运行，并在最后一个界面断开 15 秒后结束该界面的控制端会话
-（退出的界面会立即请求这样做，`sessions.close_controllers`）。
+界面退出时仅关闭自身进程（若附着于助手，则立即请求 `sessions.close_controllers` 结束控制端会话；未主动通知时助手会在最后一个界面断开 15 秒后自动清理）。
 
-**更新后的清理。** 从 0.4.1 起，每个版本首次启动时（每个版本一次，`gui.json` 的 `stores_unified`）会移除未在使用的运行方式所留下的存储，那是此前的切换遗留的：
-连接助手时，界面删除用户引擎的 `secrets.bin`、`master.key`、`device.json`、`ai.json` 与 `ai-tasks.json` 并留下标记（在 macOS 上钥匙串条目保留，它打不开任何东西）；
-连接自身引擎且已安装助手时，先用签名更新把助手带到同一构建（从不弹出提示；未签名的构建会在下次启动时再试），再请求它自行移除。助手中有设备、网络或固定密码而当前运行方式没有时
-（运行方式的选择丢失了），由本人决定保留哪一套。
-助手属于已安装的应用：开发配置（`KYOKAI_PROFILE`）从不移除它。当所连接引擎的持久化状态为 `denied` 或 `unreadable` 时清理也会跳过等待，因此暂时锁定的存储绝不会被视为空存储。
+**自动清理闲置旧存储**：启动后一旦附着引擎确认持有带有效设备 ID 的持久化 `os-store` 身份（临时存储异常、模式切换或助手更新期间跳过），界面会清理中断切换遗留的未用模式存储——附着助手时清理旧用户存储，附着用户引擎时先更新并移除闲置助手（`KYOKAI_PROFILE` 开发实例跳过）。若闲置模式存有设备、网络或固定密码而当前模式为空，则由用户决定保留哪一份。
 
-清理前必须确认当前引擎通过 `os-store` 持久保存身份并返回设备 ID。存储临时不可用、切换运行方式或更新助手时暂停清理。迁移完成后界面立即跟随身份。若保存选择或应用新的助手策略失败，引导和设置会提示应检查的项目，界面继续使用迁移后的身份。
+## 特权助手（Windows）
 
-## 助手（Windows）
+`kyokai-svc helper install`（经 UAC 提权）将 `kyokai-svc.exe` 与 `kyokai_core.dll` 复制到仅管理员可写的 `%ProgramFiles%\Kyokai\helper`，以受保护 DACL 创建 `%ProgramData%\Kyokai`（允许本机用户访问 `ctl.sock`，同时将 `%ProgramData%\Kyokai\state` 锁定为仅 `SYSTEM` 与 `Administrators` 可访问），在 `state\helper.json` 中记录安装者为**操作者（operator）**，为 `kyokai-svc.exe` 添加入站防火墙规则（`Kyokai helper`），并注册以 `LocalSystem` 自动启动且故障自重启的 Windows 服务 `KyokaiHelper`（`kyokai-svc run --host helper`）。
 
-`kyokai-svc helper install`（需要管理员）把应用的 `kyokai-svc.exe` 与核心库复制到只有管理员能修改的 `%ProgramFiles%\Kyokai\helper`，
-因此用户无法替换服务运行的文件。它为 SYSTEM 与 Administrators 创建 `%ProgramData%\Kyokai`（用户只能打开该文件夹本身以访问套接字；
-其下的 `state` 文件夹对用户关闭），把执行安装的用户作为**操作者**记录在 `state\helper.json` 中，为它自己的 `kyokai-svc.exe` 添加一条入站防火墙规则（`Kyokai helper`，
-这样助手的直接连接无需提示；[networking.md](networking.md)），并注册自动启动的服务 `KyokaiHelper`：
-它以 SYSTEM 身份运行 `kyokai-svc run --host helper`，失败后会重新启动。`helper uninstall` 停止并删除该服务、它的文件与套接字
-（`--purge` 还会删除助手的身份与受信任设备）；`helper status` 不需要任何权限。界面只从服务管理器得知助手是否已安装，不为此启动任何进程（它的版本来自助手的状态）：引擎是控制台程序，界面为取其版本而运行它时会打开一个控制台窗口，开机自启时这个窗口空白地留在屏幕上（0.3.2）。
+- 状态与机密存放在 `%ProgramData%\Kyokai\state`，由 `LocalSystem` DPAPI 加密。
+- `%ProgramData%\Kyokai\ctl.sock` 仅授权 `SYSTEM`、操作者及本机 `kyokai` 组成员（[security.md](security.md)）。
+- `helper status` 直接查询服务控制管理器，无需提权也不拉起控制台进程；`helper uninstall` 移除服务、防火墙规则、程序文件与套接字（`--purge` 同步删除 `state`）。
 
-助手的引擎把身份与机密保存在 `%ProgramData%\Kyokai\state` 中（以 SYSTEM 身份使用 DPAPI）。它的套接字 `%ProgramData%\Kyokai\ctl.sock`
-所有本地用户都能打开，但助手只服务 SYSTEM、操作者以及本地 `kyokai` 组的成员（若管理员创建了该组）；其他任何人，包括管理员，都会被拒绝
-（[security.md](security.md)）。
+## 特权助手（macOS）
 
-## 助手（macOS）
+macOS 应用包在 `Contents/Resources/bin` 内自带 `Kyokai Helper.app`（`com.yuanzhe.kyokai.helper`，`LSUIElement = true`），内置 `kyokai-svc` 与 `libkyokai_core.dylib`，以便 macOS 系统设置将助手的屏幕录制与辅助功能授权独立归类为 **Kyokai Helper**。
 
-应用在 `Contents/Resources/bin` 中、它自己的 `kyokai-svc` 旁边附带 `Kyokai Helper.app`：一个包（`com.yuanzhe.kyokai.helper`，没有程序坞图标），其中有核心库和助手自己的 `kyokai-svc`，因此 macOS 把代理的权限列为“Kyokai Helper”，而应用的引擎算作 Kyokai。`kyokai-svc helper install --from BIN --operator-uid N`（root，经由管理员提示 `osascript … with administrator privileges`，与 EasyTier MyGo 相同）用 `ditto --noacl --noextattr` 把该包复制到 `/Library/Application Support/Kyokai`（随后执行 `chmod -R -N` 与 `u=rwX,go=rX`，调用方的权限一概不保留；更新也一样，且只从安装时记录的应用文件夹复制；属于 root，只有 root 可写），创建 `state`（仅 root），把操作者的 uid 记录在 `state/helper.json` 中，并加载两个 launchd 任务：守护进程 `com.yuanzhe.kyokai.helper`（以 root 身份从开机起运行 `run --host helper`，由 launchd 重新启动）和位于 `/Library/LaunchAgents` 的代理 `com.yuanzhe.kyokai.agent`（`agent --socket …`，在每个图形会话中以该用户身份运行，也在登录窗口运行）。`helper uninstall` 卸载这两个任务并删除包与套接字（`--purge`：还删除状态以及助手在系统钥匙串中的密钥）。
+- `kyokai-svc helper install --from BIN --operator-uid N`（经 `osascript` 提示一次管理员授权）使用 `ditto --noacl --noextattr` 将 `Kyokai Helper.app` 复制到 `/Library/Application Support/Kyokai`（`chmod -R -N` 清除 ACL 并设为 root 所有 `u=rwX,go=rX`），创建 root 独占的 `state`，记录操作者 UID 到 `state/helper.json`，并加载两项 `launchd` 任务：
+  - 系统守护进程 `com.yuanzhe.kyokai.helper`（以 `root` 身份开机运行 `run --host helper`）。
+  - 位于 `/Library/LaunchAgents` 的启动代理 `com.yuanzhe.kyokai.agent`（`agent --socket …`，运行于各图形用户会话及登录窗口）。
+- 机密存于 `state`，主密钥存于系统钥匙串；`ctl.sock` 仅授权 `root`、操作者与本机 `kyokai` 组。
+- `helper uninstall` 卸载两项任务并删除组件包与套接字（`--purge` 同时清除 `state` 与系统钥匙串项）。
 
-助手把身份保存在 `state` 中，存储的密钥在系统钥匙串里。它的套接字 `ctl.sock` 所有本地用户都能打开；助手只按 uid 与 gid 服务 root、操作者以及本地 `kyokai` 组的成员（[security.md](security.md)）。
+## 特权助手（Linux）
 
-## 助手（Linux）
+`kyokai-svc helper install --from BIN --operator-uid N`（经 `pkexec` 提示一次管理员授权）将 `kyokai-svc` 与 `libkyokai_core.so` 复制到 root 独占的 `/usr/local/lib/kyokai/helper`，将操作者 UID 与应用目录记录到 root 独占的 `/var/lib/kyokai/helper.json`，并安装两份 `systemd` 单元：
 
-`kyokai-svc helper install --from BIN --operator-uid N`（root 身份，经 `pkexec`，由桌面的 polkit 代理询问：唯一一次管理员提示）把应用的 `kyokai-svc` 与 `libkyokai_core.so` 复制到只有 root 可写的 `/usr/local/lib/kyokai/helper`，把操作者的 uid 与应用的文件夹记录在 `/var/lib/kyokai/helper.json`（仅 root），并写入两个 systemd 单元：系统服务 `kyokai-helper.service`（以 root 运行 `run --host helper`，开机即运行，结束后重新启动；systemd 为它的套接字创建所有本地用户都能进入的 `/run/kyokai`，以及仅 root 可用的 `/var/lib/kyokai`），以及 `/etc/systemd/user` 中的用户服务 `kyokai-agent.service`（`agent --socket /run/kyokai/agent.sock`，属于 `graphical-session.target`，以 `systemctl --global` 为所有用户启用，并立即在每个运行中的用户管理器里启动），它像 macOS 的代理一样在用户的图形会话中采集与注入。代理的链路与 macOS 相同：助手只接受由第一个座席上活动会话的用户（logind 的 `/run/systemd/seats/seat0`）运行的自己的 `kyokai-svc`（`SO_PEERCRED`、`/proc/<pid>/exe`）的连接，代理只连接由 root 持有的套接字。登录界面上没有代理：GDM 与 SDDM 不允许任何程序采集它。`helper uninstall` 停止并停用两个单元，删除文件与套接字（`--purge`：还删除状态）。
+- 系统服务 `kyokai-helper.service`（以 `root` 身份开机运行 `run --host helper`，自动管理 `/run/kyokai` 套接字目录与 root 独占的 `/var/lib/kyokai` 状态目录）。
+- 位于 `/etc/systemd/user` 的全局用户服务 `kyokai-agent.service`（`agent --socket /run/kyokai/agent.sock`，绑定 `graphical-session.target`，全局启用并在当前运行的用户管理器中立即启动）。
 
-助手把身份保存在 `/var/lib/kyokai` 中，存储的密钥由 `systemd-creds` 封存（`master.cred`：主机的凭据密钥，电脑没有时由第一次封存创建，有 TPM 时同时使用 TPM），因为 root 没有 Secret Service。由于 `master.cred` 不依赖用户的登录密钥环，后台服务在无人值守重启后、任何人解锁桌面之前即可让已保存的身份与网络上线（包括启用了自动登录并立即锁屏的主机）。它的套接字 `/run/kyokai/ctl.sock` 所有本地用户都能打开；助手只为 root、操作者与本地 `kyokai` 组的成员服务，按 uid 与 gid 判断（[security.md](security.md)）。更新使用与 Windows 相同的签名包（应用的 `kyokai-svc` 旁边的 `bundle.json` 与 `bundle.sig`），自我停用会停止单元并删除一切，服务最后。AppImage 的文件夹是退出时就消失的挂载点，因此从它安装的助手不记录应用文件夹（`--app-dir=`），永远不会自行移除：切回“无特权”时移除它。
+由于 `root` 没有桌面密钥环，Linux 助手使用 `systemd-creds` 将主密钥密封于 `/var/lib/kyokai/master.cred`（基于主机凭据密钥及可用 TPM），使**后台服务**在无人值守重启后无需解锁桌面即可自动恢复身份与网络。`ctl.sock` 仅授权 `root`、操作者与本机 `kyokai` 组。Linux 显示管理器（GDM、SDDM）不允许外部程序采集登录欢迎界面，因此代理在图形用户会话启动后工作。`helper uninstall` 停用并移除两份单元、程序文件与套接字（`--purge` 同步删除 `/var/lib/kyokai`）。
 
 ## 会话代理
 
-Go 入口使用 `sessionagent` 校验固定套接字或成对的本地 Kyokai 管道，并限制剪贴板和显示请求大小。
-Rust 桥接层负责原生会话，检查对端进程并替换断开的代理。代理更换时，助手结束旧代理尚未完成的调用和流，忽略迟到的答复。
-Unix 代理用新套接字重连，将日志发给当前助手。Linux 要求 `seat0` 只有一条非零的 `ACTIVE_UID`，且与连接进程的用户一致。
+在特权助手模式下，桌面采集、编码、输入注入、显示模式切换与剪贴板交互均交由独立的会话代理（`kyokai-svc agent`）执行，从而隔离核心网络引擎与图形会话，并确保特权助手永不解码远程媒体：
 
-助手以 SYSTEM 身份运行在没有桌面的会话 0 中。它在当前的控制台会话里以 SYSTEM 身份保持运行一个自身的副本（`kyokai-svc agent`，用移到该会话的
-自身令牌在 `winsta0\default` 上启动），每 2 秒检查一次控制台会话，会话变化时替换代理。代理在每个请求时以及采集丢失显示器时都会跟随正在接收输入的桌面
-——用户的桌面、UAC 安全桌面或锁屏——并在那里完成桌面上的工作：采集与编码、输入、指针与剪贴板。助手的视频、输入、指针与剪贴板
-都把工作交给它（`agent::link`）；会话代码在各种运行方式下都相同。
-
-无论采集到什么，采集都会每半秒把输入桌面与自己的桌面比较，并把变化当作显示器丢失来跟随（锁屏的细节见
-[remote-desktop.md](remote-desktop.md) 的“视频”）。无法移到输入桌面的线程（拥有窗口或钩子的线程，
-Windows 会拒绝它的 `SetThreadDesktop`）对每个桌面只记录一次；这时无法跟随的采集线程会结束，代理告诉助手（`{"ended": stream}`），
-会话的帧随之结束，会话在一个新线程上重新打开视频（[remote-desktop.md](remote-desktop.md) 的“视频”）。助手把会话容纳帧的空位连同帧率、码率与拥塞状态
-一起告诉代理（`video.targets`）。首次更新采用已协商的尺寸、编码和画质。队列排空期间，代理推迟运动停止后的可选刷新。来自代理的通道容纳 4 帧。代理把它的日志——内核的
-日志行与崩溃跟踪——写入助手状态文件夹中的 `logs\agent.log`，除非打开了“不保留日志”（[security.md](security.md) 的“日志”）；更改
-“不保留日志”会重启代理，新的代理遵循这一选择（连接上来的界面会再次发送它的选择，这不会改变任何东西，也不会重启任何东西）。
-macOS 的代理所用的用户无法写入助手的文件夹，因此它经链路发送日志行，由助手写入自己的 `helper.log`。助手的操作者无需管理员权限，
-即可经 `logs.read` 读取这些日志（“诊断”中的**保存日志…**；`ctl logs`）。
-
-两者通过两条单向命名管道通信（同一个管道句柄上的同步 I/O 会被串行化，一个等待中的读取会阻塞所有写入），每条管道都有随机名称，以第一个实例的方式创建，
-并带有只允许 SYSTEM 的 DACL；助手检查客户端是否为它启动的代理进程，代理检查服务端是否为命令行上指明的助手。消息由 u32 长度、类型（JSON 请求或答复、
-一帧视频、一张截图）与正文组成。人的输入发给代理后不等待答复，指针位置则在会话自己的一个线程上询问，因此两者都不会拖住网络的线程。只有编码后的视频、输入事件、剪贴板文本、剪贴板图片（PNG：本机复制的由代理编码，发往被控端的由助手原样转发给代理）与所复制文件的路径会在两者之间传递。
-特权助手本身从不解码远程媒体：在 macOS 与 Linux 上由无特权的用户会话代理负责解码并写入收到的剪贴板图片（若以 root 身份运行则拒绝）；在 Windows 上，以 SYSTEM 运行的代理会以当前控制台已登录用户的非提权受限令牌（经 `WTSQueryUserToken` / `TokenLinkedToken` 在 `winsta0\default` 上，通过标准输入传递 PNG 字节并设 4 秒超时）启动受保护的 `kyokai-svc clip-image` 子进程，确保远程 PNG 绝不在特权进程中解码。剪贴板中的文件由 Windows 助手在模拟控制台上已登录用户身份的情况下读写，以 root 运行的 macOS 与 Linux 助手不收发文件（[remote-desktop.md](remote-desktop.md) 的“文件”）。没有代理时，视频在会话重试期间显示占位画面（Kyokai Helper 正在准备）（[remote-desktop.md](remote-desktop.md) 的“视频”），输入被拒绝。代理答复得太晚的打开会在那里再次关闭，没有代理连接时请求的唤醒会交给下一个代理，并且只有最新代理的连接结束才会断开链路。
-
-在 macOS 上由 launchd 而不是助手启动代理：它连接助手文件夹中的 `agent.sock`（属于 root，因此只有 root 能占用；代理会确认对端是 root），助手只接受由屏幕前的用户或登录窗口的 root 运行的、它自己的 `kyokai-svc` 发来的连接（`LOCAL_PEERPID`、`proc_pidpath`）；较新的代理会替换较旧的，而较旧代理的连接之后结束时不会影响较新代理的视频流。链路上的消息相同。代理以它自己的权限注入；在那里不提供阻止用户输入、隐私模式与锁定。在助手模式下，状态中的 `permissions` 是代理的权限，在那里请求的权限也由代理请求；macOS 只在授权之后启动的代理中计入新授权，因此权限卡片提供**重启 Kyokai Helper**（`helper.agent_restart`：代理退出，launchd 再次启动它）。
+- **Windows**：`KyokaiHelper` 作为 `LocalSystem` 运行于无桌面的 Session 0，每隔 2 秒检测活动控制台会话并在其中拉起 `kyokai-svc agent`（位于 `winsta0\default`，会话切换时自动重建）。代理每 500 ms 跟随当前活动输入桌面（普通桌面、UAC 安全桌面或锁屏）。双方通过两条随机命名的单向命名管道通信（首次实例创建 + `SYSTEM` 独占 DACL，双向核对进程 PID）。为避免以 `SYSTEM` 身份解码远程剪贴板图片，代理使用活动控制台用户的非提权受限令牌（`WTSQueryUserToken` / `TokenLinkedToken`，4 秒超时）拉起受保护的 `kyokai-svc clip-image` 解码 PNG；剪贴板文件读写亦模拟控制台用户身份执行。代理日志写入 `logs/agent.log`。
+- **macOS 与 Linux**：`launchd` 或 `systemd --user` 在用户图形会话中启动代理并连接 root 独占的 `agent.sock`。助手核验连接方可执行路径（Linux `/proc/<pid>/exe`，macOS `LOCAL_PEERPID` + `proc_pidpath`）及活动控制台/座席 UID（Linux 要求 `/run/systemd/seats/seat0` 存在唯一非零 `ACTIVE_UID` 与连接方一致；macOS 允许当前桌面用户或登录窗口下的 `root`）。无特权的用户会话代理直接解码入站剪贴板 PNG（以 `root` 运行时拒绝解码）；macOS/Linux 助手禁用剪贴板文件共享。Unix 代理断线后自动以新套接字重连并将日志转发给助手。
+- **会话协调**：`MyGo-Helper/sessionagent` 校验套接字或管道参数并约束剪贴板与显示请求。新代理连入时，助手立即终止旧代理的挂起调用与流并忽略迟到响应。视频经由 4 帧有界通道回传并受 `video.targets`（帧窗口、目标帧率、码率、拥塞状态）调节；输入异步转发而不阻塞网络线程。暂无代理在线时，查看器显示**Kyokai Helper 准备中**占位提示并自动重试。macOS 助手模式下，**设置 › 访问 › 隐私权限**反映代理自身的 TCC 授权状态，并提供**重启 Kyokai Helper**（`helper.agent_restart`）使新授予权限立即生效。
 
 ## 更新
 
-Kyokai 自行提供发布公钥和文件名白名单。Windows 和 Linux 服务检查已签名的引擎与核心库是否匹配当前系统和 CPU，
-通过已打开的目录句柄暂存验证过的字节。改名失败时逆序还原先前的文件。若机器在此期间重启，可能仍需从 `.old` 文件恢复。
-同版本的更新要求已验证引擎中的构建标识不同。
+应用自更新仅替换应用程序目录，不直接覆盖助手的受保护副本。当图形界面附着到版本落后（旧版本或不同 VCS `build` 号）的助手且当前无活动会话时，界面会自动请求签名更新（`helper.update`）而无需弹窗；**设置 › 运行方式**也提供手动**更新**按钮。
 
-发布版本会为助手的文件签名：`scripts/build.sh` 在它们旁边写入 `bundle.json`（版本以及 `kyokai-svc.exe` 与 `kyokai_core.dll` 的 SHA-256）
-与 `bundle.sig`（Ed25519，`KYOKAI_SIGNING_KEY`）。助手比应用旧时，“通用”中的“运行方式”会提供**更新助手**（`helper.update`）：助手**只读取一次**
-该 bundle，用内置的密钥（`internal/bundlesig/release.pub`）检查签名、检查每个哈希、确认两个文件都在且版本不更旧，然后把这些已验证的字节原样写入
-自己的文件夹（先把正在运行的文件改名移开）并退出；服务会重新启动它。从 0.8.4 起，内置了 ML-DSA-65 发布密钥的版本
-（`internal/bundlesig/release.pqpub`，在维护者用 `go run ./tools/sign keygen -out FILE -pq-out PQFILE` 创建之前为空）还要求
-`bundle.pqsig`，即 `bundle.json` 的 ML-DSA-65 签名（`KYOKAI_SIGNING_PQ_KEY`）：两个签名都必须成立，因此任一算法被攻破时 bundle 仍然安全。
-它不会再次读取用户可写的应用文件夹，因此检查之后在那里被替换的文件不会被安装。
-未签名的版本（开发版本，或没有密钥的发布版本）改为通过一次管理员提示安装。
+- **Windows 与 Linux**：签名发布版在链接时置位 `internal/bundlesig.RequireSigned`、内置 `release.pub`（Ed25519；配置 `release.pqpub` 后同步启用 ML-DSA-65 混合双签），并在 `kyokai-svc` 同目录附带 `bundle.json` 与 `bundle.sig`（及可选 `bundle.pqsig`）。收到 `helper.update` 后，助手仅从安装时记录的本地 `app_dir` **单次读取**组件包，校验签名、平台与架构匹配、不降级（同版本重建须具不同构建号）及全部必需文件的 SHA-256，在打开的目录句柄下暂存这批已校验字节，事务性地替换运行文件（重命名失败时逆序回滚）并退出交由服务管理器重启新版本。未签名开发构建需要显式管理员授权提示。
+- **macOS**：助手先将记录的 `app_dir` 中 `Kyokai Helper.app` 复制至 root 独占暂存目录（清除 ACL 与扩展属性），使用 `codesign --verify --deep --strict` 按已安装副本的指定要求（同一包 ID 与 Team ID）校验代码签名并确认不降级，再原子替换并重启守护进程与代理。临时（ad-hoc）签名无法满足指定要求，须经管理员弹窗更新。
 
-应用更新只替换应用的文件，不会替换助手的文件，而版本不同的助手无法连接运行新版本的设备。因此 GUI 第一次连上落后于它的助手（版本更旧，或同一版本但构建不同：状态中的 `build`，因此测试版的助手也会跟上）且没有打开的会话时，
-会自行请求这次签名更新，不弹出提示；它从不自行退回到管理员提示。因版本不一致而被拒绝的连接会说明哪一端不同：是这台设备较旧的助手，还是对方设备的版本。
+## 自停用
 
-在 macOS 上由代码签名完成这件事：助手先把应用的 `Kyokai Helper.app` 复制到属于 root 的文件夹，用 `codesign --verify --deep --strict` 按已安装包的指定要求（相同的标识符与证书）检查这份副本，并确认版本不更旧，然后把它放到位并退出；launchd 重新启动守护进程，助手重新启动代理。临时签名的版本永远不满足该要求，需要管理员提示。
-
-## 自我停用
-
-只统计针对同一个本地安装目录的连续检查。设置缺失、父目录不可用、目录为链接、访问出错或路径改变都会中断计数。
-临时挂载的 AppImage 没有记录目录，永远不会触发移除。
-
-安装程序会记录应用所在的文件夹（`helper.json` 中的 `app_dir`）。当相隔一分钟的两次检查都发现那里没有应用的引擎时（应用更新替换文件不算移除），
-助手会删除自己的服务、状态与套接字，安排在下次 Windows 启动时删除自己的文件，然后退出，因此移除应用后不会留下运行中的助手。在 macOS 上它卸载代理，删除自己的 plist、文件夹与密钥，最后卸载自己。
-在助手模式下，身份只保存在助手中，因此移除应用也会把它一起移除。在 Windows 重启之前再次安装的助手会先撤销此前的移除在其文件夹下安排的删除操作，
-否则这些操作会在那次重启时删掉它的新文件。
-
-## 当前实现
-
-Windows 上已实现助手的安装、卸载与状态命令、服务本身、它的授权以及会话代理（链路、在控制台会话中启动与跟随桌面）；链路已在进程内测试，服务与代理尚未在机器上测试。
-在 macOS 上，助手已在一台 macOS 27 的 MacBook Pro 上运行（[platform-notes.md](platform-notes.md) 的“macOS”）：一次提示完成安装、双向的存储迁移、代理传来的视频与一次点击、签名自更新（临时签名的包被拒绝）以及无需提示的移除；后台服务、登录窗口与自我停用尚未在那里运行。助手已在 Windows ARM64 上以服务方式运行（[platform-notes.md](platform-notes.md) 的“助手”）：安装、授权、代理及其对安全桌面的采集、
-双向的存储迁移、无人值守访问与卸载。界面中的运行方式切换与签名更新尚未在那里运行。签名自更新与自我停用已实现，其规则已经测试（检查之后被替换的文件不会被安装）；这些都尚未以服务方式运行过。只用 `kyokai-svc helper install`
-安装的助手会运行一个自己的引擎，拥有单独的设备 ID，直到有存储迁入为止。Linux 上的助手、它的单元、代理链路与封存的密钥已实现，并已在一台 Debian 电脑上安装运行（[platform-notes.md](platform-notes.md) 的“Linux”）：安装、授权、重启后的封存密钥、经代理的“后台服务”会话以及移除；界面中的切换、pkexec 与自我停用尚未运行。
+安装助手时会在 `helper.json` 中记录应用程序目录（`app_dir`）。若相隔 1 分钟的连续两次检查均确认该本地安装路径下的 `kyokai-svc` 已不存在（配置缺失、父目录不可用、符号链接、权限错误或路径变动都会打断计数），助手会自动删除服务/单元、套接字、状态并安排清理自身文件，确保卸载 Kyokai 后不留孤立后台服务。由于 AppImage 挂载路径是临时的，从 AppImage 安装的助手记录空 `--app-dir=` 而不触发自停用（切回**免授权**即可干净移除）。

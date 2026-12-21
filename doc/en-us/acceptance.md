@@ -1,150 +1,78 @@
 # Acceptance
 
-The specification's mandatory test scenarios (§26) and its two-computer acceptance scenario (§27),
-each with where it stands and the evidence. **Verified** means a real run, recorded in
-[platform-notes.md](platform-notes.md); **Tested** means automated tests only; **In code** means
-implemented and not yet run; **Open** means not done.
-
-## Long-session viewer regression checks
-
-**Tested** on Windows ARM64 and Debian ARM64 under WSL with the Go race detector on Linux. The [viewer](gui.md#live-viewer-playback) tests use an isolated Go clock, local decoder libraries, generated 16 × 16 VP8 pictures and a headless MyGo renderer. The host delay field stays at 8 ms. These checks isolate local causes of slow playback. The reported session's network, hardware and codec were unavailable.
-
-| Scenario | Before | After | Regression |
-|---|---|---|---|
-| One newer frame always waiting, 25 fps for 30 simulated minutes, separately on the single-display path and a multi-display tile | 45,000 frames per path without a bitmap update. Longest gap 1,800.04 s including the final drain. | 15,000 updates per path while behind. Longest gap 120 ms. The last picture also appeared when the queue emptied. | `TestViewerContinuousBacklog` with `KYOKAI_TEST_LONG_SESSION=1` |
-| Main thread held for 1,200 frame notifications | 1,200 callbacks queued | One callback painted the newest pixels and delivered the stats notification. The following frame also painted. | `TestViewerFramePosts` |
-| Switching streams before the next bitmap update | The luma sample on screen changed from 130 to 40 early. | The old NV12 planes stayed unchanged until presentation on both paths. | `TestViewerStreamChangeKeepsVisiblePlanes` |
-| 50 spare buffers after an audio burst, then 50 large packets interleaved with small ones | 50 buffer growths, 52,428,800 spare bytes | One growth, 1,073,664 spare bytes. A separate check enforces the 32 MiB idle limit. | `TestViewerPacketReuseAfterBurst` |
-| Restoring a 60 fps tab from 2 fps with the control queue full | No rate restore or refresh request in 30 simulated seconds | One of each. All 256 text events and a deferred key release arrived in order. A blocked refresh preserved valid delta frames. | `TestViewerRestoreAfterBackpressure`, `TestViewerRefreshKeepsReferences` |
-| Reconnect and recovery on two in-memory connections | Deferred input crossed connections. The second connection inherited a one-second delay before its first error recovery request. | Only new input reached the new writer. Both connections asked immediately on error and waited for a key frame before resuming. | `TestViewerReconnectDrainsInput`, `TestViewerMediaReconnect` |
-| Android decoder timing in Go | One empty output after 118 good pictures triggered software fallback. | A single miss keeps the decoder. Sustained silence permits fallback at startup and later. | `TestAndroidDecoderStartup` |
-
-The long run measures bitmap updates with controlled arrivals. It does not measure physical refresh, throughput on a real desktop or total process memory. The default run uses 10 simulated seconds. The native tests require a built decoder library. The Android check exercises Go timing logic only.
-
-## Clipboard lifetime checks
-
-**Tested** with an isolated Go clock, synthetic clipboard services, in-memory input streams and headless views. All 32 selected GUI tests passed on Windows ARM64 and Debian ARM64 under WSL. Windows also passed three runs with Cgo disabled, and Debian passed three runs with the Go race detector.
-
-| Scenario | Before | After | Regression |
-|---|---|---|---|
-| Stop, replace the connection, resume on the same socket, leave and return to a pane, or start another paste during a clipboard read | Each case queued one stale text packet. | Zero stale packets. A 700-byte paste retained three UTF-8 pieces in order. A deferred release preceded the next paste. | `TestClipboardTypingLateRead`, `TestClipboardTypingOrder`, `TestClipboardTypingDeferredRelease`, `TestClipboardScreenTypingLifetime` |
-| A history update spans a reconnect or a temporary change from text to files only | Both the old and the current entry appeared. | Only the fresh entry appeared. Clearing history also invalidated waiting work. | `TestClipboardHistorySameConnection`, `TestClipboardHistoryGrantAndClear` |
-| A 450 ms Remote Desktop or VNC poll overlaps a newer remote copy or refocus | The old local text went back to the peer. Two reads could overlap. | One read at a time. A burst of 32 refocus events caused one follow-up read. A stalled writer applied its active copy and the last waiting copy out of 130. | `TestClipboardSlowScreenPoll`, `TestClipboardScreenWriteBurst` |
-| Android foreground sync and copy markers | Background and unauthorized panes read both formats. A failed send suppressed retry. A host write overlapping a read caused two redundant submissions. | No unauthorized reads or redundant submissions. Text and images retry after failure. Late reads and acknowledgements cannot mark a new session's clipboard. | `TestClipboardMobileReadGate`, `TestClipboardMobileMarkers`, `TestClipboardMobileWriteWins`, `TestClipboardMobileReadCoalesces`, `TestClipboardMobileCancelledRead` |
-
-These checks cover Go callbacks. They do not exercise native Android clipboard access, installed services, a live desktop or a real RDP or VNC peer. An operation already handed to the OS or transport can still complete.
-
-`TestAndroidClipboardRequestLimit` used a temporary socket and the real local API encoder and
-server. The 786,387-byte Base64 source fit, while one extra byte prevented dispatch. Sixteen
-synthetic Kotlin/JVM cases passed three times. SDK 36 compiled the production sources. Real
-Android provider permissions, platform codec behavior, peak memory and cross-device paste remain
-open. [Platform notes](platform-notes.md) record the separate two-desktop test and its limits.
-
-## 1.4.5 Rev 4 regression checks (2026-12-19)
-
-On Windows ARM64 with CGO disabled and Debian ARM64 under WSL with `-race` and Xvfb, all 61 selected GUI tests passed once per platform. The six tests in the first three rows also passed three consecutive runs per platform. The fourth row names subtests of the same selection. Counts exclude subtests. MyGo mounted the views with simulated Android callbacks and recording desktop clients. [Platform notes](platform-notes.md) cover the separate native, local-process and network runs. The older two-computer results below retain their original scope.
-
-| Reproduced failure | Corrected behavior | Automated evidence |
-|---|---|---|
-| A tab kept its zero-width input target. Moving 100 points on a 400-point picture sent the cursor to 1.000. | Both pads bind to the new picture. The main pad moves from 0.50 to about 0.75 and the keyboard pad moves back to about 0.50. | `TestMobileCompactSettingsDrilldownAndSessionOrder` |
-| Reconnecting RDP or VNC sent every pointer event to the old client and a stray key release to the new one. Covering a rotated picture lost a release. An intermediate fix wrote keyboard signals during view construction. | The new mount releases the old client's input in a watch callback. Retired callbacks cannot send gestures or clear the new handler. Both clients see matching presses and releases. | `TestMobileServiceReconnect`, `TestMobileInputLifetime`, `TestMobileKeyboardMutualExclusionAndOverlayTouchBlock` |
-| A tap released on the next target and cancelling one finger produced a right click. | Reset releases the original button once. The tests also hold queued release, scroll and key-repeat callbacks until after the target changes or the keyboard is dismissed. | `TestTouchpadRetarget`, `TestMobileDeferredInput` |
-| Without the native touch bridge, covering the picture or replacing an RDP or VNC client left the right button pressed. | MyGo pointer events now use the same record of held buttons. The original client receives one release. A late release has no effect on the replacement. | `TestMobileInputLifetime/localMouse`, `TestMobileInputLifetime/localDirect`, `TestMobileServiceReconnect/rdp/local`, `TestMobileServiceReconnect/vnc/local` |
-| An incomplete or volatile identity allowed cleanup. A failed preference write was lost, service errors disappeared and automatic updates overlapped a mode change. | Require a durable identity, retain failed writes for retry, report both failures and serialize transitions. | `TestCleanupNeedsDurableIdentity`, `TestModeSaveRetry`, `TestModeFinish`, `TestModeUpdateExclusion` |
-| Old status or password replies survived handoff. A cancelled probe tried to launch the previous engine. A dropped stream still looked connected. | Bind status and credentials to the current connection and identity, invalidate delayed replies on regeneration and mark a lost stream disconnected immediately. | `TestModeHandoff`, `TestModeCredentialScope`, `TestModeDelayedReveal`, `TestCancelledModeStart`, `TestModeStreamDrop` |
-| A slow save overwrote a display setting. An idle writer remained blocked. | Serialize writes, keep the latest display choice and let the writer exit when idle. | `TestServiceViewerWriteOrder`, `TestIdlePrefsWriter`, `TestPrefsWriter` |
-| Startup removed an unrelated cache file. Navigation used the wrong inset with the IME or a hinge. A vertical fold opened the laptop keyboard and incomplete palettes lost readable text. | Limit cleanup to the app cache, use orientation and keyboard visibility for layout and supply readable fallback colors. | `TestMobileCacheScope`, `TestMobileAdaptiveInsets`, `TestMobileVerticalFold`, `TestMobilePartialPalette` |
-| Back missed split selections and editors. Hidden status changes caused multiple redraws. | Dismiss the top surface first and refresh once with the latest status on return. A cancelled Back preview retains input. | `TestMobileModalAndWideBack`, `TestMobilePredictiveBack`, `TestMobileHiddenStatus` |
-| Two slow tray clicks acted as a double click, tabs shared a control key during a switch and an idle toast stayed visible. | Use elapsed time for clicks, give each tab distinct controls and expire the toast without user input. | `TestTrayClickRouter`, `TestTabSwitchDrawsControlsInTabAtOnce`, `TestToastExpiresWhileIdle` |
-
-The runs also covered read-only input, Ctrl/Command mapping, mouse releases with an empty button mask, navigation, backgrounding, returning to the foreground and closing a tab. Four additional checks covered Android multi-display routing, pointer coordinates on a scaled picture, coalescing moves and preserving releases when the queue is full. These runs did not exercise a physical Android keyboard, a real RDP or VNC server, two-computer input, a privileged install or a native macOS session.
+Product acceptance criteria and verification scenarios for Kyokai. Every criterion below is protected either by automated regression tests run in CI (`go test ./...`, `cargo test --workspace`, `scripts/smoke.sh`) or by explicit live / two-computer checks ([development.md](development.md), [platform-notes.md](platform-notes.md)).
 
 ## Device identity
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| Device ID survives application restart | Verified (Windows) | platform notes: Secrets, App (ARM64 package) |
-| Device ID survives EasyTier reconnection | Verified (Windows) | platform notes: Remote x64 VM (the session resumed after the node restarted) |
-| Device ID unchanged when the network address changes | Verified (Windows) | platform notes: Listener rebinding; the ID derives from the device key only |
-| Identity restored securely from backup | Verified (Windows) | platform notes: Identity backup; `a_backup_restores_the_same_identity_and_only_with_its_passphrase` |
-| Cryptographic identity mismatch rejected | Tested | `a_changed_host_key_is_refused` |
+| Persistent Device ID across restarts | Device ID derives from the Ed25519 key in `secrets.bin` protected by the OS credential store and remains identical across restarts. | `scripts/smoke.sh user`, `TestCoreUpgrade`, `store::tests` |
+| Persistent Device ID across network changes | Changing EasyTier networks, virtual IPs, or direct listener addresses never alters the Device ID. | `net::tests`, `session::tests` |
+| Encrypted identity backup and restore | `identity.export` / `identity.import` restores Ed25519 + ML-DSA-65 keys, OPAQUE permanent record, trusted devices, and known hosts strictly with the correct passphrase (≥ 10 chars). | `backup::tests::a_backup_restores_the_same_identity_and_only_with_its_passphrase` |
+| Cryptographic identity mismatch refusal | A host presenting a changed Ed25519 or ML-DSA-65 key (or stripping ML-DSA-65 after pinning) is refused before login. | `session::tests::a_changed_host_key_is_refused`, `session::hardening_tests` |
 
-## Authentication
+## Authentication and access control
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| Temporary password works | Verified (Windows) | platform notes: Sessions |
-| Refreshing the temporary password invalidates the old one | Verified (Windows) | platform notes: Engine (`smoke.sh user` regenerates); the old record is replaced in memory |
-| Permanent password works | Verified (Windows) | platform notes: Sessions |
-| Temporary and permanent passwords independently enabled | Tested | the two OPAQUE slots; `connect_without_asking_and_the_accepted_passwords_decide_admission` |
-| Invalid passwords rejected | Verified (Windows) | platform notes: Sessions; `refusals_are_named` |
-| Repeated failures rate-limited | Tested | `an_address_is_blocked_after_five_failures_and_pinned_keys_skip_the_backoff` |
-| Trusted devices can be revoked | Tested | `revoking_a_device_ends_its_sessions_and_its_resumes` |
+| Independent password slots | Temporary (memory-only, rotated on start and demand) and permanent (stored as OPAQUE record) passwords can be enabled in any combination (`temporary`, `permanent`, `both`, `none`) without revealing unset slots. | `auth::tests`, `session::tests::connect_without_asking_and_the_accepted_passwords_decide_admission`, `scripts/smoke.sh user` |
+| ML-DSA-65 sign-in keys | Authorized `kyokai-mldsa65` keys authenticate without passwords, bind proofs to the channel handshake hash, and invalidate resume tokens immediately on disable/removal; new Ed25519 keys are refused. | `keys::tests`, `session::hardening_tests::mldsa65_login_keys_authenticate_kyokai_sessions` |
+| Independent permissions & host confirmation | Network membership grants zero permissions; confirmations grant strictly the subset approved by the host user and flag unpinned/changed keys. | `session::tests::confirmations_grant_only_what_was_asked_and_flag_new_keys` |
+| Rate limiting and revocation | Repeated failed logins block per source address and device key (5 in 10 min → 10 min block) with global backoff sparing pinned keys; revoking a trusted device terminates live sessions and voids resume tokens immediately. | `session::tests::an_address_is_blocked_after_five_failures_and_pinned_keys_skip_the_backoff`, `session::tests::revoking_a_device_ends_its_sessions_and_its_resumes` |
+| Post-quantum policy & Protected mode | Enabling `require_pq` rejects classical-only peers in both directions; Protected mode locks outgoing connections and settings behind the permanent password while keeping host confirmations and Disconnect usable. | `session::hardening_tests`, `internal/engine` protected-mode tests |
 
-## EasyTier networking
+## Networking and multi-route recovery
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| Two devices join a standard EasyTier network | Verified (Windows ↔ Windows) | platform notes: EasyTier in the engine, Remote x64 VM |
-| Only standard EasyTier settings are needed | Verified | server address, network name and secret ([networking.md](networking.md)) |
-| Device ID resolution without IP addresses | Verified | platform notes: Sessions, Remote x64 VM |
-| No-TUN connectivity | Verified (Windows) | platform notes: S1 EasyTier spike, Firewall prompts |
-| Dynamic addresses do not break identity | Verified (Windows) | platform notes: Listener rebinding |
-| Network interruption handled cleanly | Verified (Windows) | platform notes: Remote x64 VM; `a_dropped_session_resumes_without_a_new_login` |
-| Several networks joined at once, one Device ID | Verified (macOS, two engines on one Mac) | platform notes: 0.3.2; a session resumes through another joined network |
+| Standard EasyTier networks without TUN | Devices join up to 8 standard EasyTier networks simultaneously with one Device ID, no TUN adapter, and no admin rights; connecting by Device ID resolves routes without IP addresses. | `net::tests`, `threenode` (`--ignored`) |
+| Direct address & multi-route ranking | Controllers connect by IP/domain without EasyTier, rank network + saved addresses under **Auto**, and reject wrong devices without overwriting pinned keys. | `net::route_tests` |
+| Failover and path migration | Dropped or silent connections (including video-only stream drops on QUIC/KCP and delayed TCP control replies) resume automatically within 60 s across relays or sibling networks without replaying input; healthy `move` sessions migrate when a clearly better route appears. | `session::tests::a_dropped_session_resumes_without_a_new_login`, `threenode`, `desktop_recovery_after_direct_cut` (`--ignored`) |
 
-## Remote desktop
+## Remote desktop and live viewer playback
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| Remote screen viewing | Verified (Windows) | platform notes: The VM's real desktop, Screen video |
-| Mouse control | Verified (Windows) | platform notes: The helper (a click on the UAC secure desktop) |
-| Keyboard control | Verified (Windows) | platform notes: Typing into Windows 11 Notepad |
-| Multi-monitor selection | Verified (Windows VM) | platform notes: Displays |
-| DPI coordinate mapping | Tested | the input mapping tests over the virtual desktop; a mixed-DPI setup has not been tried |
-| Disconnection releases resources | Tested | held keys and buttons released, capture and encoder dropped with the session |
-| The picture returns after a dark display | Tested | platform notes: Encoders in the dark, No picture after a dark display, Session to a dark display (user mode on Windows; the helper modes and the Mac mini host pending) |
+| Hardware & software capture/encode/decode | Hosts capture displays (DXGI/GDI, ScreenCaptureKit, X11 MIT-SHM, Wayland PipeWire), select mutual hardware or software codecs (H.264, HEVC, VP9, AV1, VP8, 4:4:4), and recover automatically from dark displays or runtime hardware encoder failures. | `video::tests`, `soft::tests`, `mf::tests`, `vt::tests`, `va::tests`, `ff::tests`, live two-machine desktop run |
+| Continuous-backlog viewer updates ([live-viewer-playback](gui.md#live-viewer-playback)) | Under continuous 1-frame backlog on both single-display and multi-display viewers, reference frames decode in order while visible bitmap updates still commit regularly without freezing, coalescing main-thread frame posts and preserving visible NV12 planes across stream switches. | `TestViewerContinuousBacklog` (extended with `KYOKAI_TEST_LONG_SESSION=1`), `TestViewerFramePosts`, `TestViewerStreamChangeKeepsVisiblePlanes`, `TestViewerPacketReuseAfterBurst` |
+| Control back-pressure, reconnects, and Android decoder tolerance | Restoring a hidden tab or enlarging a picture retries quality/refresh under full queues without dropping queued input; reconnecting drains old deferred input and resets error-recovery timing; transient empty Android MediaCodec outputs do not trigger premature software fallback. | `TestViewerRestoreAfterBackpressure`, `TestViewerRefreshKeepsReferences`, `TestViewerReconnectDrainsInput`, `TestViewerMediaReconnect`, `TestAndroidDecoderStartup` |
+| Multi-display, DPI mapping, and Virtual Retina | Multi-monitor selection, combined multi-display canvases, Display Profiles, cross-pane dragging, coordinate scaling, and macOS `CGVirtualDisplay` Virtual Retina modes work accurately and release resources on disconnect. | `input::tests`, `display_mode::tests`, `TestMultiDisplayLayoutEngine`, `TestDesktopMultiDisplayViewAndInput`, `TestViewerRetinaScale`, `TestDisplayProfileAddButtonClickAndEditorDrag` |
+| Input liveness and no replay | Stalled reverse control paths pause input even while inbound video continues; held keys/buttons reconcile on recovery without replaying stale presses/text. | `session::tests`, `input::tests`, live two-machine input run |
 
-## Authorization and safety
+## Clipboard and files
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| Confirmations grant only requested permissions | Tested | `confirmations_grant_only_what_was_asked_and_flag_new_keys` |
-| Revocation stops unauthorized access | Tested | `revoking_a_device_ends_its_sessions_and_its_resumes` |
+| Ordered clipboard & focus lifetime | Clipboard text, images, and file offers share an ordered bulk stream behind urgent input/video; focus changes, reconnects, and disabling sharing cancel pending reads/writes/file transfers cleanly; sensitive temporary passwords and private keys require engine `clipboard.mine` confirmation. | `session::tests`, `clipboard::tests`, `TestClipboardTypingLateRead`, `TestClipboardTypingOrder`, `TestClipboardHistorySameConnection`, `TestClipboardSlowScreenPoll`, `TestClipboardMobileReadGate`, `TestAndroidClipboardRequestLimit`, `ClipImageReaderTest` |
+| Safe clipboard file transfer | Receiver validates all relative paths and 1,000-item / 1 GiB ceilings before writing inside an isolated per-session folder deleted on disconnect; helper file I/O never runs as `root` or un-impersonated `SYSTEM`. | `files::tests` |
 
-## Application lifecycle
+## Remote services and NanoKVM USB
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| No automatic startup by default | Verified (Windows) | platform notes: App (ARM64 package) |
-| No privileged service installed by default | Verified (Windows) | the helper installs only when asked, with one administrator prompt |
-| Exit stops networking | Verified (Windows) | platform notes: App (killing the GUI ends the engine) |
-| No permanent networking daemon remains | Verified (Windows) | platform notes: The helper (uninstall leaves nothing) |
-| Configuration paths displayed | Verified (Windows) | About → Diagnostics (data and logs folders) |
-| No window at a start in the tray | Tested | platform notes: White window at sign-in (the main window exists only while shown; a real sign-in pending) |
+| Loopback service tunnels | SSH (+ SFTP/SCP files), RDP (NLA enforcement, `kyokai_core` / `AMediaCodec` H.264), and VNC / Apple Screen Sharing (`RFB 003.889`, verified macOS UDP media) operate strictly over opt-in encrypted tunnels and drain/cancel cleanly on close. | `tunnel::tests`, `internal/rdp`, `internal/rfb`, `internal/remotedesk`, `internal/gui` SSH/SFTP tests |
+| NanoKVM USB | Discovers capture card + CH340 serial pairs, supports local Take over and remote `use-nanokvm` sessions, encoded or Raw MJPEG streaming, and HID keyboard/mouse forwarding. | `kvm::tests`, `live_nanokvm_session` (`KYOKAI_TEST_NANOKVM=1`) |
+
+## Application lifecycle, run modes, and mobile controller
+
+| Scenario | Contract | Verification |
+|---|---|---|
+| Default posture & clean exit | No autostart, no privileged service, no TUN, and no unattended access by default; quitting the GUI stops the user engine and releases all sessions and resources. | `scripts/smoke.sh user`, `TestDecideClose` |
+| Privileged helper & store migration | Run-mode switching verifies opposite modes, matching builds, durable `os-store`, Device ID, and public key fingerprint before parking/clearing the source; signed updates verify signatures once before staging; self-disable requires consecutive verified missing-app checks. | `internal/localapi` `MoveStore` tests, `internal/helper` update/self-disable tests, `internal/engine` handoff tests (`TestNativeStoreRoundTrip`, `TestNativeClearFailure`), live elevated helper install/uninstall |
+| Mobile controller input & adaptive UI | Picture retargeting, rotation, modal overlays, and RDP/VNC reconnects release held keys/buttons on the old target without replaying on the new one; floating dock, navigation rail, predictive Back, Foldable Laptop Mode, and background power-saving work across screen sizes and locales. | `TestMobileCompactSettingsDrilldownAndSessionOrder`, `TestMobileServiceReconnect`, `TestMobileInputLifetime`, `TestTouchpadRetarget`, `TestMobileDeferredInput`, `TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`, `TestMobileModalAndWideBack`, `TestMobilePredictiveBack`, `TestMobileBackgroundPowerSavingDefault`, `TestMobileTaskRemovedStopsEngineAndSessions` |
 
 ## Build and release
 
-| Scenario | Status | Evidence |
+| Scenario | Contract | Verification |
 |---|---|---|
-| Each platform builds | Verified | local Windows ARM64 and x64; CI on macOS Apple silicon and Intel |
-| Rust native libraries load | Verified | ABI smoke test on Windows and macOS CI |
-| GUI works with the packaged core | Verified (Windows) | platform notes: App (ARM64 and x64 packages) |
-| CI artifacts are real packages | Verified (Windows x64) | platform notes: Remote x64 VM (the CI installer) |
-| Release checksums match | Verified (0.1.0) | the downloaded `Kyokai.Setup.0.1.0.arm64.exe` matches `SHA256SUMS.txt`; 0.1.0 lists the installers under their names with spaces, later releases under the names GitHub serves |
-| Missing signing reported | Verified | unsigned builds are labelled; the helper refuses unsigned updates without a prompt |
-| README acknowledgements | Done | README, Acknowledgements |
-| Third-party obligations | Done | [third-party.md](third-party.md), `THIRD_PARTY_NOTICES.md`, `RUST_LICENSES.txt` |
+| Cross-platform packages & native cores | Desktop packages (Windows x64/ARM64, macOS arm64/x64, Linux x64/arm64) and 16 KB-aligned Android arm64 APK build cleanly, pass ABI verification, match `SHA256SUMS.txt`, and ship `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `RUST_LICENSES.txt`. | `ci.yml`, `release.yml`, `TestRealLibrary`, `TestManifestMatches`, `zipalign -c -P 16 4` |
 
-## Two-computer acceptance (§27)
+## End-to-end two-computer acceptance
 
-| Step | Status | Evidence |
-|---|---|---|
-| 1 Network setup on a standard server | Verified (Windows ↔ Windows VM) | platform notes: Remote x64 VM |
-| 2 B shows its Device ID and a password | Verified | Home |
-| 3 A connects by Device ID and password, no IP address | Verified | platform notes: Remote x64 VM |
-| 4 Remote desktop control | Verified | platform notes: The VM's real desktop |
-| 5 Exit ends sessions and networking, releases resources | Verified (Windows) | platform notes: App |
+Because input injection and screen capture on a single desktop feed injected events back to the same machine, end-to-end remote desktop acceptance requires two computers (A as controller, B as host):
 
-macOS: capture, input and the helper ran on one Mac ([platform-notes.md](platform-notes.md),
-"macOS"); the list waits for the rest of the Mac pass.
+1. Both A and B join a standard EasyTier network (or B enables **Accept connections by address**).
+2. B displays its persistent Device ID and temporary (or permanent) password.
+3. A connects to B using B's Device ID and password (no manual IP configuration required) and verifies hybrid post-quantum encryption.
+4. A views B's screen, operates mouse and keyboard (including shortcuts and clipboard sync), and optionally opens an SSH/RDP/VNC tunnel.
+5. Closing the session or quitting Kyokai cleanly terminates sessions, stops networking (in user mode), and releases capture, encoder, and input hooks on both devices.

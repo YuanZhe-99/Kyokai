@@ -1,80 +1,43 @@
 # Packaging
 
-`scripts/build.sh [goos/goarch …]` builds, per target, libvpx, libaom and Opus (`scripts/codecs.sh`,
-linked statically into the core), the Rust core (`cargo build --release`) and the engine
-(`kyokai-svc`, `CGO_ENABLED=0`) into `resources/<goos>-<goarch>/bin`, copies `LICENSE`,
-`THIRD_PARTY_NOTICES.md` and `third_party/licenses` into `resources/licenses`, and runs
-`go tool mygo build`.
-Windows targets need a Windows host (the core links with MSVC; an ARM64 machine also builds x64);
-macOS targets need a Mac; Linux targets need a Linux host of that architecture with
-`libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev` and `libclang-dev`. `scripts/appimage.sh [arch]` then makes the AppImage from
-the Linux build with the pinned `appimagetool` (1.9.1, checked against its SHA-256). `CORE_PREBUILT=1` uses core libraries already placed in the resources
-(the release workflow), and `MYGO_SIGN` passes a signing identity to `mygo build -sign`.
+`scripts/build.sh [goos/goarch …]` orchestrates desktop builds per target:
 
-Unsigned desktop development builds verify the native library against the current inputs
-before staging it. [CI/CD](ci-cd.md#desktop-core-reuse) describes the separate test cache.
-The release workflow retains its native builds and signs the final files as before.
+1. Builds static `libvpx`, `libaom`, and `Opus` via `scripts/codecs.sh` (unless already present).
+2. Builds `kyokai-core` (`cargo build --release`), `kyokai-svc` (`CGO_ENABLED=0`), and `kyokai` (`cmd/kyokai-cli`) into `resources/<goos>-<goarch>/bin/`.
+3. Copies `LICENSE`, `THIRD_PARTY_NOTICES.md`, `third_party/licenses/*`, and `cargo-about`-generated `RUST_LICENSES.txt` into `resources/licenses/` (failing the build if `cargo-about` is missing).
+4. Runs `go tool mygo build` to produce platform packages under `build/`.
+
+Native host requirements: Windows targets build on Windows (MSVC; ARM64 Windows can also build x64); macOS targets build on macOS; Linux targets build on Linux of the matching architecture with `libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev`, and `libclang-dev`. `scripts/appimage.sh [arch]` builds Linux AppImages using SHA-256-verified `appimagetool` `1.9.1`. Passing `CORE_PREBUILT=1` reuses pre-staged core libraries (used by `release.yml`), and `MYGO_SIGN` forwards a signing identity to `mygo build -sign`. Unsigned local dev builds validate cached native libraries against current inputs before staging ([ci-cd.md](ci-cd.md#desktop-core-reuse)).
 
 ## Artifacts
 
-| Platform | Files |
+| Platform | Outputs |
 |---|---|
-| Windows (x64, ARM64) | `Kyokai.exe` with `bin/kyokai-svc.exe`, `bin/kyokai.exe` (the command line, [cli.md](cli.md)), `bin/kyokai_core.dll` and `licenses/`; a per-user NSIS installer (`%LOCALAPPDATA%\Programs\Kyokai`, no administrator rights); a portable zip |
-| macOS (Apple silicon, Intel) | `Kyokai.app` with `Contents/Resources/bin/kyokai-svc` (the app's engine), `kyokai` (the command line) and `bin/Kyokai Helper.app` (the core library and the helper's own engine, [run-modes.md](run-modes.md)), and a `.dmg` |
-| Linux (x64, ARM64) | `kyokai` with `bin/kyokai-svc`, `bin/kyokai` (the command line), `bin/libkyokai_core.so` and `licenses/`; a Debian package into `/opt/kyokai` (depends on GTK 4 (`libgtk-4-1`, 4.14+), `libayatana-appindicator3-1`, `libpipewire-0.3-0t64`, `libva2`, `libva-drm2` and libavcodec 62, 61 or 60; it cannot update itself, and with no package repository a newer `.deb` is installed over it by hand), an archive with `install.sh` (into `~/.local`, no root, updating itself), and an AppImage (the same files; not updating itself, and a helper installed from it watches no app folder, [run-modes.md](run-modes.md)) |
-| Android (`arm64-v8a`, Android 8.0+) | `Kyokai-<version>-android-arm64.apk` (`com.yuanzhe.kyokai`, controller only, 16 KB page-size aligned, packing `libmygoapp.so`, `libkyokai_core.so` from `scripts/build-android-core.sh` and `assets/resources/licenses/`) |
-| All | with `MYGO_UPDATER_PRIVATE_KEY`: the signed update archive, deltas and `update-<target>.json` (desktop) |
+| **Windows** (`amd64`, `arm64`) | `Kyokai.exe` with `bin/kyokai-svc.exe`, `bin/kyokai.exe` ([cli.md](cli.md)), `bin/kyokai_core.dll`, and `licenses/`; per-user NSIS installer (`%LOCALAPPDATA%\Programs\Kyokai`, no admin required); portable `.zip`. |
+| **macOS** (`arm64`, `amd64`) | `Kyokai.app` bundling `Contents/Resources/bin/kyokai-svc`, `bin/kyokai`, `bin/Kyokai Helper.app` (`libkyokai_core.dylib` + helper `kyokai-svc`, [run-modes.md](run-modes.md)), and `licenses/`; `.dmg` disk image. |
+| **Linux** (`amd64`, `arm64`) | `kyokai` with `bin/kyokai-svc`, `bin/kyokai`, `bin/libkyokai_core.so`, and `licenses/`; `.deb` installing into `/opt/kyokai` (depends on GTK 4 `libgtk-4-1` 4.14+, `libayatana-appindicator3-1`, `libpipewire-0.3-0t64`, `libva2`, `libva-drm2`, and `libavcodec` 60–62; upgraded manually via `.deb`), rootless `.tar.gz` with `install.sh` (installs into `~/.local`, supports self-updates), and `.AppImage` (no self-update; helpers installed from AppImage do not auto-remove). |
+| **Android** (`arm64-v8a`, Android 8.0+) | `Kyokai-<version>-android-arm64.apk` (`com.yuanzhe.kyokai`, controller only, 16 KB page-size aligned, packing `libmygoapp.so`, `libkyokai_core.so` from `scripts/build-android-core.sh`, and `assets/resources/licenses/`). |
+| **Desktop updates** | With `MYGO_UPDATER_PRIVATE_KEY`: signed whole-app update archive, binary deltas, and `update-<target>.json` per target. |
 
-Built files under `resources/<goos>-<goarch>/` and `resources/licenses/` are not committed.
+Generated artifacts under `resources/<goos>-<goarch>/`, `resources/licenses/`, and `build/` are never committed.
 
 ## Signing
 
-For Windows and Linux, `scripts/build.sh` sets `internal/bundlesig.RequireSigned` at link time
-when `KYOKAI_SIGNING_KEY` is configured. Removing the manifest and signatures then fails
-installation. Only explicitly elevated development installs with no signature files can use
-unsigned binaries. `tools/sign` keeps `keygen` and `bundle` and supplies Kyokai's key variable
-names and file list to `signcli`. The optional `release.pqpub` is currently empty.
-
-- **Updates:** Ed25519 (MyGo updater); the archive covers the whole app, the core library
-  included.
-- **macOS code signing:** release builds use the maintainer's Apple Development certificate (a
-  free Personal Team, so a Team ID), imported into a temporary keychain on the runner; the workflow
-  signs with the identity's SHA-1 (locally: `MYGO_SIGN` names it). With a Team ID the Screen
-  Recording and Accessibility grants and the Keychain's Always Allow hold across
-  builds and updates (checked on macOS 27). The apps are not notarized, so Gatekeeper still asks
-  "Open Anyway" on first launch. The certificate lasts a year: renew it in Xcode, export the
-  `.p12` and replace both secrets. `packaging/macos/app.entitlements` and
-  `packaging/macos/engine.entitlements` (`macos.helperEntitlements` for `bin/kyokai-svc` and
-  `bin/Kyokai Helper.app`) disable library validation under the hardened runtime and allow the
-  microphone and the camera (a NanoKVM USB's capture card, with `NSCameraUsageDescription` in
-  `mygo.json` and `scripts/build.sh`). Without the certificate the app is ad hoc signed.
-- **Windows:** not code signed; SmartScreen warns on first launch. With `KYOKAI_SIGNING_KEY` the
-  `bin` folder also holds `bundle.json` and `bundle.sig`, which an installed helper checks before it
-  updates itself ([run-modes.md](run-modes.md), "Updates").
+- **Helper bundles (Windows & Linux)**: When `KYOKAI_SIGNING_KEY` is configured, `scripts/build.sh` enables `internal/bundlesig.RequireSigned` at link time and writes `bundle.json` + `bundle.sig` (via `tools/sign bundle`; optional `bundle.pqsig` once `release.pqpub` is populated) so installed helpers verify self-updates without elevation ([run-modes.md](run-modes.md#updates)). Stripping signature files from a signed build prevents helper installation.
+- **Desktop self-updater**: Ed25519 signature via `MYGO_UPDATER_PRIVATE_KEY` covering the complete application archive (including `kyokai-core`), verified against `mygo.json` → `updates.publicKey`.
+- **macOS code signing**: Release builds sign `Kyokai.app`, nested binaries, `Kyokai Helper.app`, and `.dmg` images with an Apple Development certificate (hardened runtime + secure timestamp; `packaging/macos/app.entitlements` and `engine.entitlements` configure library validation, microphone, and camera entitlements for NanoKVM USB). Using a consistent Team ID preserves Screen Recording, Accessibility, and Keychain grants across updates and enables passwordless helper self-updates via `codesign --verify --deep --strict`. Because builds are not Apple-notarized, downloaded copies require clearing `com.apple.quarantine` once. Without a signing certificate, builds fall back to ad-hoc signing.
+- **Windows code signing**: Executables and NSIS installers are currently unsigned, so Windows SmartScreen may prompt on first run.
+- **Android APK signing**: Release APKs are signed with the release keystore (`KYOKAI_ANDROID_KEYSTORE*`) and verified with `zipalign -c -P 16 4` and `apksigner`.
 
 ## Licenses
 
-Kyokai is AGPL-3.0-only. Every package carries `licenses/LICENSE` and
-`licenses/THIRD_PARTY_NOTICES.md`, which the About page shows, beside a link to the source.
-It also carries `licenses/RUST_LICENSES.txt` — every Rust crate in the core with its license text,
-generated by `cargo about` from `core/about.toml` and `core/about.hbs` — and
-`licenses/GPL-3.0.txt`, which EasyTier's LGPL-3.0 asks to accompany it, and the native codec
-libraries' texts from `third_party/licenses`: `libvpx-LICENSE.txt` (BSD-3-Clause) with
-`libvpx-PATENTS.txt` (Google's patent grant) and `libaom-LICENSE.txt` (BSD-2-Clause) with
-`libaom-PATENTS.txt` (the Alliance for Open Media Patent License 1.0), and `opus-LICENSE.txt`
-(BSD-3-Clause), and `open-screen-sharing-LICENSE.txt` (the vendored Remote Desktop and VNC
-clients, GPL-3.0-or-later with its naming term). `mygo build` also bundles libghostty-vt, the SSH
-terminal's emulator (MyGo's terminal plugin names its builds and their SHA-256 in
-`mygo-plugin.json`), into the app's resources. The build stops when
-`cargo-about` is missing.
+Kyokai is licensed under **AGPL-3.0-only**. Every distribution includes `licenses/LICENSE`, `licenses/THIRD_PARTY_NOTICES.md` (viewable in **Settings › About & updates** beside the source URL), `licenses/RUST_LICENSES.txt` (generated from `core/about.toml` and `core/about.hbs`), `licenses/GPL-3.0.txt` (accompanying LGPL-3.0 EasyTier and GPL-3.0-or-later Open Screen Sharing), and static library texts from `third_party/licenses/` (`libvpx-LICENSE.txt`, `libvpx-PATENTS.txt`, `libaom-LICENSE.txt`, `libaom-PATENTS.txt`, `opus-LICENSE.txt`, `open-screen-sharing-LICENSE.txt`). `mygo build` also bundles `libghostty-vt` (MIT) into application resources.
 
 ## Vendor logos
 
-The device avatars' vendor logos ([gui.md](gui.md), "Device names") are SVG files in
-`internal/gui/assets/logos/`, embedded into the GUI at build time; the app never downloads them.
-They come from EasyTier MyGo's set, with Linux's added: 19 Simple Icons files (CC0 1.0) and one public-domain file, each
-listed with its source, license and trademark owner in `SOURCES.md`; files without a recorded
-source were left out. To add one, take a CC0 or public-domain SVG, save it as `<slug>.svg`, add its
-row to `SOURCES.md`, its words to `vendorKeywords` in `internal/gui/vendorlogo.go` and a case to
-`TestDeviceLogoName`; `TestVendorLogosParse` fails for a file that does not parse or a keyword whose
-logo is missing.
+Device vendor avatars ([gui.md](gui.md#structure)) are monochrome SVGs embedded at compile time from `internal/gui/assets/logos/` (never downloaded at runtime): 19 [Simple Icons](https://simpleicons.org/) files (CC0 1.0) and 1 public-domain Wikimedia Commons file, each attributed in `internal/gui/assets/logos/SOURCES.md`.
+
+To add a vendor logo:
+1. Save a path-only monochrome CC0 or public-domain SVG as `internal/gui/assets/logos/<slug>.svg`.
+2. Document its file, brand, source URL, license, and trademark owner in `internal/gui/assets/logos/SOURCES.md`.
+3. Map its whole-word matching keywords in `vendorKeywords` (`internal/gui/vendorlogo.go`) and add coverage in `TestDeviceLogoName` (`TestVendorLogosParse` enforces valid SVG parsing and keyword-to-file integrity).

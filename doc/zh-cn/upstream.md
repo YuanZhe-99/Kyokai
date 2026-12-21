@@ -1,248 +1,63 @@
-# 上游契约
+# 上游契约与注意事项
 
-Kyokai 依赖各上游的哪些行为。均于 2026-10-16 通过阅读固定版本的源码或官方文档核实。Phase 0 可行性验证运行后，
-会把实测结果补充到对应小节；这里没有列出的内容一律不作假设。
+本文档记录 Kyokai 依赖的各上游项目与宿主操作系统的已验证 API 契约、运行特性与已知 quirks。未列于此处的能力一律不作隐含假设。
 
-## MyGo v1.0.0-beta.13
+## MyGo v1.0.0-beta.14
 
-- **v1.0.0-beta.10（2026-12-09 升级）。** 保留式、基于信号（signal）的原生界面引擎（2026-12-08 自 v1.0.0-beta.7 迁移，新增 Windows DirectManipulation 平滑滚动与图像模糊修复；`TitleBarHiddenInset` 提供 macOS 26/27 原生统一工具栏红绿灯内边距与 26 点窗口圆角）：视图函数只执行一次来构建元素树，
-  各属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度订阅 `*ui.Signal[T]`，
-  不再每帧重建整个窗口。构建元素时无需显式传递 `*ui.Context`（视图构建期间通过 `ui.Current()` 获取，主题通过
-  `c.SetThemes(light, dark)` 与 `ui.Themed(...)` 响应式跟随系统外观）；样式集中在 `github.com/egoist/mygo/style`
-  （`style.Palette`、`style.Dynamic`）；`ui.Element` 提供强类型事件回调（`OnKey`、`OnKeyUp`、`OnText`、
-  `OnPointer`、`OnPointerMove`、`OnScroll`、`OnCommand`、`OnPressInside`、`OnHover`、`TextInputClient`、
-  `Draggable`、`Size()`）。`Window.Update(fn)` 在主线程执行 `fn`，仅触发受影响的绑定与重绘。`ui.Image` 通过内部注册
-  `Element.Draw` 回调来绘制位图，因此在 `Image` 元素上挂载尺寸/缩放测量或叠层回调时必须使用 `Element.DrawOver`
-  （调用 `Draw` 会覆盖位图绘制回调，导致画面空白）。
-- **v1.0.0-beta.11（2026-12-11 升级）。** `go tool mygo migrate-ui -write .` 去掉视图与处理函数的
-  `*ui.Context` 参数，改用 `ui.Current()`。`ui.Current()` 在窗口之外调用会 panic：从窗口之外（测试、goroutine）设置信号时
-  求值的样式或绑定，必须保留其视图捕获的 `*ui.Context`，Android 主题的绑定即是如此（`mobilePaletteForCtx`；否则
-  `TestMobileViewsResponsiveAndLocales` 会 panic）。
-- **v1.0.0-beta.13（2026-12-15 核实）。** 源码核实并在 Kyokai 中规避了三处上游特性：（1）在 Windows ARM64
-  （Qualcomm Adreno 分块 GPU）上，`d3d11.NewComposed`（Mica 背后的 DirectComposition）将
-  `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL` 与 `ID3D11DeviceContext1::ClearView` 及 `Present1(0, 0, DirtyRects)`
-  组合使用却未跟踪各后缓冲的脏区帧龄，可能导致未触及区域丢失渲染直至鼠标悬停或调整窗口大小；`internal/gui/winpartial`
-  在 `d3d11` 的 `init()` 运行前于 `windows && arm64` 上默认设置 `MYGO_PARTIAL=0`（尊重用户显式设置的
-  `MYGO_PARTIAL`），在保留完整 GPU D3D11 渲染与 Mica 材质的同时避免局部重绘缺块。（另记录 `v1.0.0-beta.13`
-  中核实的上游保留树问题：`markPaintFast` 遇自身 `dirtyPaint` 提前终止、紧约束重排返回前未 `wake()`，以及 `damage.go`
-  未将 `Subpixel` 计入 `ColorAtlas` 脏区检查；将主页每秒过期刷新从 `statusRev` 解耦至 `App.watchRev` 可避免高频整卡重建。）
-  （2）Android 上 `SetTextInput` 忽略 `NoInputMethod()` 并在聚焦或重建时调用 `imm.showSoftInput(surface, 0)`，
-  因此移动端查看器画布不再挂载 `TextInputClient`，改用非文本 `Focusable()` 避免与 Kyokai 虚拟键盘同时弹出系统输入法。
-  （3）Windows 上 `Window.Bounds()`（`GetWindowRect`）在左/右/下包含约 7–8 DIP 的不可见 DWM 缩放边框，使贴靠窗口超出
-  `Display.WorkArea`，而 `ContentBounds()` / `SetContentBounds()` 在 Windows 10/11、macOS 与 Linux 上均准确对应可见内容区域。
-- **Windows 窗口外观与材质（验证，2026-10-23）。** 以 `Vibrancy` 创建的窗口，在界面不画背景的地方显示材质
-  （Windows 11 上 `Context.Vibrancy` 为 true；根元素须为 `ui.Transparent`）；`PrintWindow` 截图不包含背景材质。
-  隐藏标题栏时，系统的标题栏按钮每个 46 点，位于窗口右上角之上，高度等于 `TitleBarHeight`，所占位置见
-  `Context.TitleBar()`——它们在窗口的角上，从不在小窗之内。`HideWindowButtons` 去掉这些按钮，保留调整大小的边缘、
-  阴影与圆角；界面随后自己画按钮，调用 `Minimize`、`Maximize`、`Unmaximize` 与 `Close`，`Element.MaximizeButton`
-  让它的最大化按钮带上 Windows 11 的贴靠布局。会话锁定时，向界面的子窗口（最大的那个）投递消息可以点击它。
-  `Bitmap.Update` 只重绘、不重建界面，因此圆角裁剪元素中的实时画面不会引起界面重建。
-- **0.7.4（2026-11-01 核实）。** “编辑”菜单跟随焦点，带 `HandleInput` 的元素（桌面的画面、远程桌面或 VNC 小窗、终端）算作能接收其命令，
-  因此在那里“复制”与“粘贴”保持可用；在 Windows 与 Linux 上，按键仍先到达窗口、再到菜单。原生窗口打开时已完整绘制（Kyokai 仍以
-  `Hidden` 打开自己的窗口再调用 `Show`）。网格的百分比相对于它自己的单元格；Kyokai 的网格显示不变。
-- **0.6.3（2026-10-23 核实）。** Kyokai 依赖的行为没有变化。Windows 上消息对话框的结果不再放在会移动的 Go
-  栈上，Direct3D 对没有变化的帧按显示器刷新率限速；按下可以穿过隐藏滚动条的轨道；获得焦点的文本框接收自己的
-  按键，因此 Windows 上“编辑 › 粘贴”的 Ctrl+V 只粘贴一次（画面不是文本框，其按键不变）；WebKit 内容规则引入了
-  `golang.org/x/net`（`publicsuffix`）。
-- **0.6 起（2026-10-21 核实）。** `plugins/loading` 原生绘制 loading-dev 的 29 种加载指示器
-  （`loading.Arc(c, loading.Options{Size, Color}).Label(...)`；系统要求减少动态效果时保持静止）；
-  `transfer.Result.Escaped` 区分按 Escape 放弃的拖动与拖到所有窗口之外的拖动；`ui.Tester.Click`、`ClickWith`
-  与 `RightClick` 对窗口外的元素返回错误；位于屏幕外的窗口不绘制。`plugins/terminal`（0.5 起）显示由任意
-  `io.ReadWriteCloser` 供数据的终端（`Options.Conn`；带 `Resize(cols, rows int) error` 的会被告知尺寸），由
-  libghostty-vt 绘制，`mygo build` 会把它打包进应用。插件是 mygo 模块中的包。
-
-- **渲染。** 自带 GPU 渲染器：Windows 上为 Direct3D 11，macOS 上为 Metal，CPU 光栅化作为回退。系统调用经由
-  purego 与手写的 COM；全部可用 `CGO_ENABLED=0` 构建。界面为即时模式并按标识保留状态；`Window.Update(fn)`
-  在主线程运行 `fn` 并重建视图。
-- **实时画面。** `(*ui.Bitmap).Update(img)` 保留纹理、替换像素；步长为 4 × 宽度的 `*image.RGBA` 不复制直接使用，
-  在下一次 `Update` 之前不得修改。必须在主线程调用。每帧都完整上传预乘 RGBA（没有 BGRA、YUV、脏矩形或共享纹理）；
-  Metal 会等待在途帧。以一半或更小的尺寸绘制的位图每次更新后都会在 CPU 上做盒式降采样，经由 `ui/shader`
-  绘制则不会。`ui.Image(c, bm).Fit(...)` 负责缩放；`Pixelated()` 为最近邻。
-- **输入。** `Element.Focusable().HandleInput(func(ui.InputEvent) bool)` 提供按键按下/抬起、文本、输入法组字、
-  命令、指针按下/抬起/移动、滚动（`DX`、`DY`、`Precise`），坐标为元素内的 DIP。`TextCaret` 为获得焦点的元素打开系统的
-  输入法，`InputMethod(false)` 再把它关闭，按键仍以文本输入键盘布局上的字符（2026-10-23 检查：Windows 从窗口取走 IMM
-  上下文，`ImmAssociateContextEx(hwnd, 0, 0)`，并完成正在进行的输入组合；macOS 跳过 `interpretKeyEvents:`，插入事件的
-  `characters`）；浏览器做不到。缺口：没有扫描码；约 70 个
-  `Key` 值（没有小键盘键、CapsLock、NumLock、PrintScreen、F13–F24、媒体键）；修饰键只有位掩码（不分左右）；
-  Windows 丢弃未映射的键，并且总把 `WM_SYSKEYDOWN`（Alt、F10、Alt+F4）交给 `DefWindowProc`；X1/X2 在抬起时以
-  `KeyBack`/`KeyForward` 到达；macOS 把 Control 加单击变成右键、忽略 CapsLock、菜单快捷键（Cmd+Q/W/H/C/V）优先；
-  没有指针锁定，也没有底层钩子。没有按住按键时的指针移动带 `Button` −1（按住按键拖动时带该按键），所以只放行
-  按键 0–2 的过滤会丢掉所有悬停移动（Kyokai 在 0.2.0 之前就是如此）。
-- **应用的窗口。** 多窗口、全屏、位置尺寸、置顶、`SetContentProtection`，以及 `NativeHandle()`（HWND / NSWindow）。
-- **应用服务。** 托盘（菜单、图标）、通知（Windows 上为气泡）、剪贴板（文本、HTML、PNG 图片；没有变化事件）、
-  对话框、外部打开、按应用名称区分的单实例锁、登录时启动、电源事件（锁定/解锁、空闲时间）、`App.Path`
-  的各种目录（没有单独的 config 类）、`Relaunch`、可取消的退出钩子。macOS 上 `App.WasOpenedAtLogin`（截至 v0.7.4）
-  在 `applicationWillFinishLaunching:` 中读取启动的 Apple 事件，那时 AppKit 还没有分派它，所以登录项总是读到“否”；
-  该事件只在 `applicationDidFinishLaunching:` 运行期间是当前事件，`WhenReady` 的函数也在那里运行，因此 Kyokai
-  自己在那里读取（`gui.LaunchedAsLoginItem`）。
-- **更新器。** `go tool mygo keygen` 把一对 Ed25519 密钥（64 字节私钥与 32 字节公钥的 base64）写到 `-o DIR`，
-  默认是所有 MyGo 项目共用的按用户目录；不加 `-force` 时拒绝覆盖。设置 `MYGO_UPDATER_PRIVATE_KEY` 后，
-  `mygo build` 为每个目标签名整个应用的归档和最多三个增量包；`update-<target>.json` 本身不签名。应用通过 HTTPS
-  读取 GitHub 最新发布的清单，安装前校验大小与签名。Windows 把旧文件改名挪开（已加载的 DLL 可以改名）；
-  macOS 替换整个 `.app`。更新需要对安装位置有写权限。
-- **打包。** Windows：`.exe` 与按用户安装的 NSIS 安装包（`%LOCALAPPDATA%\Programs\<Name>`，不提权）。
-  macOS：`.app` 与 `.dmg`，只能在 macOS 主机上签名。`resources/` 与 `resources/<goos>-<goarch>/` 下的文件随应用放在
-  exe 旁或 `Contents/Resources` 中，运行时用 `App.Path(PathResources)` 找到。嵌套的 Mach-O 文件会用应用的身份重新签名；
-  非 ad-hoc 身份会加上 `--options runtime --timestamp`（`.dmg` 也会加 `--timestamp`）。`macos.helperEntitlements`
-  为嵌套代码单独指定 entitlements；`minimumSystemVersion` 默认为 12.0。
-- **purego。** Windows 上用 `syscall.LoadLibrary` 加载库（purego 的 `Dlopen` 在那里不编译）；macOS 上用
-  `purego.Dlopen`。回调永不释放（共享上限约 1000–2000 个），不能带浮点参数；在 Windows ARM64 上调用完全不能传浮点。
-- **实测（S2，Windows ARM64，`spikes/s2-viewer`）。** 来自 Rust 库的 1920×1080 RGBA 帧经 `Bitmap.Update` 显示在 500 行列表旁：
-  每秒显示 59–60 帧，MyGo 的帧统计显示受垂直同步约束的约 16 毫秒帧，构建与布局约 1 毫秒；画面显示约占一个核心的
-  21–25 %（进程 31–37 % 减去测试图案的绘制）。
+- **保留式、信号驱动界面**：视图仅构建一次元素树，将属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度绑定到 `*ui.Signal[T]`。视图构建期间通过 `ui.Current()` 获取上下文（在窗口之外如后台协程或单元测试中求值时必须显式捕获 `*ui.Context`）。`Window.Update(fn)` 在主线程执行并仅调度受影响绑定的重绘。样式由 `github.com/egoist/mygo/style` 管理（`style.Palette`、`style.Dynamic`、`c.SetThemes`、`ui.Themed`）。`ui.Image` 内部占用 `Element.Draw`，在其上叠加测量或绘制必须使用 `Element.DrawOver`。
+- **GPU 渲染与实时位图**：桌面端通过零 cgo 的 `purego` 驱动原生 GPU 后端（Windows Direct3D 11、macOS Metal、Linux/Android OpenGL/Vulkan 及 CPU 回退）。`(*ui.Bitmap).Update` 与 `UpdateYUV` 原地更新纹理而不重建视图（步幅为 `4*Width` 的 `*image.RGBA` 零拷贝上传且在下一次更新前须保持不变；半尺寸及更小缩放卸载到 `kyokai-core` 在后台完成，避免主线程逐帧 CPU 盒式滤波）。
+- **Kyokai 中防护的平台渲染与窗口特性**：
+  - **Windows ARM64 D3D11 局部重绘**：Mica 背后的 DirectComposition 结合 `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL` 与 `Present1` 脏矩形在 Adreno 分块 GPU 上缺少逐缓冲脏龄跟踪，可能造成未刷新区域空白。`internal/gui/winpartial` 在 `d3d11` 初始化前为 `windows && arm64` 默认设置 `MYGO_PARTIAL=0`（尊重用户显式环境变量）。
+  - **Windows 窗口边界**：`Window.Bounds()`（`GetWindowRect`）包含约 7–8 DIP 不可见 DWM 边框；Kyokai 在 Windows、macOS 与 Linux 上统一使用 `ContentBounds()` / `SetContentBounds()` 匹配可见内容区域。
+  - **macOS 标题栏与登录项启动**：`TitleBarHiddenInset` 提供原生统一工具栏红绿灯内边距；`App.WasOpenedAtLogin` 检查时机过早（`applicationWillFinishLaunching:`），故 Kyokai 在 `applicationDidFinishLaunching:` 中自行检查启动 Apple Event（`LaunchedAsLoginItem`）。
+  - **Android 输入法抑制**：Android 端 `SetTextInput` 在获得焦点时忽略 `NoInputMethod()` 而弹出软键盘，因此移动端查看器舞台省略 `TextInputClient` 并改用非文本 `Focusable()`，防止系统输入法与自定义键盘冲突。
+- **输入与原生插件**：`HandleInput` 以 DIP 坐标传递指针、滚动、按键与文本（悬停移动 `Button == -1`），`InputMethod(false)` 在远程画面聚焦期间临时关闭本机输入法。由于框架按键事件不含物理扫描码、左右修饰键、锁定键与系统快捷键，映射与翻译模式依赖 `kyokai-core` 的原生键盘抓取。MyGo 随附 `plugins/terminal`（`libghostty-vt`）与 `plugins/loading`（`loading-dev`）。
+- **更新器与打包**：`go tool mygo keygen -o <dir>` 生成 Ed25519 签名密钥对（务必传 `-o` 避免覆盖共享默认目录）；`mygo build` 打包原生应用、嵌入 `resources/<goos>-<goarch>/`、传入 `-sign` 时为 macOS Mach-O 附加 `--options runtime --timestamp`，并在配置 `MYGO_UPDATER_PRIVATE_KEY` 时生成签名全量更新包与差分包。
+- **purego 限制**：Windows 经 `syscall.LoadLibrary`/`LoadLibraryEx` 加载 DLL；回调数量有限（约 1,000–2,000）且不支持浮点参数；Windows ARM64 FFI 调用整体不支持浮点参数。
 
 ## EasyTier v2.7.1
 
-- **来源。** 2026-10-06 的预发布版（最新稳定版：v2.6.4）。根目录许可证为 LGPL-3.0（没有“或更新版本”条款）。
-  crates.io 上停在 2.0.3，因此按提交固定为 git 依赖（`0d9c52b169dc2112687ddefcf571cd01d383193c`）；它自己的若干依赖也是
-  git 依赖。Edition 2024，rust-version 1.95。会移动的 `nightly` 标签不算发布。
-- **构建。** 需要 `protoc`（构建脚本只在 Windows 上下载一个 x64 版本）；在 `aarch64-pc-windows-msvc` 上 `ring` 需要 clang；
-  在 x86/x64 Windows 上 `thunk-rs` 会下载 VC-LTL/YY-Thunks，WinDivert 从 C 源码编译。`kcp` 功能需要 libclang。
-  v2.7.0 只有启用 `faketcp` 时才链接 `Packet`。
-- **功能开关。** TUN 是一个功能开关，可以不启用（上游没有在 Windows 与 macOS 上测试过不带 TUN 的构建）。
-  不启用 `wireguard`、`aes-gcm` 或 `openssl-crypto` 时，网络加密会静默退化为 XOR。
-- **嵌入 API。** `easytier::instance::factory::create_native_instance(TomlConfig)` →
-  `start()` / `stop()`；`route_snapshots()`、`peer_snapshots()`、`node_snapshot()`、`add_connector()`。
-  数据面：`data_plane_tcp_connect`、`data_plane_tcp_bind`、`data_plane_udp_bind` 返回虚拟网络上的 tokio 流
-  （仅 IPv4，128 KiB 缓冲，smoltcp 不带拥塞控制）；`accept()` 给出对端的虚拟地址；节点的 IPv4 变化时流会关闭。
-- **`no_tun` 入站。** 发往本节点虚拟 IPv4 的包在 smoltcp 中终止（16 KiB 窗口），再转发到 `127.0.0.1:<同一端口>`，
-  因此除非用 `tcp_whitelist` / `udp_whitelist` 限制，本机所有回环服务都能被网络访问；应用看到的来源是 `127.0.0.1`。
-  入站需要 IPv4（静态或 DHCP；存在对端路由后 DHCP 才分配）。
-- **节点与路由。** 路由条目带有 `inst_id`（配置的 `instance_id`）、`hostname`（去掉控制字符，最多 32 个字符）、
-  IPv4、NAT 类型、版本与功能标志；`peer_id` 每次运行都会变化。只列出可达的节点；不可达条目 90 秒后清除。
-  没有可自由填写的元数据字段。
-- **网络密钥。** 传统模式用名称 + 密钥的非密码学哈希检查成员身份（在首个握手中发送，也会发给公共服务器，
-  因此弱密钥可被离线猜测），并且整个网络使用同一把静态 AES-128-GCM 密钥加密，没有前向保密。中继只转发密文。
-  安全模式（每条链路 Noise）必须整个网络一致；普通公共服务器很可能拒绝它。
-- **服务器 URL。**
-
-| 协议 | 默认端口 | 说明 |
-|---|---|---|
-| `tcp`、`udp` | 11010 | |
-| `wg` | 11011 | |
-| `quic` | 11012 | |
-| `faketcp` | 11013 | 需要 `faketcp` 功能 |
-| `ws`、`wss` | 80、443 | |
-| `http`、`https` | — | 仅作连接器：跟随重定向或读取 URL 列表 |
-| `txt` | — | 仅作连接器：DNS TXT 记录中的 URL |
-| `srv` | — | 仅作连接器：`_easytier._<proto>.<domain>` |
-
-- **公共服务器。** 不属于网络 N 的公共服务器以 `PublicServer_…` 节点身份加入 N，始终中继 RPC，除非另行配置也会中继数据；
-  N 中的节点会对所有可达但未直连的节点尝试 UDP 打洞。
-- **直接连接。** 直连器只能连上列出了监听的对端：对 `0.0.0.0` 监听，它会依次尝试对端的各个网卡地址和公网地址，
-  优先 `default_protocol` 的协议，其次 UDP。没有监听时只剩打洞，而打洞需要共用的路由器把设备的数据包转回它自己的
-  网络，所以同一局域网中的两台设备走了中继（2026-10-18 所见）。配置的监听必须能绑定，否则实例的 `start()` 失败；
-  `disable_p2p` 会双向停止直接连接（对端会遵守对方的这一标志）。
-- **子进程。** 在 macOS 上，列举网卡时会通过 `tokio::process` 启动 `networksetup -listallhardwareports`
-  （结果保留一分钟）。tokio 在它的第一个子进程时通过 signal-hook-registry 安装 SIGCHLD 处理器，不带 SA_ONSTACK，
-  此后不再安装；在 Go 宿主中，子进程退出的信号若落在 Go 线程上，进程就会中止（"non-Go code set up signal
-  handler without SA_ONSTACK flag"；2026-12-10 在 CI 的 macOS ABI 冒烟测试中所见）。Kyokai 在网络运行时启动时、
-  任何节点之前自行安装该处理器并加上这个标志。
-- **实测（S1，Windows ARM64，`spikes/s1-easytier`）。** 两个内嵌节点加一个原版 v2.7.0 `easytier-core`（也以外部网络公共服务器方式）：
-  路由带有 `inst_id` 与 hostname；`data_plane_tcp_bind/connect` 经 tcp、udp、ws、quic、wg 连接器双向可用，`accept()` 给出对端虚拟地址；
-  `tcp_whitelist` 拦截其他端口（表现为连接超时）且不影响出站；十次停止/启动无泄漏；无需管理员、无 TUN、无 `wintun`/`Packet.dll`。
-  两个节点可以宣告同一个 `inst_id` 且都可路由，因此路由只是线索，绝不是身份。同机吞吐约 1 Gbit/s（中继）、1.4 Gbit/s（直连）。
-  v2.7.0 中不可用的加密算法会报错，不会静默退化为 XOR。构建：`ring` 需要 PATH 中有 clang；未设 `PROTOC` 时会未经校验地自动下载 `protoc`；
-  x64 上 `thunk-rs` 会下载 VC-LTL 并把程序改为链接 `msvcrt.dll`。此处未证实：UDP 打洞（本网络两端都是对称型 NAT）。
-  也已经过一台运行稳定版 v2.6.4 的真实公共服务器验证（网络以外部网络方式承载；45 毫秒建立连接）。最小功能集无法解析 STUN 服务器
-  （没有 TXT DNS 解析），而 NAT 探测与打洞需要它；`dns-resolver` 特性（hickory，不含 magic DNS 服务器）可恢复
-  这一能力。`create_native_instance` 必须在 Tokio 运行时内调用（`Runtime::enter`）。EasyTier 无条件启用 `thunk-rs`
-  的 `win7` 特性，所以只能替换、无法配置：Kyokai 用一个空操作 crate 替代它。EasyTier 的 crate 没有 license 字段（仓库
-  为 LGPL-3.0），其固定版本让 hickory-proto 停在 0.25、zip 停在 8，这些安全公告记录在 `core/deny.toml` 中，并写明
-  每条为何不适用。
+- **源码与许可**：锁定预发布版 `v2.7.1`（提交 `0d9c52b`，LGPL-3.0，Rust 2024 版）。构建时关闭 TUN（`no_tun`）、`faketcp`、`upnp` 与 `tcp-hole-punching`，启用 `dns-resolver` 供 STUN 解析使用。
+- **构建注意事项**：需要外部 `PROTOC`（否则上游构建脚本会在 Windows 上未经校验地下载编译器）；`ring` 在 `aarch64-pc-windows-msvc` 需要 Clang；`core/third_party/thunk-noop` 替换 `thunk-rs` 以保持 Windows 静态 CRT 链接而不重链 `msvcrt.dll`。
+- **嵌入 API 与数据面**：`create_native_instance(TomlConfig)` 须在进入的 Tokio 运行时（`Runtime::enter`）内调用。`data_plane_tcp_bind`/`connect` 与 `data_plane_udp_bind` 通过进程内 `smoltcp` 暴露 IPv4 流（节点虚拟 IPv4 变更时流会关闭）。`no_tun` 模式下发往自身虚拟 IPv4 的流量若不受 `tcp_whitelist`/`udp_whitelist` 约束会转发至 `127.0.0.1:<端口>`。
+- **节点、路由与安全**：路由快照携带 `inst_id`、`hostname`（≤ 32 字符）、IPv4、NAT 类型与延迟（`peer_id` 每次重启变化，不可达路由 90 秒后清理）。任何网络成员均可伪造 `inst_id` 或主机名，故仅作寻址线索。直连连接器仅拨号暴露监听端口的对端；设置 `disable_p2p` 会双向阻断直连。EasyTier 传统共享密钥加密在全网共享单一静态 AES-128-GCM 密钥且无前向保密，因此 Kyokai 在其上叠加完整的端到端 Noise + ML-KEM 加密。
+- **支持的服务器 URL 协议**：`tcp`、`udp`（默认 `11010`）、`wg`（`11011`）、`quic`（`11012`）、`ws`（`80`）、`wss`（`443`）；仅限连接器的发现协议 `http`/`https`/`txt`/`srv` 不开放给用户网络 URL。
+- **macOS `SIGCHLD` 兼容**：EasyTier 在 macOS 上经 `tokio::process` 调用 `networksetup -listallhardwareports`，会使 `signal-hook-registry` 安装不带 `SA_ONSTACK` 的 `SIGCHLD` 处理器从而导致 Go 进程中止。Kyokai 在启动网络运行时前先注册带 `SA_ONSTACK` 的 `SIGCHLD` 处理器。
 
 ## RustDesk 1.5.5
 
-- **1.5.5 核对（2026-12-09 核实）。** 从 `1.5.4`（`244a2dc`）到 `1.5.5`（`c8fcee5`）的差异未改动任何复用文件。
-- **1.5.4 核对（2026-12-08 核实）。** 已对照 RustDesk `1.5.4`（`244a2dc`）复核复用的 `scrap`（DXGI）、
-  `enigo` 与编解码器源码，并在 `core/kyokai-core/src/input.rs` 中同步补充 `VK_RWIN`（`0x5B..=0x5D`）。
-
-| 模块 | 许可状态 | Kyokai 的用法 |
+| 上游组件 | 许可证 | Kyokai 使用方式 |
 |---|---|---|
-| 仓库 | AGPL-3.0 | 复用的文件保留其声明 |
-| `libs/scrap` | 上游 scrap 为 MIT；RustDesk 新增部分为 AGPL | Windows DXGI 采集器，解除耦合后复用 |
-| `libs/enigo` | 来自上游 enigo 的 MIT 文件，含 RustDesk 的修改 | 虚拟桌面移动与扫描码逻辑 |
-| `libs/clipboard` | AGPL，另含来自 FreeRDP 的 Apache-2.0 C 代码 | 不使用（基于 RDP 的文件复制） |
-| `libs/hbb_common` | 没有许可授权 | 绝不复制 |
-| `rustdesk-org/hwcodec` | 没有许可授权 | 绝不复制 |
+| `libs/scrap/src/dxgi/{mod,gdi,hdr}.rs` | AGPL-3.0（MIT 基础） | 引入并解耦至 `core/third_party/rustdesk-dxgi`（移除 `hbb_common`、`base`、Magnification 与 `libyuv`）；新增 GPU 缩放旋转（`dxgi/scale.rs`）、复用暂存纹理及静止画面 `TimedOut` 处理 |
+| `libs/scrap/src/common/{vpxcodec,vpx,aom}.rs` 与 `vpx_ffi.h`/`aom_ffi.h` | AGPL-3.0 | 引入至 `core/third_party/rustdesk-codec`，预生成绑定、增加强制关键帧与动态码率接口、关闭前瞻延迟（`g_lag_in_frames = 0`）并启用 VP9/AV1 Profile 1 I444 |
+| `src/server/video_qos.rs` | AGPL-3.0 | 引入至 `core/third_party/rustdesk-qos` |
+| `libs/enigo` | MIT | 仅作设计参考：跨虚拟桌面绝对坐标映射（`MOUSEEVENTF_VIRTUALDESK`）与扫描码按键处理 |
+| `libs/hbb_common`、`rustdesk-org/hwcodec` | 无开源许可授权 | **绝不复制或使用** |
 
-- `libs/scrap` 引用了 `hbb_common` 与 `libs/base`，并读取 RustDesk 的配置存储，不能直接当作 crate 使用。
-  Windows 采集为 DXGI 桌面复制，带 HDR 色调映射与 GDI 回退；旋转的屏幕经过 libyuv。macOS 采集为 CGDisplayStream，
-  已在 macOS 15 SDK 中废弃，macOS 15 与 26 上有黑帧报告。
-- 编解码：通过 vcpkg 的 libvpx（VP8/VP9）、aom（AV1）与 libyuv，另有基于 FFmpeg 的硬件编解码；Windows ARM64
-  版本（自 1.4.8 起提供）只做软件编码。
-- 上游 `enigo` 0.6.1（MIT）只把绝对移动换算到主显示器；RustDesk 的分支用 `MOUSEEVENTF_VIRTUALDESK` 覆盖整个虚拟桌面。
-- macOS 权限：`CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`、`AXIsProcessTrustedWithOptions`、
-  `IOHIDCheckAccess` / `IOHIDRequestAccess`。
-- 没有 SYSTEM 服务时，RustDesk 无法采集 UAC 安全桌面或锁屏，向提权窗口发送的 `SendInput` 会被丢弃（UIPI）。
-- **实测（S3-lite，Windows ARM64，`spikes/s3-capture`）。** 用一个小的替代模块（帧类型、纯 Rust 的旋转/镜像）取代 `hbb_common`、
-  `base` 与 libyuv 并去掉 Magnification 模块后，`libs/scrap/src/dxgi` 中的 DXGI 采集器可以独立构建；它以约 60 fps 采集
-  3840×2160 显示器。
-- **屏幕静止时会超时。** `dxgi/mod.rs` 把 `AcquireNextFrame` 的 `DXGI_ERROR_WAIT_TIMEOUT` 报告为
-  `io::ErrorKind::TimedOut`；scrap 自己对它的封装会把它变成 `WouldBlock`，单独引入的模块则不会。若把它当作显示器丢失，Windows
-  被控端会在每个静止的帧周期拆掉采集、半秒后重新打开（0.1.0–0.3.2）。上游还会为每一帧新建一个暂存纹理。
-- **Kyokai 中的编解码器。** 去掉对 `hbb_common`、protobuf 与 libyuv 的使用后，`libs/scrap/src/common/{vpxcodec,vpx,aom}.rs`
-  可以独立构建（`core/third_party/rustdesk-codec`）；绑定使用 RustDesk 的头文件与 bindgen 设置，预先生成。RustDesk 把
-  vcpkg 固定在 `9e593bb`（发布版 2026.07.29：libvpx 1.16.0、aom 3.13.3）；Kyokai 跟随更新的 2026.10.16（`5d4a3dc`：libvpx 1.16.0、aom 3.15.2、Opus 1.6.1，2026-10-21 核实）。依赖的约定：libvpx 与 libaom 每次调用
-  都可强制关键帧（`VPX_EFLAG_FORCE_KF`、`AOM_EFLAG_FORCE_KF`）；`vpx_codec_enc_config_set` 可改变运行中编码器的码率；
-  不做前瞻时（`g_lag_in_frames` 为 0，Kyokai 为 libvpx 设置它；libaom 的实时用法本就如此），两者每幅画面输出一帧或丢弃它，
-  因此无需冲刷；VP9 profile 1 与 AV1 profile 1 接受 I444 输入，其解码器按格式报告 I444 画面。vcpkg 把 Windows ARM64 的
-  aom 构建为通用 C 代码（`AOM_TARGET_CPU=generic`），Windows ARM64 的 libvpx 不含 SVE。
+- **DXGI 静止超时**：屏幕无变化时 `AcquireNextFrame` 返回 `DXGI_ERROR_WAIT_TIMEOUT`（`io::ErrorKind::TimedOut`），Kyokai 将其视为空闲帧而不重建采集。
+- **软件编解码契约**：`libvpx` 1.16.0、`libaom` 3.15.2 与 `Opus` 1.6.1 通过锁定的 `vcpkg`（`2026.10.16`）编译。两者均支持逐帧强制关键帧（`VPX_EFLAG_FORCE_KF`/`AOM_EFLAG_FORCE_KF`）与零前瞻实时输出。`vcpkg` 在 Windows ARM64 上以 `AOM_TARGET_CPU=generic` 编译 `libaom`、无 SVE 编译 `libvpx`。
 
 ## NanoKVM USB
 
-在 USB2 款上（2026-10-30）对照 `sipeed/NanoKVM-USB` `1d1dd5e` 检查：
+协议细节参考 Sipeed `NanoKVM-USB`（提交 `1d1dd5e`，仅参考协议，未复制代码）：
+- 单 USB Hub 下的复合设备：MacroSilicon UVC 采集卡（USB 厂商 `0x345F`，macOS 模型 ID 中为十进制 `VendorID_13407`）与 CH340 串口（`1A86:7523`）。
+- UVC MJPEG 最高支持 1080p/50 fps、1440p/30 fps 或 720p/60 fps 并自带 Huffman 表（刚打开时的残缺首帧若缺 EOI 则直接丢弃）。
+- 串口 57,600 波特 8N1，CH9329 帧格式 `57 AB 00 <cmd> <len> <data> <checksum>`：`0x01` `GET_INFO`（固件版本、目标 USB 状态与 Num/Caps/Scroll 指示灯）、`0x02` 8 字节 USB HID 键盘报告、`0x04` 绝对鼠标报告（`0–4095`、按键与滚轮）。
 
-- 设备自带的集线器后有两个 USB 功能：一块 UVC 采集卡（MacroSilicon，`345f:2131`；其他型号为 `345f` 的其他产品）与一颗 CH340
-  串口芯片（`1a86:7523`）。
-- 采集卡以 MJPEG 给出全速画面（1920×1080 最高 50 fps，2560×1440 为 30，1280×720 为 60）；YUYV 在 1080p 时只有 10 fps。刚打开后的
-  最初几帧可能被截断（没有 EOI）；JPEG 带有自己的霍夫曼表。macOS 上 UVC 的型号 ID 以十进制给出厂商（`VendorID_13407`）。
-- 串口为 57,600 波特，8N1。命令帧为 `57 AB`、地址 0、命令、数据长度、数据，以及之前所有字节之和的低字节。GET_INFO（`0x01`）以 `0x81`
-  答复固件版本（`0x30` 加上 1.0 之上的十分位）、被控机的 USB 是否已连接以及指示灯（位 0 Num、1 Caps、2 Scroll）；键盘（`0x02`）接受 8 字节
-  的引导报告；绝对指针（`0x04`）接受 `02`、按键、小端的 x 与 y（0–4095）以及滚轮；设备对每条命令都有应答（`0x80` | 命令），官方应用从不等待它。
+## VA-API（`cros-codecs` / `cros-libva`）
 
-## VA-API（cros-codecs 0.0.6）
+- `cros-codecs` 默认面向 ChromeOS `minigbm` NV12 缓冲，而桌面 Mesa GBM 拒绝分配该格式；Kyokai 为 H.264 编码直接提供驱动分配的 VA 表面（`cros-codecs` 0.0.6，完整入口点，最大 QP 38）。
+- 因 `cros-codecs` 低延迟预测器响应 `force_keyframe` 时生成非 IDR 的 I 帧，请求真正 IDR 关键帧时 Kyokai 重新打开 H.264 编码器。
+- HEVC 编码直接调用 `cros-libva` 底层 `libva` 绑定（`va/hevc.rs`），按 `hevc_vaapi` 参数手写打包 VPS/SPS/PPS 头（`VAEncPackedHeaderTypeHEVC` 类型 1）与逐条带头（类型 3：CTB 32→8、变换 4→32 深度 3、开启 AMP、禁用 SAO/TMVP、码流缓冲 `3 × W × H + 64 KiB`）。
+- 桌面 VA-API `USER_PTR` 解码表面返回厂商专有 Y-tiled 布局而非线性步幅，因此 Linux 查看器解码改用运行时加载的 FFmpeg。
 
-在这台 Debian 电脑的 Intel GPU 上核对（2026-10-30，`intel-media-va-driver-non-free` 25.2.3）：
+## FFmpeg（`libavcodec`）
 
-- `cros-codecs` 是为 ChromeOS 写的：它的帧用 minigbm 的视频用途标志从 GBM 分配，而 Mesa 的 GBM
-  无论用什么标志都不分配 NV12 缓冲区，所以它的 `GbmVideoFrame` 和解码器（只解码进这样的帧，其表面不公开）
-  在桌面上都不能用。Kyokai 的编码器给它一种自己的帧类型，表面由驱动分配。
-- 它的 H.264 编码器唯一公开的构造函数接受 `VideoFrame` 输入；每个输入变成一个表面，编码器用后销毁。
-- 带 `force_keyframe` 的帧给出的是不是 IDR 的 I 帧（低延迟预测器只在周期开始时传 “IDR”），解码器
-  无法从那里开始。
-- 用新的码率控制调用 `tune` 会开始新的序列：下一个 P 帧再次带上参数集；别的不变。
-- 恒定码率下量化参数由驱动决定，最高到 51，除非 `max_quality` 给它设上限；在这里低功耗入口点拒绝
-  恒定码率。
-- `cros-libva` 有 HEVC 编码参数类型，但没有打包头缓冲区，且显示句柄不公开，所以 Kyokai 的 HEVC 编码器
-  在自己的显示上使用它的原始绑定（`vaCreateBuffer` 等）。Intel 的驱动要有 VPS、SPS、PPS 的打包头（类型 1）
-  和每个切片的打包头（类型 3）才编码 HEVC 切片；打包头的类型是 `VAEncPackedHeaderTypeHEVC`，不是配置里的
-  `VA_ENC_PACKED_HEADER_*` 位（切片的位是 4，而类型 4 是原始数据）：没有切片头时视频引擎会卡死，编码
-  缓冲区报告编码错误。
-- 在这块 Gen 9 GPU 上驱动既不报告 HEVC 块尺寸也不报告特性；FFmpeg 的选择可用：编码树块 32 到 8，变换
-  4 到 32、深度 3，开启 AMP，不用 SAO 和时域运动矢量预测，P 切片的参考帧标记为 `RPS_ST_CURR_BEFORE`，
-  同位索引 255；FFmpeg 的编码缓冲区大小为 3 × 宽 × 高 + 64 KB。
-- 解码进 Kyokai 自己的内存（`USER_PTR` 表面）：驱动接受，但不管要求的线性行距，写入的都是它的 Y 平铺布局。
+Linux 上 `ff.rs` 在运行时通过 `dlopen` 加载系统 `libavcodec`（`58–62`，不随包分发 FFmpeg 二进制）：
+- 依赖跨版本保持稳定的 `AVFrame` 与 `AVPacket` 头部字段布局（`AV_CODEC_ID_H264 = 27`、`AV_CODEC_ID_HEVC = 173`、`AV_PIX_FMT_YUV420P = 0`、`YUVJ420P = 12`），数据包尾部补 64 字节零填充，并以单线程 `flags=+low_delay` 解码。
 
-## FFmpeg（libavcodec）
+## 宿主操作系统
 
-系统的 libavcodec，在 Linux 上运行时加载（`ff.rs`；按 FFmpeg 7.1 的头文件核对，2026-10-30）：
-
-- `AVFrame` 以 `data[8]`、`linesize[8]`、`extended_data`、`width`、`height`、`nb_samples`、`format`
-  开头（64 位上偏移为 0、64、96、104、108、112、116），`AVPacket` 以 `buf`、`pts`、`dts`、`data`、`size`
-  开头（`data` 在 24，`size` 在 32），自 FFmpeg 2 起未变，所以同一布局适用于 libavcodec 58 到 62。
-- `AV_CODEC_ID_H264` 为 27，`AV_CODEC_ID_HEVC` 为 173，`AV_PIX_FMT_YUV420P` 为 0，`YUVJ420P` 为 12；
-  数据包的数据之后需要 64 个零字节；在 libavcodec 的句柄上 `dlsym` 也能找到 libavutil 的函数。
-- 上下文默认单线程（没有帧延迟）；`flags=+low_delay` 让 H.264 每进一帧就出一帧。
-
-## 操作系统
-
-- **macOS：** 自 Sequoia 起，不经系统选择器采集屏幕的应用每月需要重新确认；可以免除此事的
-  “Persistent Content Capture” entitlement 需要 Apple 批准。隐私授权跟随代码签名：ad-hoc 签名每次构建都会变化。
-  连接本地网络中设备的进程需要“本地网络”权限（为该进程所属的应用询问一次；root 守护进程不会被询问）。
-  ScreenCaptureKit 通过内容过滤器排除窗口；窗口的共享类型并不决定 Kyokai 自己的采集能看到什么。
-- **VideoToolbox：** 所有 Mac 都有 H.264；HEVC 的编码与解码由 Apple 芯片的媒体引擎完成；`VTCopyVideoEncoderList`
-  列出硬件编码器，`VTIsHardwareDecodeSupported` 说明硬件解码器。会话使用带长度前缀的单元，参数集放在格式描述里；
-  不带异步标志的解压会话会在 `DecodeFrame` 返回前调用输出回调，`CompleteFrames` 会等到某一时间之前的帧完成。
-  Kyokai 交给它 NV12 并取回 NV12，所以颜色不取决于由哪一方的系统转换（始终是 BT.601 有限范围）。
-- **Windows：** 普通用户进程只能采集和控制普通桌面；提权窗口（UIPI）、UAC 安全桌面与锁屏需要 SYSTEM 进程。
+- **Windows**：普通用户进程无法采集 UAC 安全桌面或锁屏，且受 UIPI 阻挡无法向提权窗口注入输入；特权助手模式在活动控制台会话中托管 `LocalSystem` 会话代理。
+- **macOS**：ScreenCaptureKit 通过内容过滤器排除 Kyokai 窗口（忽略窗口共享类型属性）；macOS Sequoia 及以后版本每月提示复核持续屏幕采集权限；TCC 授权绑定代码签名 Team ID；非 root 进程访问局域网会触发一次本地网络权限弹窗。VideoToolbox 采用长度前缀 NALU（经 `annexb.rs` 双向转换）与全链路 BT.601 有限范围 NV12。
+- **Linux**：X11 使用 MIT-SHM 采集、XTest 注入与 `XGrabKeyboard`；Wayland 需要 XDG Desktop Portal `ScreenCast`/`RemoteDesktop` 授权（含持久化恢复令牌）及 `gdk_toplevel_inhibit_system_shortcuts`。

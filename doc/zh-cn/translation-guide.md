@@ -2,34 +2,43 @@
 
 ## 1. 范围
 
-`doc/en-us/` 为准。`doc/zh-cn/` 镜像它；界面字符串在 ARB 目录中（英文、简体中文、繁体中文、日文）。
+`doc/en-us/` 是英文权威文档目录，`doc/zh-cn/` 为其完整对应的简体中文镜像。图形界面的多语言文案独立维护在 ARB 目录（`locales/*.json`：英文、简体中文、繁体中文、日文）中。
 
-## 2. 结构一致
+## 2. 结构一致性
 
-两棵目录包含相同的文件，标题数、表格行数与代码块数都相同；代码块逐字节一致。`go run ./tools/checkdocs` 负责检查。
+`doc/` 下的每个语言目录必须包含完全相同的 Markdown 文件，且标题数量、表格行数完全一致，所有围栏代码块逐字节一致。本地验证与 CI 会通过 `go run ./tools/checkdocs` 自动检查。
 
-## 3. 永不翻译
+## 3. 不翻译的内容
 
-代码、命令、路径、配置键、标识符、版本号、权限名（`VIEW_SCREEN` 等）、产品与公司名（Kyokai、EasyTier、MyGo、RustDesk）
-以及协议名（Noise、OPAQUE）。
+源代码、CLI 命令、文件路径、TOML/JSON 键名、Go/Rust 包名与符号标识符、版本号、权限名称（`view-screen`、`control-input` 等）、协议能力标记（`pq-kem`、`multi-display` 等）、产品名（`Kyokai`、`EasyTier`、`MyGo`、`RustDesk`、`NanoKVM`、`Ghostty`）以及密码协议名称（`Noise`、`OPAQUE`、`ML-KEM-1024`、`ML-DSA-65`）一律保留原文。
 
-## 4. 风格
+## 4. 写作风格
 
-句子平实简短。中文使用全角标点，中英文之间只在有助阅读时加空格。
+面向一般用户与开发者写出清晰、简洁、自然地道的中文，避免逐词生硬直译。中文正文使用标准全角标点，在有助于可读性处为行内拉丁字母或数字留出空格。
 
 ## 5. 术语表
 
 | English | 简体中文 |
 |---|---|
+| user guide | 用户指南 |
 | controller | 控制端 |
 | host | 被控端 |
 | Device ID | 设备 ID |
 | temporary password | 临时密码 |
 | permanent password | 固定密码 |
 | trusted device | 受信任设备 |
-| friendly name | 别名 |
+| known host | 已知主机（已知设备） |
+| friendly name | 别名（友好名称） |
 | centered column | 居中内容列 |
-| No privileges / Follow Kyokai / Background service (run modes) | 免授权 / 随界面 / 后台服务 |
+| run mode | 运行方式 |
+| No privileges | 免授权 |
+| Follow Kyokai / Follow GUI | 随界面 |
+| Background service | 后台服务 |
+| privileged helper | 特权助手 |
+| parked engine / session agent | 驻留引擎 / 会话代理 |
+| active seat / restricted token | 活动座席 / 受限令牌 |
+| operator | 操作者（operator） |
+| engine | 引擎 |
 | vendor logo | 厂商标志 |
 | permission | 权限 |
 | approval | 批准 |
@@ -44,17 +53,8 @@
 | unattended access | 无人值守访问 |
 | Passwords and keys / Ways to sign in / Connect without asking | 密码与密钥 / 登录方式 / 无需确认即可连接 |
 | connection (to a device) | 连接 |
-| engine | 引擎 |
-| privileged helper | 特权助手 |
-| run mode | 运行方式 |
-| parked engine / session agent | 驻留引擎 / 会话代理 |
-| active seat / restricted token | 活动座席 / 受限令牌 |
 | public key fingerprint | 公钥指纹 |
 | build key | 构建键 |
-| No privileges | 免授权 |
-| Follow GUI | 随界面 |
-| Background service | 后台服务 |
-| operator | 操作者（operator） |
 | network name / network secret | 网络名称 / 网络密钥 |
 | server address | 服务器地址 |
 | EasyTier node | EasyTier 节点 |
@@ -197,9 +197,11 @@
 | Allow gaps between displays | 允许显示器之间分开（留空隙） |
 | Beside the main window / Where they were last time | 在主窗口旁 / 上次用这个 Profile 时的位置 |
 | Scale the display's area / Keep the area, fit the picture | 按比例缩放显示器窗格 / 保持窗格大小，内容适应（Fit） |
+| Foldable Laptop Mode | 折叠屏笔记本模式 |
+| Virtual Retina display / Dynamic resize | 虚拟视网膜显示器 / 动态调整分辨率 |
 
-## 6. 审阅清单
+## 6. 审校清单
 
-- 两棵目录的文件、标题、表格与代码块相同。
-- 术语用法一致。
-- 链接在两棵目录中指向同一份文档。
+- 所有语言目录的文件、标题数量、表格行数与代码块保持严格一致。
+- 全文统一使用术语表中的译名。
+- 相对路径链接与章节锚点在所有语言目录下均有效。

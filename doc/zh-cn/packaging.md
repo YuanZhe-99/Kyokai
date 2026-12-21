@@ -1,54 +1,43 @@
-# 打包
+# 打包与发布产物
 
-`scripts/build.sh [goos/goarch …]` 为每个目标构建 libvpx、libaom 与 Opus（`scripts/codecs.sh`，静态链接进核心），
-再把 Rust 核心（`cargo build --release`）与引擎（`kyokai-svc`，`CGO_ENABLED=0`）构建到
-`resources/<goos>-<goarch>/bin`，把 `LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `third_party/licenses` 复制到
-`resources/licenses`，再运行 `go tool mygo build`。Windows 目标需要 Windows 主机（核心用 MSVC 链接；ARM64 机器也能构建
-x64）；macOS 目标需要 Mac；Linux 目标需要同架构的 Linux 主机，并装有 `libpipewire-0.3-dev`、`libva-dev`、`libgbm-dev` 与 `libclang-dev`。之后 `scripts/appimage.sh [arch]` 用固定版本的 `appimagetool`（1.9.1，核对 SHA-256）从 Linux 构建生成 AppImage。`CORE_PREBUILT=1` 使用已放入 resources 的核心库（发布工作流），`MYGO_SIGN` 把签名身份传给
-`mygo build -sign`。
+`scripts/build.sh [goos/goarch …]` 按目标平台编排桌面端完整打包流程：
 
-未签名的桌面开发构建会在暂存原生库前按当前输入校验它。[CI/CD](ci-cd.md#桌面核心复用)说明独立的测试缓存。
-正式发布工作流保留原生构建，仍按原流程签署最终文件。
+1. 调用 `scripts/codecs.sh` 构建静态 `libvpx`、`libaom` 与 `Opus`（如尚未就绪）。
+2. 编译 `kyokai-core`（`cargo build --release`）、`kyokai-svc`（`CGO_ENABLED=0`）与 `kyokai`（`cmd/kyokai-cli`）至 `resources/<goos>-<goarch>/bin/`。
+3. 复制 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/*` 及由 `cargo-about` 生成的 `RUST_LICENSES.txt` 至 `resources/licenses/`（缺少 `cargo-about` 时中止构建）。
+4. 调用 `go tool mygo build` 在 `build/` 下生成各平台安装包。
 
-## 产物
+宿主要求：Windows 目标须在 Windows 宿主构建（MSVC；Windows ARM64 可同时编译 x64）；macOS 目标须在 macOS 宿主构建；Linux 目标须在对应架构的 Linux 宿主构建且具备 `libpipewire-0.3-dev`、`libva-dev`、`libgbm-dev` 与 `libclang-dev`。`scripts/appimage.sh [arch]` 使用经 SHA-256 校验的 `appimagetool` `1.9.1` 制作 Linux AppImage。传入 `CORE_PREBUILT=1` 可复用预置核心库（用于 `release.yml`），`MYGO_SIGN` 将签名身份透传给 `mygo build -sign`。未签名本地开发构建在暂存前会按当前输入核验缓存库（[ci-cd.md](ci-cd.md#桌面核心复用)）。
 
-| 平台 | 文件 |
+## 发布产物
+
+| 平台 | 产出文件 |
 |---|---|
-| Windows（x64、ARM64） | `Kyokai.exe` 与 `bin/kyokai-svc.exe`、`bin/kyokai.exe`（命令行，[cli.md](cli.md)）、`bin/kyokai_core.dll`、`licenses/`；按用户安装的 NSIS 安装包（`%LOCALAPPDATA%\Programs\Kyokai`，无需管理员权限）；便携 zip |
-| macOS（Apple 芯片、Intel） | `Kyokai.app`，其中有 `Contents/Resources/bin/kyokai-svc`（应用的引擎）、`kyokai`（命令行）与 `bin/Kyokai Helper.app`（核心库与助手自己的引擎，[run-modes.md](run-modes.md)），以及 `.dmg` |
-| Linux（x64、ARM64） | `kyokai`，其中有 `bin/kyokai-svc`、`bin/kyokai`（命令行）、`bin/libkyokai_core.so` 与 `licenses/`；安装到 `/opt/kyokai` 的 Debian 包（依赖 GTK 4（`libgtk-4-1`，4.14+）、`libayatana-appindicator3-1`、`libpipewire-0.3-0t64`、`libva2`、`libva-drm2` 以及 libavcodec 62、61 或 60；它不能自行更新，又没有软件包仓库，需手动在其上安装更新的 `.deb`）、带 `install.sh` 的归档（安装到 `~/.local`，无需 root，自动更新），以及 AppImage（相同的文件；不自动更新，从它安装的助手不监视应用文件夹，[run-modes.md](run-modes.md)） |
-| Android（`arm64-v8a`，Android 8.0+） | `Kyokai-<version>-android-arm64.apk`（`com.yuanzhe.kyokai`，仅控制端，16 KB 页大小对齐，内含 `libmygoapp.so`、`scripts/build-android-core.sh` 构建的 `libkyokai_core.so` 与 `assets/resources/licenses/`） |
-| 全部 | 设置 `MYGO_UPDATER_PRIVATE_KEY` 时：签名的更新归档、增量包与 `update-<target>.json`（桌面端） |
+| **Windows**（`amd64`、`arm64`） | `Kyokai.exe` 附带 `bin/kyokai-svc.exe`、`bin/kyokai.exe`（[cli.md](cli.md)）、`bin/kyokai_core.dll` 与 `licenses/`；单用户 NSIS 安装程序（`%LOCALAPPDATA%\Programs\Kyokai`，免管理员权限）；便携 `.zip`。 |
+| **macOS**（`arm64`、`amd64`） | `Kyokai.app` 内含 `Contents/Resources/bin/kyokai-svc`、`bin/kyokai`、`bin/Kyokai Helper.app`（`libkyokai_core.dylib` 与助手用 `kyokai-svc`，[run-modes.md](run-modes.md)）与 `licenses/`；`.dmg` 磁盘映像。 |
+| **Linux**（`amd64`、`arm64`） | `kyokai` 附带 `bin/kyokai-svc`、`bin/kyokai`、`bin/libkyokai_core.so` 与 `licenses/`；安装至 `/opt/kyokai` 的 `.deb`（依赖 GTK 4 `libgtk-4-1` 4.14+、`libayatana-appindicator3-1`、`libpipewire-0.3-0t64`、`libva2`、`libva-drm2` 及 `libavcodec` 60–62，升级时手动覆盖安装新 `.deb`）、附带 `install.sh` 的免 root `.tar.gz`（安装至 `~/.local`，支持自动更新）及 `.AppImage`（不支持自动更新，且从此安装的助手不自动移除）。 |
+| **Android**（`arm64-v8a`，Android 8.0+） | `Kyokai-<version>-android-arm64.apk`（`com.yuanzhe.kyokai`，仅控制端，16 KB 页对齐，打包 `libmygoapp.so`、`scripts/build-android-core.sh` 产出的 `libkyokai_core.so` 与 `assets/resources/licenses/`）。 |
+| **桌面自动更新** | 配置 `MYGO_UPDATER_PRIVATE_KEY` 时，按目标平台生成签名全量更新归档、二进制差分包与 `update-<target>.json`。 |
 
-`resources/<goos>-<goarch>/` 与 `resources/licenses/` 下的构建产物不提交。
+`resources/<goos>-<goarch>/`、`resources/licenses/` 与 `build/` 下的生成文件一律不提交至仓库。
 
-## 签名
+## 签名机制
 
-Windows 和 Linux 在配置 `KYOKAI_SIGNING_KEY` 时由 `scripts/build.sh` 在链接阶段设置 `internal/bundlesig.RequireSigned`。
-此时移除清单与签名会使安装失败。只有显式提权安装且无任何签名文件的开发构建可使用未签名二进制文件。
-`tools/sign` 保留 `keygen` 和 `bundle`，向 `signcli` 提供 Kyokai 的密钥变量名与文件清单。可选的 `release.pqpub` 目前为空。
+- **特权助手组件包（Windows 与 Linux）**：配置 `KYOKAI_SIGNING_KEY` 时，`scripts/build.sh` 在链接阶段启用 `internal/bundlesig.RequireSigned` 并通过 `tools/sign bundle` 生成 `bundle.json` 与 `bundle.sig`（配置 `release.pqpub` 后同步支持 `bundle.pqsig`），使已安装助手无需提权即可校验自更新（[run-modes.md](run-modes.md#更新)）。移除签名文件会阻止助手安装。
+- **桌面应用自更新**：通过 `MYGO_UPDATER_PRIVATE_KEY` 进行 Ed25519 签名，覆盖包含 `kyokai-core` 在内的整个应用归档，安装前按 `mygo.json` → `updates.publicKey` 校验。
+- **macOS 代码签名**：发布构建使用 Apple Development 证书对 `Kyokai.app`、嵌套二进制、`Kyokai Helper.app` 与 `.dmg` 签名（启用 hardened runtime 与安全时间戳；`packaging/macos/app.entitlements` 与 `engine.entitlements` 声明库校验豁免、麦克风及 NanoKVM USB 相机权限）。稳定 Team ID 让屏幕录制、辅助功能与钥匙串授权跨更新保留，并使助手通过 `codesign --verify --deep --strict` 无弹窗自更新。由于未经 Apple 公证，浏览器下载后需清除一次 `com.apple.quarantine`。未配置证书时退回临时签名。
+- **Windows 代码签名**：可执行文件与 NSIS 安装程序目前未做代码签名，首次运行可能出现 Windows SmartScreen 提示。
+- **Android APK 签名**：发布 APK 使用发布密钥库（`KYOKAI_ANDROID_KEYSTORE*`）签名，并通过 `zipalign -c -P 16 4` 与 `apksigner` 校验。
 
-- **更新：** Ed25519（MyGo 更新器）；归档覆盖整个应用，包括核心库。
-- **macOS 代码签名：** 发布版本使用维护者的 Apple Development 证书（免费的 Personal Team，因此带 Team ID），在 runner 上导入临时钥匙串；工作流按该身份的 SHA-1 签名（在本地由 `MYGO_SIGN` 指定它）。有 Team ID 时，屏幕录制与辅助功能的授权以及钥匙串的“始终允许”都会跨构建与更新保留（已在 macOS 27 上确认）。应用未经公证，因此首次启动时 Gatekeeper 仍会要求“仍要打开”。证书有效期一年：在 Xcode 中续期，导出 `.p12` 并替换两个密钥。`packaging/macos/app.entitlements` 与
-  `packaging/macos/engine.entitlements`（`bin/kyokai-svc` 与 `bin/Kyokai Helper.app` 的 `macos.helperEntitlements`）在 hardened runtime 下关闭库验证，并允许麦克风与摄像头（NanoKVM USB 的采集卡，`mygo.json` 与
-  `scripts/build.sh` 中带有 `NSCameraUsageDescription`）。没有证书时应用为 ad-hoc 签名。
-- **Windows：** 没有代码签名；首次启动时 SmartScreen 会警告。设置 `KYOKAI_SIGNING_KEY` 时，`bin` 文件夹中还有 `bundle.json` 与 `bundle.sig`，
-  已安装的助手在更新自身之前会检查它们（[run-modes.md](run-modes.md) 的“更新”）。
+## 许可证文件
 
-## 许可证
-
-Kyokai 采用 AGPL-3.0-only。每个安装包都带有 `licenses/LICENSE` 与 `licenses/THIRD_PARTY_NOTICES.md`，“关于”页面会显示它们；
-“关于”页链接到源代码。安装包还带有 `licenses/RUST_LICENSES.txt`——核心中每个 Rust crate 及其许可证文本，由
-`cargo about` 根据 `core/about.toml` 与 `core/about.hbs` 生成——以及 EasyTier 的 LGPL-3.0 要求随附的
-`licenses/GPL-3.0.txt`，以及来自 `third_party/licenses` 的原生编解码库文本：`libvpx-LICENSE.txt`（BSD-3-Clause）与
-`libvpx-PATENTS.txt`（Google 的专利授权），`libaom-LICENSE.txt`（BSD-2-Clause）与 `libaom-PATENTS.txt`（Alliance for
-Open Media Patent License 1.0），以及 `opus-LICENSE.txt`（BSD-3-Clause），还有 `open-screen-sharing-LICENSE.txt`（复用的远程桌面与 VNC 客户端，GPL-3.0-or-later 及其名称条款）。`mygo build` 还会把 SSH 终端的模拟器 libghostty-vt（MyGo 的终端插件在
-`mygo-plugin.json` 中列出其各平台构建及 SHA-256）放进应用的资源中。缺少 `cargo-about` 时构建会停止。
+Kyokai 采用 **AGPL-3.0-only**。每个分发包均附带 `licenses/LICENSE`、`licenses/THIRD_PARTY_NOTICES.md`（可在**设置 › 关于与更新**旁查看并附源码链接）、`licenses/RUST_LICENSES.txt`（由 `core/about.toml` 与 `core/about.hbs` 自动生成）、`licenses/GPL-3.0.txt`（随 LGPL-3.0 EasyTier 与 GPL-3.0-or-later Open Screen Sharing 附带），以及来自 `third_party/licenses/` 的静态库许可文本（`libvpx-LICENSE.txt`、`libvpx-PATENTS.txt`、`libaom-LICENSE.txt`、`libaom-PATENTS.txt`、`opus-LICENSE.txt`、`open-screen-sharing-LICENSE.txt`）。`mygo build` 亦会将 `libghostty-vt`（MIT）打包至资源目录。
 
 ## 厂商标志
 
-设备头像中的厂商标志（[gui.md](gui.md) 的“设备名称”）是 `internal/gui/assets/logos/` 中的 SVG 文件，在构建时嵌入界面；应用从不下载它们。
-它们取自 EasyTier MyGo 的标志集，另加 Linux 的：19 个 Simple Icons 文件（CC0 1.0）和 1 个公有领域文件，每个文件的来源、许可证与商标所有者都列在
-`SOURCES.md` 中；没有记录来源的文件没有采用。添加标志时，取一个 CC0 或公有领域的 SVG，保存为 `<slug>.svg`，在 `SOURCES.md` 中加一行，
-在 `internal/gui/vendorlogo.go` 的 `vendorKeywords` 中加入它的单词，并在 `TestDeviceLogoName` 中加一个用例；文件无法解析或某个关键词的标志缺失时，
-`TestVendorLogosParse` 会失败。
+设备头像使用的厂商标志（[gui.md](gui.md#结构)）为编译期嵌入的单色 SVG（`internal/gui/assets/logos/`，绝不在线拉取），包含 19 个 [Simple Icons](https://simpleicons.org/) 文件（CC0 1.0）与 1 个 Wikimedia Commons 公有领域文件，来源与权利人均登记在 `internal/gui/assets/logos/SOURCES.md`。
+
+新增厂商标志的步骤：
+1. 准备仅含路径的单色 CC0 或公有领域 SVG，保存为 `internal/gui/assets/logos/<slug>.svg`。
+2. 在 `internal/gui/assets/logos/SOURCES.md` 登记文件名、品牌、来源 URL、许可证与商标权利人。
+3. 在 `internal/gui/vendorlogo.go` 的 `vendorKeywords` 中添加整词匹配关键词，并在 `TestDeviceLogoName` 补充用例（`TestVendorLogosParse` 自动校验所有 SVG 解析与映射完整性）。

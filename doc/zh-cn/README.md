@@ -1,39 +1,45 @@
-# Kyokai 文档
+# Kyokai（鏡界）文档
 
-**这些文档是代码的权威描述。** `doc/en-us/` 是源；`doc/zh-cn/` 逐文件镜像它。计划与未完成的工作不写在这里；
-多步骤计划进行期间只存在于仓库的 `PLAN.md` 中。
+Kyokai（鏡界）是面向 **Windows、macOS、Linux 与 Android（仅控制端）** 的跨平台原生远程桌面与加密服务隧道应用，基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建界面，并由共享 Rust 核心库驱动网络、编解码与系统交互。
 
-Kyokai 是一款跨平台远程桌面与加密服务隧道应用：通过内嵌的 EasyTier P2P 网络或直连地址查看并控制另一台电脑，或打开内置的 SSH、远程桌面、VNC 与 NanoKVM 会话。支持 Windows（x64、ARM64）、macOS（Apple 芯片、Intel）、Linux（x64、ARM64；X11 与 Wayland）以及 Android（`arm64-v8a`，Android 8.0+，仅控制端）。
+`doc/en-us/` 为英文源文档，`doc/zh-cn/` 为结构完整对应的简体中文文档。
 
-| 文档 | 内容 |
-|---|---|
-| [user-guide.md](user-guide.md) | 逐步使用 Kyokai：连接、控制、服务、安全 |
-| [architecture.md](architecture.md) | 进程、运行方式、包与 crate、FFI、本地 API、状态 |
-| [security.md](security.md) | 机密存储、设备身份、临时密码、日志、剪贴板、威胁模型 |
-| [networking.md](networking.md) | 内嵌 EasyTier 节点：设置、状态、信任、构建 |
-| [protocol.md](protocol.md) | 会话线路协议：分帧、Noise 握手、OPAQUE 登录、消息 |
-| [identity-and-access.md](identity-and-access.md) | 密码、权限、准入与被控端确认、固定的密钥、速率限制 |
-| [remote-desktop.md](remote-desktop.md) | 查看并操作被控端：视频、画质、输入、剪贴板、声音、主机状态 |
-| [cli.md](cli.md) | `kyokai` 命令行：命令、输出、退出码、机密、截图 |
-| [remote-services.md](remote-services.md) | 通过隧道使用被控端自身的 SSH、远程桌面与 VNC，以及保存的登录信息 |
-| [gui.md](gui.md) | 界面结构、措辞、托盘、语言、Android 控制端 |
-| [upstream.md](upstream.md) | 已核实的上游契约与特殊行为：MyGo、EasyTier、RustDesk |
-| [third-party.md](third-party.md) | 复用的代码与依赖、许可证与义务 |
-| [platform-notes.md](platform-notes.md) | 各平台已实现与已验证的内容 |
-| [acceptance.md](acceptance.md) | 规格中的测试场景与双机验收，附证据 |
-| [development.md](development.md) | 环境、命令、开发流程、可行性验证 |
-| [ci-cd.md](ci-cd.md) | 工作流、secrets、上游更新流程 |
-| [packaging.md](packaging.md) | 构建脚本、产物、签名、许可证 |
-| [translation-guide.md](translation-guide.md) | 镜像规则与术语表 |
-| [version-history.md](version-history.md) | 各版本及其固定的上游版本 |
-| [functions/INDEX.md](functions/INDEX.md) | 各包与各 crate 的职责和关键声明 |
+## 使用指南与开发参考
 
-## 固定版本
+| 文档 | 面向读者 | 内容概览 |
+|---|---|---|
+| [user-guide.md](user-guide.md) | 一般用户 | 下载安装、首次运行引导、EasyTier 网络与按地址连接、远程桌面、SSH/RDP/VNC 与 NanoKVM USB、Android 控制端、运行方式、安全设置、命令行速查与故障排查 |
+| [run-modes.md](run-modes.md) | 用户与开发者 | 桌面端三种运行方式（免授权、随界面、后台服务）、数据存储迁移、特权助手与会话代理、签名自动更新与自停用机制 |
+| [remote-desktop.md](remote-desktop.md) | 用户与开发者 | 屏幕采集、硬件与软件编解码、自适应 QoS、声音、输入与键盘模式、剪贴板与文件传输、被控端实时状态、macOS 与 Linux 实现细节 |
+| [remote-services.md](remote-services.md) | 用户与开发者 | 内置 SSH（含 SFTP/SCP 文件管理）、远程桌面（RDP）、VNC / Apple 屏幕共享隧道、已保存登录信息与 Sipeed NanoKVM USB |
+| [cli.md](cli.md) | 用户与开发者 | `kyokai` 命令行工具：可执行文件路径、`--json` 输出、退出码、机密传递规则、子命令一览、截屏与本地/ProxyCommand 隧道 |
+| [security.md](security.md) | 用户与开发者 | 加密机密存储、剪贴板安全防护、设备身份、混合后量子密码体系、临时密码、日志与完全无日志、本地 API 鉴权与威胁模型 |
+| [identity-and-access.md](identity-and-access.md) | 用户与开发者 | 临时密码与固定密码、ML-DSA-65 登录密钥、独立权限模型、准入与被控端确认、密钥固定、后量子策略、保护模式、无人值守访问与速率限制 |
+| [networking.md](networking.md) | 用户与开发者 | 内嵌 EasyTier 节点、多网络配置、直连路径、按地址连接、多路径优选、路径切换与单向路由自愈、官方 EasyTier 内核切换 |
+| [architecture.md](architecture.md) | 开发者 | 进程拓扑、运行方式、Go 代码包与 Rust crate 划分、C ABI（FFI）、本地 API 协议、磁盘状态文件与跨模块不变量 |
+| [protocol.md](protocol.md) | 开发者 | 会话线缆协议：分帧、Noise XX + ML-KEM-1024/ML-DSA-65 握手、OPAQUE 与密钥登录、断线恢复、媒体流、多显示器、隧道、NanoKVM、状态查看者与能力标记 |
+| [gui.md](gui.md) | 开发者 | 桌面端与 Android 界面设计：实时查看器播放、窗口外观、顶栏选项卡与侧边栏、设置面板、首次运行引导、主页、多显示器 Profile、终端外观、Android Material 3 架构与托盘快捷面板 |
+| [platform-notes.md](platform-notes.md) | 用户与开发者 | Windows、macOS、Linux 与 Android 各平台系统集成细节、RDP/VNC 服务端兼容性、测试验证覆盖范围与已知限制 |
+| [acceptance.md](acceptance.md) | 开发者 | 产品验收标准与自动化及跨机实测验证场景 |
+| [upstream.md](upstream.md) | 开发者 | MyGo、EasyTier、RustDesk、NanoKVM USB、VA-API、FFmpeg 及各宿主操作系统的已验证上游契约与注意事项 |
+| [third-party.md](third-party.md) | 开发者 | 复用与内嵌第三方组件清单、许可证、本地改动及分发合规义务 |
+| [development.md](development.md) | 开发者 | 构建环境要求、本地验证命令、本地开发调试循环、网络传输基准测试与可行性验证程序 |
+| [packaging.md](packaging.md) | 开发者 | 构建脚本、各平台发布产物、代码与组件包签名、随包许可证文件及厂商标志维护 |
+| [ci-cd.md](ci-cd.md) | 维护者 | GitHub Actions 工作流、桌面核心缓存复用、发布签名密钥与上游依赖同步流程 |
+| [translation-guide.md](translation-guide.md) | 贡献者 | `doc/en-us/` 与 `doc/zh-cn/` 的镜像结构规范、写作风格与中英术语对照表 |
+| [version-history.md](version-history.md) | 用户与开发者 | 历次版本发布说明及锁定的上游版本记录 |
+| [functions/INDEX.md](functions/INDEX.md) | 开发者 | 按 Go 代码包与 Rust crate 整理的职责速查与核心入口声明索引 |
 
-| 组件 | 版本 | 依据 |
+## 当前锁定的上游版本
+
+| 组件 | 版本 | 权威定义位置 |
 |---|---|---|
 | Go | 1.27.5 | `go.mod` |
-| MyGo | v1.0.0-beta.11 | `go.mod` |
+| MyGo | v1.0.0-beta.14 | `go.mod` |
+| MyGo-UI / MyGo-Helper | v0.1.1 / v0.1.0 | `go.mod` |
 | Rust | 1.100.1 | `rust-toolchain.toml` |
-| EasyTier（已内嵌） | v2.7.1，预发布版，提交 `0d9c52b` | `third_party/upstream.json` |
-| RustDesk（所复用代码的来源） | 1.5.5，提交 `c8fcee5` | `third_party/upstream.json` |
+| EasyTier（内嵌） | v2.7.1（预发布版，提交 `0d9c52b`） | `third_party/upstream.json` |
+| RustDesk（参考与部分引入代码） | 1.5.5（提交 `c8fcee5`） | `third_party/upstream.json` |
+| vcpkg（`libvpx`、`libaom`、`Opus`） | 2026.10.16（提交 `5d4a3dc`） | `third_party/upstream.json` |
+| smoltcp（本地修改副本） | 0.14.0 | `core/third_party/smoltcp/KYOKAI.md` |
+| Open Screen Sharing（参考与部分引入代码） | 提交 `5137abb` | `third_party/upstream.json` |

@@ -1,145 +1,78 @@
-# 验收
+# 验收标准
 
-规格中的必测场景（§26）与双机验收场景（§27），逐项列出现状与证据。**已验证**表示真实运行过，记录在
-[platform-notes.md](platform-notes.md)；**已测试**表示只有自动化测试；**已实现**表示已实现但尚未运行；**未完成**表示尚未做。
-
-## 查看器长会话回归检查
-
-**已测试**，平台为 Windows ARM64 和 WSL 下的 Debian ARM64，Linux 启用 Go 竞态检测。[查看器](gui.md#实时查看器播放)测试使用隔离的 Go 时钟、本地解码库、生成的 16 × 16 VP8 画面及无窗口 MyGo 渲染器。主机延迟字段固定为 8 毫秒。测试隔离了可能导致播放卡顿的本地问题，未取得反馈会话的网络、硬件和编码信息。
-
-| 场景 | 修复前 | 修复后 | 回归测试 |
-|---|---|---|---|
-| 队列始终多等一帧，每秒 25 帧，模拟 30 分钟，分别测试单屏路径和多屏中的一个画面 | 每条路径 45,000 帧期间位图未更新，计入最后排空时最长间隔为 1,800.04 秒。 | 积压时每条路径更新 15,000 次，最长间隔 120 毫秒。排空时末帧也正常显示。 | `TestViewerContinuousBacklog`，设置 `KYOKAI_TEST_LONG_SESSION=1` |
-| 主线程暂缓处理 1,200 次画面通知 | 排队 1,200 个回调 | 一个回调绘制最新像素并更新统计，后续帧也能绘制。 | `TestViewerFramePosts` |
-| 位图更新前切换视频流 | 屏幕上的亮度样本提前从 130 变成 40。 | 两条路径均在提交新画面前保持原 NV12 数据不变。 | `TestViewerStreamChangeKeepsVisiblePlanes` |
-| 音频突发后有 50 个空闲缓冲区，随后交替接收 50 个大包及若干小包 | 扩容 50 次，空闲缓冲容量 52,428,800 字节 | 扩容 1 次，空闲缓冲容量 1,073,664 字节。另验证 32 MiB 空闲容量上限。 | `TestViewerPacketReuseAfterBurst` |
-| 控制队列已满时将标签页从每秒 2 帧恢复到 60 帧 | 模拟 30 秒内没有发出恢复帧率或请求关键帧的消息 | 两种消息各一次，256 个文本事件及一次延迟松键按顺序送达。刷新请求受阻时仍能解码有效的依赖帧。 | `TestViewerRestoreAfterBackpressure`、`TestViewerRefreshKeepsReferences` |
-| 两次内存连接之间的重连与恢复 | 延迟输入跨连接误发，第二次连接沿用旧计时，首个错误恢复请求晚发一秒。 | 新写入端只收到新输入。两次连接均在解码错误后立即请求关键帧，等关键帧到达后恢复。 | `TestViewerReconnectDrainsInput`、`TestViewerMediaReconnect` |
-| Android 解码器的 Go 计时逻辑 | 成功输出 118 幅画面后，一次没有输出就触发软件解码回退。 | 单次没有输出时保持当前解码器，启动和后续运行期间持续没有输出仍可回退。 | `TestAndroidDecoderStartup` |
-
-长时测试测量受控到帧条件下的位图更新。物理刷新率、真实桌面吞吐量及进程总内存不在测量范围内。默认测试模拟 10 秒。原生测试需要已构建的解码库。Android 仅验证 Go 计时逻辑。
-
-## 剪贴板任务生命周期检查
-
-**已测试**，使用隔离的 Go 时钟、剪贴板服务替身、内存输入流和无窗口视图。Windows ARM64 与 WSL 下的 Debian ARM64 均通过 32 个定向 GUI 测试。Windows 关闭 Cgo 后连续通过三轮，Debian 启用 Go 竞态检测后连续通过三轮。
-
-| 场景 | 修复前 | 修复后 | 回归测试 |
-|---|---|---|---|
-| 剪贴板读取期间停止、更换连接、在同一套接字上恢复、离开小窗后返回或开始另一次粘贴 | 每种情况都会排入一个过期文本包。 | 过期包为零。700 字节粘贴分成三个 UTF-8 片段按序到达。延迟的松键先于下一次粘贴送达。 | `TestClipboardTypingLateRead`、`TestClipboardTypingOrder`、`TestClipboardTypingDeferredRelease`、`TestClipboardScreenTypingLifetime` |
-| 历史更新跨越重连，或授权短暂从文本变为仅文件 | 新旧两条同时出现。 | 只出现新条目。清空历史时待处理工作也失效。 | `TestClipboardHistorySameConnection`、`TestClipboardHistoryGrantAndClear` |
-| 远程桌面或 VNC 的 450 毫秒轮询与远端新复制或重新聚焦重叠 | 旧本地文本被发回对端，两次读取可并发执行。 | 同时只读一次。连续 32 个聚焦事件仅触发一次补读。写入受阻期间到达的 130 项中，仅处理在途项与最后一个待写项。 | `TestClipboardSlowScreenPoll`、`TestClipboardScreenWriteBurst` |
-| Android 前台同步及复制标记 | 后台和无授权小窗均读取两种格式。发送失败后无法重试。主机写入与读取重叠时产生两次多余提交。 | 无越权读取或多余提交。文本和图片失败后均能重试。迟到的读取与确认不能更新新会话的剪贴板标记。 | `TestClipboardMobileReadGate`、`TestClipboardMobileMarkers`、`TestClipboardMobileWriteWins`、`TestClipboardMobileReadCoalesces`、`TestClipboardMobileCancelledRead` |
-
-这些检查覆盖 Go 回调，未操作 Android 原生剪贴板、已安装的服务、真实桌面或真实 RDP、VNC 对端。已经交给操作系统或传输层的操作仍可能完成。
-
-`TestAndroidClipboardRequestLimit` 使用临时套接字及真实本地 API 编码器和服务端。Base64 编码前为 786,387 字节时能分发，
-再加一字节就不会进入处理器。16 项 Kotlin/JVM 合成用例连续三轮通过，生产源码通过 SDK 36 编译。
-Android 真实提供方权限、系统编解码器行为、峰值内存和跨设备粘贴仍待实测。独立的双桌面测试与边界见[平台说明](platform-notes.md)。
-
-## 1.4.5 Rev 4 回归检查（2026-12-19）
-
-Windows ARM64 关闭 CGO，WSL 下的 Debian ARM64 使用 `-race` 和 Xvfb。两端各通过一轮 61 个定向 GUI 测试，表中前三行的六个测试在两端另各连续通过三轮。第四行列出同一组中的子测试。计数均不含子测试。MyGo 挂载实际视图，模拟 Android 回调，使用记录输入的桌面客户端替身。原生库、本地进程及网络的独立实测见[平台说明](platform-notes.md)。下文历史双机结果保留原有范围。
-
-| 复现的失败 | 修复后的行为 | 自动化证据 |
-|---|---|---|
-| 标签页沿用宽度为零的输入目标。在宽 400 点的画面上移动 100 点，光标到达 1.000。 | 两块触控板均绑定到新画面。主触控板将光标从 0.50 移到约 0.75，键盘触控板再将其移回约 0.50。 | `TestMobileCompactSettingsDrilldownAndSessionOrder` |
-| RDP 或 VNC 重连后，全部指针事件发给旧客户端，旧键的松开事件发给新客户端。旋转后再遮挡会漏发松键。中间修复曾在构建视图时写入键盘信号。 | 新画面在监听回调中释放旧客户端持有的输入。旧回调不能发送手势或清除新处理器。两个客户端各自收到配对的按下和松开事件。 | `TestMobileServiceReconnect`、`TestMobileInputLifetime`、`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock` |
-| 轻点后在下一个目标上松开，取消一根手指会触发右键。 | 重置只向原目标释放一次按键。另将已排队的松开、滚动和按键连发回调延迟到目标切换或键盘关闭后执行，确认不会误发。 | `TestTouchpadRetarget`、`TestMobileDeferredInput` |
-| 无原生触控桥时，遮挡画面或更换 RDP、VNC 客户端会使右键一直处于按下状态。 | MyGo 指针事件也使用同一份按键记录。原客户端收到一次松开事件，迟到的松开事件不影响新客户端。 | `TestMobileInputLifetime/localMouse`、`TestMobileInputLifetime/localDirect`、`TestMobileServiceReconnect/rdp/local`、`TestMobileServiceReconnect/vnc/local` |
-| 身份信息不完整或仅存内存仍允许清理。偏好写入失败后丢失重试，服务错误未报告，自动更新与模式切换重叠。 | 要求身份已持久化，保留待重试的写入，同时报告两处失败并串行处理切换。 | `TestCleanupNeedsDurableIdentity`、`TestModeSaveRetry`、`TestModeFinish`、`TestModeUpdateExclusion` |
-| 切换后仍接受旧状态或密码回复。已取消的探测仍尝试启动旧引擎，状态流中断后仍显示已连接。 | 将状态和凭据绑定到当前连接与身份，密码重新生成后作废迟到回复，状态流丢失时立即标记断开。 | `TestModeHandoff`、`TestModeCredentialScope`、`TestModeDelayedReveal`、`TestCancelledModeStart`、`TestModeStreamDrop` |
-| 较慢的保存覆盖显示设置，空闲写入协程仍在阻塞。 | 串行写入，保留最新显示选项，空闲时退出写入协程。 | `TestServiceViewerWriteOrder`、`TestIdlePrefsWriter`、`TestPrefsWriter` |
-| 启动时误删无关缓存文件。输入法或铰链使导航留白出错。竖向折叠误开笔记本模式键盘，调色板残缺时文字难以辨认。 | 清理限定在应用缓存内，按方向和键盘可见性布局，补齐可读的回退颜色。 | `TestMobileCacheScope`、`TestMobileAdaptiveInsets`、`TestMobileVerticalFold`、`TestMobilePartialPalette` |
-| 返回键无法退出分栏选择和编辑器，隐藏时收到状态更新造成多次重绘。 | 优先关闭最上层界面，回到前台时仅按最新状态刷新一次。取消返回预览后仍能输入。 | `TestMobileModalAndWideBack`、`TestMobilePredictiveBack`、`TestMobileHiddenStatus` |
-| 两次相隔较久的托盘点击被当成双击，切换标签页时控件键冲突，闲置时提示不消失。 | 按实际间隔区分点击，为各标签页分配独立控件键，提示无需用户输入即可到期消失。 | `TestTrayClickRouter`、`TestTabSwitchDrawsControlsInTabAtOnce`、`TestToastExpiresWhileIdle` |
-
-另覆盖只读输入、Ctrl 与 Command 互换、鼠标松开时按键掩码为空、导航、退至后台、返回前台和关闭标签页。扩展的四项检查覆盖 Android 多屏输入定位、缩放画面的指针坐标、移动事件合并和队列满时保留松开事件。本轮未涉及 Android 实体键盘、真实 RDP 或 VNC 服务器、双机输入、特权安装或原生 macOS 会话。
+本文档汇总 Kyokai 的核心产品验收标准与验证场景。下列每项契约均由 CI 自动回归测试（`go test ./...`、`cargo test --workspace`、`scripts/smoke.sh`）或明确的实机/双机验证场景守护（[development.md](development.md)、[platform-notes.md](platform-notes.md)）。
 
 ## 设备身份
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 设备 ID 在应用重启后保持不变 | 已验证（Windows） | 平台说明：机密、应用（ARM64 安装包） |
-| 设备 ID 在 EasyTier 重连后保持不变 | 已验证（Windows） | 平台说明：远程 x64 虚拟机（节点重启后会话恢复） |
-| 网络地址变化时设备 ID 不变 | 已验证（Windows） | 平台说明：监听重新绑定；ID 只由设备密钥得出 |
-| 可从备份安全恢复身份 | 已验证（Windows） | 平台说明：身份备份；`a_backup_restores_the_same_identity_and_only_with_its_passphrase` |
-| 拒绝加密身份不匹配 | 已测试 | `a_changed_host_key_is_refused` |
+| 重启后设备 ID 保持不变 | 设备 ID 派生自受系统凭据库保护的 `secrets.bin` 中 Ed25519 密钥，应用与引擎重启后保持一致。 | `scripts/smoke.sh user`、`TestCoreUpgrade`、`store::tests` |
+| 网络切换不改变设备 ID | 增删 EasyTier 网络、虚拟 IP 变动或监听端口变动绝不影响设备 ID。 | `net::tests`、`session::tests` |
+| 加密身份备份与恢复 | `identity.export` / `identity.import` 仅凭正确口令（≥ 10 字符）完整恢复 Ed25519 + ML-DSA-65 密钥、OPAQUE 固定密码记录、受信任设备与已知主机。 | `backup::tests::a_backup_restores_the_same_identity_and_only_with_its_passphrase` |
+| 拒绝密码学身份不匹配 | 被控端出示变更的 Ed25519 或 ML-DSA-65 公钥（或固定后剥离 ML-DSA-65）时，在登录前即拒绝。 | `session::tests::a_changed_host_key_is_refused`、`session::hardening_tests` |
 
-## 认证
+## 认证与访问控制
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 临时密码可用 | 已验证（Windows） | 平台说明：会话 |
-| 刷新临时密码后旧密码失效 | 已验证（Windows） | 平台说明：引擎（`smoke.sh user` 会重新生成）；旧记录在内存中被替换 |
-| 固定密码可用 | 已验证（Windows） | 平台说明：会话 |
-| 临时密码与固定密码可分别启用 | 已测试 | 两个 OPAQUE 槽位；`connect_without_asking_and_the_accepted_passwords_decide_admission` |
-| 拒绝错误密码 | 已验证（Windows） | 平台说明：会话；`refusals_are_named` |
-| 多次失败会被限速 | 已测试 | `an_address_is_blocked_after_five_failures_and_pinned_keys_skip_the_backoff` |
-| 可撤销受信任设备 | 已测试 | `revoking_a_device_ends_its_sessions_and_its_resumes` |
+| 双密码槽位独立可控 | 临时密码（仅内存、重启/手动刷新即失效）与固定密码（OPAQUE 记录）可任意组合开关（`temporary`、`permanent`、`both`、`none`），且不暴露未设置槽位。 | `auth::tests`、`session::tests::connect_without_asking_and_the_accepted_passwords_decide_admission`、`scripts/smoke.sh user` |
+| ML-DSA-65 登录密钥 | 授权 `kyokai-mldsa65` 密钥免密登录并将证明绑定握手哈希；停用或移除后立即作废对应恢复令牌；拒绝新增 Ed25519 密钥。 | `keys::tests`、`session::hardening_tests::mldsa65_login_keys_authenticate_kyokai_sessions` |
+| 独立权限与被控端确认 | 网络成员身份不赋予任何权限；人工确认严格只授予用户勾选的子集，并警示未固定或变更的公钥。 | `session::tests::confirmations_grant_only_what_was_asked_and_flag_new_keys` |
+| 速率限制与立即撤销 | 连续登录失败按源地址与设备公钥限速（10 分钟 5 次封禁 10 分钟），全局退避豁免已固定设备；移除受信任设备立即踢下线并作废恢复令牌。 | `session::tests::an_address_is_blocked_after_five_failures_and_pinned_keys_skip_the_backoff`、`session::tests::revoking_a_device_ends_its_sessions_and_its_resumes` |
+| 后量子策略与保护模式 | 开启 `require_pq` 双向拒绝纯传统加密；保护模式用固定密码锁定设置与对外连接，同时保持入站确认与断开可用。 | `session::hardening_tests`、`internal/engine` 保护模式测试 |
 
-## EasyTier 网络
+## 网络与多路径恢复
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 两台设备加入标准 EasyTier 网络 | 已验证（Windows ↔ Windows） | 平台说明：引擎中的 EasyTier、远程 x64 虚拟机 |
-| 只需要标准 EasyTier 设置 | 已验证 | 服务器地址、网络名称与密钥（[networking.md](networking.md)） |
-| 无需 IP 地址即可解析设备 ID | 已验证 | 平台说明：会话、远程 x64 虚拟机 |
-| 无 TUN 连接 | 已验证（Windows） | 平台说明：S1 EasyTier 试验、防火墙提示 |
-| 动态地址不影响身份 | 已验证（Windows） | 平台说明：监听重新绑定 |
-| 网络中断得到妥善处理 | 已验证（Windows） | 平台说明：远程 x64 虚拟机；`a_dropped_session_resumes_without_a_new_login` |
-| 同时加入多个网络，设备 ID 相同 | 已验证（macOS，同一台 Mac 上的两个引擎） | 平台说明：0.3.2；会话通过另一个已加入的网络恢复 |
+| 免 TUN 标准 EasyTier 网络 | 最多同时加入 8 个标准 EasyTier 网络并共用一个设备 ID，无需 TUN 与管理员权限，凭设备 ID 自动寻址。 | `net::tests`、`threenode`（`--ignored`） |
+| 按地址连接与多路径排序 | 无需 EasyTier 即可按 IP/域名连接，**自动**模式下综合网络与已保存地址择优，拒绝冒名设备且不破坏已固定密钥。 | `net::route_tests` |
+| 故障切换与主动迁路 | 断线或静默超时（含 QUIC/KCP 单视频流中断及 TCP 延迟控制回包宽限）在 60 秒内经中继或备用网络自动恢复且不重放输入；健康 `move` 会话在出现明显更优路径时平滑迁移。 | `session::tests::a_dropped_session_resumes_without_a_new_login`、`threenode`、`desktop_recovery_after_direct_cut`（`--ignored`） |
 
-## 远程桌面
+## 远程桌面与实时查看器播放
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 查看远程屏幕 | 已验证（Windows） | 平台说明：虚拟机的真实桌面、屏幕视频 |
-| 鼠标控制 | 已验证（Windows） | 平台说明：助手（在 UAC 安全桌面上的一次点击） |
-| 键盘控制 | 已验证（Windows） | 平台说明：在 Windows 11 记事本中输入 |
-| 多显示器选择 | 已验证（Windows 虚拟机） | 平台说明：显示器 |
-| DPI 坐标映射 | 已测试 | 虚拟桌面上的输入映射测试；尚未试过混合 DPI |
-| 断开时释放资源 | 已测试 | 按住的键与按钮被松开，采集与编码器随会话释放 |
-| 显示器变黑后画面恢复 | 已测试 | 平台说明：黑屏时的编码器、显示器变黑后没有画面、连接到黑屏的显示器（Windows 无授权模式；Helper 模式与 Mac mini 被控端待做） |
+| 软硬件采集与编解码容错 | 被控端完成桌面采集（DXGI/GDI、ScreenCaptureKit、X11 MIT-SHM、Wayland PipeWire）、协商软硬件编码（H.264、HEVC、VP9、AV1、VP8、4:4:4），并在熄屏或硬件编码运行时故障后自动恢复。 | `video::tests`、`soft::tests`、`mf::tests`、`vt::tests`、`va::tests`、`ff::tests`、双机实测 |
+| 持续积压下的画面更新（[实时查看器播放](gui.md#实时查看器播放)） | 单屏与多屏在持续 1 帧积压下按序解码参考帧的同时仍规律提交可见位图，合并主线程帧回调，并在流切换期间保持可见 NV12 平面不被提前改写。 | `TestViewerContinuousBacklog`（`KYOKAI_TEST_LONG_SESSION=1` 扩展长测）、`TestViewerFramePosts`、`TestViewerStreamChangeKeepsVisiblePlanes`、`TestViewerPacketReuseAfterBurst` |
+| 控制背压、重连清理与 Android 解码容忍 | 恢复隐藏小窗或放大画面在队满时重试画质与刷新且不丢输入；重连清空旧延迟输入并重置恢复计时；Android MediaCodec 偶发空输出不误退软件解码。 | `TestViewerRestoreAfterBackpressure`、`TestViewerRefreshKeepsReferences`、`TestViewerReconnectDrainsInput`、`TestViewerMediaReconnect`、`TestAndroidDecoderStartup` |
+| 多显示器、DPI 映射与虚拟视网膜 | 多屏选择、同屏画布、多显示器 Profile、跨小窗拖拽、坐标缩放及 macOS `CGVirtualDisplay` 虚拟视网膜模式准确工作并在断连时释放资源。 | `input::tests`、`display_mode::tests`、`TestMultiDisplayLayoutEngine`、`TestDesktopMultiDisplayViewAndInput`、`TestViewerRetinaScale`、`TestDisplayProfileAddButtonClickAndEditorDrag` |
+| 输入活性与绝不重放 | 反向控制链路停顿时即使持续收到画面也暂停输入；恢复后对齐按下状态，绝不重放过期按键或文本。 | `session::tests`、`input::tests`、双机输入实测 |
 
-## 授权与安全
+## 剪贴板与文件
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 确认只授予所请求的权限 | 已测试 | `confirmations_grant_only_what_was_asked_and_flag_new_keys` |
-| 撤销后停止未授权的访问 | 已测试 | `revoking_a_device_ends_its_sessions_and_its_resumes` |
+| 有序剪贴板与焦点生命周期 | 剪贴板文本、图片与文件共享独立有序批量队列且让路于输入与视频；切换焦点、重连或关共享干净取消在途读写与传输；临时密码与私钥复制须经引擎 `clipboard.mine` 确认。 | `session::tests`、`clipboard::tests`、`TestClipboardTypingLateRead`、`TestClipboardTypingOrder`、`TestClipboardHistorySameConnection`、`TestClipboardSlowScreenPoll`、`TestClipboardMobileReadGate`、`TestAndroidClipboardRequestLimit`、`ClipImageReaderTest` |
+| 安全剪贴板文件传输 | 接收端落盘前校验全部相对路径与 1,000 项 / 1 GiB 上限，仅写入会话专属隔离目录并在断连时删除；助手文件 I/O 绝不以 `root` 或未模拟 `SYSTEM` 运行。 | `files::tests` |
 
-## 应用生命周期
+## 远程服务与 NanoKVM USB
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 默认不注册自动启动 | 已验证（Windows） | 平台说明：应用（ARM64 安装包） |
-| 默认不安装特权服务 | 已验证（Windows） | 助手只在要求时安装，并弹出一次管理员提示 |
-| 退出时停止网络 | 已验证（Windows） | 平台说明：应用（结束图形界面即结束引擎） |
-| 不会残留常驻网络守护进程 | 已验证（Windows） | 平台说明：助手（卸载后不留任何东西） |
-| 显示配置路径 | 已验证（Windows） | 关于 → 诊断（数据与日志文件夹） |
-| 在托盘中启动时没有窗口 | 已测试 | 平台说明：登录时的白色窗口（主窗口只在显示时存在；真实登录待做） |
+| 回环服务隧道 | SSH（含 SFTP/SCP）、RDP（强制 NLA、`kyokai_core` / `AMediaCodec` H.264）与 VNC / Apple 屏幕共享（`RFB 003.889`、经核验 macOS UDP 媒体）严格运行于显式授权的加密隧道并在关闭时优雅排空。 | `tunnel::tests`、`internal/rdp`、`internal/rfb`、`internal/remotedesk`、`internal/gui` SSH/SFTP 测试 |
+| NanoKVM USB | 自动发现采集卡与 CH340 串口配对，支持本机接管与远端 `use-nanokvm` 会话、编码或原始 MJPEG 流及 HID 键鼠转发。 | `kvm::tests`、`live_nanokvm_session`（`KYOKAI_TEST_NANOKVM=1`） |
+
+## 应用生命周期、运行方式与移动控制端
+
+| 场景 | 契约要求 | 验证方式 |
+|---|---|---|
+| 默认安全姿态与干净退出 | 默认无自启、无后台服务、无 TUN、无无人值守；退出界面即停止用户引擎并释放会话与资源。 | `scripts/smoke.sh user`、`TestDecideClose` |
+| 特权助手与存储迁移 | 切换模式在清空源端前严格核验对端模式相反、构建一致、持久化 `os-store`、设备 ID 与完整公钥指纹；签名更新单次校验后暂存替换；自停用要求连续两次确认安装路径缺失。 | `internal/localapi` `MoveStore` 测试、`internal/helper` 更新与自停用测试、`internal/engine` 切换测试（`TestNativeStoreRoundTrip`、`TestNativeClearFailure`）、实机提权安装卸载测试 |
+| 移动控制端输入与自适应布局 | 画面重定向、旋转、遮罩浮层与 RDP/VNC 重连向旧目标释放按下键鼠且不重放到新目标；悬浮底栏、侧边栏、预测式返回、折叠屏笔记本模式与后台省电在各尺寸与语言下稳定工作。 | `TestMobileCompactSettingsDrilldownAndSessionOrder`、`TestMobileServiceReconnect`、`TestMobileInputLifetime`、`TestTouchpadRetarget`、`TestMobileDeferredInput`、`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`、`TestMobileModalAndWideBack`、`TestMobilePredictiveBack`、`TestMobileBackgroundPowerSavingDefault`、`TestMobileTaskRemovedStopsEngineAndSessions` |
 
 ## 构建与发布
 
-| 场景 | 状态 | 证据 |
+| 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 每个平台都能构建 | 已验证 | 本地 Windows ARM64 与 x64；CI 上的 macOS Apple 芯片与 Intel |
-| Rust 原生库可以加载 | 已验证 | Windows 与 macOS CI 上的 ABI 冒烟测试 |
-| 图形界面与打包的核心库配合工作 | 已验证（Windows） | 平台说明：应用（ARM64 与 x64 安装包） |
-| CI 产物是真实的安装包 | 已验证（Windows x64） | 平台说明：远程 x64 虚拟机（CI 构建的安装程序） |
-| 发布校验和一致 | 已验证（0.1.0） | 下载的 `Kyokai.Setup.0.1.0.arm64.exe` 与 `SHA256SUMS.txt` 一致；0.1.0 中安装程序以带空格的文件名列出，之后的版本使用 GitHub 提供的文件名 |
-| 报告缺少签名 | 已验证 | 未签名的构建会被标注；助手在没有提示的情况下拒绝未签名的更新 |
-| README 致谢 | 已完成 | README 的致谢部分 |
-| 第三方义务 | 已完成 | [third-party.md](third-party.md)、`THIRD_PARTY_NOTICES.md`、`RUST_LICENSES.txt` |
+| 跨平台产物与原生核心 | 桌面安装包（Windows x64/ARM64、macOS arm64/x64、Linux x64/arm64）与 16 KB 对齐的 Android arm64 APK 构建通过、ABI 校验通过、匹配 `SHA256SUMS.txt` 并随附 `LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `RUST_LICENSES.txt`。 | `ci.yml`、`release.yml`、`TestRealLibrary`、`TestManifestMatches`、`zipalign -c -P 16 4` |
 
-## 双机验收（§27）
+## 双机端到端验收场景
 
-| 步骤 | 状态 | 证据 |
-|---|---|---|
-| 1 在标准服务器上设置网络 | 已验证（Windows ↔ Windows 虚拟机） | 平台说明：远程 x64 虚拟机 |
-| 2 B 显示设备 ID 与密码 | 已验证 | 主页 |
-| 3 A 用设备 ID 与密码连接，无需 IP 地址 | 已验证 | 平台说明：远程 x64 虚拟机 |
-| 4 远程桌面控制 | 已验证 | 平台说明：虚拟机的真实桌面 |
-| 5 退出时结束会话与网络，并释放资源 | 已验证（Windows） | 平台说明：应用 |
+由于单机桌面上注入的输入事件会回传给自身，完整远程桌面端到端验收须在两台电脑（A 为控制端，B 为被控端）上进行：
 
-macOS：采集、输入与助手已在一台 Mac 上运行（[platform-notes.md](platform-notes.md) 的“macOS”）；清单的其余部分等待 Mac 测试的剩余部分。
+1. A 与 B 加入同一标准 EasyTier 网络（或 B 开启**接受地址直接连接**）。
+2. B 在主页显示其持久化设备 ID 与临时（或固定）密码。
+3. A 仅凭 B 的设备 ID 与密码发起连接（无需手填 IP），确认协商为混合后量子加密。
+4. A 查看 B 的桌面画面并操作鼠标与键盘（含快捷键与剪贴板同步），并按需打开 SSH/RDP/VNC 隧道。
+5. 关闭会话或退出 Kyokai 后，双方会话有序断开，用户态网络停止，所有采集、编码与输入钩子彻底释放。

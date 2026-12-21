@@ -1,217 +1,117 @@
-# 线路协议
+# 线缆协议
 
-控制端经由 EasyTier 数据面连接被控端的引擎：TCP 连到被控端的虚拟 IPv4 地址、端口 47310（[networking.md](networking.md)），
-或者按地址连接时，用普通 TCP 连到被控端自己的地址（未写端口时为 47310）。两条路径都不可信，所以会话在其上做端到端的认证与加密，两者相同。协议版本为 10（版本 2 加入了 AI 与剪贴板消息，版本 3 加入了会话操作，版本 4 加入了键盘模式的扫描码按键事件与剪贴板中的文件，版本 5 加入了不使用密码的请求，版本 6 加入了被控端唯一的 AI 记录与共享草稿，版本 7 加入了编码清单与查看者的编码，以及被控端统计信息中的编码时间，版本 8 加入了帧确认与视频流描述中的编码器，版本 9 加入了被控端的声音，版本 10 加入了 `hear-sound` 权限与 10 毫秒的声音数据包）。
+控制端经由 EasyTier 数据面（UDP 或 TCP `47310` 端口；[networking.md](networking.md)）或按地址直接连接（TCP/UDP，默认 `47310` 端口）到达被控端引擎。无论底层路径如何，会话均在传输层之上执行完全一致的端到端认证与加密。线缆协议版本为 **10**；基础能力之外的扩展特性由双方在 `host_hello` 与 `client_hello` 中通过能力标记（`features`）协商（[兼容性](#兼容性)）。
 
-## 分帧
+## 分帧格式
 
-每帧是 2 字节大端长度加上相应字节（最多 65 535）。前三帧是 Noise 握手消息；之后的每一帧都是一条 Noise 传输消息，其明文
-是一个 JSON 文档、一个媒体分片（见下文），或超过一帧的 JSON 文档的一部分：字节 `0x02`、该部分的序号与部分总数（各 u16，大端），
-然后是一段内容。一个文档的各部分按顺序到达，一次一个文档，总计最多 4 MiB；其他任何情况都会关闭会话。
+每个帧以 2 字节大端无符号长度（上限 65,535 字节）开头，后接等长载荷。前 3 帧为 Noise 握手消息，其余均为加密后的传输明文，承载：
+- UTF-8 JSON 文档（`{…}`）。
+- 多分片 JSON 文档：首字节 `0x02`，后接分片序号（大端 `u16`）、分片总数（大端 `u16`）与片段数据（严格按序重组，同一时刻仅重组一份文档，总大小上限 4 MiB；违规则立即断开会话）。
+- 类型化二进制帧：`0x01` 单流视频分块、`0x03` 剪贴板文件分块、`0x04` 音频数据包、`0x05` 隧道流字节、`0x06` 多显示器视频分块、`0x07` 经核验的 VNC UDP 媒体数据报，以及在协商 `compact-ctrl` 后的紧凑二进制控制帧（`0x08` RTT 探测/回显、`0x09` 光标、`0x0A` 帧确认）。
 
 ## 握手
 
-Noise `XX_25519_ChaChaPoly_BLAKE2s`，前言（prologue）为 `kyokai/session/v1`。双方每个会话都使用新的 X25519 静态密钥，
-并通过签名它来证明自己的设备身份。
+采用 Noise `XX_25519_ChaChaPoly_BLAKE2s`，前导（prologue）为 `kyokai/session/v1`。双方每次会话生成全新的 X25519 静态密钥，并使用各自 Ed25519 设备私钥对 `kyokai/noise-static/v1 || noise_static_pub` 签名以证明身份。
 
-| 帧 | 方向 | Noise | 载荷（JSON） |
+| 帧 | 方向 | Noise 模式 | 载荷（JSON） |
 |---|---|---|---|
-| 1 | 控制端 → 被控端 | `e` | 无 |
-| 2 | 被控端 → 控制端 | `e, ee, s, es` | `host_hello`：协议、产品版本、源码地址、设备密钥、签名，以及从 0.6.11 起被控端用户在其网络中显示别名时的别名（`name`，[identity-and-access.md](identity-and-access.md) 的“别名”） |
-| 3 | 控制端 → 被控端 | `s, se` | `client_hello`：协议、产品版本、设备密钥、签名、请求的权限、两个 OPAQUE 凭据请求（或者不带凭据请求、附上控制端的说明 `about`，表示不使用密码而请求同意），恢复会话时还有恢复令牌、登录密钥的证明（见“密钥登录”）、隧道的服务（见“隧道”），以及状态查看的 `watch`（见“状态查看者”） |
+| 1 | 控制端 → 被控端 | `e` | 空 |
+| 2 | 被控端 → 控制端 | `e, ee, s, es` | `host_hello`：`protocol`、产品 `version`、AGPL `source` 地址、`features`、Ed25519 设备公钥与签名、可选 `pq_kem` / `pq_device_key` / `pq_signature` 及可选公开友好名称 `name` |
+| 3 | 控制端 → 被控端 | `s, se` | `client_hello`（启用 `pq-kem` 时封装于 `pq_sealed` 外壳中）：`protocol`、`version`、`features`、设备公钥与签名、可选 `pq_device_key` / `pq_signature`、请求的 `want` 权限、两组 OPAQUE 凭据请求（无密码请求时省略）、可选 `resume` 令牌与 `move` 标志、可选 `keys` 证明、`tunnel` 服务名、`nanokvm` 或 `watch` 标志以及控制端 `about`（面向未固定被控端仅含友好名称） |
 
-签名是设备密钥对 `kyokai/noise-static/v1` 加上发送方 Noise 静态公钥所做的 Ed25519 签名。为了知道一个地址上是哪台设备，
-控制端发送第 1 帧、读取第 2 帧、检查其签名后关闭连接（`session.identify`；控制端也以此探测已知被控端的地址，[networking.md](networking.md)，
-“路径”）；被控端不会为此保留会话。控制端走哪条路径不会改变线路上的任何内容。若被控端的设备密钥推导不出控制端
-所拨打的设备 ID，或者与控制端为该 ID 固定的密钥不同，控制端会拒绝它
-（[identity-and-access.md](identity-and-access.md)）。输入了密码时，它只向已固定密钥的被控端提供登录密钥；并且只在以下情况接受结果：它没有使用密码而请求同意、被控端证明了密码
-（自己的 OPAQUE 收尾成功），或被控端的密钥早已固定——密钥登录从不证明被控端的身份。否则这次尝试以 `wrong-device` 失败，并尝试下一条路径。
-帧确认与光标只以最新的值等待发送，pong 与延迟回显各只排一次；其他紧急消息上限为 32 MiB，占满即视为会话中断。无论结果授予了什么，它只持有自己请求的权限。`host_hello` 携带被控端的源码地址，由控制端显示（AGPL-3.0 第 13 条）。
+地址探测（`session.identify`）与路径测速仅发送第 1 帧、验证第 2 帧签名后立即关闭，不在被控端创建会话。控制端拒绝任何设备公钥无法派生目标设备 ID 或与已固定公钥不符的被控端（[identity-and-access.md](identity-and-access.md)）。用户输入密码时仅向已固定公钥的被控端出示登录密钥，且仅在无密码确认、OPAQUE 校验通过或被控端公钥此前已固定时接受连接（否则判定 `wrong-device`）。`host_hello` 携带源码地址以满足 AGPL-3.0 第 13 条义务。
 
 ## 后量子加密
 
-从 0.8.4 起，双方在不增加往返的前提下加入一层混合后量子保护，以 `pq-kem` 与 `pq-identity`
-宣告（见兼容性）。第 2 帧的 `host_hello` 携带 `pq_kem`（`{alg: "ml-kem-1024", ek}`：每个连接新生成的
-ML-KEM-1024 封装密钥，FIPS 203），以及被控端的 `pq_device_key`（其 ML-DSA-65 验证密钥，FIPS 204）与
-`pq_signature`（对 `kyokai/pq-static/v1`、发送方 Noise 静态密钥、其 Ed25519 设备密钥与 `ek` 的
-ML-DSA-65 签名）。支持 `pq-kem` 的控制端以信封 `{protocol, pq_kem: {alg, ct}, pq_sealed}` 作为第 3 帧：
-ML-KEM-1024 密文，以及用 ChaCha20-Poly1305 封装的 `client_hello`，其密钥由 HKDF-SHA256 从 KEM 共享
-秘密派生，以 h2 与 `ct` 为盐。其 `client_hello` 附带自己的 `pq_device_key` 与 `pq_signature`（对其 Noise
-静态密钥、Ed25519 密钥与 `ct` 签名）。握手之后，每个明文加密两次：先用 ChaCha20-Poly1305，密钥按方向
-由 KEM 秘密与最终 Noise 握手哈希派生（`kyokai/pq-transport/c2h/v1` 与 `…/h2c/v1`，计数器 nonce），再由
-Noise 加密，因此一个明文最多 65 503 字节。OPAQUE 的上下文改为握手哈希与 KEM 秘密的 HKDF。被录下的会话
-只有在 X25519 与 ML-KEM-1024 同时被攻破时才会泄露。
+双方声明 `pq-kem` 与 `pq-identity` 后，在不增加任何额外往返的前提下叠加混合后量子保护层：
 
-有 `pq-identity` 时，双方在 Ed25519 签名之外再检查对方的 ML-DSA-65 签名；控制端把被控端的 ML-DSA-65
-密钥与其设备密钥一同固定，被控端对受信任的控制端同样如此。一旦固定，对方不带该密钥或换了密钥都会作为
-密钥已更改被拒绝（不允许降级）。不带这些标记的对方走上面的经典握手，双方都把会话显示为经典加密；开启
-“强制使用后量子加密”（[identity-and-access.md](identity-and-access.md)，“后量子策略”）时，控制端拒绝这样的
-被控端，被控端拒绝这样的控制端（`denied`），会话以 `pq-required` 失败。
+- **ML-KEM-1024 密钥封装（`pq-kem`）**：第 2 帧 `host_hello` 携带一次性 ML-KEM-1024 封装公钥（`pq_kem: {alg: "ml-kem-1024", ek}`）。第 3 帧以 `{protocol, pq_kem: {alg, ct}, pq_sealed}` 封装 `client_hello`，用 KEM 共享密钥、第 2 帧握手哈希 `h2` 与 `ct` 经 HKDF-SHA256 派生的密钥以 ChaCha20-Poly1305 加密。握手结束后，所有传输明文均双重加密：先使用由 KEM 共享密钥与最终握手哈希派生的双向计数密钥（`kyokai/pq-transport/c2h/v1` 与 `…/h2c/v1`）以 ChaCha20-Poly1305 密封，再由 Noise 加密（内层单帧上限 65,503 字节）。OPAQUE 上下文同步绑定 `HKDF(handshake_hash, kem_secret)`。
+- **ML-DSA-65 设备签名（`pq-identity`）**：双方 hello 附带 `pq_device_key` 与 `pq_signature`（对 `kyokai/pq-static/v1`、Noise 静态公钥、Ed25519 设备公钥以及第 2 帧的 `ek` / 第 3 帧的 `ct` 签名）。双方将对端 ML-DSA-65 公钥与 Ed25519 一并固定，后续缺失或更换均按密钥变更拒绝。
+- **强制策略**：开启**强制使用后量子加密**时，双向拒绝纯传统会话（`pq-required` / `denied`）。
 
 ## 密码认证
 
-OPAQUE（`opaque-ke` 4：Ristretto255、使用 SHA-512 的 TripleDH、Argon2id）在 Noise 通道内运行，以被控端的设备密钥为服务器标识（记录在任何控制端出现之前就已存在）、
-以 Noise 握手哈希为上下文，因此一次登录无法被重放到另一个通道。被控端有两个槽位：临时密码与固定密码；控制端为每个槽位
-各发送一个凭据请求，二者都来自用户输入的同一个密码。
+OPAQUE（`opaque-ke` 4：Ristretto255、TripleDH + SHA-512、Argon2id）在加密通道内执行，以被控端设备公钥为服务端标识，以握手哈希（后量子模式下结合 KEM 共享密钥）为上下文。控制端同时提交临时密码与固定密码两个槽位的凭据请求。
 
 | 帧 | 方向 | 消息 |
 |---|---|---|
-| 4 | 被控端 → 控制端 | `challenge`：每个槽位一个凭据响应；未设置的槽位以伪造记录应答，因此控制端无法得知哪些槽位存在 |
-| 5 | 控制端 → 被控端 | `login`：被密码打开的槽位及其凭据终结消息，以及控制端的说明（`about`：别名、厂商、型号、系统）；两个都打不开时不带槽位 |
-| 6 | 被控端 → 控制端 | `verdict`：接受并附上授予的权限、恢复令牌、被控端的说明（`about`）以及控制端如何接入（`via`：`key` 并附上接入所用的 `key`、`password`、`confirmation` 或 `resume`；0.4.0 不发送），或以原因名称拒绝（`password`、`denied`、`timeout`、`busy`、`rate-limited`、`absent`：无人能确认，`service-down`：隧道的服务没有应答） |
+| 4 | 被控端 → 控制端 | `challenge`：两个槽位各返回一条 OPAQUE 响应（未设置的槽位返回伪造响应，防止探测槽位状态） |
+| 5 | 控制端 → 被控端 | `login`：密码解开的槽位编号、OPAQUE 完成载荷与控制端 `about`（若两个槽位均未解开则为空槽位） |
+| 6 | 被控端 → 控制端 | `verdict`：同意（`granted` 权限、可选 `resume` 令牌、被控端 `about`、准入途径 `via`：`key`/`password`/`confirmation`/`resume` 及供多流 QUIC/KCP 使用的 `media_key`），或拒绝（`password`、`denied`、`timeout`、`busy`、`rate-limited`、`absent`、`service-down`） |
 
-一次失败的 `login` 计为一次失败（[identity-and-access.md](identity-and-access.md)）。拒绝的被控端会冲刷其结果，并保持连接打开，直到控制端关闭它（最多 3 秒）：否则在关闭套接字时丢弃未发出字节的数据面会让拒绝原因丢失。密码正确后，若请求在密码授予的权限之内，被控端立即答复，
-否则先请它的用户确认（最多 60 秒）再给出结果。不带凭据请求的 `client_hello` 跳过第 4、5 帧：被控端请它的用户确认，并以第 4 帧发送结果。
+无密码 `client_hello` 跳过第 4–5 帧，待被控端用户确认（最长 60 秒）后在第 4 帧直接返回 `verdict`。拒绝连接时，被控端刷新写出 `verdict` 并保持连接最多 3 秒等待控制端关闭，确保拒绝原因可靠送达。
 
 ## 密钥登录
 
-对声明了 `key-login` 的被控端，控制端（恢复会话时也一样：被控端先检查令牌，引擎重新启动后已不认得它时，由密钥重新登录）在 `client_hello` 中加入 `keys`：它提供的每把密钥一项
-`{key, signature}`，即 Ed25519 公钥，以及它对 `kyokai/key-login/v1` 后接 h2、被控端设备密钥与控制端设备密钥（各 32 字节）
-所做的签名，二者都是 base64。h2 是第 2 帧之后的 Noise 握手哈希：被控端在写出第 2 帧后立即读取，控制端在读入第 2 帧后立即读取，
-因此一份证明只在它自己的通道中、在这两台设备之间成立。带密钥时，问候消息中也附上控制端的说明（`about`），因为密钥可能在任何登录
-之前就让它接入。被控端最多查看 8 份证明（[identity-and-access.md](identity-and-access.md)，“密钥”）：能接入的密钥跳过第 4、5 帧，
-结果随即发出，请求更多权限时则在被控端用户决定之后发出；否则如上继续密码登录（或不带密码的请求）。证明不成立的可连接密钥以
-`password` 拒绝。提供了密钥的控制端等待第一个答复的时间与等待确认相同。
+向声明 `key-login` 的被控端连接时，`client_hello` 可携带最多 8 条 `keys` 证明（`{key, signature}`，对 `kyokai/key-login/v1 || h2 || host_device_key || controller_device_key` 签名，其中 `h2` 为第 2 帧后的握手哈希）。若某把已启用授权密钥验签通过，则跳过第 4–5 帧直接进入 `verdict`（请求额外权限时先走人工确认）；未知或停用密钥回退至密码或人工确认；已授权密钥验签失败按 `password` 拒绝。
 
-## 恢复会话
+## 断线恢复
 
-意外断开的连接（不是 `bye`）可在断开后的 60 秒内恢复（恢复后再次断开的会话重新有 60 秒）：控制端立即重新拨号，之后每 3 秒一次，并发送上一次结果中的令牌。令牌只能使用一次，绑定控制端的设备密钥、后量子密钥、会话类型/服务（`ResumeKind`）与授权来源（`GrantOrigin`），只保存在被控端内存中，在其会话存续期间以及被控端发现断开后的 60 秒内有效（系统随机源失败时不签发令牌）。告别、被控端的“断开连接”、移除受信任设备或会话被取代都会使它作废，即使那个会话还在关闭中。此外，更换临时或固定密码、关闭或移除准入所用的登录密钥、关闭“无需确认即可连接”或收紧密码授予的权限，都会立即使受影响的自动授权恢复令牌失效；经被控端手动确认的会话除非移除受信任设备或主机停止服务否则保留原授权。有效的令牌会让被控端对第 3 帧立即回以接受的结果（相同权限，无需密码与确认，并附新令牌），并结束它所恢复的会话。被控端可能还没发现那个会话已断开，否则它会一直占着采集与编码器，直到空闲时限。恢复不会因繁忙被拒绝，因为它取代的是那个会话的位置。其他情况回到正常登录，与第一次尝试一样带着控制端的密钥与给定的密码。引擎重新启动过的被控端（例如更新了助手）不认得任何令牌，控制端会重新登录而不询问任何人，除非它当初是靠被控端用户的回应进入的。断开时正在传输的桌面输入不会重发。
+非 `bye` 导致的意外断连可在 **60 秒**内恢复：控制端掉线瞬间立即重拨，随后每 3 秒重试一次，并在 `client_hello` 中携带上次 `verdict` 返回的单次 `resume` 令牌。
 
-对声明了 `move` 的被控端，恢复会话的控制端在 `client_hello` 中加上 `move: true`：会话迁移到这条连接。除此之外，这与其他恢复一样：它的视频重新开始（采集与编码器），旧连接上的任何东西都不会移交过来。隧道的恢复方式不同（见“隧道”）。
+- 恢复令牌仅存于被控端内存，绑定控制端 Ed25519 公钥、ML-DSA-65 公钥、会话类型/服务（`ResumeKind`）与授权来源（`GrantOrigin`），在会话存活期及断线后 60 秒内有效（系统随机源异常时不签发）。
+- 收到 `bye`、被控端手动断开、移除受信任设备或被新会话替代时令牌立即作废。更换密码、停用/删除准入密钥、关闭**无需确认即可连接**或收紧密码授权，会立即作废受影响的自动授权令牌；人工确认建立的会话除非移除受信任设备或停止服务，否则保留原授权。
+- 有效令牌在第 3 帧后立即返回同意 `verdict`（延续原权限并签发新令牌）并接替原会话而不受 `busy` 限制。若被控端重启导致内存令牌丢失，控制端自动回退密钥/密码重新登录（原人工确认会话除外）。
+- 桌面会话在途输入绝不重放。对声明 `move` 的被控端，恢复时在 `client_hello` 中附加 `move: true`。
 
 ## 会话消息
 
-结果为接受之后，双方交换 `{"type": …}` 文档，每 5 秒一次 `ping` / `pong`，多流连接 500 毫秒未确认控制消息往返或单流连接一秒未收到任何消息时也立即发送（见
-[networking.md](networking.md)，“切换路径”），以及 `bye`。结束会话的一方（会话被关闭，或其引擎停止：
-引擎停止前结束所有会话，最多等待一秒）发送 `bye`，并保持连接打开，直到另一方据此结束会话并关闭连接，或 500 毫秒过去：若先关闭，
-另一方的下一次写入会失败，它会把连接当作丢失并尝试恢复。15 秒内没有任何帧的会话会被关闭。
-视频与输入见“媒体”。
+建立会话后，双方在二进制帧之外交换 JSON `{"type": …}` 消息：
+- **保活与有序关闭**：每 5 秒交换 `ping` / `pong`（多流链路在 500 ms 无确认往返、单流 TCP 在 1 秒无消息时主动触发探测；[networking.md](networking.md#切换路径)），关闭时发送 `bye` 并最多等待 500 ms 待对端关闭，避免误判为异常掉线。连续 15 秒无任何帧则关闭会话。
+- **写入优先级与有序队列**：桌面会话通过独立写入器按优先级调度明文：（1）紧急消息优先（输入、音频、帧确认、光标、延迟探测与 pong；帧确认/光标/pong 仅保留最新值，其余紧急队列上限 32 MiB）；（2）视频分块（`video-start` 与 `displays` 严格夹在旧帧与新帧之间）；（3）由剪贴板文本、图片、文件清单与文件数据共用的单一有序批量队列。新复制绝不插入正在发送的多分片文档中间，文件取消消息紧随其清单；发送剪贴板或文件分片前需等待队列中视频与批量明文少于 8 个且排队视频低于 128 KiB。等待队空期间若有更新的本地复制则直接替换旧项，已开始发送的文档保持完整，关闭共享则丢弃等待项。
+- **剪贴板配额**：线缆文本上限 1 MiB UTF-8（完整 JSON 上限 4 MiB），PNG 图片上限 3 MiB（≤ 3840×2160），文件清单上限 1,000 项 / 1 GiB。[Android 本地 API](architecture.md#本地-api) 在提交至会话前对控制端 PNG 施加 786,387 字节上限。
 
-桌面会话把明文交给自己的写入器。每写完一条消息，写入器优先选紧急消息（包括输入、声音、确认和延迟探测），其次是视频，
-最后是文件内容和剪贴板数据。文本、图片和文件清单共用一条有序的批量数据流。新复制的内容不会插入正在传输的图片分片之间，
-文件取消消息排在对应清单之后。视频流的说明（`video-start` 与显示器消息）在视频队列中排在旧帧之后、新帧之前。
-开始发送复制内容或文件片段前，发送端等到排队的视频和批量数据明文少于 8 个，且排队视频少于 128 KiB。
-本地最新的复制内容会替换仍在等待空间的那一份，已开始传输的文档保持完整。关闭共享会丢弃等待中的复制内容。
-紧急消息可以先于排队的分片发出，但仍需等待正在写入的消息和已经进入有序字节流的数据。
+## 媒体传输
 
-[Android 本地 API](architecture.md#本地-api) 允许控制端提交的 PNG 最大为 786,387 字节。会话层的 PNG 和文档上限仍分别为 3 MiB 和 4 MiB。
+- **视频分块（`0x01`）**：`[0x01, frame u32, chunk_idx u16, chunk_cnt u16, flags u8 (bit 0 = 关键帧), pts_us u64, payload]`（大端）。分块大小随码率自适应（高码率至 65,503 B、中码率 16 KiB、4 Mbit/s 以下 8 KiB，降低音频与输入队头阻塞）。新帧到达立即丢弃未拼完的旧帧；超过 `MAX_FRAME_BYTES`（32 MiB − 64 B）的帧直接丢弃；多流重组共享 48 MiB 上限。
+- **编解码与画质协商**：控制端发送 `codecs`（`decode`、`i444`），被控端回复 `codec-offer` 与 `video-start`（`codec`、`width`、`height`、`i444`、`encoder`、`hardware` 及可选 `placeholder`、`size`）。控制端可发送 `codec`、`quality`（`preset`、`fps`、`i444`、`size`、`custom`）、`audio`（`on`，以 `0x04` 帧传输 10 ms 48 kHz 立体声 Opus）、`lock-after`、`display` 与 `display-config`（`dynamic-display` 动态分辨率或 macOS 虚拟视网膜显示器）。断线恢复时控制端在 `codecs` 之前重新发送 `quality`、`codec`、`audio`、`lock-after` 与 `displays-watch`。
+- **流控与恢复**：控制端收到单帧最后一块后即入队累计 `received`（`frame` 或紧凑帧 `0x0A`），无需等待解码与绘制；被控端在途窗口满（每流 `3..=48` 帧）时暂停采集。若帧号跳跃或重组失败，控制端拦截后续依赖帧直至收到完整关键帧（帧号从 `u32::MAX` 回绕至 `0`；时间戳不决定帧序）。单流与多流模式切换会清理旧模式的排队画面与关键帧请求。控制端按需发送 `key-frame`（每流限 1 次/秒），5 秒无画面时发送 `no-picture`（`for_ms`、`why`：`decode-error` / `waiting` / `stale`）；被控端若有未确认的在途关键帧则不重复强制编码。
+- **统计、光标、输入与操作**：被控端发送 `test-delay`（回显 `reply: true` 或紧凑帧 `0x08`）、`stats`（`delay_ms`、`fps`、`bitrate`、`encode_ms`、`frames`、`sent_bitrate`、`wire_bitrate`、`queue_ms`、`video` 及传输/底层遥测）、`cursor`（或紧凑帧 `0x09`）、`displays` 与 `actions`（`ctrl_alt_del`、`blocked`、`privacy`）。控制端发送 `input`（含 `input-sync` 对齐事件 `sync`）与 `action`（`lock`、`ctrl-alt-del`、`block`、`unblock`、`privacy-on`、`privacy-off`、`wake`）。
+- **剪贴板与文件**：`clipboard`（`text`）、`clipboard-image`（`png`）、`clipboard-files`（`id`、`files`）、`files-get`、`files-stop`、`files-cancel` 以及 `0x03` `[0x03, offer_id u64, data]` 文件流帧。
 
-## 媒体
+## 同屏多显示器
 
-以字节 `0x01` 开头的明文是媒体分片，而不是 JSON：帧号（u32）、分片序号与分片数（各 u16）、标志（第 0 位：关键帧）以及以微秒计的
-显示时间（u64），均为大端，之后是帧的一部分。一帧按当前目标码率拆分分片（高码率上限 65 503 字节，中码率 16 KiB，低于 4 Mbit/s 时 8 KiB，以降低声音与输入的队头阻塞），在另一端重新拼合；较新帧的分片会丢弃尚未拼完的旧帧（最新帧优先），超过 `MAX_FRAME_BYTES`（32 MiB 减 64 字节，与 `localapi.MaxPacket` 对齐且仍可容纳 4K 原始 RGBA）的帧会被丢弃，多流重组共享 48 MiB 总上限。会话开始时，控制端发送 `{"type": "codecs", decode, i444}`：它能解码的编解码器（经 Media Foundation 或 VideoToolbox 的
-`h264` 与 `hevc`，经 Media Foundation 的 `vp9`，软件的 `vp9-sw`、`av1` 与 `vp8`，以及 NanoKVM 自己的画面 `mjpeg`），以及其中能以全彩解码的（`vp9-sw`、`av1`；旧版本不带此字段）。
-被控端回复 `{"type": "codec-offer", codecs}`：它能发送且控制端能解码的编码，按它的顺序；控制端可以用 `{"type": "codec", codec}`
-选择其中之一（`auto`，或清单中的名称；其他名称不改变任何东西），并用 `{"type": "audio", on}` 请求被控端的声音（被控端只发给获得 `hear-sound` 的
-控制端，以字节 `0x04` 开头的明文，后接一个 48 kHz 立体声、10 毫秒的 Opus 数据包，静音时不发送，发送某帧的一个分片时已在等待的数据包在
-该帧下一个分片之前发出，[remote-desktop.md](remote-desktop.md)“声音”）；恢复的控制端
-会在发送其 `codecs` 之前再次发送查看者的 `quality`、`codec`、`audio` 与 `lock-after`。
-查看窗口切换硬件编解码时，控制端再次发送 `codecs`（关闭期间只列软件编解码器）；被控端改用其中最好的一个。
-被控端在第一帧之前发送 `{"type": "video-start", codec, width, height, i444, encoder, hardware}`（`i444` 与 `hardware` 仅在为真时出现；`encoder`：`videotoolbox`、`media-foundation`、`libvpx` 或 `libaom`，由编码器自己报告，测试图案不带此字段；声明了 `recovery` 的被控端会在测试图案的 `video-start` 中加上 `placeholder`：`asleep`、`no-display`、`agent`、`no-encoder`、`retrying`、`no-codec`、`cannot-capture` 或 `nanokvm`；声明了 `resolution` 的被控端加上 `size`，即正在生效的分辨率选择：`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。
-每帧最后一个分片到达时，控制端就将 `{"type": "received", frame}` 排入队列，确认发生在解码和显示之前。每路流只发送等待中的最新确认。
-只有已发送且尚未确认的帧号才会推进被控端的累计确认位置。窗口满时被控端等待（每路流 3 至 48 帧，见 [remote-desktop.md](remote-desktop.md)“视频”）。
-确认迟到本身不会触发重发。重组失败或下一帧的编号跳过了前一帧时，控制端暂停交付该显示器上依赖缺失帧的画面，直到收到完整的关键帧。
-帧号从 `u32::MAX` 回绕到零。显示时间戳可随编码器重启而重新计时，不参与判断帧顺序。
-`video-start` 在单路与多路视频之间切换时，控制端清除旧模式下排队的画面和待重试的关键帧请求。连接中断后也会在恢复前清除等待交付的视频。
-失效的连接由空闲时限结束。控制端可以发送
-`{"type": "key-frame"}`（被控端随后重新说明视频流、其显示器与编码清单，并发送关键帧，除非它上一个发出的关键帧尚未确认：那时等待那一个，这个请求既不强制再发一个，也不开始计算应有画面的时间）——即其界面的请求（打开时、丢失某帧或解码失败之后，以及在关键帧到达之前每秒一次），以及控制端在其队列积压或丢弃帧期间对相应视频流发出的请求
-（最多每秒一次，用它自己的计时器，因此没有帧到达时也会请求），以及发给声明了 `recovery` 的被控端的 `{"type": "no-picture", for_ms, why}`，即其查看窗口已 5 秒没有显示画面（`why`：`decode-error`、`waiting` 或 `stale`；最多每秒一次；被控端把它视为故障，除非其上一个关键帧尚未确认，或画面应到但未满 5 秒，[remote-desktop.md](remote-desktop.md)“视频”）——在拥有 `control-input` 时还可发送 `{"type": "input", event}`；发给声明了 `input-sync` 的被控端时，事件可以是 `{"kind": "sync", held: {scans, keys, buttons}}`，即控制端在停顿或恢复之后按住的按键（按扫描码与按名称）与按钮，被控端随即松开该会话按住的其他一切（最多 64 项，且都必须是已知的，否则丢弃）。发送视频期间，被控端每秒发送一次 `{"type": "test-delay"}`，控制端以 `reply: true`
-回传；被控端还会发送 `{"type": "stats", delay_ms, fps, bitrate, encode_ms, frames, sent_bitrate?, wire_bitrate?, queue_ms?}`（`encode_ms`：上一秒各帧从画面到编码完成的平均时间；`frames`：它在这一秒发送的帧数，0.4.0 不带此字段；可选的 `sent_bitrate` 与 `wire_bitrate` 报告实际视频编码码率与加密线路流量，`queue_ms` 报告超出基线往返的排队延迟，为 0 时省略以兼容旧对端；声明了 `recovery` 的被控端加上 `video`：`live`、`dark`、`recovering` 或 `placeholder`）（[remote-desktop.md](remote-desktop.md)）；控制端可用
-`{"type": "quality", preset, fps, i444, size, custom}` 设置画质，其中 `preset` 为 `speed`、`balanced`、`best`，
-或发给声明了 `custom-quality` 的被控端时为 `custom`，`custom` 即其百分比（10 至 2000，同 RustDesk）；`fps` 是查看窗口的上限，解码不了那么多帧时更低；`i444` 表示在双方都支持时要求全彩（4:4:4）；
-`size` 发给声明了 `resolution` 的被控端，用于选择分辨率（`auto`、`native`、`2160`、`1440`、`1080` 或 `720`）。控制端可向声明了 `lock-after` 的被控端发送
-`{"type": "lock-after", on}`：拥有 `control-input` 时，被控端在会话结束时锁定屏幕。有多个显示器时，被控端还会发送 `{"type": "displays", list, current}`（各显示器的位置与尺寸，主显示器在前），控制端可以用
-`{"type": "display", index}` 请求另一个显示器。向声明了 `dynamic-display` 的被控端，拥有 `control-input` 的控制端可发送 `{"type": "display-config", width, height, scale, restore, virtual_display}` 动态调整分辨率或创建 macOS 虚拟 Retina 显示器（`CGVirtualDisplay`），`restore` 为真时恢复原状。发送视频期间，被控端还会在指针移动时发送 `{"type": "cursor", x, y, visible}`，即以画面比例表示的指针位置；`visible` 表示它是否在所显示的显示器上。拥有 `control-input` 时，被控端在会话开始时发送
-`{"type": "actions", ctrl_alt_del, blocked, privacy}`（阻止或隐私模式变化时也会发送），控制端可以发送 `{"type": "action", action}`，其值为 `lock`、`ctrl-alt-del`、`block`、`unblock`、
-`privacy-on`、`privacy-off`，或在被控端声明了 `wake` 时为 `wake`（较旧的被控端改由控制端引擎发送一次 Shift 按下与松开）（[remote-desktop.md](remote-desktop.md)）。拥有 `clipboard` 时，任一端都会为本端复制的文本发送 `{"type": "clipboard", text}`（UTF-8 最大 1 MiB，转义后的完整 JSON 最大 4 MiB），为图片发送
-`{"type": "clipboard-image", png}`（8 位 RGBA PNG 的 base64，最多 3 MiB、3840×2160）。拥有 `files` 时，任一端用 `{"type": "clipboard-files", id,
-files}` 提供本端复制的文件，每个文件为 `{path, size, dir}`（名称之间用 `/` 分隔的相对路径；最多 1000 项、1 GiB）；
-另一端用 `{"type": "files-get", id}` 接受，之后可以用 `{"type": "files-stop", id}` 请发送方停止，发送方用
-`{"type": "files-cancel", id}` 放弃已被接受的提供（[remote-desktop.md](remote-desktop.md)，“文件”）。内容随后以明文发送：以字节 `0x03`
-和提供的 id（u64，大端）开头，然后是字节：按顺序依次为该提供的每个文件，每个恰好 `size` 字节；较新的提供取代较旧的。只有在控制端可以查看屏幕时，被控端才发送视频：它的屏幕（以从 `codecs` 中选定的编解码器），或在它无法采集期间发送
-320×180 的原始 RGBA 测试图案（编解码器 `raw-rgba`），声明了 `recovery` 的被控端从不把这种情况视为最终状态。
+协商 `multi-display` 后，控制端可发送 `displays-watch`（`indices`，最多 6 块屏幕；空列表切回单屏）。每块屏幕运行独立编码流：`video-start` 附带 `stream`，分块使用 `0x06` 帧（`[0x06, stream u8, …标准块头…]`），`received`、`key-frame`、`no-picture` 均带 `stream`，`cursor` 与指针 `input` 携带 `display`。单路画面卡顿不会阻塞其余屏幕。本地 API 中多显示器帧以包 `17`（`[17, stream, flags, time u64, data]`）传递。
 
-## 一个视图中的多个显示器
+## 服务隧道
 
-对宣告了 `multi-display` 的被控端，控制端可以发送 `{"type": "displays-watch", indices}`（被控端的
-显示器序号，最多 6 个，空列表回到单个显示器）。被控端随后为每个显示器发送一路流，各有自己的编码器、
-帧号、窗口与确认。每路流由带 `stream`（其显示器序号）的 `video-start` 描述，其帧以字节 `0x06` 开头的
-明文传输，后跟流号（u8）与通常的媒体块头（帧 u32、块序号与块数 u16、标志 u8、时间 u64）。控制端以带
-`stream` 的 `received` 确认，以带 `stream` 的 `key-frame` 或 `no-picture` 请求某路流的关键帧，并收到带
-`display` 的 `cursor`（指针所在的显示器；`x` 与 `y` 是该显示器的比例）。一路流丢帧或等待关键帧绝不会
-拖住其他流。输入事件的指针可以携带 `display`：被控端把 `x` 与 `y` 当作该显示器而非当前显示器的比例。
-恢复的控制端在 `codecs` 之前再次发送 `displays-watch`。经本地 API，每路流的帧是数据包 17（`[17, stream,
-flags, time u64, data]`，[architecture.md](architecture.md)）。
+协商 `tunnel` 后，`client_hello` 指定 `tunnel: "ssh" | "rdp" | "vnc"` 并仅申请对应权限（`use-ssh`、`use-rdp`、`use-vnc`）。被控端准入后拨号回环端口（先 `127.0.0.1` 再 `::1`，超时 3 秒，不通返回 `service-down`），连通后回复 `verdict`。流字节走 `0x05` 帧（经核验的 macOS VNC UDP 媒体走 `0x07` 帧；[remote-services.md](remote-services.md)）。静默 60 秒或收到 `bye` 即关闭。
 
-## 隧道
-
-会话可以不承载桌面，而承载一条通往被控端自身某项服务的隧道（[remote-services.md](remote-services.md)）。对声明了 `tunnel` 的被控端，
-控制端在 `client_hello` 中指明服务（`tunnel`：`ssh`、`rdp` 或 `vnc`），并只请求它的权限（`use-ssh`、`use-rdp` 或 `use-vnc`）；控制端从不
-把它发给没有声明 `tunnel` 的被控端，而是在第 2 帧之后就停下（`unsupported`）。被控端像对待任何权限一样准入它，然后在自己的回环地址上
-连接该服务（127.0.0.1，然后是 ::1），只有在连接打开之后才发送表示接受的结果；服务在 3 秒内没有应答时，以 `service-down` 拒绝。结果之后，
-字节流以 `0x05` 开头的明文传输，每条明文最多携带一帧容量的数据，按顺序双向传输。除 `ping`、`pong` 和 `bye` 外，
-可恢复的隧道还使用 `got`，VNC 可承载本机 UDP 媒体（`0x07`，见 [remote-services.md](remote-services.md)）。
-服务或客户端结束的一方在发出它读到的字节之后发送 `bye`，另一方随之结束。60 秒内未收到对端任何帧的隧道会被关闭。
-
-隧道的结果只对声明了 `move` 的控制端带恢复令牌；对其他控制端，隧道仍随其连接结束，与以前一样。可恢复的隧道双向计数字节。每一方保留
-字节流中已发送但对方尚未确认的字节，达到 16 MiB 时停止从服务或界面读取新块。它每 512 KiB 或 250 毫秒、且至少每秒一次用
-`{"type": "got", n}` 确认自己总共收到了多少，使对方始终能听到它。每条连接上双方都先发送 `got`，对方漏收的字节先于任何新字节重发；
-每段数据在写出之前就已保留，因此写入失败时带走的那段也会重发。控制端在 3 秒什么都没收到时（把被控端的字节交给缓慢界面所花的时间不算；
-这项检查与写入并行进行）放开这条连接，并用令牌恢复隧道。被控端的隧道在此期间保持与服务的连接，
-最多等待 60 秒，接手恢复后的连接；恢复所开的会话悄然结束，下一个令牌仍绑定在隧道自己的会话上。
+双方均声明 `move` 时隧道支持**断线续传**：各自缓冲最多 16 MiB 未确认出站字节，每收 512 KiB 或 250 ms（至少每秒一次）发送 `got`（`n`）确认累计接收字节，恢复后先重传对方未确认字节。控制端静默 3 秒即自动在 60 秒内重拨恢复，被控端期间保持本地服务连接不中断。
 
 ## NanoKVM 会话
 
-会话可以不承载被控端的桌面，而承载经被控端的 NanoKVM USB 有线连接的电脑（[remote-services.md](remote-services.md)，“NanoKVM USB”）。
-对声明了 `nanokvm` 的被控端，控制端在 `client_hello` 中设置 `nanokvm: true`，并只请求 `use-nanokvm`；控制端从不把它发给没有声明 `nanokvm`
-的被控端，而是在第 2 帧之后就停下（`unsupported`）。被控端没有提供它的 NanoKVM（在询问任何人之前）或串口打不开时以 `service-down` 拒绝，
-另一个已连接时以 `busy` 拒绝；否则像对待任何权限一样准入它，不带续接令牌。此后会话像桌面会话一样运行——带有 `codecs`、`codec-offer`
-与确认的视频、输入事件、`actions`——作用于有线连接的电脑：被控端能发送采集卡自己的画面且控制端能解码时，编码清单加上 `mjpeg`
-（每帧一个 JPEG，都是关键帧），被控端提供 `ctrl-alt-del` 与 `wake`（按一下 Shift）两个操作，没有声音、剪贴板、文件、显示器列表或指针。
+协商 `nanokvm` 后，`client_hello` 置 `nanokvm: true` 并仅申请 `use-nanokvm`。未开启共享或串口打不开返回 `service-down`，已被占用返回 `busy`。NanoKVM 会话不签发恢复令牌，在 Linux/Windows 被控端向 `codec-offer` 追加 `mjpeg`（原始），提供 `ctrl-alt-del` 与 `wake` 操作，不含声音、剪贴板、文件、显示器列表与光标消息。
 
 ## 状态查看者
 
-会话可以不承载桌面，而查看被控端的状态（[remote-desktop.md](remote-desktop.md)，“被控端状态”）。对声明了 `status` 的被控端，控制端在
-`client_hello` 中发送 `watch: true`，并只请求 `see-status`；控制端从不把它发给没有声明 `status` 的被控端，而是在第 2 帧之后就停下
-（`unsupported`）。被控端只在“无需确认即可连接”开启、且正确的密码或密钥在其密码授予的权限之内时才准入查看者，从不询问其用户：其他情况一律以
-`denied` 拒绝。查看者的结果不带续接令牌。此后被控端每次采样都发送 `{"type": "system", at, uptime_s, cpu, memory, gpu, disk, disk_io,
-net, battery, services, offers}`，每 2 秒一次，此外只有 `ping`、`pong` 与 `bye`；没有视频、输入或其他消息。查看者在查看开始时以及每当速度改变时以
-`{"type": "pace", "slow": bool}` 说明它要的速度，所有查看者都要求 `slow` 时被控端每 5 秒采样一次；0.6.3 以前的被控端忽略它（每个声明了 `status`
-的被控端都忽略它不认识的消息类型），仍为 2 秒。`see-status` 离开密码授予的权限时，被控端以 `bye` 结束查看；15 秒内没有任何帧时，任一方都会关闭它。
+协商 `status` 后，`client_hello` 置 `watch: true` 并仅申请 `see-status`。被控端仅在密码/密钥自动授权内静默放行（不弹窗、不发恢复令牌），每 2 秒推送 `system` 采样（`at`、`uptime_s`、`cpu`、`memory`、`gpu`、`disk`、`disk_io`、`net`、`battery`、`services`、`offers`）；全部查看者均请求 `{"type": "pace", "slow": true}` 时放缓至每 5 秒。静默 15 秒或移除 `see-status` 授权即结束。
 
 ## 兼容性
 
-线路协议保持为 10；0.4.0 之后新增的能力通过声明告知，从不假定。`host_hello` 与 `client_hello` 携带 `features`，
-即一组标记；发送这一列表（即使为空）的版本会忽略它不认识的消息类型、权限名称与会话操作（包括来自旧版 1.x 对端的旧 `ai-*`
-消息；若非空的 `want` 中的权限全部未知，则以 `denied` 拒绝，而空的 `want: []` 仅登录会话仍正常准入），而 0.4.0 及更早
-的版本不发送该列表，遇到这些就会结束会话。因此较新的版本只向声明了相应标记的对端发送新的消息类型、新的权限（在
-`want` 或 `granted` 中）或新的拒绝原因；没有该列表即表示 0.4.0 的能力集合。两条问候消息其余部分不变，0.4.0
-也会忽略它不认识的字段，所以双方以共同具备的能力通信。`host_hello` 的 `name`（0.6.11）不需要标记：不认识它的版本会忽略它。协议版本不在本版本所支持范围（10 至 10）内的对端会被当作
-不兼容而拒绝。
+协议版本号保持为 `10`，所有扩展能力均通过双方 `features` 标记显式宣告。携带 `features` 的对端会安全忽略未知消息类型、权限名与操作（若非空 `want` 全部为未知权限则拒绝为 `denied`）。协议版本不在 `10..=10` 范围内的对端按 `incompatible` 拒绝。
 
-| 标记 | 带来 |
+| 标记 | 能力 |
 |---|---|
-| `key-login` | 使用 SSH 式密钥登录（[identity-and-access.md](identity-and-access.md)） |
-| `tunnel` | 通往被控端自身 SSH、远程桌面与 VNC 的隧道；权限 `use-ssh`、`use-rdp`、`use-vnc` |
-| `status` | 静默的状态查看者与 `system` 消息；权限 `see-status` |
-| `input-sync` | 控制端的 `sync` 输入事件（它按住的键与按钮） |
-| `wake` | `wake` 会话操作（被控端唤醒其显示器） |
-| `recovery` | 控制端的 `no-picture`；被控端 `video-start` 中的 `placeholder` 与其统计信息中的 `video` |
-| `nanokvm` | 经被控端的 NanoKVM USB 有线连接的电脑的会话（`client_hello` 的 `nanokvm`）；权限 `use-nanokvm` |
-| `resolution` | 控制端的分辨率选择（`quality` 的 `size`）；被控端 `video-start` 中的 `size` |
-| `custom-quality` | `quality` 的 `custom` 预设与百分比 |
-| `lock-after` | `lock-after`：被控端在会话结束时锁定屏幕（Windows 被控端） |
-| `move` | 迁移会话的恢复（`client_hello` 的 `move`）；可恢复的隧道与 `got`；健康的会话迁移到更好的路径（[networking.md](networking.md)，“切换路径”） |
-| `pq-kem` | 混合 X25519 + ML-KEM-1024 握手与传输（`host_hello` 的 `pq_kem`、第 3 帧的信封；见后量子加密） |
-| `pq-identity` | ML-DSA-65 设备签名（`pq_device_key`、`pq_signature`）及其固定 |
-| `multi-display` | `displays-watch`、以 `0x06` 标记的流、流消息上的 `stream` 与 `display`、指针的 `display` |
-| `quic-v1` | 多流 QUIC 传输（控制、视频与批量流，加上承载声音、光标与无偏 RTT 探测的 RFC 9221 不可靠数据报），各通道密钥由加密 `verdict` 中的 `media_key` 经 HKDF 派生 |
-| `kcp-v1` | 纯 Rust KCP-Turbo ARQ 传输，带独立控制/视频/批量流与不可靠数据报，与 QUIC 共用 UDP 端口 47310 |
-| `compact-ctrl` | 紧凑二进制控制帧（`0x08` RTT 探测/回声、`0x09` 光标、`0x0A` 帧确认） |
+| `key-login` | 授权登录密钥认证（[identity-and-access.md](identity-and-access.md)） |
+| `tunnel` | 回环服务隧道（`ssh`、`rdp`、`vnc`）及 `use-*` 权限 |
+| `status` | 静默状态查看者（`system`、`pace`、`see-status`） |
+| `input-sync` | 按下状态同步（`sync` 输入事件） |
+| `wake` | 专用 `wake` 唤醒操作 |
+| `recovery` | 查看器 `no-picture` 报告、`video-start.placeholder` 原因与 `stats.video` 状态 |
+| `nanokvm` | Sipeed NanoKVM USB 会话（`use-nanokvm`） |
+| `resolution` | 分辨率上限选择（`quality.size`、`video-start.size`） |
+| `custom-quality` | 自定义画质百分比（`10–2000%`） |
+| `lock-after` | Windows 被控端会话结束后自动锁屏 |
+| `move` | 会话热迁移、可恢复隧道（`got`）与健康会话主动切路（[networking.md](networking.md#切换路径)） |
+| `pq-kem` | 混合 X25519 + ML-KEM-1024 握手与双重密封传输 |
+| `pq-identity` | ML-DSA-65 设备签名及防降级固定 |
+| `multi-display` | 多显示器流 `displays-watch`、`0x06` 分块及按屏光标/指针路由 |
+| `quic-v1` | 多流 QUIC（BBR + 控制/视频/批量流 + RFC 9221 数据报）及 HKDF 分通道密钥 |
+| `kcp-v1` | 纯 Rust KCP-Turbo ARQ 多流与数据报传输，复用 UDP `47310` |
+| `compact-ctrl` | 紧凑二进制控制帧（`0x08` RTT、`0x09` 光标、`0x0A` 确认） |
+| `dynamic-display` | 动态分辨率调整与 macOS 虚拟视网膜显示器（`display-config`） |
 
-## 解码
+## 解析安全
 
-每一帧在读取前检查大小、在解析前先解密，并解析为固定类型；本版本不认识的消息类型或名称会被忽略（见“兼容性”），
-其他格式错误会关闭会话。协议带版本号：不在本版本所支持范围内的对端会以原因被拒绝。
-随机化测试向两端输入垃圾数据、错误分帧和截断的数据（也包括在真实的首条握手消息之后），以及损坏的身份备份：每个连接都会结束，
-不会 panic，损坏的备份也从不改变身份。
+所有入站帧均先校验长度再分配缓冲、先解密再反序列化为强类型 Rust 结构。未知的特性门控消息安全忽略，任何畸形帧直接断开会话而不触发 panic。随机化鲁棒性测试持续向握手、传输与身份备份解析器投喂截断、错帧与损坏数据，验证零崩溃且不破坏既有身份。

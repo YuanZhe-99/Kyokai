@@ -2,38 +2,43 @@
 
 ## 1. Scope
 
-`doc/en-us/` is authoritative. `doc/zh-cn/` mirrors it; interface strings live in the ARB
-catalogs (English, Simplified Chinese, Traditional Chinese, Japanese).
+`doc/en-us/` is the authoritative English documentation tree and `doc/zh-cn/` is its full Simplified Chinese mirror. User-interface strings live separately in the ARB localization catalogs (`locales/*.json`: English, Simplified Chinese, Traditional Chinese, and Japanese).
 
 ## 2. Structural parity
 
-Both trees contain the same files with the same number of headings, table rows and code blocks;
-code blocks are byte-identical. `go run ./tools/checkdocs` enforces this.
+Every language directory under `doc/` must contain the exact same Markdown files, with the exact same heading count, table row count, and byte-identical fenced code blocks. `go run ./tools/checkdocs` enforces this automatically in local verification and CI.
 
 ## 3. Never translated
 
-Code, commands, paths, config keys, identifiers, version numbers, permission names
-(`VIEW_SCREEN`, …), product and company names (Kyokai, EasyTier, MyGo, RustDesk)
-and protocol names (Noise, OPAQUE).
+Source code, CLI commands, file paths, TOML/JSON keys, Go/Rust package and symbol identifiers, version numbers, permission names (`view-screen`, `control-input`, …), protocol feature tokens (`pq-kem`, `multi-display`, …), product names (`Kyokai`, `EasyTier`, `MyGo`, `RustDesk`, `NanoKVM`, `Ghostty`), and cryptographic protocol names (`Noise`, `OPAQUE`, `ML-KEM-1024`, `ML-DSA-65`) always stay in their original form.
 
 ## 4. Style
 
-Plain, short sentences. Chinese text uses full-width punctuation, with a space between Chinese
-and Latin words only where it helps readability.
+Write clear, concise, idiomatic prose aimed at users and developers rather than word-for-word literal translations. Chinese text uses standard full-width punctuation, adding spaces around inline Latin words or numbers where it improves readability.
 
 ## 5. Glossary
 
 | English | 简体中文 |
 |---|---|
+| user guide | 用户指南 |
 | controller | 控制端 |
 | host | 被控端 |
 | Device ID | 设备 ID |
 | temporary password | 临时密码 |
 | permanent password | 固定密码 |
 | trusted device | 受信任设备 |
-| friendly name | 别名 |
+| known host | 已知主机（已知设备） |
+| friendly name | 别名（友好名称） |
 | centered column | 居中内容列 |
-| No privileges / Follow Kyokai / Background service (run modes) | 免授权 / 随界面 / 后台服务 |
+| run mode | 运行方式 |
+| No privileges | 免授权 |
+| Follow Kyokai / Follow GUI | 随界面 |
+| Background service | 后台服务 |
+| privileged helper | 特权助手 |
+| parked engine / session agent | 驻留引擎 / 会话代理 |
+| active seat / restricted token | 活动座席 / 受限令牌 |
+| operator | 操作者（operator） |
+| engine | 引擎 |
 | vendor logo | 厂商标志 |
 | permission | 权限 |
 | approval | 批准 |
@@ -48,17 +53,8 @@ and Latin words only where it helps readability.
 | unattended access | 无人值守访问 |
 | Passwords and keys / Ways to sign in / Connect without asking | 密码与密钥 / 登录方式 / 无需确认即可连接 |
 | connection (to a device) | 连接 |
-| engine | 引擎 |
-| privileged helper | 特权助手 |
-| run mode | 运行方式 |
-| parked engine / session agent | 驻留引擎 / 会话代理 |
-| active seat / restricted token | 活动座席 / 受限令牌 |
 | public key fingerprint | 公钥指纹 |
 | build key | 构建键 |
-| No privileges | 免授权 |
-| Follow GUI | 随界面 |
-| Background service | 后台服务 |
-| operator | 操作者（operator） |
 | network name / network secret | 网络名称 / 网络密钥 |
 | server address | 服务器地址 |
 | EasyTier node | EasyTier 节点 |
@@ -201,9 +197,11 @@ and Latin words only where it helps readability.
 | Allow gaps between displays | 允许显示器之间分开（留空隙） |
 | Beside the main window / Where they were last time | 在主窗口旁 / 上次用这个 Profile 时的位置 |
 | Scale the display's area / Keep the area, fit the picture | 按比例缩放显示器窗格 / 保持窗格大小，内容适应（Fit） |
+| Foldable Laptop Mode | 折叠屏笔记本模式 |
+| Virtual Retina display / Dynamic resize | 虚拟视网膜显示器 / 动态调整分辨率 |
 
 ## 6. Review checklist
 
-- Same files, headings, tables and code blocks in both trees.
+- Same files, headings, table rows, and byte-identical fenced code blocks in every language tree.
 - Glossary terms used consistently.
-- Links point to the same documents in each tree.
+- Relative links and section anchors resolve in every tree.

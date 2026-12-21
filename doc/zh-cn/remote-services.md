@@ -1,49 +1,30 @@
 # 远程服务
 
-控制端通过 Kyokai 会话中的隧道，到达被控端自身的 SSH 服务器、远程桌面或 VNC（macOS 上为屏幕共享），隧道通往被控端的回环地址。
-这些服务不在网络上监听任何东西：它们保持原样，只有 Kyokai 准入的人才能到达。被控端也可以提供经 NanoKVM USB 与它有线连接的电脑（[NanoKVM USB](#nanokvm-usb)）。
+控制端可通过 Kyokai 加密会话承载的隧道直达被控端回环地址上的 **SSH**、**远程桌面（RDP）** 或 **VNC / Apple 屏幕共享**服务，无需在被控端对外开放任何端口。被控端亦可共享通过 **Sipeed NanoKVM USB** 有线连接的另一台电脑（[NanoKVM USB](#nanokvm-usb)）。
 
-## 服务
+## 支持的服务
 
-| 服务 | 权限 | 被控端上的标准端口 |
+| 服务 | 所需权限 | 被控端默认回环端口 |
 |---|---|---|
-| `ssh` | `use-ssh` | 22 |
-| `rdp` | `use-rdp` | 3389 |
-| `vnc` | `use-vnc` | 5900 |
+| `ssh` | `use-ssh` | `22` |
+| `rdp` | `use-rdp` | `3389` |
+| `vnc` | `use-vnc` | `5900` |
 
-被控端连接 127.0.0.1，然后是 ::1，使用该服务的端口：标准端口，或者被控端用户在“访问”的“本机服务的端口”中设置的端口
-（`access.settings` 的 `{service_ports: {ssh?, rdp?, vnc?}}`，端口为 0 或未给出即标准端口；状态以 `service_ports`
-给出实际使用的端口）。建立 TCP 连接时控制端只指定服务。VNC 的本机 UDP 媒体另有限制（见下文）。主页卡片提供在这些端口上有应答的服务。由被控端用户打开服务（Windows 可选功能中的 SSH 或 macOS 的“远程登录”、
-远程桌面、某个 VNC 服务器或屏幕共享）；Kyokai 从不更改它们。
+被控端依次连接 `127.0.0.1` 与 `::1` 上的默认端口或用户在**设置 › 访问 › 本机服务的端口**中自定义的端口（`access.settings` `service_ports`，在 `status` 中回传）。控制端仅按服务名请求，无法指定任意 TCP 端口。Kyokai 从不修改系统服务配置，由被控端用户自行启用 OpenSSH/远程登录、RDP 或 VNC/屏幕共享；主页卡片会自动展示在这些端口上监听的服务。
 
 ## 准入
 
-每个服务都与其他权限一样是一项权限（[identity-and-access.md](identity-and-access.md)）：任何权限都不隐含另一个，隧道只请求它自己的那一项。
-它们列在“使用正确密码时”之下，默认关闭。在那里打开后，正确的 Kyokai 密码或一把可连接的密钥无需确认即可到达该服务，无人值守的被控端
-也是如此；关闭时会询问被控端用户，用户在确认中看到该服务，而无人在电脑前时隧道会被拒绝（`absent`）。既没有保存的密码也没有密钥的控制端
-会不带密码请求。
+每个服务拥有独立权限（[identity-and-access.md](identity-and-access.md)），在**密码正确时**下默认关闭。勾选后凭有效密码或授权密钥可直接放行（含无人值守主机）；未勾选时向被控端用户弹窗显示具体服务名（无人值守时返回 `absent`）。
 
-只有在被控端于 3 秒内到达其服务之后，隧道才会被准入；否则以 `service-down` 拒绝。被控端在 4 个桌面会话之外最多服务 8 条隧道（更多的以
-`busy` 拒绝）；每条隧道都像桌面会话一样让被控端保持唤醒，并在“已连接到本机”中连同服务一起显示。两台设备都声明了 `move`（0.6.15 及以后）时，隧道能挺过断开或静默的连接：控制端在 60 秒内经新的连接恢复它，其间被控端保持与服务的连接，任一方漏收的字节先重发，因此 SSH 外壳、文件复制或远程桌面画面会继续，客户端最多只察觉到一次停顿（[protocol.md](protocol.md)，“隧道”；[networking.md](networking.md)，“切换路径”）。对端较旧时，断开的隧道就此结束，由客户端重新连接。
+仅当被控端在 3 秒内成功连上本地服务时才放行隧道（不通返回 `service-down`）。被控端在 4 个桌面会话之外最多支持 **8 条并发隧道**（超出返回 `busy`），每条隧道均保持被控端唤醒并列在**已连接到此设备**中。双方支持 `move` 时，隧道在断网或切路后可在 60 秒内无缝续传，期间被控端保持本地服务套接字不断开并重传未确认字节（[protocol.md](protocol.md)、[networking.md](networking.md#切换路径)）。
 
-## 隧道
+## 隧道机制
 
-一个会话承载一条隧道（[protocol.md](protocol.md)，“隧道”）：控制端在问候消息中指明服务，只发给声明了 `tunnel` 的被控端，之后字节以带
-`0x05` 标记的明文传输。核心在服务与会话之间、会话与界面之间的字节流队列，每个方向容纳 32 块，每块最多 64 KiB。
-快速的服务会等待缓慢的读取方。60 秒内未收到对端任何帧的隧道会结束。在助手模式下，助手只转发字节，不解码任何内容。
+每条隧道运行在独立会话内（`0x05` 流帧，双向 32 × 64 KiB 有界缓冲背压，60 秒静默超时）。特权助手仅原样转发隧道字节而不做任何解析。
 
-本端关闭隧道会中断阻塞的写入。即使会话任务被取消，中继也会释放读取任务。服务读取任务结束后，桥接器最多等待 500 毫秒让队列中的字节写完，随后释放套接字。
-承载 SFTP 的 SSH 连接也遵循这些规则。引擎跳过已取消流的读包操作。RDP 与 VNC 为最后的写入留出一秒钟，超时后关闭底层连接。
-在接收循环开始前关闭 VNC 也会释放已协商的媒体流。取消 UDP 桥接时，视频与音频读取任务都会停止，空闲的套接字也会释放。
-
-只有 macOS 上的 `use-vnc` 隧道为 Apple 高性能屏幕共享承载本机 UDP 媒体，且仅在被控端 TCP 桥接器观测到 Apple 屏幕共享的明文 `RFB 003.889\n` 问候、并核实目标 UDP 套接字确属 Apple 媒体进程（`avconferenced`、`ScreensharingAgent` 或 `screensharingd`）后才放行（`tunnel::bridge_vnc_udp_verified`）。无法核实的端点一律关闭并丢弃数据报，普通 RFB TCP 画面继续工作；非 macOS 被控端不开启 VNC UDP 中继。桥接器同时限制通道数（最多两路）、端口范围（`>= 1024`）和数据报长度。这些数据报通过加密隧道传输，本地 API 使用类型为 18 的包，不参与字节确认，恢复时也不重传。
-
-在控制端，界面通过本地 API 的 `tunnel.open`（`{device_id, address?, service}`）打开隧道：引擎像桌面会话一样拨打被控端，有保存的密码时使用它，
-否则使用登录密钥，再否则不带密码请求；最多等待被控端 90 秒（可能会询问其用户）；然后答复 OK，此后连接双向以类型为 14 的包承载字节，直到
-任一方关闭。拒绝时会说明原因：`unsupported`（被控端没有声明隧道：没有向它请求任何东西）、`service-down`、`denied`、`timeout`、`absent`、
-`busy`、`password`、`rate-limited`、`unreachable`、`key-changed`、`wrong-device`、`incompatible`、
-`broken` 或 `closed`（在连接之前就已结束）。`localapi.Client.Tunnel` 以 `net.Conn` 返回这些字节。`kyokai-svc ctl tunnel
---device ID --service ssh` 把隧道接到它的标准输入与输出，供 OpenSSH 的 `ProxyCommand` 使用：
+- **优雅取消与排空**：本地关闭隧道可立即打断阻塞写入并释放读取器；本地服务读取端结束后允许最多 500 ms 排空待发队列（同样适用于承载 SFTP 的 SSH 连接）；RDP 与 VNC 关闭前给予 1 秒刷出收尾报文，提前关闭 VNC 也会立即释放已协商媒体流并停止 UDP 读取。
+- **经核验的 macOS VNC UDP 媒体**：仅在 macOS 被控端处理 `use-vnc` 隧道时，桥接器在观察到 TCP 上的 Apple 屏幕共享 `RFB 003.889\n` 握手问候且核验目标 UDP 端口确由 Apple 媒体守护进程（`avconferenced`、`ScreensharingAgent` 或 `screensharingd`）持有后，才启用用于 Apple 高性能屏幕共享的本地 UDP 转发（`tunnel::bridge_vnc_udp_verified`，线缆 `0x07` 帧 / 本地 API 包 `18`）。未通过核验一律失效关闭（不影响常规 TCP RFB 画面），通道数限 2 个、端口限 `>= 1024`、报文长度受限；非 macOS 被控端永不开放 VNC UDP 中继。
+- **本地 API 与命令行**：图形界面通过 `tunnel.open`（90 秒准入超时，包 `14` 传字节流、包 `18` 传 VNC UDP，`localapi.Client.Tunnel` 封装为 `net.Conn`）打开隧道。命令行支持映射到本地监听端口（`--listen PORT`）或通过标准输入输出对接 OpenSSH `ProxyCommand`：
 
 ```bash
 ssh -o ProxyCommand="kyokai-svc ctl tunnel --device 482916735 --service ssh" me@kyokai
@@ -51,161 +32,50 @@ ssh -o ProxyCommand="kyokai-svc ctl tunnel --device 482916735 --service ssh" me@
 
 ## 保存的登录信息
 
-控制端把每项服务在某个被控端上的登录信息保存在机密存储的 `saved.<设备 ID>` 下，与 Kyokai 密码以及被控端接受过的密钥放在一起
-（[identity-and-access.md](identity-and-access.md)，“保存的密码”）：SSH 为用户、密码或登录密钥，以及首次使用时固定的服务器密钥；远程桌面为
-用户、域与密码；VNC 为用户（Apple 的屏幕共享需要）与密码。
+控制端将各服务的登录信息加密保存在 `secrets.bin` 的 `saved.<设备 ID>` 下（与 Kyokai 密码和密钥并存）：SSH 用户名、认证方式、密码或密钥及首次固定的服务器主机密钥；RDP 用户名、域与密码；VNC 用户名与密码。
 
-| 请求 | 作用 |
+| 请求 | 行为 |
 |---|---|
-| `credentials.set`（`{device_id, service, credentials}`） | 替换该服务的登录信息——包括它的 `method`（`key`、`password`、`account` 或 `none`，随“记住”保存）与用户名——但未给出的密码或服务器密钥保持不变，空密码表示移除 |
-| `credentials.get`（`{device_id, service}`） | 回答它，包括密码；只为引擎的所有者或助手的操作者提供，供客户端在当时登录使用 |
-| `credentials.forget`（`{device_id, service?}`） | 忘记该服务的登录信息、被接受的密钥（`key`）、Kyokai 密码（`password`），或为该被控端保存的一切（不带服务） |
+| `credentials.set`（`{device_id, service, credentials}`） | 更新服务登录信息（`method`：`key`、`password`、`account` 或 `none`，含用户名/域）；省略密码或主机密钥保留原值，空密码清除 |
+| `credentials.get`（`{device_id, service}`） | 返回已保存凭据（含密码），仅在登录瞬间向引擎所有者或助手操作者开放 |
+| `credentials.forget`（`{device_id, service?}`） | 清除单项服务凭据、`key`、`password` 或该设备的全部已保存凭据 |
 
-状态只说明保存了哪些（`recent[].saved`：`password`、`key`、`ssh`、`rdp`、`vnc`），从不包含机密。私钥从不离开引擎：SSH 客户端通过
-`keys.sign` 签名（[identity-and-access.md](identity-and-access.md)，“密钥”）。
+状态快照仅暴露布尔标记（`recent[].saved`：`password`、`key`、`ssh`、`rdp`、`vnc`）。SSH 私钥永不离开 `kyokai-core`（通过 `keys.sign` 签名）。
 
-## 安全
+## 安全边界
 
-- 隧道到达的服务把它的回环地址当作被控端自己：对本机连接另眼相待的服务（来自 localhost 时不要密码）会把这份待遇给每个为它准入的控制端。
-  因此它的权限默认关闭，并会询问被控端用户。
-- 在远程桌面或 VNC 会话中，控制端通过被控端自己的服务工作，而不是 Kyokai 的采集与输入：“在屏幕采集中隐藏 Kyokai”以及对 Kyokai 窗口的保护
-  在那里不适用，控制端能做什么由该服务自己的登录决定。
-- 保存的服务密码留在引擎的存储中，只通过 `credentials.get`、在客户端登录时、为所有者或操作者到达界面的客户端；从不出现在状态或日志中
-  （[security.md](security.md)）。
-- NanoKVM USB 让获准连接的人操作有线连接的电脑的键盘和鼠标，包括登录界面和固件设置。共享默认关闭。
-  开启共享时，`use-nanokvm` 会加入密码授予的权限。被控端用户此后可单独关闭这项授权，要求每次确认。
+- 本机服务可能信任来自回环地址的连接，因此所有服务权限均默认不随密码自动授予。
+- 隧道内的 RDP 与 VNC 由被控端系统服务直接渲染并接收输入，不经过 Kyokai 的采集与输入过滤，因此**在屏幕采集中隐藏 Kyokai** 不生效，访问权限由对应系统服务自身认证控制。
+- 已保存的服务密码绝不写入状态或日志，且仅限所有者/操作者调用 `credentials.get` 读取。
+- NanoKVM USB 提供目标电脑完整的物理键鼠控制（含 BIOS/固件界面）；共享默认关闭，开启共享时会为密码授权点亮 `use-nanokvm`（用户仍可单独关闭该图块以要求每次确认）。
 
-## 客户端
+## 内置客户端
 
-界面的客户端（`internal/gui`：`remote.go`、`servicetab.go`、`ssh.go`、`desktops.go`、`screen.go`）运行在控制端，
-只经由隧道访问服务；服务小窗与桌面的小窗一样（[gui.md](gui.md)，“连接”）。
+内置客户端（`internal/gui`：`remote.go`、`servicetab.go`、`ssh.go`、`desktops.go`、`screen.go`；协议包 `internal/remotedesk`、`internal/rdp`、`internal/rfb`）严格只经由 Kyokai 隧道连接（仅在开发开关 `KYOKAI_DEV_SERVICES=1` 时使用本地桩）：
 
-- **小窗**（`openService`）。每打开一次 SSH 就是一个单独的小窗和连接，从第二个起编号（SSH 2、SSH 3），
-  受被控端最多 8 条隧道的限制；设备的远程桌面或 VNC 是它屏幕的一个会话，只有一个小窗，再次打开时显示它，已结束则重新连接。
-- **链接（`serviceLink`）。** `Open` 是隧道（经由引擎的 `tunnel.open`，一个承载该服务字节的 `net.Conn`）；
-  `Credential` 与 `SaveCredential` 即 `credentials.get` 与 `credentials.set`；`Keys` 与 `Sign` 即 `keys.list` 与
-  `keys.sign`。`credentials.get` 在客户端登录之前才调用；密码从应答直接交给客户端，绝不保存在界面的状态中。
-  `credentials.set` 替换某项服务已保存的登录信息。开发时 `KYOKAI_DEV_SERVICES=1` 用一个替身代替引擎：它连接
-  `127.0.0.1`（端口来自 `KYOKAI_DEV_SSH_PORT`、`KYOKAI_DEV_RDP_PORT`、`KYOKAI_DEV_VNC_PORT`），并把登录信息保存在内存中；
-  不能开隧道的引擎会被拒绝，绝不改用本机自己的端口。
-- **登录方式**（`signInMethods`、`signInPlan`）：小窗不会尝试用户没有选择的任何方式。该设备的这项服务没有记住的方式时
-  （第一次连接、关闭了“记住”，或 0.5.1 之前保存的登录信息），在打开任何隧道之前先显示表单：SSH 提供“密钥”（用户名加本设备的密钥）
-  或“密码”（用户名加密码）；VNC 提供“仅密码”、“用户名和密码”（Mac 的）或“无需登录”；远程桌面提供“用户名和密码”或“在远程屏幕上”。
-  通过表单登录成功且打开了“记住”时，连同方式一起保存（有密码的方式也保存密码），下次连接用同样的方式登录而不再询问；
-  关闭“记住”时只保留用户名与域，并忘记之前记住的方式。记住的方式失败，或“无需登录”遇到需要登录的服务器时，
-  再次显示表单并选中该方式。
-- **SSH**（`golang.org/x/crypto/ssh`），只用所选方式：“密钥”提供本设备的密钥——每个都是一个由引擎签名的
-  `ssh.Signer`（`keys.sign`，签的正是用户认证请求；RSA 使用 `rsa-sha2-512` 或 `rsa-sha2-256`），因此私钥从不到达界面——
-  且从不发送密码；“密码”从不提供密钥：密码也回答不回显的键盘交互提示，但服务器拒绝过一次后，同一连接中不会再发送第二次（Mac 对每次失败都约一分钟后才回应，
-  并记在来源地址上，而每条隧道的来源都是它自己的回环地址）。密钥交换之后，拒绝或连接被关闭都视为登录被拒绝，
-  直到 30 秒时限仍无回应则显示服务器没有回应。打开终端和启动外壳也计入这 30 秒。关闭小窗会中断阻塞的写入，移到其他窗口时保留外壳和文件传输队列。
-  服务器的密钥在第一次使用时固定（`Credentials.HostKey`，一行 authorized_keys 格式）；
-  密钥不同时，在发送任何密码之前就拒绝，只接受用户通过“信任新密钥”选中的那个密钥。此后同一连接中的每次密钥交换（重新协商密钥）
-  都必须出示第一次接受的那个密钥，否则连接结束。外壳使用 `xterm-256color` 的
-  PTY，并请求 `LANG`（界面语言的 UTF-8：`en_US`、`zh_CN`、`zh_TW` 或 `ja_JP`）与 `COLORTERM=truecolor`，服务器只按其
-  `AcceptEnv` 允许的接受（OpenSSH：`LANG` 与 `LC_*`）；MyGo 的终端（`plugins/terminal`，libghostty-vt）以隧道为其 `Conn`
-  显示它，其 `Resize` 发送窗口大小变化，采用为该设备选择的外观（[gui.md](gui.md)，“终端外观”）。其中的程序不能写入剪贴板（OSC 52）；Command 或 Control+点击只打开网页与邮件链接
-  （`http`、`https`、`mailto`，`ui.SafeToOpen`）：程序给出的其他目标（文件、共享或其他协议）都会被忽略。输入的密码在登录结束后即丢弃。其文件见[通过 SSH 传输文件](#通过-ssh-传输文件)。
-- **远程桌面**（复用代码，`internal/rdp`）：“用户名和密码”使用网络级身份验证（CredSSP 与 NTLMv2），“在远程屏幕上”只用
-  TLS，此时显示 Windows 的登录界面（只允许网络级身份验证的服务器会要求换一种方式）。有用户名或密码时只请求网络级身份验证：拒绝它或只选 TLS 的服务器得不到密码（`rdp.ErrNLAUnavailable`），表单会说明并建议“在远程屏幕上”；密码只在其后才放进 Client Info。图形管道在 macOS（VideoToolbox）和 Android 客户端库（NDK 的 MediaCodec，解码到 image reader）中使用 H.264，其他平台不使用。服务器的证书不固定即接受：
-  隧道是在经过认证的 Kyokai 会话中到达设备自己的端口。按键以扫描码发送。
-- **VNC**（复用代码，`internal/rfb`）：安全类型 None、VNC 密码（2），服务器提供时还有 Apple 的 Diffie-Hellman（30）、
-  RSA（33）与 SRP（36）用户名加密码登录；按键以 keysym 发送。已由他人登录的 Mac 共享其屏幕（控制台会话）。在 Windows 上，
-  TigerVNC 安装后即可使用；TightVNC 与 UltraVNC 会拒绝来自本机的连接，直到打开“Allow loopback connections”（TightVNC）
-  或 `AllowLoopback`（UltraVNC），并且需要 VNC 密码（UltraVNC：关闭 MS-Logon 与加密插件）；不支持 RealVNC Server 自己的登录方式（RA2），
-  只支持允许关闭加密时使用其 VNC 密码。小窗会说明是哪种情况：在问候之前就关闭的服务器（`rfb.ErrClosedBeforeGreeting`）
-  会提示回环设置，拒绝时显示服务器自己的原因（`rfb.RefusedError`），不提供任何受支持登录方式的服务器
-  （`rfb.ErrUnsupportedServer`，RFB 3.3 中超出一个字节、按整体命名的类型）会要求使用 VNC 密码认证。“仅密码”只向服务器请求 VNC 密码（2），“用户名和密码”只请求 Apple 的 SRP（36，或与 36 同时提供的 RSA 33），绝不退回 Diffie-Hellman（30）、单独的 RSA、VNC 密码或无安全验证，
-  否则密码会暴露给该端口上的应答者（只提供这些方式的 Mac 需要用“仅密码”）；“无需登录”只请求无安全验证；服务器的桌面每边超过 8192 或超过 3200 万像素时拒绝，
-  任一客户端无法读取的数据只结束该小窗并给出说明（panic 按小窗恢复）；需要登录而没得到的服务器会要求换一种方式，绝不先以空白信息尝试而被 Mac 记为一次失败；在登录过程中关闭连接的
-  服务器（`rfb.ErrSignInDropped`，Mac 对连续失败的做法）视为登录被拒绝。
-- **两种画面**（`screenClient`）：帧缓冲在协议的 goroutine 中转换为 RGBA，并在主线程显示——可适应窗口、在“原始大小”中按控制端
-  Retina/HiDPI 显示器 1:1 物理像素（关闭高清渲染时按 1:1 逻辑点）显示，或按小窗的物理 Retina/HiDPI 像素动态调整分辨率；“显示”菜单还提供
-  “高清渲染 (Retina / HiDPI)”、远端“缩放比例”（`自动`匹配控制端屏幕，或 `100%`–`300%`）、固定分辨率预设（`1280×720` 至 `3840×2160`）、
-  滚动方向（`标准` 或 `反向（自然滚动）`）、硬件编解码、音频开关（RDP 与本平台支持 AAC-ELD 解码时的 Apple 高性能屏幕共享）、多显示器切换与连接统计叠加层，按 `(设备, 服务)` 保存在 `gui.json`（`service_viewers`）中。工具栏在宽度允许时自动停靠到窗格标题栏中间，浮动时支持沿顶部横向拖动（`ToolbarAt`）、折叠（`Folded`），全屏时自动恢复浮动。Apple 屏幕共享虚拟显示器使用
-  2× Retina 密度并按 2× 合成光标，RDP 发送物理像素与 `DesktopScaleFactor`，标准 VNC（`ExtendedDesktopSize`）在 `自动` 缩放下保持 1:1 物理像素，在手动选择更高缩放比例时按 `100 / 缩放比例` 缩放桌面尺寸。指针与按键以对方桌面的像素发送，滚轮按每格 20 像素发送，触控板精确滚动保留像素级连续增量（Apple `0x17` 设 `flags = 2`）。在映射与翻译模式下，键盘抓取像桌面一样获取按键
-  （`App.takeKey`）；传统模式下按名称的键连同其修饰键发送，文字以文字发送；每种模式下，控制端的输入法在画面中都是关闭的，
-  与桌面的画面相同。小窗位于前台期间剪贴板的文本互通（前台定期轮询并跳过 Kyokai 自身机密、自动拉取 macOS 延迟承诺剪贴板并在标准 VNC 上支持 UTF-8，同步时在画面底部中央弹出自动消失的方向与内容摘要气泡）。“操作”中有“强制粘贴”（把本机剪贴板中的文本像按键一样键入：远程桌面经扫描码与 Unicode 按键事件，VNC 经 keysym）与 Ctrl+Alt+Del。
-  本地轮询与重新聚焦共用一个读取任务，后来的远端复制会使较慢的本地读取失效。界面用[本机标记](security.md#剪贴板)过滤自己的凭据复制。
-  本地或远端剪贴板发生变化后，RDP 会丢弃之前请求的文本回复。VNC 对普通和扩展剪贴板文本都执行 100 MiB 上限，Apple 剪贴板解压后的长度必须与声明一致。
-  RDP 在音频包之间保留不足一帧的采样余量，格式变化时重置，关闭会话时清除音频活动状态。
-  Apple 媒体音频为缺失的包等待最多 20 毫秒，最多缓存 32 个包。序列中连续出现多处缺口时，各包仍按原始到达时间计时。
-- **保存的登录信息**：见上面的登录方式；SSH 还保存第一次使用时固定的服务器密钥，密钥对记住的登录而言是新的时，
-  连同记住的方式与用户名一起保存。
+- **小窗规则**：每次打开 SSH 新建独立编号小窗（`SSH`、`SSH 2`…）；同一设备的 RDP 或 VNC 复用单个小窗。
+- **显式登录方式**：绝不盲目试探认证方式。无记忆方式时在拨号前先弹出表单：**SSH**（**密钥**或**密码**）、**VNC**（**仅密码**、Apple SRP **用户名和密码**或**无需登录**）、**RDP**（NLA **用户名和密码**或 TLS **在远程屏幕上**）。勾选**记住**在登录成功后保存，失败则重新展示表单。
+- **SSH（`golang.org/x/crypto/ssh` + `libghostty-vt`）**：密钥认证使用引擎签名的 `ssh.Signer`（`keys.sign`，支持 `rsa-sha2-512` / `rsa-sha2-256` / ECDSA / 历史 Ed25519），私钥永不进入界面进程。密码认证同时应答不回显的 keyboard-interactive 提示（同一连接拒绝一次后不再重复发送）。首次连接固定服务器主机密钥（`Credentials.HostKey`）并在每次重协商时复核，变更则阻断直至确认**信任新密钥**。握手、PTY（`xterm-256color`，请求 `LANG` 与 `COLORTERM=truecolor`）与启动 shell 共享 30 秒超时。禁用 OSC 52 写剪贴板，Ctrl/Cmd+单击仅放行 `http`、`https`、`mailto` 链接（`ui.SafeToOpen`）。关闭小窗可打断阻塞写，拆入独立窗口保持 shell 与文件队列不断。
+- **远程桌面（`internal/rdp`）**：**用户名和密码**强制要求 NLA（CredSSP + NTLMv2，对拒绝 NLA 的服务器返回 `rdp.ErrNLAUnavailable` 绝不降级明文发密码），**在远程屏幕上**使用纯 TLS。因传输层已由 Kyokai 端到端认证，直接信任隧道内的服务器证书。桌面全平台（Windows Media Foundation、macOS VideoToolbox、Linux FFmpeg）均通过零 cgo `kyokai_core` 解码 RDPGFX H.264/AVC420/AVC444，Android 通过 NDK `AMediaCodec` 解码，同时支持 ClearCodec、RemoteFX、NSCodec、Planar 与 Interleaved。按键按扫描码发送，音频跨包保留小数采样计数并在关闭时清除状态。
+- **VNC 与 Apple 屏幕共享（`internal/rfb`、`internal/rfb/media`、`internal/rfb/mvs`）**：支持无密码、VNC 密码（2）、`VeNCrypt`、`RSA-AES`、`Tight`/`Tight-JPEG`、`ExtendedDesktopSize`（`SetDesktopSize`）、Apple MVS 以及 Apple 高性能屏幕共享（`RFB 003.889` 经核验 macOS UDP 媒体传输 HEVC/H.264 分带与 AAC-ELD 音频，支持 20 ms 乱序等待与 32 包缓冲）。**用户名和密码**仅接受 Apple SRP（36，或配合 36 的 RSA 33）绝不降级。拒绝单边超 8192 px 或超 3200 万像素的桌面，按小窗捕获 panic 隔离畸形服务端数据；对拒绝回环的服务器（如默认禁回环的 TightVNC/UltraVNC）给出明确配置提示。
+- **统一画面查看器（`screenClient`）**：支持适应窗口、原始大小（HiDPI/Retina 1:1 物理像素）、动态调整分辨率、高 DPI（视网膜）、远程缩放（`自动`、`100%–300%`）、固定分辨率预设（`1280×720` 至 `3840×2160`）、滚动方向、硬件编解码开关、音频静音、多显示器切换、连接统计浮层及按 `(设备, 服务)` 持久化至 `gui.json`（`service_viewers`）。支持映射/翻译/传统键盘模式（关闭本地输入法）、连续触控板滚动、**键入剪贴板**、**Ctrl+Alt+Del** 与前台小窗文本剪贴板同步（450 ms 单读取轮询、重聚焦刷新、`clipboard.mine` 过滤、VNC 100 MiB 文本上限与 Apple 剪贴板解压长度核验）。
 
+### Android 端支持
 
-### 在 Android 上
-
-在 Android 上（`cmd/kyokai`），`internal/engine` 在同一进程内运行（`host.serve = "none"`），`internal/gui` 直接通过本地
-API 的隧道（`openTunnel`）驱动相同的 Go SSH（`sshDial`、`remoteFiles`）、远程桌面（`internal/rdp`，经 NDK
-`AMediaCodec` 解码 H.264）与 VNC（`internal/rfb`）客户端，用 `keys.sign` 为 SSH 密钥签名，并按与桌面相同的规则用
-`credentials.set` 保存登录信息。SSH 会话在软键盘上方提供扩展键栏（`Esc`、`Tab`、`Ctrl`、`Alt`、方向键、常用符号）以及“文件”面板（上传经
-`mygo.Dialog.Open`，下载经 `SaveCopy` 与 `Share`）。
+Android 直接在进程内本地 API 隧道上运行同一套 Go SSH（`sshDial`、`remoteFiles`）、RDP（`internal/rdp` + NDK `AMediaCodec` H.264）与 VNC（`internal/rfb`）客户端，复用 `keys.sign` 与 `credentials.set`。SSH 会话在软键盘上方提供扩展按键条（`Esc`、`Tab`、`Ctrl`、`Alt`、方向键、常用符号）与原生文件抽屉（`mygo.Dialog.Open`、`SaveCopy`、`Share`）。
 
 ## 通过 SSH 传输文件
 
-SSH 小窗的文件面板（标题栏的“文件”按钮；`internal/gui`：`sshfiles.go`、`sshpanel.go`）显示服务器上的文件，并通过该小窗自己的
-SSH 连接双向复制。它不另开隧道（不占用主机的 8 条），除 `use-ssh` 外不需要任何权限，能做的只限于登录的账户在服务器上能做的——
-也就是它的外壳本来就能触及的。主机一侧不发生任何变化：其引擎像转发外壳的字节一样经隧道转发这些字节。
+每个 SSH 小窗均内置**文件**面板（`sshfiles.go`、`sshpanel.go`），直接复用当前 SSH 连接（不额外占用 8 条隧道限额，也无需 `use-ssh` 之外的任何权限，严格受所登录 SSH 账户权限约束）：
 
-- **SFTP。** 面板第一次打开时，在小窗连接的一个通道上启动服务器的 `sftp` 子系统（`github.com/pkg/sftp`），从账户的主文件夹
-  （服务器的工作目录）开始。文件夹在展开时读取：文件夹在前，再按名称排序（不区分大小写）；以“.”开头的名称只在“显示隐藏文件”时出现
-  （`gui.json` 的 `hidden_files`）。它可以新建文件夹（“新建文件夹”，然后“新建文件夹 2”…）、重命名（名称已被占用时拒绝，空名称及含
-  `/`、`\` 或 NUL 的名称也拒绝）、确认后删除（文件夹连同其中的全部内容）、上传文件与文件夹（选择，或拖放到树中的文件夹上，或拖到树上即
-  当前显示的文件夹）以及下载它们，下载到主文件夹中的“下载”文件夹（不存在时创建），或用“下载到…”选择的文件夹。服务器给出的每个名称
-  都必须是这台电脑上的普通名称（`localName`：不含 `/`、`\`、NUL，不是 `.` 或 `..`；在 Windows 上也不能是设备名，不含 `:`，结尾不能是点或空格）：
-  下载内容中有其他名称时，下载失败并提示“那里有个名称在这台电脑上不能用作文件名”，所选文件夹之外不会写入任何内容。下载的文件带有系统对外来文件的
-  标记（Windows 上的 Mark of the Web、macOS 上的隔离属性），运行前系统会先询问。列出文件夹会随连接结束，最长一分钟。“在终端中打开”只在
-  文件夹名不会被任何外壳读成更多内容时才输入 `cd`（不含控制字符；在 Windows 上不含 `"`、`$`、`` ` ``、`%` 或 PowerShell 视同 `"` 的弯引号），否则会说明原因。
-- **SCP。** 服务器拒绝 SFTP 子系统时，面板会说明，并改用 SCP 按路径复制，一次一个文件（`scp -f path`、`scp -t folder`；拒绝文件夹）：
-  输入的路径会被下载（服务器必须发来正是这个名称的文件），选择的文件上传到所输入路径所在的文件夹（以 `/` 结尾的路径即该文件夹本身），并替换那里的同名文件，因为 SCP 无法先查看。
-  路径按服务器的外壳加引号：Windows 主机（按设备自报的系统）用双引号，其他用单引号，开头的 `~/` 留给外壳展开。
-- **传输**按请求的顺序一次一个进行。“传输”逐项列出进度与速度：等待或进行中时可“取消”，下载完成后可“在文件夹中显示”，失败或取消后可“重试”——
-  这是用户请求的一次新传输：不会自行续传或重发。取消排队中的传输不会改动目标，空文件也一样。
-  每次下载都在目标文件夹中新建独立的临时文件，字节数相符且文件成功关闭后才替换目标。SCP 还要等最终确认和命令成功退出。
-  SFTP 上传先写入服务器上的临时文件，核对字节数后再重命名。服务器不支持重命名覆盖时，替换失败并保留原文件。断线可能导致服务器上的临时文件无法清理。
-  SFTP 传输使用同一连接上的独立通道，取消时可中断阻塞的请求。服务器拒绝额外通道时，传输与文件浏览共用通道，取消可能需要等待服务器回复。
-  替换文件夹仍会先删除原文件夹再复制内容，取消无法还原原文件夹。
-  SCP 上传直接写入目标，中断时由服务器决定如何清理。
-  文件或文件夹要去的地方名称已被占用时，会在小窗上询问：替换（那里的文件夹被替换，从不合并；文件从不替换文件夹，文件夹也不替换文件，
-  而是放在旁边）、保留两者（`name (2).ext`）或跳过，可只针对这一项，也可针对同一操作的其余项。下载的文件夹内，只差大小写而落到同一个文件的名称
-  会并排放置，从不覆盖。树中，正在上传的路径标记为 ↑，已下载的为 ↓，传输失败的为 !。
-- 小窗的连接结束时，其传输随之结束；下一次连接从空的面板开始。
+- **SFTP（`github.com/pkg/sftp`）**：首次展开面板时惰性启动 `sftp` 子系统，从主目录按需加载目录树（文件夹优先、忽略大小写；点文件由**显示隐藏文件**控制）。支持新建文件夹、重命名、确认后递归删除、拖放或选取上传以及下载至 `Downloads` 或**下载到…**。每个下载文件名均经本机合法性校验（`localName`，拒绝路径穿越、分隔符、NUL 及 Windows 保留名/字符）并附加系统来源标记（Windows Mark of the Web / macOS quarantine）。**在终端中打开**安全转义路径并拒绝含危险元字符的目录名。
+- **SCP 回退**：服务器未开启 SFTP 时自动转为按路径的单文件 `scp -f` / `scp -t` 传输，按目标系统自动使用单/双引号转义并保留开头 `~/` 展开。
+- **传输可靠性**：任务按队列顺序在独立 SFTP 通道（若服务器允许）执行，使取消操作能立即中断卡死请求而不阻塞目录浏览。下载先写入目标目录唯一临时文件，校验完整字节数、关闭成功（SCP 还须确认结束应答与退出码）后再原子替换；SFTP 上传同样在远端临时文件核验字节数后重命名。重名时弹窗选择**替换**、**保留两者**（`name (2).ext`）或**跳过**（可应用于本次全部），不合并目录、不跨类型覆盖，并在大小写不敏感文件系统上自动避开同名碰撞。SSH 断开时活动传输一并终止。
 
 ## NanoKVM USB
 
-被控端可以提供经 Sipeed 的 NanoKVM USB 与它有线连接的电脑：一块 UVC 采集卡采集那台电脑的 HDMI 输出，一颗 CH340 串口芯片
-通过其 USB 键盘和鼠标为它输入（CH9329 的命令帧，57,600 波特）。控制端在单独的小窗中像桌面一样查看并操作那台电脑；被控端自己的
-屏幕、输入、声音或剪贴板都不会到达它。
+接入 **Sipeed NanoKVM USB** 的被控端可将有线目标电脑的 HDMI 画面（UVC 采集卡）与 USB HID 键鼠（CH340 串口，57,600 波特 CH9329 协议）独立呈现给本机或远端控制端，与被控端自身桌面、剪贴板和声音完全隔离：
 
-- **选择。** 在“访问”的“NanoKVM USB”中，被控端用户选择采集卡与串口，并打开“提供给其他设备”（`access.settings`
-  `{nanokvm: {on, video, serial, layout}}`，`layout` 为 `us`、`uk`、`de` 或 `fr`；两者未选齐时打开会被拒绝；状态以 `nanokvm` 给出）。
-  `nanokvm.devices` 列出本机的采集卡与 USB 串口（`{video, serial, suggested}`，每个端口为 `{id, name, nanokvm}`），并建议
-  看起来属于同一台 NanoKVM 的那一对：同一集线器上的 MacroSilicon 采集芯片（USB 厂商 345F）与 CH340（1A86:7523），或者各只有
-  一个时的那两个。Linux 从 sysfs 列出 V4L2 采集节点与 `ttyUSB`/`ttyACM` 串口；Windows 列出 Media Foundation 的视频采集设备与
-  “端口”类设备，按它们在设备树中所在的集线器配对；macOS 列出 AVFoundation 的外部设备与 `/dev/cu.usbserial*`、
-  `/dev/cu.wchusbserial*`、`/dev/cu.usbmodem*`，只在各有一个时配对。被控端用户打开之前，什么都不提供。
-- **在本机上。** 选好设备后（无论是否提供给其他设备），本机用户自己也能打开它，不需要网络会话、密码或权限：向本机自己的设备 ID
-  发送带 `nanokvm` 的 `session.connect`（`session::local_kvm`），会列出一个控制端会话，其被控端一侧运行在同一个引擎中，两者在内存中相连。
-  它的“自动”就是原始（被控端能发送时）：既不编码，也不经网络发送。被控端用户永远优先：控制端的 NanoKVM 会话已连接时，请求答复
-  `nanokvm-in-use`；带 `take_over` 时先结束那个会话，等串口空出后再打开（最多 3 秒，否则为 `service-down`）；本机打开或正在打开期间，
-  请求它的控制端得到 `busy`。主页“本机”卡片（打开）、“访问”（打开）、+ 选择器的“这台电脑”一行与搜索都能打开它，小窗名为“这台电脑”。
-- **准入。** 它的权限是 `use-nanokvm`，像服务一样单独请求。提供它就是让正确的密码或已授权的登录密钥使用它：打开“提供给其他设备”会把
-  `use-nanokvm` 加入“使用正确密码时”（其图块仍可单独更改），关闭则将其移除（`Access::set_nanokvm`）；没有密码或密钥时会询问被控端用户。没有提供它的被控端在询问任何人之前
-  以 `service-down` 拒绝，串口打不开（被其他程序占用、没有权限）时也是如此；同一时间只有一个会话（`busy`）。它的裁决不带续接
-  令牌：断开的会话就此结束，由查看窗口重新连接。控制端只向声明了 `nanokvm` 的被控端在问候消息中指明它（[protocol.md](protocol.md)，
-  “NanoKVM 会话”）；被控端的状态采样带有 `nanokvm` 且保存的登录信息授予它时，主页卡片与 + 选择器提供它。
-- **画面。** 被控端以 1920×1080 或采集卡给出的尺寸、以它最快的帧率读取采集卡的 MJPEG（Linux 上为 V4L2，Windows 上为 Media
-  Foundation；macOS 上为 AVFoundation，由它解码）；不是一个完整 JPEG 的画面（刚打开后的最初几帧）会被丢弃。默认解码它们
-  （zune-jpeg），并像屏幕一样以查看窗口选择的编码器编码，使用同样的 QoS 与确认，未变化的画面不再编码。**原始**——编码器
-  `mjpeg`，由 Linux 或 Windows 被控端提供给能解码它的控制端，“自动”从不选它——按采集卡给出的样子发送 JPEG，每一帧都是关键帧，
-  帧率不超过查看窗口的上限：被控端不编码，也没有二次压缩，但 1080p 时约需 50 到 120 Mbit/s，且没有码率控制，适合本地网络。
-  打不开的采集卡显示占位图 `nanokvm`，并像屏幕一样重试。
-- **输入。** 按位置的按键以 USB 用法码发给有线连接的电脑（美式布局的位置，由它自己的布局解读），按名称的按键连同其修饰键，文字
-  按有线连接的电脑的键盘布局输入——NanoKVM USB 下的“键盘布局”：美式（与以前相同）、英式、德语（QWERTZ）或法语（AZERTY），配合 Shift 或 AltGr；
-  在那里没有按键的字符和只能用死键输入的字符会被跳过——，指针在画面上用绝对坐标（0–4095），带三个按键与滚轮。串口繁忙时
-  （它每秒约传 400 帧）指针移动会被合并；按下、松开与按键从不合并。被控端每秒询问一次设备那台电脑的状态（GET_INFO）：在字母或
-  小键盘按键之前，让它的 Caps Lock 与 Num Lock 与控制端一致，与桌面相同。“操作”中有“强制粘贴”（作为文字，见上）、Ctrl+Alt+Del 与“唤醒”（按一下 Shift）；会话
-  结束时松开所有按住的键。
-- **平台。** 在 Linux 上，引擎的用户需要能访问采集卡（`video` 组，或所在座席）与串口（`dialout`；Arch 上为 `uucp`）。macOS 在第一次
-  打开采集卡时请求“摄像头”权限（`NSCameraUsageDescription` 与 `com.apple.security.device.camera`）。在助手模式下由引擎自己打开这些设备。
+- **设备发现与配置**：**设置 › 访问 › NanoKVM USB**（`nanokvm.devices`）自动枚举采集卡与 USB 串口（Linux V4L2 + `ttyUSB`/`ttyACM`、Windows Media Foundation + 端口按 USB Hub 配对、macOS AVFoundation + `/dev/cu.usbserial*`/`cu.wchusbserial*`/`cu.usbmodem*`），推荐匹配的 MacroSilicon（`345F`）与 CH340（`1A86:7523`）组合，并设置目标电脑键盘布局（`us`、`uk`、`de`、`fr`）。
+- **本机与远程使用**：被控端自身无需网络或密码即可直接本地打开（`session::local_kvm`，默认走原始 MJPEG，本地**接管**优先于远端控制端）。开启**提供给其他设备**后广播 `nanokvm` 并将 `use-nanokvm` 加入密码授权（同时仅允许一个会话，冲突返回 `busy`）。
+- **画面与输入**：采集卡以 MJPEG 输出（最高 1080p/50 fps、1440p/30、720p/60），默认用 `zune-jpeg` 解码后按查看器协商编码重新压缩；Linux 与 Windows 被控端还支持选择**原始（MJPEG）**直出采集卡 JPEG 帧（局域网约 50–120 Mbit/s，零二次压缩）。支持按位置发送 USB HID 键码、按目标布局键入文本、绝对指针（`0–4095`）与滚轮（串口忙时合并移动事件至 ~400 帧/秒，按下/释放/按键永不丢弃）、每秒 `GET_INFO` 同步大小写/数字锁灯、**键入剪贴板**、**Ctrl+Alt+Del** 与**唤醒**。Linux 运行用户需加入 `video` 与 `dialout`（或 `uucp`）组；macOS 首次打开会请求相机权限。

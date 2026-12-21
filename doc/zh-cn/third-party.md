@@ -1,36 +1,34 @@
-# 第三方代码
+# 第三方组件与开源许可
 
-Kyokai 采用 AGPL-3.0-only 许可。本清单列出它复用或内嵌的每个上游、用到了什么以及由此产生的义务。
-声明文本本身在 `THIRD_PARTY_NOTICES.md` 中。
+Kyokai 采用 **AGPL-3.0-only**（`LICENSE`）许可。本清单汇总项目复用、本地引入或内嵌的全部第三方组件、许可证、本地改动及分发合规义务。完整声明文本见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)。
 
-## 清单
+## 组件清单
 
-| 组件 | 仓库与版本 | 用途 | 许可证 | 修改 | 义务 |
+| 组件 | 仓库与版本 | 用途 | 许可证 | 本地改动 | 分发义务 |
 |---|---|---|---|---|---|
-| MyGo | `egoist/mygo` v1.0.0-beta.14 | 界面框架、打包、更新器、加载指示器 | MIT | 无 | 保留版权声明。内嵌的 Kage 编译器与 MingCute 图标为 Apache-2.0。加载插件沿用 loading-dev（MIT，Jakub Krehel） |
-| MyGo-UI | `YuanZhe-99/MyGo-UI` v0.1.1 | 窗口控件、表单、导航、浮窗、主题与引导 | MIT | Kyokai 提供翻译、图标、会话操作与输入处理 | 随附版权和许可声明 |
-| MyGo-Helper | `YuanZhe-99/MyGo-Helper` v0.1.0 | `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | Kyokai 提供自己的发布公钥、文件名、请求权限、系统服务注册和原生代理桥接 | 随附版权和许可声明 |
-| Easytier-MyGo 的文件 | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/version` 的写法、MyGo 维护技能、工作规范、厂商标志匹配（`internal/gui/vendorlogo.go`）和原有助手接入代码（`internal/helper`） | GPL-3.0，由其作者以 AGPL-3.0 重新授权 | 调整名称与注释。匹配改为读取设备的说明 | 只需遵守 Kyokai 自身的许可证 |
-| 厂商标志 | Simple Icons 与 Wikimedia Commons，经由 EasyTier MyGo | 设备头像（`internal/gui/assets/logos/`） | CC0 1.0（18 个文件）、公有领域（1 个）；均为其所有者的商标 | 无 | 保留 `SOURCES.md`；只作指名性使用，所有者要求时移除 |
-| EasyTier | `EasyTier/EasyTier` v2.7.1，提交 `0d9c52b` | P2P 网络，内嵌于引擎的核心库 | LGPL-3.0 | `thunk-rs` 被空操作 crate 取代。在 Windows 上 `scripts/core-cargo.sh` 省去 `easytier-proto` 构建时的下载器，使用外部 protoc | 随附 LGPL 与 GPL 文本及源码位置。Kyokai 自身源码公开，用户可以重新链接 |
-| EasyTier 发布版本 | `EasyTier/EasyTier` 2.6 与 2.7 发布（`easytier-core`、`easytier-cli` 及其库） | 网络可运行的官方核心，选中时由引擎从 GitHub 下载，从不随 Kyokai 分发 | LGPL-3.0 | 无 | 对 Kyokai 无：它们不随 Kyokai 分发；EasyTier 自己的声明随每个发布提供 |
-| smoltcp | `smoltcp-rs/smoltcp` 0.14.0，提交 `cbfe05f835cfc75bf781addc1c0eb2e1a0df1ea3`（crates.io 上的发布），内置于 `core/third_party/smoltcp` | EasyTier 的进程内 TCP/IP 协议栈，承载 Kyokai 网络上的每个会话；Kyokai 启用其 CUBIC 拥塞控制 | 0BSD | 重传超时的下限 `RTTE_MIN_RTO` 为 200 毫秒而不是 1000；选择性确认丢包恢复，每个确认最多报告三个区间；CUBIC 按确认的字节数增长，遇到背后没有排队的丢包时窗口只减小十分之一而不是 30 %（`src/socket/tcp.rs` 与 `src/socket/tcp/congestion/cubic.rs`，每处修改都标有 `Kyokai:`；`KYOKAI.md` 列出它们并说明如何更新） | 无（0BSD 不要求保留声明）；其许可证文本随源代码提供 |
-| arboard | `1Password/arboard` 3.7.0 | 剪贴板（文本与图片，借助 `image` crate） | MIT OR Apache-2.0；其 Windows 依赖 `clipboard-win` 与 `error-code` 为 BSL-1.0 | 无 | 其声明随 `RUST_LICENSES.txt` 提供 |
-| RustCrypto 后量子 crate | `RustCrypto` `ml-kem` 0.3.7、`ml-dsa` 0.1.3、`hkdf` 0.13.0 | 混合 ML-KEM-1024 会话、ML-DSA-65 身份与登录密钥（`core/kyokai-core/src/pq.rs`） | MIT OR Apache-2.0 | 无 | 其声明随 `RUST_LICENSES.txt` 提供 |
-| CIRCL | `cloudflare/circl` v1.6.5 | 助手程序包的 ML-DSA-65 签名与验证（`internal/bundlesig`、`tools/sign`），以及界面中的 ML-DSA-65 公钥 | BSD-3-Clause | 无 | 保留版权声明 |
-| cros-codecs、cros-libva | `chromeos/cros-codecs` 0.0.6、`chromeos/cros-libva` 0.0.12 | Linux 被控端的 VA-API：`cros-codecs` 的 H.264 编码器，以及 `cros-libva` 的 libva 绑定（核心构建时生成），HEVC 编码器直接调用它；链接进核心；libva 本身（MIT，Intel）用系统的，随核心加载 | BSD-3-Clause | 无 | 其声明随 `RUST_LICENSES.txt` 提供 |
-| FFmpeg | 系统的 `libavcodec`（58 到 62），不随应用提供；另从 `libavcodec/aactab.c` 提取的静态 AAC-ELD 哈夫曼、比例因子带与 480 采样合成窗表（`core/kyokai-core/src/aac_eld_tables.rs`） | Linux 查看窗口中的 H.264 与 HEVC 解码（运行时加载）、参照 FFmpeg `hevc_vaapi` 设计，以及 Windows、Android 与 Linux 回退路径上用于 Apple 屏幕共享音频的内置纯 Rust ISO/IEC 14496-3 AAC-ELD（`AOT 39`）软解 | LGPL-2.1+（与 AGPL-3.0-only 兼容） | 仅提取静态查表（`aac_eld_tables.rs`）；不随应用分发或链接任何 FFmpeg 二进制 | 在 `aac_eld_tables.rs` 保留 LGPL-2.1+ 来源声明并按 AGPL-3.0-only 提供 Kyokai 对应源码 |
-| libvpx | `webmproject/libvpx` 1.16.0，由 vcpkg 构建（`microsoft/vcpkg` 2026.10.16，提交 `5d4a3dc`，启用其 `realtime` 特性） | 软件 VP8 与 VP9，静态链接进核心 | BSD-3-Clause，附 Google 的额外专利授权 | 无 | 随附 `libvpx-LICENSE.txt` 与 `libvpx-PATENTS.txt`（`third_party/licenses`） |
-| Opus | `xiph/opus` 1.6.1，由 vcpkg 构建（同一提交） | 被控端的声音（48 kHz 立体声，20 毫秒一包），静态链接进核心 | BSD-3-Clause | 无（vcpkg 移植） | 随附 `opus-LICENSE.txt`（`third_party/licenses`）；Opus 另有其贡献者提供的免版税专利许可 |
-| libaom | `aomedia/aom` 3.15.2，由 vcpkg 构建（同一提交） | 软件 AV1，静态链接进核心 | BSD-2-Clause，附 Alliance for Open Media Patent License 1.0 | 无（vcpkg 移植自带的补丁） | 随附 `libaom-LICENSE.txt` 与 `libaom-PATENTS.txt`（`third_party/licenses`）；对就 AV1 提出专利主张的被许可人，专利许可终止 |
-| RustDesk | `rustdesk/rustdesk` 1.5.5，提交 `c8fcee5` | Windows 屏幕采集：`core/third_party/rustdesk-dxgi` 中的 `libs/scrap/src/dxgi/{mod,gdi,hdr}.rs`（去掉 Magnification 模块，日志改用 `log`，scrap 的类型与 libyuv 的旋转放在一个 shim 中；Kyokai 自己的 GPU 处理在复制前缩放并转正画面，即 `dxgi/scale.rs` 及其测试，每种尺寸一个暂存纹理，GDI 的位图自上而下读取，并记下每帧取到的时间）；视频 QoS：`core/third_party/rustdesk-qos` 中的 `src/server/video_qos.rs` 及其测试（它所需的 server 模块与 scrap 内容放在一个 shim 中，其余未改）。软件编解码器：`core/third_party/rustdesk-codec` 中的 `libs/scrap/src/common/{vpxcodec,vpx,aom}.rs` 及绑定头文件 `libs/scrap/src/bindings/{vpx,aom}_ffi.h`（与 `hbb_common` 和 RustDesk 的 protobuf 消息解耦，绑定预先生成，增加强制关键帧与码率设置，libvpx 不做前瞻，去掉 libyuv 转换；`common/mod.rs` 与 `codec.rs` 中的错误类型、调用宏与画面类型放在 crate 根中）。只参照设计、未复制代码的部分：由 SYSTEM 服务在控制台会话中启动的会话代理、用 `SendSAS` 发送 Ctrl+Alt+Del、以不参与采集的窗口实现隐私模式、GDI 回退的用法以及会话操作；键盘模式随后加入 | AGPL-3.0 | 每个复用文件保留原文件头，并加上 “Modified by Kyokai” 说明 | 提供对应源码，远程用户也包括在内 |
-| open-screen-sharing | `nekohasekai/open-screen-sharing`，提交 `5137abb` | 内置的远程桌面、Apple 屏幕共享与 VNC 客户端：`internal/rdp`（含 `codec/*` 与 `ntlm`）、`internal/rfb`（含 `media/` 与 `mvs/`）、`internal/bgra`、`internal/outbox` | GPL-3.0-or-later，附加条款：未经事先同意，衍生作品不得使用该应用的名称或暗示与其有关联 | 只保留客户端：去掉 rdpeudp、multitransport、磁盘上的图形缓存、RFB 服务器、文件复制与 Kerberos；`sagernet/sing` 换成标准库（`internal/exceptions`）；通过 `Conn`/`DialConn`/`PacketDialer` 将 TCP 与 Apple 高性能 UDP 经 Kyokai 加密会话隧道转发；桌面端 H.264/HEVC 解码桥接至 `kyokai_core` ABI v9；新增 `Tight`/`Tight-JPEG` 与 `SetDesktopSize`；RDP 客户端以 Kyokai 自称；每个文件保留来源文件头并加上 “Modified by Kyokai” 说明 | GPL-3.0 的条款，由 Kyokai 的 AGPL-3.0 源码满足；产品中绝不出现上游的名称（只出现在来源文件头与这些记录中）；随附 `open-screen-sharing-LICENSE.txt` 与 `GPL-3.0.txt` |
-| NanoKVM-USB | `sipeed/NanoKVM-USB`，提交 `1d1dd5e` | 仅作为设计参照，未复制代码：CH9329 命令帧、键盘与绝对指针报告、速率与 GET_INFO 的应答（`core/kyokai-core/src/kvm.rs`） | GPL-3.0 | 无（未复制任何内容） | 无 |
-| libghostty-vt | `ghostty-org/ghostty`，经由 MyGo 的终端插件（MyGo 发布的构建） | SSH 终端的模拟器，运行时加载 | MIT | 无 | 保留版权声明 |
-| pkg/sftp | `pkg/sftp` v1.13.13，含 `kr/fs` v0.1.0 | SSH 小窗通过 SFTP 传输文件（`internal/gui/sshfiles.go`） | BSD-2-Clause（`kr/fs`：BSD-3-Clause） | 无 | 保留版权声明 |
-| Ghostty 的主题 | iTerm2-Color-Schemes，即 MyGo 终端插件所绑定的 Ghostty 附带的版本 | 可供选择的 SSH 终端主题 | MIT | 无 | 保留版权声明 |
+| **MyGo** | `egoist/mygo` v1.0.0-beta.14 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
+| **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.1.1 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
+| **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.0 | 共享 `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | 由 Kyokai 提供发布公钥、文件白名单、请求作用域、服务注册与原生桥接 | 随附版权与许可声明 |
+| **Easytier-MyGo 复用代码** | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/version` 模式、厂商标志匹配器（`internal/gui/vendorlogo.go`）与初始助手集成 | GPL-3.0（经同一作者在此重新授权为 AGPL-3.0） | 调整命名、注释及设备描述匹配规则 | 遵循 Kyokai 的 AGPL-3.0-only 许可 |
+| **厂商标志** | Simple Icons 与 Wikimedia Commons | 设备头像（`internal/gui/assets/logos/`） | CC0 1.0（19 个文件）、公有领域（1 个文件）；各自商标归其权利人所有 | 无 | 保留 `SOURCES.md`；仅作指称性设备识别，如商标权利人要求立即移除 |
+| **EasyTier** | `EasyTier/EasyTier` v2.7.1（提交 `0d9c52b`） | 内嵌于 `kyokai-core` 的 P2P 组网引擎 | LGPL-3.0 | 以 `core/third_party/thunk-noop` 替代 `thunk-rs`；Windows 通过 `scripts/core-cargo.sh` 使用外部 `protoc` | 随附 LGPL-3.0 与 GPL-3.0 文本及源码地址；公开源码支持重新链接 |
+| **官方 EasyTier 发布版** | `EasyTier/EasyTier` 2.6 / 2.7 发布版 | 用户按需从 GitHub 下载的可选外部核心（不随安装包分发） | LGPL-3.0 | 无 | 未随 Kyokai 分发；上游随发布包提供自身声明 |
+| **smoltcp** | `smoltcp-rs/smoltcp` 0.14.0（提交 `cbfe05f835cfc75bf781addc1c0eb2e1a0df1ea3`） | EasyTier 进程内 TCP/IP 协议栈（`core/third_party/smoltcp`） | 0BSD | 针对交互式弱网修改（200 ms 最低 RTO、RFC 6675 SACK、字节计数 CUBIC 随机丢包调优、RFC 8985 尾包探测；详见 `KYOKAI.md`） | 源码中保留许可文本 |
+| **arboard** | `1Password/arboard` 3.7.0 | 跨平台剪贴板辅助库（Windows 依赖 `clipboard-win` / `error-code` BSL-1.0） | MIT OR Apache-2.0 | 无 | 声明汇总于 `RUST_LICENSES.txt` |
+| **RustCrypto 后量子 crate** | `ml-kem` 0.3.7、`ml-dsa` 0.1.3、`hkdf` 0.13.0 | 混合 ML-KEM-1024 会话与 ML-DSA-65 设备/登录密钥（`core/kyokai-core/src/pq.rs`） | MIT OR Apache-2.0 | 无 | 声明汇总于 `RUST_LICENSES.txt` |
+| **CIRCL** | `cloudflare/circl` v1.6.5 | 特权助手 ML-DSA-65 签名/验签与界面公钥解析 | BSD-3-Clause | 无 | 随附版权声明 |
+| **cros-codecs / cros-libva** | `chromeos/cros-codecs` 0.0.6、`chromeos/cros-libva` 0.0.12 | Linux VA-API H.264 编码器与 HEVC 编码所需 `libva` 绑定（系统 `libva` 为 MIT） | BSD-3-Clause | 无 | 声明汇总于 `RUST_LICENSES.txt` |
+| **FFmpeg** | 系统 `libavcodec` 58–62（运行时加载，不随包分发）+ 提取自 `libavcodec/aactab.c` 的静态 AAC-ELD 查找表（`aac_eld_tables.rs`） | Linux H.264/HEVC 解码；纯 Rust ISO/IEC 14496-3 AAC-ELD（`AOT 39`）Apple 屏幕共享音频解码 | LGPL-2.1+（兼容 AGPL-3.0-only） | 仅提取静态查找表，未链接或分发任何 FFmpeg 二进制 | 在 `aac_eld_tables.rs` 保留 LGPL-2.1+ 来源声明，并按 AGPL-3.0-only 提供对应源码 |
+| **libvpx** | `webmproject/libvpx` 1.16.0（vcpkg `2026.10.16`，`realtime`） | 静态链接的软件 VP8/VP9 编解码 | BSD-3-Clause + Google 专利授权 | 无 | 随附 `libvpx-LICENSE.txt` 与 `libvpx-PATENTS.txt` |
+| **Opus** | `xiph/opus` 1.6.1（vcpkg `2026.10.16`） | 静态链接的 48 kHz 立体声低延迟音频编解码 | BSD-3-Clause + 免版税专利授权 | 无 | 随附 `opus-LICENSE.txt` |
+| **libaom** | `aomedia/aom` 3.15.2（vcpkg `2026.10.16`） | 静态链接的软件 AV1 编解码 | BSD-2-Clause + AOM 专利许可 1.0 | 无 | 随附 `libaom-LICENSE.txt` 与 `libaom-PATENTS.txt` |
+| **RustDesk** | `rustdesk/rustdesk` 1.5.5（提交 `c8fcee5`） | 引入 `rustdesk-dxgi`（Windows DXGI/GDI 采集 + Kyokai GPU 缩放）、`rustdesk-qos`（视频 QoS）与 `rustdesk-codec`（`libvpx`/`libaom` 封装）；会话代理、`SendSAS`、隐私模式与键盘模式设计参考 | AGPL-3.0 | 剥离 `hbb_common`、`base`、protobuf 与 `libyuv`；每个引入文件均保留来源头并标注 "Modified by Kyokai" | 依法向含远程网络用户在内的使用者提供对应源码 |
+| **Open Screen Sharing** | `nekohasekai/open-screen-sharing`（提交 `5137abb`） | 引入 RDP（`internal/rdp/...`）、VNC / Apple 屏幕共享（`internal/rfb/...`）、`internal/bgra`、`internal/outbox` | GPL-3.0-or-later + 命名限制条款（未经许可衍生作品不得使用上游应用名或暗示关联） | 仅保留客户端；以 `internal/exceptions` 替代 `sagernet/sing`；接入 Kyokai 隧道与 `kyokai_core` H.264/HEVC 解码；新增 `Tight`/`Tight-JPEG` 与 `SetDesktopSize`；保留完整来源头 | 由 Kyokai AGPL-3.0 源码满足；产品界面不出现上游名称；随附 `open-screen-sharing-LICENSE.txt` 与 `GPL-3.0.txt` |
+| **NanoKVM-USB** | `sipeed/NanoKVM-USB`（提交 `1d1dd5e`） | CH9329 串口命令协议参考（`core/kyokai-core/src/kvm.rs`） | GPL-3.0 | 仅参考协议设计，未复制代码 | 无 |
+| **libghostty-vt** | `ghostty-org/ghostty`（经 MyGo 终端插件） | 内置 SSH 终端模拟器（运行时加载） | MIT | 无 | 随附版权声明 |
+| **pkg/sftp** | `pkg/sftp` v1.13.13（含 `kr/fs` v0.1.0） | SSH SFTP 文件浏览与传输客户端 | BSD-2-Clause（`kr/fs`：BSD-3-Clause） | 无 | 随附版权声明 |
+| **Ghostty 终端主题** | `iTerm2-Color-Schemes`（随 MyGo 终端插件提供） | 可选 SSH 终端配色主题 | MIT | 无 | 随附版权声明 |
 
-## 绝不使用
+## 明确排除的组件
 
-`rustdesk/hbb_common` 与 `rustdesk-org/hwcodec` 没有许可授权，RustDesk 的 FFmpeg 构建使用了 `--enable-gpl`，
-RustDesk 的会合（hbbs）与中继（hbbr）服务器也不在 Kyokai 的设计之内。
+`rustdesk/hbb_common` 与 `rustdesk-org/hwcodec` 不含开源许可授权，绝不复制或使用；RustDesk 的 GPL 配置 FFmpeg 以及 `hbbs`/`hbbr` 协调与中继基础设施均不属于 Kyokai 设计范围。
