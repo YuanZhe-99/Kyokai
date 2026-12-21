@@ -4,3 +4,6 @@ c2943c7997aaab0280ac66e4933136301de99021:internal/gui/home_test.go:private-key:1
 f5f12656569050abc742d246c24ce19189f67bb2:internal/gui/keys.go:generic-api-key:87
 # Prose in security docs (no secret material), since reworded.
 e506433ca063080dafc496addb0fbcb70b6c0109:doc/en-us/security.md:generic-api-key:203
+# Prose in protocol and security docs ("disabling/removing", no secret material).
+6e8401781a49654f6246dfff922e3fd5341890df:doc/en-us/protocol.md:generic-api-key:53
+6e8401781a49654f6246dfff922e3fd5341890df:doc/en-us/security.md:generic-api-key:90
