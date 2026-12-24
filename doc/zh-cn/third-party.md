@@ -6,16 +6,16 @@ Kyokai 采用 **AGPL-3.0-only**（`LICENSE`）许可。本清单汇总项目复�
 
 | 组件 | 仓库与版本 | 用途 | 许可证 | 本地改动 | 分发义务 |
 |---|---|---|---|---|---|
-| **MyGo** | `egoist/mygo` v1.0.0-beta.14 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
+| **MyGo** | `egoist/mygo` v1.0.0-beta.15 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
 | **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.1.1 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
 | **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.0 | 共享 `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | 由 Kyokai 提供发布公钥、文件白名单、请求作用域、服务注册与原生桥接 | 随附版权与许可声明 |
 | **Easytier-MyGo 复用代码** | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/version` 模式、厂商标志匹配器（`internal/gui/vendorlogo.go`）与初始助手集成 | GPL-3.0（经同一作者在此重新授权为 AGPL-3.0） | 调整命名、注释及设备描述匹配规则 | 遵循 Kyokai 的 AGPL-3.0-only 许可 |
 | **厂商标志** | Simple Icons 与 Wikimedia Commons | 设备头像（`internal/gui/assets/logos/`） | CC0 1.0（19 个文件）、公有领域（1 个文件）；各自商标归其权利人所有 | 无 | 保留 `SOURCES.md`；仅作指称性设备识别，如商标权利人要求立即移除 |
-| **EasyTier** | `EasyTier/EasyTier` v2.7.1（提交 `0d9c52b`） | 内嵌于 `kyokai-core` 的 P2P 组网引擎 | LGPL-3.0 | 以 `core/third_party/thunk-noop` 替代 `thunk-rs`；Windows 通过 `scripts/core-cargo.sh` 使用外部 `protoc` | 随附 LGPL-3.0 与 GPL-3.0 文本及源码地址；公开源码支持重新链接 |
+| **EasyTier** | `EasyTier/EasyTier` v2.7.2（提交 `2d5d1c9`） | 内嵌于 `kyokai-core` 的 P2P 组网引擎 | LGPL-3.0 | 以 `core/third_party/thunk-noop` 替代 `thunk-rs`；Windows 通过 `scripts/core-cargo.sh` 使用外部 `protoc` | 随附 LGPL-3.0 与 GPL-3.0 文本及源码地址；公开源码支持重新链接 |
 | **官方 EasyTier 发布版** | `EasyTier/EasyTier` 2.6 / 2.7 发布版 | 用户按需从 GitHub 下载的可选外部核心（不随安装包分发） | LGPL-3.0 | 无 | 未随 Kyokai 分发；上游随发布包提供自身声明 |
 | **smoltcp** | `smoltcp-rs/smoltcp` 0.14.0（提交 `cbfe05f835cfc75bf781addc1c0eb2e1a0df1ea3`） | EasyTier 进程内 TCP/IP 协议栈（`core/third_party/smoltcp`） | 0BSD | 针对交互式弱网修改（200 ms 最低 RTO、RFC 6675 SACK、字节计数 CUBIC 随机丢包调优、RFC 8985 尾包探测；详见 `KYOKAI.md`） | 源码中保留许可文本 |
 | **arboard** | `1Password/arboard` 3.7.0 | 跨平台剪贴板辅助库（Windows 依赖 `clipboard-win` / `error-code` BSL-1.0） | MIT OR Apache-2.0 | 无 | 声明汇总于 `RUST_LICENSES.txt` |
-| **RustCrypto 后量子 crate** | `ml-kem` 0.3.7、`ml-dsa` 0.1.3、`hkdf` 0.13.0 | 混合 ML-KEM-1024 会话与 ML-DSA-65 设备/登录密钥（`core/kyokai-core/src/pq.rs`） | MIT OR Apache-2.0 | 无 | 声明汇总于 `RUST_LICENSES.txt` |
+| **RustCrypto 后量子 crate** | `ml-kem` 0.3.8、`ml-dsa` 0.1.3、`hkdf` 0.13.0 | 混合 ML-KEM-1024 会话与 ML-DSA-65 设备/登录密钥（`core/kyokai-core/src/pq.rs`） | MIT OR Apache-2.0 | 无 | 声明汇总于 `RUST_LICENSES.txt` |
 | **CIRCL** | `cloudflare/circl` v1.6.5 | 特权助手 ML-DSA-65 签名/验签与界面公钥解析 | BSD-3-Clause | 无 | 随附版权声明 |
 | **cros-codecs / cros-libva** | `chromeos/cros-codecs` 0.0.6、`chromeos/cros-libva` 0.0.12 | Linux VA-API H.264 编码器与 HEVC 编码所需 `libva` 绑定（系统 `libva` 为 MIT） | BSD-3-Clause | 无 | 声明汇总于 `RUST_LICENSES.txt` |
 | **FFmpeg** | 系统 `libavcodec` 58–62（运行时加载，不随包分发）+ 提取自 `libavcodec/aactab.c` 的静态 AAC-ELD 查找表（`aac_eld_tables.rs`） | Linux H.264/HEVC 解码；纯 Rust ISO/IEC 14496-3 AAC-ELD（`AOT 39`）Apple 屏幕共享音频解码 | LGPL-2.1+（兼容 AGPL-3.0-only） | 仅提取静态查找表，未链接或分发任何 FFmpeg 二进制 | 在 `aac_eld_tables.rs` 保留 LGPL-2.1+ 来源声明，并按 AGPL-3.0-only 提供对应源码 |

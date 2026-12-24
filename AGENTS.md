@@ -249,9 +249,8 @@ Do not change any of these without the user explicitly deciding to:
 
 ## Upstream versions
 
-Every change set keeps the upstreams current: the latest MyGo tag; EasyTier at the latest tag of
-the line Kyokai embeds (the v2.7 prerelease line, pinned by commit, until a v2.7.x stable ships;
-the moving `nightly` tag is never used); RustDesk's vendored code reviewed against its latest
+Every change set keeps the upstreams current: the latest MyGo tag; EasyTier at the latest release of
+the line Kyokai embeds (v2.7.x stable, pinned by commit; the moving `nightly` tag is never used); RustDesk's vendored code reviewed against its latest
 release; the pinned `vcpkg` baseline and vendored `smoltcp` release; and the Rust toolchain in
 `rust-toolchain.toml`. When `go run ./tools/deps check` reports an update, move it following
 `doc/en-us/ci-cd.md`, re-run the EasyTier integration test when EasyTier moves, update the pinned

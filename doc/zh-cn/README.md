@@ -35,10 +35,10 @@ Kyokai（鏡界）是面向 **Windows、macOS、Linux 与 Android（仅控制端
 | 组件 | 版本 | 权威定义位置 |
 |---|---|---|
 | Go | 1.27.5 | `go.mod` |
-| MyGo | v1.0.0-beta.14 | `go.mod` |
+| MyGo | v1.0.0-beta.15 | `go.mod` |
 | MyGo-UI / MyGo-Helper | v0.1.1 / v0.1.0 | `go.mod` |
 | Rust | 1.100.1 | `rust-toolchain.toml` |
-| EasyTier（内嵌） | v2.7.1（预发布版，提交 `0d9c52b`） | `third_party/upstream.json` |
+| EasyTier（内嵌） | v2.7.2（提交 `2d5d1c9`） | `third_party/upstream.json` |
 | RustDesk（参考与部分引入代码） | 1.5.5（提交 `c8fcee5`） | `third_party/upstream.json` |
 | vcpkg（`libvpx`、`libaom`、`Opus`） | 2026.10.16（提交 `5d4a3dc`） | `third_party/upstream.json` |
 | smoltcp（本地修改副本） | 0.14.0 | `core/third_party/smoltcp/KYOKAI.md` |

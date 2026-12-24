@@ -2,7 +2,7 @@
 
 本文档记录 Kyokai 依赖的各上游项目与宿主操作系统的已验证 API 契约、运行特性与已知 quirks。未列于此处的能力一律不作隐含假设。
 
-## MyGo v1.0.0-beta.14
+## MyGo v1.0.0-beta.15
 
 - **保留式、信号驱动界面**：视图仅构建一次元素树，将属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度绑定到 `*ui.Signal[T]`。视图构建期间通过 `ui.Current()` 获取上下文（在窗口之外如后台协程或单元测试中求值时必须显式捕获 `*ui.Context`）。`Window.Update(fn)` 在主线程执行并仅调度受影响绑定的重绘。样式由 `github.com/egoist/mygo/style` 管理（`style.Palette`、`style.Dynamic`、`c.SetThemes`、`ui.Themed`）。`ui.Image` 内部占用 `Element.Draw`，在其上叠加测量或绘制必须使用 `Element.DrawOver`。
 - **GPU 渲染与实时位图**：桌面端通过零 cgo 的 `purego` 驱动原生 GPU 后端（Windows Direct3D 11、macOS Metal、Linux/Android OpenGL/Vulkan 及 CPU 回退）。`(*ui.Bitmap).Update` 与 `UpdateYUV` 原地更新纹理而不重建视图（步幅为 `4*Width` 的 `*image.RGBA` 零拷贝上传且在下一次更新前须保持不变；半尺寸及更小缩放卸载到 `kyokai-core` 在后台完成，避免主线程逐帧 CPU 盒式滤波）。
@@ -15,9 +15,9 @@
 - **更新器与打包**：`go tool mygo keygen -o <dir>` 生成 Ed25519 签名密钥对（务必传 `-o` 避免覆盖共享默认目录）；`mygo build` 打包原生应用、嵌入 `resources/<goos>-<goarch>/`、传入 `-sign` 时为 macOS Mach-O 附加 `--options runtime --timestamp`，并在配置 `MYGO_UPDATER_PRIVATE_KEY` 时生成签名全量更新包与差分包。
 - **purego 限制**：Windows 经 `syscall.LoadLibrary`/`LoadLibraryEx` 加载 DLL；回调数量有限（约 1,000–2,000）且不支持浮点参数；Windows ARM64 FFI 调用整体不支持浮点参数。
 
-## EasyTier v2.7.1
+## EasyTier v2.7.2
 
-- **源码与许可**：锁定预发布版 `v2.7.1`（提交 `0d9c52b`，LGPL-3.0，Rust 2024 版）。构建时关闭 TUN（`no_tun`）、`faketcp`、`upnp` 与 `tcp-hole-punching`，启用 `dns-resolver` 供 STUN 解析使用。
+- **源码与许可**：锁定稳定版 `v2.7.2`（提交 `2d5d1c9`，LGPL-3.0，Rust 2024 版）。构建时关闭 TUN（`no_tun`）、`faketcp`、`upnp` 与 `tcp-hole-punching`，启用 `dns-resolver` 供 STUN 解析使用。
 - **构建注意事项**：需要外部 `PROTOC`（否则上游构建脚本会在 Windows 上未经校验地下载编译器）；`ring` 在 `aarch64-pc-windows-msvc` 需要 Clang；`core/third_party/thunk-noop` 替换 `thunk-rs` 以保持 Windows 静态 CRT 链接而不重链 `msvcrt.dll`。
 - **嵌入 API 与数据面**：`create_native_instance(TomlConfig)` 须在进入的 Tokio 运行时（`Runtime::enter`）内调用。`data_plane_tcp_bind`/`connect` 与 `data_plane_udp_bind` 通过进程内 `smoltcp` 暴露 IPv4 流（节点虚拟 IPv4 变更时流会关闭）。`no_tun` 模式下发往自身虚拟 IPv4 的流量若不受 `tcp_whitelist`/`udp_whitelist` 约束会转发至 `127.0.0.1:<端口>`。
 - **节点、路由与安全**：路由快照携带 `inst_id`、`hostname`（≤ 32 字符）、IPv4、NAT 类型与延迟（`peer_id` 每次重启变化，不可达路由 90 秒后清理）。任何网络成员均可伪造 `inst_id` 或主机名，故仅作寻址线索。直连连接器仅拨号暴露监听端口的对端；设置 `disable_p2p` 会双向阻断直连。EasyTier 传统共享密钥加密在全网共享单一静态 AES-128-GCM 密钥且无前向保密，因此 Kyokai 在其上叠加完整的端到端 Noise + ML-KEM 加密。

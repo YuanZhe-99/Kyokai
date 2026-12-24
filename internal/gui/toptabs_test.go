@@ -564,9 +564,9 @@ func TestTopTabsFit(t *testing.T) {
 // barCloses counts the close buttons level with tab, a top tab's bounds.
 func barCloses(tt *ui.Tester, tab ui.Rect) int {
 	n := 0
-	mid := float64(tab.Y + tab.H/2)
-	for _, nd := range tt.Access().Nodes {
-		if nd.Label == L.PaneClose() && nd.Bounds.Y <= mid && mid <= nd.Bounds.Y+nd.Bounds.H {
+	mid := tab.Y + tab.H/2
+	for _, nd := range tt.AccessAll() {
+		if nd.Name == L.PaneClose() && nd.Bounds.Y <= mid && mid <= nd.Bounds.Y+nd.Bounds.H {
 			n++
 		}
 	}
@@ -600,11 +600,11 @@ func TestSidebarRowsClose(t *testing.T) {
 		}
 		var x ui.Rect
 		n := 0
-		mid := float64(r.Y + r.H/2)
-		for _, nd := range tt.Access().Nodes {
+		mid := r.Y + r.H/2
+		for _, nd := range tt.AccessAll() {
 			b := nd.Bounds
-			if nd.Label == L.PaneClose() && b.X < float64(shellSidebarW) && b.Y <= mid && mid <= b.Y+b.H {
-				x = ui.Rect{X: float32(b.X), Y: float32(b.Y), W: float32(b.W), H: float32(b.H)}
+			if nd.Name == L.PaneClose() && b.X < shellSidebarW && b.Y <= mid && mid <= b.Y+b.H {
+				x = b
 				n++
 			}
 		}

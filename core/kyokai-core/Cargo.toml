@@ -25,8 +25,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # data plane, AES-GCM, DHCP, the standard server connectors and a DNS
 # resolver for STUN (doc/en-us/networking.md). No TUN, SOCKS5, KCP, faketcp,
 # magic DNS, CLI or web.
-easytier = { version = "2.7.1", git = "https://github.com/EasyTier/EasyTier", rev = "0d9c52b169dc2112687ddefcf571cd01d383193c", default-features = false, features = ["smoltcp", "aes-gcm", "dhcp-ipv4", "dns-resolver", "websocket", "quic", "wireguard"] }
-easytier-core = { version = "2.7.1", git = "https://github.com/EasyTier/EasyTier", rev = "0d9c52b169dc2112687ddefcf571cd01d383193c", default-features = false }
+easytier = { version = "2.7.2", git = "https://github.com/EasyTier/EasyTier", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c", default-features = false, features = ["smoltcp", "aes-gcm", "dhcp-ipv4", "dns-resolver", "websocket", "quic", "wireguard"] }
+easytier-core = { version = "2.7.2", git = "https://github.com/EasyTier/EasyTier", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c", default-features = false }
 # EasyTier's in-process TCP/IP stack (vendored, core/Cargo.toml [patch]):
 # named here only to switch on CUBIC congestion control, which Cargo's
 # feature unification gives every socket EasyTier makes (tests/smoltcp.rs

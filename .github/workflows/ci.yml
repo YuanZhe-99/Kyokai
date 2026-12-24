@@ -98,7 +98,7 @@ jobs:
       # itself for that system.
       - name: Go advisories
         run: |
-          GOBIN="$RUNNER_TEMP" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          GOBIN="$RUNNER_TEMP" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           for os in windows darwin linux; do GOOS=$os "$RUNNER_TEMP/govulncheck" ./...; done
 
       - name: Secret scan
@@ -325,7 +325,7 @@ jobs:
           dbus-run-session -- bash -c 'gnome-keyring-daemon --start --components=secrets >/dev/null && scripts/smoke.sh user'
 
       # Packages ship every Rust crate's license text (scripts/build.sh).
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: matrix.package && github.event_name != 'pull_request'
         with:
           tool: cargo-about
@@ -403,7 +403,7 @@ jobs:
           workspaces: core
           key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-about
       - name: Android SDK & NDK

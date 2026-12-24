@@ -2,7 +2,7 @@
 
 Verified API contracts, runtime behaviors, and platform quirks Kyokai relies on from upstream projects and host operating systems. Anything not documented here is not assumed.
 
-## MyGo v1.0.0-beta.14
+## MyGo v1.0.0-beta.15
 
 - **Retained, signal-driven UI**: Views construct an element tree once, binding attributes, subtrees (`ui.Dynamic`, `ui.DynamicOn`, `ui.Show`), and side effects (`ui.Watch`, `ui.Effect`) to `*ui.Signal[T]` updates. Element constructors read ambient `ui.Current()` during view construction (outside a window—such as background goroutines or unit tests—closures must capture `*ui.Context` explicitly). `Window.Update(fn)` executes on the UI thread and schedules only affected bindings and repaints. Styling uses `github.com/egoist/mygo/style` (`style.Palette`, `style.Dynamic`, `c.SetThemes`, `ui.Themed`). `ui.Image` owns `Element.Draw`, so overlays or measurement hooks on images must use `Element.DrawOver`.
 - **GPU rendering and live bitmaps**: Native GPU backends (Direct3D 11 on Windows, Metal on macOS, OpenGL/Vulkan on Linux/Android, CPU fallback) run with `CGO_ENABLED=0` on desktop via `purego`. `(*ui.Bitmap).Update` and `UpdateYUV` swap pixel buffers in place without rebuilding views (an `*image.RGBA` with `Stride == 4*Width` uploads zero-copy and must remain immutable until the next update; half-size or smaller scaling is performed off the main thread in `kyokai-core` to avoid per-frame CPU box-filtering on the UI thread).
@@ -15,9 +15,9 @@ Verified API contracts, runtime behaviors, and platform quirks Kyokai relies on 
 - **Updater & packaging**: `go tool mygo keygen -o <dir>` creates an Ed25519 signing pair (always pass `-o` so the shared default directory is never overwritten); `mygo build` packages native bundles, embeds `resources/<goos>-<goarch>/`, signs macOS Mach-O binaries with `--options runtime --timestamp` when `-sign` is passed, and emits signed whole-app updates and binary deltas when `MYGO_UPDATER_PRIVATE_KEY` is set.
 - **purego constraints**: On Windows, DLLs load via `syscall.LoadLibrary`/`LoadLibraryEx`; callbacks are finite (~1,000–2,000) and cannot pass floats; on Windows ARM64, FFI calls cannot pass float parameters at all.
 
-## EasyTier v2.7.1
+## EasyTier v2.7.2
 
-- **Source & licensing**: Pinned prerelease (`v2.7.1`, commit `0d9c52b`, LGPL-3.0, Rust 2024 edition). Built without TUN (`no_tun`), `faketcp`, `upnp`, or `tcp-hole-punching`; requires `dns-resolver` for STUN TXT/DNS resolution.
+- **Source & licensing**: Pinned stable release (`v2.7.2`, commit `2d5d1c9`, LGPL-3.0, Rust 2024 edition). Built without TUN (`no_tun`), `faketcp`, `upnp`, or `tcp-hole-punching`; requires `dns-resolver` for STUN TXT/DNS resolution.
 - **Build considerations**: Requires external `PROTOC` (without it, upstream's build script attempts an unverified download on Windows); `ring` requires Clang on `aarch64-pc-windows-msvc`; `core/third_party/thunk-noop` replaces EasyTier's `thunk-rs` step so Windows builds keep the static CRT instead of relinking `msvcrt.dll`.
 - **Embedding & data plane**: `create_native_instance(TomlConfig)` must execute inside an entered Tokio runtime (`Runtime::enter`). `data_plane_tcp_bind`/`connect` and `data_plane_udp_bind` expose IPv4 streams over EasyTier's in-process `smoltcp` stack (streams close if the node's virtual IPv4 changes). Under `no_tun`, packets to the node's virtual IPv4 forward to `127.0.0.1:<port>` unless restricted by `tcp_whitelist`/`udp_whitelist`.
 - **Peers, routes, and security**: Route snapshots include `inst_id`, `hostname` (≤ 32 chars), IPv4, NAT type, and latency (`peer_id` is ephemeral; unreachable routes purge after 90 s). Any network member can spoof `inst_id` or `hostname`, so EasyTier routes serve only as discovery hints. Direct connections dial only peers exposing a listener; setting `disable_p2p` disables direct paths bidirectionally. EasyTier's legacy shared-secret cipher uses one static per-network AES-128-GCM key without forward secrecy, which is why Kyokai runs full end-to-end Noise + ML-KEM encryption on top.

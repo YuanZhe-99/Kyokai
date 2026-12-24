@@ -1,10 +1,9 @@
 {
   "easytier": {
     "repository": "EasyTier/EasyTier",
-    "tag": "v2.7.1",
-    "commit": "0d9c52b169dc2112687ddefcf571cd01d383193c",
-    "license": "LGPL-3.0",
-    "prerelease": true
+    "tag": "v2.7.2",
+    "commit": "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c",
+    "license": "LGPL-3.0"
   },
   "rustdesk": {
     "repository": "rustdesk/rustdesk",

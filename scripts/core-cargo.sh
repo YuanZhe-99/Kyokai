@@ -23,7 +23,7 @@ PROTOC_INCLUDE=$(cygpath -aw "$include")
 
 # Materialize only the reviewed protocol crate from Cargo's pinned Git object.
 # An upstream change must get a fresh review before the build adapter applies.
-rev=0d9c52b169dc2112687ddefcf571cd01d383193c
+rev=2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
 if ! grep -Fq "EasyTier/EasyTier?rev=$rev#$rev" core/Cargo.lock; then
   echo 'EasyTier revision changed. Review the protoc adapter before updating its pin.' >&2
   exit 1

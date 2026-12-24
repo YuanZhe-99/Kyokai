@@ -1,5 +1,12 @@
 # Version history
 
+## 1.5.4 (2026-12-23)
+
+- Upgraded embedded EasyTier from v2.7.1 prerelease (`0d9c52b`) to v2.7.2 stable (`2d5d1c9`), updated the Windows `protoc` build adapter (`scripts/core-cargo.sh`), and pruned obsolete `zstd` advisories and `bzip2-1.0.6` from `core/deny.toml` now that `easytier-proto`'s `zip` build dependency drops `zstd`.
+- Upgraded MyGo from v1.0.0-beta.14 to v1.0.0-beta.15 and updated GUI accessibility tests to `Tester.AccessAll`.
+- Refreshed Cargo lockfile dependencies (including `boringtun` 0.7.1, `ml-kem` 0.3.8, `tokio` 1.55.0, and `zbus` 6.8.0), pinned GitHub Actions (`actions/cache` v6.1.0 in the codec action, `taiki-e/install-action` v2.91.7, `softprops/action-gh-release` v3.1.0), and `govulncheck` v1.11.0. Android uses `versionCode = 10504`.
+- Upstreams checked on 2026-12-23: updated MyGo v1.0.0-beta.14 → v1.0.0-beta.15 and EasyTier v2.7.1 (`0d9c52b`) → v2.7.2 (`2d5d1c9`); unchanged: Go 1.27.5, MyGo-UI v0.1.1, MyGo-Helper v0.1.0, RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16 (`5d4a3dc`), and smoltcp 0.14.0.
+
 ## 1.5.3 (2026-12-20)
 
 - Single-stream TCP silence recovery now allows one delayed control probe when video is still arriving. This prevents a queued control reply from causing a false reconnect and a higher-latency route switch. Input remains paused until a control reply is confirmed.

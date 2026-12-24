@@ -1,5 +1,12 @@
 # 版本历史
 
+## 1.5.4（2026-12-23）
+
+- 将内嵌 EasyTier 从 v2.7.1 预发布版（`0d9c52b`）升级至 v2.7.2 正式版（`2d5d1c9`），同步更新 Windows `protoc` 构建适配脚本（`scripts/core-cargo.sh`），并随 `easytier-proto` 的 `zip` 构建依赖移除 `zstd` 特性，清理 `core/deny.toml` 中已失效的 `zstd` 告警忽略项与 `bzip2-1.0.6` 许可项。
+- 将 MyGo 从 v1.0.0-beta.14 升级至 v1.0.0-beta.15，并将界面无障碍测试迁移至 `Tester.AccessAll`。
+- 刷新 Cargo 锁文件依赖（含 `boringtun` 0.7.1、`ml-kem` 0.3.8、`tokio` 1.55.0 与 `zbus` 6.8.0）、GitHub Actions 固定版本（编解码动作中的 `actions/cache` v6.1.0、`taiki-e/install-action` v2.91.7、`softprops/action-gh-release` v3.1.0）以及 `govulncheck` v1.11.0。Android 使用 `versionCode = 10504`。
+- 上游于 2026-12-23 检查：更新 MyGo v1.0.0-beta.14 → v1.0.0-beta.15、EasyTier v2.7.1（`0d9c52b`）→ v2.7.2（`2d5d1c9`）；未变更：Go 1.27.5、MyGo-UI v0.1.1、MyGo-Helper v0.1.0、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16（`5d4a3dc`）、smoltcp 0.14.0。
+
 ## 1.5.3（2026-12-20）
 
 - 单流 TCP 静默恢复在视频仍然到达时允许一次延迟的控制探测，避免排队中的控制回复触发错误重连和高延迟路径切换。确认收到控制回复前，输入保持暂停。
