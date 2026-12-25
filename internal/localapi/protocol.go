@@ -1026,6 +1026,13 @@ func NewClient(path string) *Client {
 	return &Client{SocketPath: path, Timeout: 15 * time.Second}
 }
 
+// Windows AF_UNIX read-deadline probe intervals used to recover missed peer
+// close wakeups (golang/go#83125); ignored on Unix.
+const (
+	rpcEOFProbe    = 200 * time.Millisecond
+	attachEOFProbe = time.Second
+)
+
 // Do sends one request and returns the response.
 // Returns: ErrNotRunning (wrapped) when nothing listens; a *RequestError
 // when the engine refused the request.
@@ -1042,7 +1049,7 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	if err := writeRequest(conn, req); err != nil {
 		return nil, err
 	}
-	resp, err := readResponse(bufio.NewReaderSize(conn, maxResponseSize))
+	resp, err := readResponse(bufio.NewReaderSize(readConn(ctx, conn, rpcEOFProbe), maxResponseSize))
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -1063,7 +1070,7 @@ func (c *Client) Attach(ctx context.Context, fn func(*Status) error) error {
 	if err := writeRequest(conn, Request{Type: RequestSessionAttach}); err != nil {
 		return err
 	}
-	r := bufio.NewReaderSize(conn, maxResponseSize)
+	r := bufio.NewReaderSize(readConn(ctx, conn, attachEOFProbe), maxResponseSize)
 	for {
 		resp, err := readResponse(r)
 		if err != nil {

@@ -73,13 +73,16 @@ func (c *Client) openStream(ctx context.Context, req Request, wait time.Duration
 	}
 	// Read the answer byte by byte: what follows it is packets, which a
 	// buffered reader would swallow.
+	rctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	var line []byte
 	one := make([]byte, 1)
 	_ = conn.SetReadDeadline(time.Now().Add(wait))
+	r := readConn(rctx, conn, rpcEOFProbe)
 	for len(line) < maxResponseSize {
-		if _, err := conn.Read(one); err != nil {
+		if _, err := r.Read(one); err != nil {
 			conn.Close()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
