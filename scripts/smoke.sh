@@ -55,7 +55,9 @@ start() {
 
 start
 id1=$("$svc" ctl status | sed -n 's/^device ID //p')
-[[ "$id1" =~ ^[1-9][0-9]{8}$ ]] || fail "bad Device ID '$id1'"
+[[ "$id1" =~ ^[0-9a-f]{4}\ [0-9a-f]{4}\ [0-9a-f]{4}\ [0-9a-f]{4}$ ]] || fail "bad Device ID '$id1'"
+leg1=$("$svc" ctl id --legacy)
+[[ "$leg1" =~ ^[0-9]{3}\ [0-9]{3}\ [0-9]{3}$ ]] || fail "bad legacy ID '$leg1'"
 pw1=$("$svc" ctl password)
 [ ${#pw1} -eq 8 ] || fail "temporary password has ${#pw1} characters"
 "$svc" ctl regenerate >/dev/null

@@ -72,6 +72,8 @@ func demoUnifiedApp(t *testing.T) *App {
 	t.Helper()
 	a := demoApp(t)
 	a.syncLater = true
+	a.keys.loaded = true
+	a.access.loaded = true
 	a.prefs.NavLayout = "top"
 	a.status.DeviceID = "e4a91c087b3d2f10"
 	a.status.NodeID = "e4a91c087b3d2f10"
@@ -422,11 +424,14 @@ func TestDesktopNetworkAssistantAndDelegation(t *testing.T) {
 	go localapi.ServeWith(ctx, ln, eng, localapi.Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: localapi.CurrentSID()})
 
 	a := demoUnifiedApp(t)
+	// No window is mounted for this engine-command round-trip: leave signals nil
+	// so worker-thread replies never touch MyGo's reactive graph under -race.
+	a.sigsOnce.Do(func() {})
 	a.socket = sock
 	a.setUseAppAssistant(false)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if req, ok := eng.last(localapi.RequestNetworkAssistant); ok && req.Assistant != nil && req.Assistant.UseAppAssistant != nil && !*req.Assistant.UseAppAssistant {
+		if req, ok := eng.last(localapi.RequestNetworkAssistant); ok && req.Assistant != nil && req.Assistant.UseAppAssistant != nil && !*req.Assistant.UseAppAssistant && !a.isBusy("assistant") {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -438,7 +443,7 @@ func TestDesktopNetworkAssistantAndDelegation(t *testing.T) {
 	a.setKeepLegacyBroadcast(false)
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if req, ok := eng.last(localapi.RequestNetworkAssistant); ok && req.Assistant != nil && req.Assistant.KeepLegacyHostBroadcast != nil && !*req.Assistant.KeepLegacyHostBroadcast {
+		if req, ok := eng.last(localapi.RequestNetworkAssistant); ok && req.Assistant != nil && req.Assistant.KeepLegacyHostBroadcast != nil && !*req.Assistant.KeepLegacyHostBroadcast && !a.isBusy("assistant") {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
