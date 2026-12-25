@@ -122,6 +122,25 @@ func TestRealLibrary(t *testing.T) {
 	if err := l.Call("status", nil, &shown); err != nil || !shown.PublishName {
 		t.Fatalf("the name shown in the networks: %v %v", err, shown.PublishName)
 	}
+	// Live NodeID hot-update RPC updates status atomically and rejects invalid IDs.
+	var hotOut struct {
+		DeviceID       string `json:"device_id"`
+		NodeID         string `json:"node_id"`
+		LegacyDeviceID string `json:"legacy_device_id"`
+	}
+	if err := l.Call("device.set_node_id", map[string]any{"node_id": "e4a91c087b3d2f10"}, &hotOut); err != nil {
+		t.Fatalf("device.set_node_id: %v", err)
+	}
+	if hotOut.NodeID != "e4a91c087b3d2f10" || hotOut.DeviceID != "e4a91c087b3d2f10" || len(hotOut.LegacyDeviceID) != 9 {
+		t.Fatalf("device.set_node_id response: %+v", hotOut)
+	}
+	var afterHot Status
+	if err := l.Call("status", nil, &afterHot); err != nil || afterHot.NodeID != "e4a91c087b3d2f10" || afterHot.DeviceID != "e4a91c087b3d2f10" {
+		t.Fatalf("status after device.set_node_id: %v %+v", err, afterHot)
+	}
+	if err := l.Call("device.set_node_id", map[string]any{"node_id": "0000000000000000"}, nil); err == nil {
+		t.Fatal("device.set_node_id must reject all-zero NodeID")
+	}
 	if err := l.Call("network.profile.set", map[string]any{"id": id, "joined": false}, &nets); err != nil || nets.Profiles[0].Joined {
 		t.Fatalf("leave: %v %+v", err, nets)
 	}

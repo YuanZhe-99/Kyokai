@@ -1,5 +1,18 @@
 # Version history
 
+## 1.6.1 (2026-12-25)
+
+- **Android signing allowlist, bidirectional `NodeID` consensus, and live `NodeID` hot-sync (`internal/androidhost`, `internal/engine`, `kyokai-core`)**:
+  - Pre-populated `MyGoCertAllowlist.kt` with the verified official release APK active signing certificate SHA-256 fingerprints (`DEFAULT_OFFICIAL_SHA256`), and upgraded `MyGoIdentityProvider.kt` with dual sibling discovery (`queryIntentContentProviders` + exported `*.mygo.netid` `GET_PROVIDERS` scanning for OEM Android ROMs), lock-free IPC, `Binder.clearCallingIdentity()`, and bidirectional `Earliest-Timestamp Wins` convergence (`caller_node_id`, `caller_created_at_ms`, 5-minute clock-skew guard, always bound to this app's own `Settings.Secure.ANDROID_ID`).
+  - Added live `NodeID` hot-reconciliation in `internal/engine` (triggered on EasyTier MyGo connection / hub `NodeID` updates and post-startup) backed by `kyokai-core`'s new `device.set_node_id` RPC so Android Home and Settings immediately reflect the converged `4x4` `NodeID` without restarting Kyokai.
+- **Smart `Auto` Assistant probing and split route selector (`kyokai-core`, `internal/localapi`, `internal/engine`, `internal/gui`, `internal/ctl`, `locales`)**:
+  - Split virtual route selection into explicit `assistant` (**EasyTier MyGo**) and `kyokai` (**Kyokai network**, keeping legacy `network` backward-compatible and falling back gracefully to EasyTier MyGo's EasyTier endpoints when all joined built-in profiles are delegated), and upgraded `Choice::Auto` in `kyokai-core` to actively probe Assistant `:47310` endpoints (direct or via SOCKS5) and degrade unreachable/failing Assistant endpoints so non-Kyokai Tailscale/EasyTier peers never stall Kyokai Network failover ([networking.md](networking.md)).
+  - Preserved independent `kyokai_path` and `assistant_path` reachability metadata on `NetworkDevice` during `AnnotateStatus` deduplication and updated Desktop (`routes.go`, `home.go`) and Android (`mobile_shell.go`) route menus, Addresses cards, and Device Detail Paths cards across all four locales (`en`, `zh-Hans`, `zh-Hant`, `ja`) to display **Auto**, **EasyTier MyGo**, **Kyokai network** (including **managed by EasyTier MyGo** delegation status), and manual addresses in parallel, fixing the Addresses header label when `assistant` is selected ([gui.md](gui.md)).
+- **Windows `AF_UNIX` reliability (`internal/localapi`)**:
+  - Added periodic read-deadline probing on Windows `AF_UNIX` client connections to recover missed peer-close notifications (`golang/go#83125`).
+- Core ABI 11, local API 2, session protocol 10, and stored identities remain backward-compatible. Android uses `versionCode = 10601`.
+- Upstreams checked on 2026-12-25: updated MyGo-Network v0.1.2 → v0.1.3; checked, unchanged: Go 1.27.5, MyGo v1.0.0-beta.16, MyGo-UI v0.1.2, MyGo-Helper v0.1.1, EasyTier v2.7.2 (`2d5d1c9`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16 (`5d4a3dc`), and smoltcp 0.14.0.
+
 ## 1.6.0 (2026-12-24)
 
 - **Unified `4x4` `NodeID`, dual-signed `"node-id"` handshake extension, and automatic in-place promotion (`kyokai-core`, `internal/*`, `locales`)**:

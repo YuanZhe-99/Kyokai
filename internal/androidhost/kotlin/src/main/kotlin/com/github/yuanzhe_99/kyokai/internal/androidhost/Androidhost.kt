@@ -79,6 +79,10 @@ private class AndroidHost : Host {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bridgeClient: MyGoBridgeClient by lazy { MyGoBridgeClient(Native.context) }
 
+    init {
+        NodeIDWatcher.install()
+    }
+
     override fun info(): DeviceInfo {
         val ctx = Native.context
         val sensors = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -164,9 +168,89 @@ private class AndroidHost : Host {
 
     override fun resolveNodeID(): String = MyGoIdentityConsensus.resolve(Native.context).nodeId
 
+    override fun watchNodeID(onChange: (String) -> Unit): AutoCloseable = NodeIDWatcher.watch(Native.context, onChange)
+
     override fun openBridgeFD(): Long = bridgeClient.openBridgeFd().toLong()
 
     override fun linkSnapshotsJSON(): String = MyGoNetworkSnapshot.snapshotJson(Native.context)
+}
+
+/**
+ * Bridges MyGoIdentityConsensus.onConverged push notifications (from incoming
+ * sibling MyGoIdentityProvider.call updates) and Activity foreground-resume
+ * consensus checks to Go asynchronously on a daemon executor so Binder threads
+ * are never blocked and early convergence events are never lost.
+ */
+private object NodeIDWatcher {
+    private val lock = Any()
+    private var callback: ((String) -> Unit)? = null
+    private var pendingNodeId: String? = null
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "kyokai-nodeid").apply { isDaemon = true }
+    }
+
+    fun install() {
+        MyGoIdentityConsensus.onConverged = { newNodeId -> notify(newNodeId) }
+    }
+
+    fun notify(newNodeId: String) {
+        val clean = newNodeId.trim().lowercase()
+        if (clean.length != 16) return
+        val cb = synchronized(lock) {
+            pendingNodeId = clean
+            callback
+        } ?: return
+        executor.execute {
+            try {
+                cb(clean)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun watch(context: Context, onChange: (String) -> Unit): AutoCloseable {
+        install()
+        val buffered = synchronized(lock) {
+            callback = onChange
+            pendingNodeId
+        }
+        if (buffered != null) {
+            executor.execute {
+                try {
+                    onChange(buffered)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val app = context.applicationContext as? Application
+        val appCtx = context.applicationContext
+        val lifecycle = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {
+                executor.execute {
+                    try {
+                        val rec = MyGoIdentityConsensus.resolve(appCtx)
+                        notify(rec.nodeId)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app?.registerActivityLifecycleCallbacks(lifecycle)
+        return NativeCloser {
+            app?.unregisterActivityLifecycleCallbacks(lifecycle)
+            synchronized(lock) {
+                if (callback === onChange) {
+                    callback = null
+                }
+            }
+        }
+    }
 }
 
 /**

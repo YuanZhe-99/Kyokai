@@ -1431,18 +1431,18 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 Value::String(s) => Some(s.clone()),
                 _ => return Err("bad node_id".into()),
             };
-            try_core(|c| {
-                let canonical = c.ctx.identity.set_node_id(node_id.as_deref())?;
-                c.cfg.node_id = canonical.clone();
-                let mut out = json!({
-                    "device_id": c.ctx.identity.canonical_id(),
-                    "legacy_device_id": c.ctx.identity.device_id(),
-                });
-                if let Some(nid) = canonical {
-                    out["node_id"] = json!(nid);
-                }
-                Ok(out)
-            })
+            try_core(|c| apply_live_node_id(c, node_id.as_deref()))
+        }
+        "device.set_node_id" => {
+            let raw = req.params["node_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("a NodeID must be 16 non-zero hexadecimal characters")?
+                .to_owned();
+            let canonical = identity::parse_node_id(&raw)
+                .ok_or("a NodeID must be 16 non-zero hexadecimal characters")?;
+            try_core(|c| apply_live_node_id(c, Some(&canonical)))
         }
         "assistant.sync" => {
             let sync: net::AssistantSync = serde_json::from_value(req.params)
@@ -2297,6 +2297,25 @@ fn try_core(f: impl FnOnce(&mut Core) -> Result<Value, String>) -> Result<Value,
     f(core)
 }
 
+/// Atomically updates this device's live unified 16-hex `NodeID` across
+/// `Identity`, `StartConfig`, and `Network` peer metadata caches without
+/// restarting `kyokai-core`.
+fn apply_live_node_id(c: &mut Core, raw: Option<&str>) -> Result<Value, String> {
+    let prev = c.ctx.identity.node_id();
+    let canonical = c.ctx.identity.set_node_id(raw)?;
+    c.cfg.node_id = canonical.clone();
+    c.network
+        .on_node_id_changed(prev.as_deref(), canonical.as_deref());
+    let mut out = json!({
+        "device_id": c.ctx.identity.canonical_id(),
+        "legacy_device_id": c.ctx.identity.device_id(),
+    });
+    if let Some(nid) = canonical {
+        out["node_id"] = json!(nid);
+    }
+    Ok(out)
+}
+
 /// Restarts a joined network's node for a dialer that found the network
 /// announcing a host yet carrying none of its connections
 /// (`net::Network::restart_node`).
@@ -2386,6 +2405,7 @@ fn status(separate_networks: bool) -> Value {
                             "rdp": saved.rdp.is_some(), "vnc": saved.vnc.is_some(),
                         },
                     });
+                    entry["assistant_route"] = json!(h.assistant);
                     if let Some(leg) = h.legacy_id {
                         entry["legacy_id"] = json!(leg);
                     }
@@ -2720,6 +2740,48 @@ mod tests {
                 r#"{"method":"identity.set_node_id","params":{"node_id":"0000000000000000"}}"#,
             )["ok"],
             false
+        );
+        // Live runtime NodeID hot-update via `device.set_node_id` without restart.
+        let hot = roundtrip(
+            kyokai_call,
+            r#"{"method":"device.set_node_id","params":{"node_id":"mg:FEDC-BA98-7654-3210"}}"#,
+        );
+        assert_eq!(hot["ok"], true, "{hot}");
+        assert_eq!(hot["result"]["device_id"], "fedcba9876543210");
+        assert_eq!(hot["result"]["node_id"], "fedcba9876543210");
+        assert_eq!(
+            hot["result"]["legacy_device_id"],
+            set_nid["result"]["legacy_device_id"]
+        );
+        let st_hot = roundtrip(kyokai_call, r#"{"method":"status"}"#);
+        assert_eq!(st_hot["result"]["device_id"], "fedcba9876543210");
+        assert_eq!(st_hot["result"]["node_id"], "fedcba9876543210");
+        // `device.set_node_id` rejects missing, empty, null, all-zero, or invalid NodeIDs.
+        for bad_call in [
+            r#"{"method":"device.set_node_id","params":{}}"#,
+            r#"{"method":"device.set_node_id","params":{"node_id":null}}"#,
+            r#"{"method":"device.set_node_id","params":{"node_id":""}}"#,
+            r#"{"method":"device.set_node_id","params":{"node_id":"0000000000000000"}}"#,
+            r#"{"method":"device.set_node_id","params":{"node_id":"not-16-hex"}}"#,
+        ] {
+            assert_eq!(roundtrip(kyokai_call, bad_call)["ok"], false, "{bad_call}");
+        }
+        // Self-dial is rejected by BOTH the hot-updated 16-hex NodeID and 9-digit legacy ID.
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"session.connect","params":{"device_id":"fedc ba98 7654 3210","password":""}}"#,
+            )["ok"],
+            false
+        );
+        // Restore earlier NodeID via `device.set_node_id` so subsequent watch.set
+        // test targets a remote peer cleanly.
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"device.set_node_id","params":{"node_id":"0123456789abcdef"}}"#,
+            )["ok"],
+            true
         );
         // Self-dial is rejected by BOTH 16-hex NodeID and 9-digit legacy ID.
         assert_eq!(

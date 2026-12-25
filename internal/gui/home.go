@@ -592,17 +592,20 @@ func (a *App) connectAs(device, address, as string, placed func(key string)) {
 // devices the joined networks reach that this one never connected to.
 func (a *App) devicesSection() {
 	a.ensureSigs()
-	filteredRows := func() ([]deviceRow, []deviceRow, map[string]localapi.NetworkDevice, map[string]localapi.Watched, map[string]hostRings, bool, Prefs, []localapi.NetworkState, *localapi.AssistantStatus, string) {
+	filteredRows := func() ([]deviceRow, []deviceRow, map[string]localapi.NetworkDevice, map[string]routeContext, map[string]localapi.Watched, map[string]hostRings, Prefs, []localapi.NetworkState, *localapi.AssistantStatus, string) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.status == nil {
-			return nil, nil, nil, nil, nil, false, a.prefs, nil, nil, ""
+			return nil, nil, nil, nil, nil, nil, a.prefs, nil, nil, ""
 		}
 		rows := deviceRows(a.status, a.prefs)
-		onNetwork := len(a.status.Network.Networks) > 0 || assistantOnline(a.status.Assistant)
 		online := map[string]localapi.NetworkDevice{}
 		for _, d := range a.status.Network.Devices {
 			online[d.DeviceID] = d
+		}
+		routeCtxs := make(map[string]routeContext, len(rows))
+		for _, r := range rows {
+			routeCtxs[r.id] = deviceRouteContext(a.status, r)
 		}
 		watched := map[string]localapi.Watched{}
 		for _, w := range a.status.Watching {
@@ -621,7 +624,7 @@ func (a *App) devicesSection() {
 				return !on && r.session == nil
 			})
 		}
-		return rows, known, online, watched, rings, onNetwork, p, nets, assist, self
+		return rows, known, online, routeCtxs, watched, rings, p, nets, assist, self
 	}
 
 	othersSig := syncedSignal(func() bool {
@@ -702,7 +705,7 @@ func (a *App) devicesSection() {
 			a.statusRev.Get()
 			a.prefsRev.Get()
 			a.uiRev.Get()
-			rows, known, online, watched, rings, onNetwork, p, nets, assist, self := filteredRows()
+			rows, known, online, routeCtxs, watched, rings, p, nets, assist, self := filteredRows()
 			now := time.Now()
 			if len(rows) == 0 {
 				ui.Text(L.HomeDevicesNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
@@ -714,9 +717,9 @@ func (a *App) devicesSection() {
 						if ok {
 							wp = &w
 						}
-						path, on := online[r.id]
+						_, on := online[r.id]
 						ring := rings[r.id]
-						a.deviceCard(r, path, on, onNetwork, wp, &ring, now)
+						a.deviceCard(r, routeCtxs[r.id], on, wp, &ring, now)
 					}
 				})
 			}
@@ -732,7 +735,7 @@ func (a *App) devicesSection() {
 // reaches it, four figures from its live status (a click opens its status
 // in a pane) or why there are none, and its actions — Open while
 // connected, else Connect, then its services and AI as icons.
-func (a *App) deviceCard(r deviceRow, path localapi.NetworkDevice, online, onNetwork bool, w *localapi.Watched, rings *hostRings, now time.Time) {
+func (a *App) deviceCard(r deviceRow, rc routeContext, online bool, w *localapi.Watched, rings *hostRings, now time.Time) {
 	live := r.session != nil && (r.session.State == "connecting" || r.session.State == "confirming" || r.session.State == "reconnecting")
 	connected := r.session != nil && r.session.State == "connected"
 	tunnels := slices.Contains(r.features, "tunnel")
@@ -752,7 +755,7 @@ func (a *App) deviceCard(r deviceRow, path localapi.NetworkDevice, online, onNet
 		Surface), style.BorderWidth(1), style.BorderColor(style.Palette.
 		Border)).Children(func() {
 		a.cardHeader(r, online, live, connected, menuServices(sample, r.features))
-		a.cardPath(r, path, online, onNetwork, live)
+		a.cardPath(r, rc, live)
 		ui.Dynamic(func() {
 			a.watchRev.Get()
 			a.mu.Lock()
@@ -1178,26 +1181,30 @@ func (a *App) deviceMenu(r deviceRow, services []string) {
 }
 
 // cardPath is how a device is reached: the route in use while connected,
-// else the one chosen by hand or the one Auto would take now (direct or
-// relayed through the network, or an address, with its latency), or when
-// it was last connected. It opens the route menu (`routeMenu`).
-func (a *App) cardPath(r deviceRow, path localapi.NetworkDevice, online, onNetwork, live bool) {
-	views := routeViews(r, path, online, onNetwork)
+// else the one chosen by hand or the one Auto would take now (EasyTier MyGo,
+// direct or relayed through the Kyokai network, or an address, with its
+// latency), or when it was last connected. It opens the route menu (`routeMenu`).
+func (a *App) cardPath(r deviceRow, rc routeContext, live bool) {
+	views := routeViews(r, rc)
 	dot, text := style.Palette.TextMuted.Alpha(0.5), L.CardNotOnNetwork()
 	pick, ok := bestRoute(views)
 	if r.prefer != "" {
-		want := r.prefer
-		if want == preferNetwork {
-			want = ""
-		}
-		i := slices.IndexFunc(views, func(v routeView) bool { return v.address == want })
+		i := slices.IndexFunc(views, func(v routeView) bool { return routePreferMatches(r.prefer, v) })
 		pick, ok = routeView{}, i >= 0
 		if ok {
 			pick = views[i]
 		}
 	}
 	if r.session != nil && r.session.Route != nil && (live || r.session.State == "connected") {
-		i := slices.IndexFunc(views, func(v routeView) bool { return v.address == *r.session.Route })
+		sessionRoute := *r.session.Route
+		i := -1
+		if strings.HasPrefix(r.session.RouteKind, "assistant") {
+			i = slices.IndexFunc(views, func(v routeView) bool { return v.prefer == preferAssistant })
+		} else if sessionRoute != "" {
+			i = slices.IndexFunc(views, func(v routeView) bool { return v.address == sessionRoute })
+		} else {
+			i = slices.IndexFunc(views, func(v routeView) bool { return v.prefer == preferKyokai })
+		}
 		if i >= 0 {
 			pick, ok = views[i], true
 		}
@@ -1208,7 +1215,7 @@ func (a *App) cardPath(r deviceRow, path localapi.NetworkDevice, online, onNetwo
 		if pick.address == "" && !pick.direct {
 			dot = style.Palette.Warning
 		}
-	case ok && pick.address != "":
+	case ok && (pick.address != "" || r.prefer != ""):
 		text = routeText(pick)
 	case r.last != 0:
 		text = L.DeviceLast(time.Unix(r.last, 0).Local().Format("2006-01-02 15:04"))

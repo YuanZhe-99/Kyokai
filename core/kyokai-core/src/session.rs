@@ -4234,13 +4234,17 @@ pub fn reroute(ctx: &Ctx, id: u64) {
     }
 }
 
-/// The route a controller session's connection takes (an address, or
-/// empty for the network) and the round trip its delay probes measured
-/// last (0: none yet).
-pub fn route_now(ctx: &Ctx, id: u64) -> Option<(String, u32)> {
+/// The route address (empty for Kyokai Network / Assistant), `route_kind`
+/// (`"kyokai"`, `"assistant*"`, or `"direct"`), and latest measured round trip
+/// (0: none yet) for a controller session.
+pub fn route_now(ctx: &Ctx, id: u64) -> Option<(String, String, u32)> {
     let s = ctx.sessions.inner.lock().ok()?;
     let e = s.1.iter().find(|e| e.id == id)?;
-    Some((e.address.clone(), e.meter.delay_ms.load(Ordering::Relaxed)))
+    Some((
+        e.address.clone(),
+        e.route_kind.clone(),
+        e.meter.delay_ms.load(Ordering::Relaxed),
+    ))
 }
 
 /// Whether a controller session's last connection was let go because it

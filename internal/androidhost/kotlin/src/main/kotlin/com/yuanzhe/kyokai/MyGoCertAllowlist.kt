@@ -15,7 +15,22 @@ import java.util.concurrent.CopyOnWriteArraySet
  * same-signer allowance for debug and unified-keystore builds).
  */
 object MyGoCertAllowlist {
+    /**
+     * Verified official release APK active signing certificate SHA-256 hex
+     * fingerprints (64-hex lowercase, matching PackageInfo.signingInfo.apkContentsSigners).
+     */
+    val DEFAULT_OFFICIAL_SHA256: Array<String> = arrayOf(
+        "07101327f1d5b87c639513dd024c6366be66c2a04b0c5a6355ef1b09de141b5c",
+        "596f6d72efceaf4135bfe6e0d4ba16a8eff17a929a1a06675499f8f8a6b25877",
+        "7c498e2b8c45aa367c3d28c2f1532a6ce64f1e69a309bb3924b99e926c8a1fea",
+        "aec4c7e2bf1f7668775608bbfbc671d72da4e3b222d5bd55af6a6197d13e4c81",
+    )
+
     private val pinnedSha256 = CopyOnWriteArraySet<String>()
+
+    init {
+        registerOfficialFingerprints(*DEFAULT_OFFICIAL_SHA256)
+    }
 
     /** Registers official release signing certificate SHA-256 hex fingerprints. */
     fun registerOfficialFingerprints(vararg sha256Hex: String) {

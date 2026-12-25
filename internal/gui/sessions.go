@@ -352,11 +352,13 @@ type deviceRow struct {
 	// it announced in its last session.
 	saved    localapi.Saved
 	features []string
-	// routes are its addresses besides the Kyokai network, netRoute how the
-	// network went, and prefer the route chosen by hand (empty: Auto).
-	routes   []localapi.Route
-	netRoute localapi.RouteStats
-	prefer   string
+	// routes are its addresses besides the virtual networks, netRoute how
+	// Kyokai Network went, assistantRoute how EasyTier MyGo went, and prefer
+	// the route chosen by hand (empty: Auto).
+	routes         []localapi.Route
+	netRoute       localapi.RouteStats
+	assistantRoute localapi.RouteStats
+	prefer         string
 	// session is the newest connection to it in the engine's list, or nil.
 	session *localapi.SessionInfo
 }
@@ -373,7 +375,7 @@ func deviceRows(st *localapi.Status, p Prefs) []deviceRow {
 		// An engine of 0.4.0 says only whether a password is saved.
 		saved.Password = saved.Password || r.SavedPassword
 		rows = append(rows, deviceRow{id: r.DeviceID, legacyID: r.LegacyID, about: p.named(r.DeviceID, r.About), last: r.Last, saved: saved, features: r.Features,
-			routes: r.Routes, netRoute: r.NetworkRoute, prefer: r.Prefer})
+			routes: r.Routes, netRoute: r.NetworkRoute, assistantRoute: r.AssistantRoute, prefer: r.Prefer})
 	}
 	for _, s := range st.Sessions {
 		if !desktopController(s) {

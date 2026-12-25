@@ -1,5 +1,18 @@
 # 版本历史
 
+## 1.6.1（2026-12-25）
+
+- **Android 签名白名单、双向 `NodeID` 共识与在线 `NodeID` 热同步（`internal/androidhost`、`internal/engine`、`kyokai-core`）**：
+  - 在 `MyGoCertAllowlist.kt` 中预置已核验的官方发布版 APK 活动签名证书 SHA-256 指纹（`DEFAULT_OFFICIAL_SHA256`），并升级 `MyGoIdentityProvider.kt`：结合 `queryIntentContentProviders` 与已导出 `*.mygo.netid` `GET_PROVIDERS` 双重发现以适配各类 OEM Android ROM，引入无锁跨进程调用、`Binder.clearCallingIdentity()` 与双向“最早时间戳优先”共识（`caller_node_id`、`caller_created_at_ms`、5 分钟时钟偏移防护，且始终绑定至本应用自身的 `Settings.Secure.ANDROID_ID`）。
+  - 在 `internal/engine` 中新增在线 `NodeID` 热收敛（于连接 EasyTier MyGo、组网助手 `NodeID` 变化及启动后自动触发），配合 `kyokai-core` 新增的 `device.set_node_id` RPC 原地更新 `4x4` `NodeID`，Android 主页与设置页无需重启 Kyokai 即可立即同步统一设备 ID。
+- **自动路径智能探测与并列分路选择器（`kyokai-core`、`internal/localapi`、`internal/engine`、`internal/gui`、`internal/ctl`、`locales`）**：
+  - 将虚拟网络路径选择拆分为显式的 `assistant`（**EasyTier MyGo**）与 `kyokai`（**Kyokai 网络**，继续向后兼容旧版 `network`，并在所有已加入自建网络均交由 EasyTier MyGo 接管时平滑回退至组网助手的 EasyTier 端点），并升级 `kyokai-core` 的 `Choice::Auto` 主动探测组网助手 `:47310` 端点（直连或经 SOCKS5）及连续失败降级，防止仅在线于 Tailscale/EasyTier 但未运行 Kyokai 的对端阻塞 Kyokai 网络回退（[networking.md](networking.md)）。
+  - 在 `AnnotateStatus` 去重汇总 `NetworkDevice` 时独立保留 `kyokai_path` 与 `assistant_path` 可达性信息，更新桌面端（`routes.go`、`home.go`）与 Android 端（`mobile_shell.go`）路径菜单、地址卡片与设备详情路径卡片以及四种语言目录（`en`、`zh-Hans`、`zh-Hant`、`ja`），并列展示**自动**、**EasyTier MyGo**、**Kyokai 网络**（含**已由 EasyTier MyGo 接管**状态）与手动地址，同时修复选择 `assistant` 时地址卡片顶部按钮显示错误标签的问题（[gui.md](gui.md)）。
+- **Windows `AF_UNIX` 断连恢复（`internal/localapi`）**：
+  - 为 Windows `AF_UNIX` 客户端连接增加周期性读取截止时间探测，规避对端关闭通知丢失问题（`golang/go#83125`）。
+- 核心 ABI 11、本地 API 2、会话协议 10 与既有身份存储保持向后兼容。Android 使用 `versionCode = 10601`。
+- 上游于 2026-12-25 检查：更新 MyGo-Network v0.1.2 → v0.1.3；检查未变更：Go 1.27.5、MyGo v1.0.0-beta.16、MyGo-UI v0.1.2、MyGo-Helper v0.1.1、EasyTier v2.7.2（`2d5d1c9`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16（`5d4a3dc`）、smoltcp 0.14.0。
+
 ## 1.6.0（2026-12-24）
 
 - **统一 `4x4` `NodeID`、线缆双签 `"node-id"` 握手扩展与原位自动升级（`kyokai-core`、`internal/*`、`locales`）**：

@@ -50,7 +50,7 @@ var commands = []struct{ name, summary string }{
 	{"devices", "list the devices this one connected to, with their addresses"},
 	{"route-add", "keep an address a device is reached at"},
 	{"route-remove", "forget an address of a device"},
-	{"route-prefer", "choose how a device is reached: auto, network or an address"},
+	{"route-prefer", "choose how a device is reached: auto, assistant, kyokai, network or an address"},
 	{"screenshot", "save a controlled host's screen as a PNG file"},
 	{"watch", "watch a controlled host's stream and report on it (for testing)"},
 	{"watch-status", "watch hosts' status, printing each sample"},

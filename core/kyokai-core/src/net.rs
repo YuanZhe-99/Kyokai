@@ -194,6 +194,12 @@ impl AssistantSnapshot {
         self.enabled && self.connected
     }
 
+    /// Whether at least one joined built-in Kyokai Network profile is
+    /// currently paused/delegated to EasyTier MyGo Assistant.
+    fn has_paused_profiles(&self) -> bool {
+        self.active() && !self.paused_profiles.is_empty()
+    }
+
     /// Whether outbound Assistant routes default to dialing via SOCKS5.
     fn default_via_socks5(&self) -> bool {
         matches!(
@@ -361,17 +367,46 @@ struct NodeIdBook {
 }
 
 impl NodeIdCache {
-    /// Records a cryptographically verified `node_id <-> legacy_id` pair.
+    /// Records a cryptographically verified `node_id <-> legacy_id` pair,
+    /// evicting any stale reverse mapping if either ID rotated.
     pub fn record(&self, node_id: &str, legacy_id: &str) {
         if !identity::is_node_id(node_id) || !identity::is_legacy_id(legacy_id) {
             return;
         }
         if let Ok(mut b) = self.0.lock() {
             let now = Instant::now();
-            b.node_to_legacy
-                .insert(node_id.to_owned(), (legacy_id.to_owned(), now));
-            b.legacy_to_node
-                .insert(legacy_id.to_owned(), (node_id.to_owned(), now));
+            if let Some((prev_nid, _)) = b
+                .legacy_to_node
+                .insert(legacy_id.to_owned(), (node_id.to_owned(), now))
+                && prev_nid != node_id
+            {
+                b.node_to_legacy.remove(&prev_nid);
+            }
+            if let Some((prev_leg, _)) = b
+                .node_to_legacy
+                .insert(node_id.to_owned(), (legacy_id.to_owned(), now))
+                && prev_leg != legacy_id
+            {
+                b.legacy_to_node.remove(&prev_leg);
+            }
+        }
+    }
+
+    /// Removes any cached mapping for `legacy_id` and its reverse `node_id`.
+    pub fn remove_legacy(&self, legacy_id: &str) {
+        if let Ok(mut b) = self.0.lock()
+            && let Some((nid, _)) = b.legacy_to_node.remove(legacy_id)
+        {
+            b.node_to_legacy.remove(&nid);
+        }
+    }
+
+    /// Removes any cached mapping for `node_id` and its reverse `legacy_id`.
+    pub fn remove_node(&self, node_id: &str) {
+        if let Ok(mut b) = self.0.lock()
+            && let Some((leg, _)) = b.node_to_legacy.remove(node_id)
+        {
+            b.legacy_to_node.remove(&leg);
         }
     }
 
@@ -1071,6 +1106,9 @@ impl Network {
             assistant_inbound_error: None,
             node_ids: Arc::default(),
         };
+        if let Some(nid) = net.ctx.identity.node_id() {
+            net.node_ids.record(&nid, &net.device_id);
+        }
         let joined: Vec<Profile> = net
             .stored
             .profiles
@@ -1145,11 +1183,14 @@ impl Network {
         let paused_profiles: HashSet<String> = if active {
             sync.paused_profiles
                 .into_iter()
-                .filter(|id| self.stored.profiles.iter().any(|p| &p.id == id))
+                .filter(|id| self.stored.profiles.iter().any(|p| p.joined && &p.id == id))
                 .collect()
         } else {
             HashSet::new()
         };
+        if !active {
+            self.probes.clear_assistant();
+        }
         let new_peers = sync.peers.map(sanitize_assistant_peers);
 
         {
@@ -1259,6 +1300,21 @@ impl Network {
     /// (such as `session.identify`) running outside the core lock.
     pub(crate) fn assistant_state(&self) -> AssistantState {
         self.assistant.clone()
+    }
+
+    /// Updates live built-in EasyTier peer metadata caches when this device's
+    /// unified 16-hex `NodeID` changes at runtime without restarting nodes.
+    /// Notes: EasyTier hostnames remain `"Kyokai-{legacy_9d_id}"` for `<= 1.5.4`
+    /// compatibility; protocol v10 handshakes and `session::identify` read the
+    /// updated `NodeID` directly from `ctx.identity`.
+    pub fn on_node_id_changed(&self, old_node_id: Option<&str>, new_node_id: Option<&str>) {
+        self.node_ids.remove_legacy(&self.device_id);
+        if let Some(old) = old_node_id {
+            self.node_ids.remove_node(old);
+        }
+        if let Some(nid) = new_node_id {
+            self.node_ids.record(nid, &self.device_id);
+        }
     }
 
     /// Whether the nodes try direct paths: the user's choice, or always in
@@ -1419,6 +1475,10 @@ impl Network {
     fn apply(&mut self, secrets: &Secrets, stored: Stored) -> Result<(), String> {
         save(secrets, &stored)?;
         let old = std::mem::replace(&mut self.stored, stored);
+        if let Ok(mut a) = self.assistant.lock() {
+            a.paused_profiles
+                .retain(|id| self.stored.profiles.iter().any(|p| p.joined && &p.id == id));
+        }
         if let Ok(mut t) = self.transport.lock() {
             *t = self.stored.transport;
         }
@@ -2965,10 +3025,20 @@ fn aggregate(networks: Vec<Value>) -> Value {
 /// "Routes").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// The best now: the Kyokai network and the known host's addresses,
-    /// ranked again at every connect and resume (`rank_routes`).
+    /// The best now: manual addresses, EasyTier MyGo Assistant endpoints, and
+    /// Kyokai's own built-in EasyTier networks, ranked again at every connect
+    /// and resume (`rank_routes`).
     Auto,
-    /// The Kyokai network alone.
+    /// EasyTier MyGo App Network Assistant endpoints only.
+    Assistant,
+    /// Kyokai's own built-in EasyTier networks (gracefully falling back to
+    /// EasyTier MyGo's EasyTier endpoints if all built-in candidates are absent
+    /// because at least one joined built-in profile is paused/delegated to
+    /// Assistant).
+    KyokaiNetwork,
+    /// Legacy combined `"network"` choice kept for backward compatibility:
+    /// maps to [`Choice::KyokaiNetwork`] when built-in nodes exist, or falls
+    /// back to [`Choice::Assistant`] when zero built-in nodes are active.
     Network,
     /// One address alone: chosen by hand, or typed in the connect form.
     Address(String),
@@ -2979,14 +3049,16 @@ impl Choice {
     pub fn from_prefer(prefer: &str) -> Choice {
         match prefer {
             "" => Choice::Auto,
+            crate::access::PREFER_ASSISTANT => Choice::Assistant,
+            crate::access::PREFER_KYOKAI => Choice::KyokaiNetwork,
             crate::access::PREFER_NETWORK => Choice::Network,
             a => Choice::Address(a.to_owned()),
         }
     }
 
     /// The route a request asks for: an address typed for this connection,
-    /// else the route named (`auto`, `network` or an address), else the one
-    /// chosen for the host (Auto when none).
+    /// else the route named (`auto`, `assistant`, `kyokai`, `network`, or an
+    /// address), else the one chosen for the host (Auto when none).
     pub fn ask(ctx: &Ctx, device_id: &str, address: Option<&str>, route: Option<&str>) -> Choice {
         match (address.map(str::trim), route.map(str::trim)) {
             (Some(a), _) if !a.is_empty() => Choice::Address(a.to_owned()),
@@ -3002,6 +3074,8 @@ impl Choice {
 
 /// How long a look at one route may take.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
+/// Most route/endpoint probes kept in flight at once inside [`Dialer::probe`].
+const MAX_PROBE_CONCURRENCY: usize = 8;
 /// How long the next route waits for the one before it to answer before it
 /// is dialed too (happy eyeballs).
 const STAGGER: Duration = Duration::from_millis(300);
@@ -3010,6 +3084,39 @@ const STAGGER: Duration = Duration::from_millis(300);
 const SLOW_KBPS: u32 = 8_000;
 /// Failed dials in a row after which a route is tried last.
 const FAILING: u8 = 2;
+
+/// A moving average weighing the new sample a quarter; 0 means no sample.
+fn moving_average(old: u32, new: u32) -> u32 {
+    match (old, new) {
+        (_, 0) => old,
+        (0, _) => new,
+        _ => ((u64::from(old) * 3 + u64::from(new)) / 4) as u32,
+    }
+}
+
+/// Key identifying one Assistant endpoint target (`address` + optional local
+/// SOCKS5 proxy).
+type AssistantEndpointKey = (String, Option<SocketAddr>);
+
+/// Cached `47310` handshake probe result and consecutive dial health for one
+/// Assistant endpoint of a peer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AssistantEndpointHealth {
+    /// Latest `47310` probe (`ok`, `unreachable`, `other-device`,
+    /// `incompatible`, or `broken`).
+    pub probe: Option<Probe>,
+    /// Consecutive dial failures against this Assistant endpoint (reset to 0
+    /// on any connected session over it).
+    pub fails: u8,
+    /// Moving average bitrate (kbit/s) seen by sessions over this endpoint.
+    pub kbps: u32,
+}
+
+#[derive(Default)]
+struct ProbesBook {
+    manual: HashMap<String, Vec<Probe>>,
+    assistant: HashMap<String, HashMap<AssistantEndpointKey, AssistantEndpointHealth>>,
+}
 
 /// A route's standing when Auto ranks them.
 #[derive(Clone, Debug, PartialEq)]
@@ -3061,25 +3168,165 @@ pub struct Probe {
     pub at: u64,
 }
 
-/// The latest looks at known hosts' addresses, by Device ID: what Home
-/// shows and Auto ranks by.
+/// The latest looks at known hosts' manual addresses and Assistant endpoints,
+/// by Device ID: what Home shows and Auto ranks by.
 #[derive(Default)]
-pub struct Probes(Mutex<std::collections::HashMap<String, Vec<Probe>>>);
+pub struct Probes(Mutex<ProbesBook>);
 
 impl Probes {
-    /// The latest looks at a host's addresses.
+    /// The latest looks at a host's saved manual addresses.
     pub fn of(&self, device_id: &str) -> Vec<Probe> {
         self.0
             .lock()
             .ok()
-            .and_then(|m| m.get(device_id).cloned())
+            .and_then(|b| b.manual.get(device_id).cloned())
             .unwrap_or_default()
     }
 
     fn set(&self, device_id: &str, probes: Vec<Probe>) {
-        if let Ok(mut m) = self.0.lock() {
-            m.insert(device_id.to_owned(), probes);
+        if let Ok(mut b) = self.0.lock() {
+            b.manual.insert(device_id.to_owned(), probes);
         }
+    }
+
+    /// Returns cached probe + failure + throughput health for one Assistant
+    /// endpoint of `device_id`.
+    pub(crate) fn assistant_health(
+        &self,
+        device_id: &str,
+        address: &str,
+        socks5: Option<SocketAddr>,
+    ) -> AssistantEndpointHealth {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|b| {
+                b.assistant
+                    .get(device_id)
+                    .and_then(|m| m.get(&(address.to_owned(), socks5)).cloned())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Records fresh `47310` probe results for Assistant endpoints of
+    /// `device_id`, preserving consecutive dial failure counts and throughput
+    /// history. When `prune` is true, drops endpoints no longer present.
+    fn set_assistant_probes(
+        &self,
+        device_id: &str,
+        results: Vec<(AssistantEndpointKey, Probe)>,
+        prune: bool,
+    ) {
+        let Ok(mut b) = self.0.lock() else {
+            return;
+        };
+        if prune && results.is_empty() {
+            b.assistant.remove(device_id);
+            return;
+        }
+        let per_dev = b.assistant.entry(device_id.to_owned()).or_default();
+        let active: HashSet<AssistantEndpointKey> =
+            results.iter().map(|(k, _)| k.clone()).collect();
+        for (key, probe) in results {
+            per_dev.entry(key).or_default().probe = Some(probe);
+        }
+        if prune {
+            per_dev.retain(|k, _| active.contains(k));
+        }
+    }
+
+    /// Notes a failed dial against one Assistant endpoint, incrementing its
+    /// consecutive fail counter and marking its cached probe non-ok.
+    fn note_assistant_fail(
+        &self,
+        device_id: &str,
+        address: &str,
+        socks5: Option<SocketAddr>,
+        state: &'static str,
+    ) {
+        if let Ok(mut b) = self.0.lock() {
+            let entry = b
+                .assistant
+                .entry(device_id.to_owned())
+                .or_default()
+                .entry((address.to_owned(), socks5))
+                .or_default();
+            entry.fails = entry.fails.saturating_add(1);
+            entry.probe = Some(Probe {
+                address: address.to_owned(),
+                rtt_ms: None,
+                state,
+                at: unix_ms(),
+            });
+        }
+    }
+
+    /// Notes a connected session over one Assistant endpoint, resetting its
+    /// consecutive fail counter and updating its moving-average throughput/RTT.
+    fn note_assistant_ok(
+        &self,
+        device_id: &str,
+        address: &str,
+        socks5: Option<SocketAddr>,
+        rtt_ms: u32,
+        kbps: u32,
+    ) {
+        if let Ok(mut b) = self.0.lock() {
+            let entry = b
+                .assistant
+                .entry(device_id.to_owned())
+                .or_default()
+                .entry((address.to_owned(), socks5))
+                .or_default();
+            entry.fails = 0;
+            if kbps > 0 {
+                entry.kbps = moving_average(entry.kbps, kbps);
+            }
+            if rtt_ms > 0 {
+                entry.probe = Some(Probe {
+                    address: address.to_owned(),
+                    rtt_ms: Some(rtt_ms),
+                    state: "ok",
+                    at: unix_ms(),
+                });
+            } else if let Some(p) = &mut entry.probe {
+                p.state = "ok";
+                p.at = unix_ms();
+            }
+        }
+    }
+
+    /// Clears cached Assistant endpoint probes and failure counters (called
+    /// when the App Network Assistant disconnects or is disabled).
+    fn clear_assistant(&self) {
+        if let Ok(mut b) = self.0.lock() {
+            b.assistant.clear();
+        }
+    }
+
+    /// Verified reachable (`state == "ok"`, `fails < FAILING`) Assistant
+    /// `(rtt_ms, direct)` samples for `better_routes` comparisons.
+    fn assistant_ok_samples(&self, device_id: &str, eps: &[AssistantEndpoint]) -> Vec<(u32, bool)> {
+        let Ok(b) = self.0.lock() else {
+            return Vec::new();
+        };
+        let Some(per_dev) = b.assistant.get(device_id) else {
+            return Vec::new();
+        };
+        eps.iter()
+            .filter_map(|ep| {
+                let h = per_dev.get(&(ep.address.clone(), ep.socks5))?;
+                if h.fails >= FAILING {
+                    return None;
+                }
+                let p = h.probe.as_ref()?;
+                if p.state != "ok" {
+                    return None;
+                }
+                let rtt = p.rtt_ms.or(ep.rtt_ms)?;
+                Some((rtt, ep.direct))
+            })
+            .collect()
     }
 }
 
@@ -3183,14 +3430,14 @@ async fn look_name(
     None
 }
 
-/// Looks at an address: resolves it (or dials via Assistant SOCKS5 when
-/// addressing an overlay host in userspace mode), times the TCP handshake and
-/// reads the host's hello, which says which device answers.
-pub async fn probe_address(
+/// Probes one endpoint (direct TCP or via `socks5`) on port `47310` and runs a
+/// 1-RTT `session::identify` handshake to verify which Kyokai device answers.
+async fn probe_endpoint_with_socks5(
     address: &str,
+    socks5: Option<SocketAddr>,
     device_id: &str,
     ctx: &Ctx,
-    assistant: &AssistantState,
+    node_ids: Option<&NodeIdCache>,
 ) -> Probe {
     let state = |state, rtt_ms| Probe {
         address: address.to_owned(),
@@ -3198,10 +3445,6 @@ pub async fn probe_address(
         state,
         at: unix_ms(),
     };
-    let socks5 = assistant
-        .lock()
-        .ok()
-        .and_then(|a| a.socks5_for_address(address));
     let look = async {
         let Ok((stream, rtt)) = connect_tcp_maybe_socks5(address, socks5, PROBE_WAIT).await else {
             return state("unreachable", None);
@@ -3210,6 +3453,9 @@ pub async fn probe_address(
         match session::identify(stream).await {
             Ok(info) => {
                 if let Some(nid) = &info.node_id {
+                    if let Some(cache) = node_ids {
+                        cache.record(nid, &info.legacy_id);
+                    }
                     let _ = ctx.access.promote_host(
                         &info.host_key,
                         info.pq_key.as_deref(),
@@ -3232,6 +3478,22 @@ pub async fn probe_address(
         .unwrap_or_else(|_| state("unreachable", None))
 }
 
+/// Looks at an address: resolves it (or dials via Assistant SOCKS5 when
+/// addressing an overlay host in userspace mode), times the TCP handshake and
+/// reads the host's hello, which says which device answers.
+pub async fn probe_address(
+    address: &str,
+    device_id: &str,
+    ctx: &Ctx,
+    assistant: &AssistantState,
+) -> Probe {
+    let socks5 = assistant
+        .lock()
+        .ok()
+        .and_then(|a| a.socks5_for_address(address));
+    probe_endpoint_with_socks5(address, socks5, device_id, ctx, None).await
+}
+
 fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3243,8 +3505,12 @@ fn unix_ms() -> u64 {
 enum Target {
     /// A route in one of the joined standalone EasyTier networks.
     Net(Candidate),
-    /// A saved/manual direct address.
-    Addr(String),
+    /// A saved/manual address (direct TCP/QUIC/KCP, or routed via Assistant
+    /// SOCKS5 when matching an unrouted overlay CIDR/ScopedDomain).
+    Addr {
+        address: String,
+        socks5: Option<SocketAddr>,
+    },
     /// An Assistant-resolved overlay endpoint (via direct OS TCP/UDP in TUN/VPN
     /// mode or local SOCKS5 TCP CONNECT + UDP ASSOCIATE in userspace mode).
     Assistant {
@@ -3256,11 +3522,12 @@ enum Target {
 
 impl Target {
     /// The route it belongs to for `KnownHost` route persistence: empty for
-    /// standalone EasyTier and Assistant overlay endpoints, or the saved address.
+    /// standalone EasyTier and Assistant overlay endpoints, or the saved/manual
+    /// address.
     fn address(&self) -> &str {
         match self {
             Target::Net(_) | Target::Assistant { .. } => "",
-            Target::Addr(a) => a,
+            Target::Addr { address, .. } => address,
         }
     }
 
@@ -3268,7 +3535,10 @@ impl Target {
     fn route_kind(&self) -> &str {
         match self {
             Target::Net(_) => "kyokai",
-            Target::Addr(_) => "direct",
+            Target::Addr {
+                socks5: Some(_), ..
+            } => "assistant",
+            Target::Addr { socks5: None, .. } => "direct",
             Target::Assistant { route_kind, .. } => route_kind,
         }
     }
@@ -3287,15 +3557,22 @@ async fn open_link(
 ) -> Option<crate::transport::SessionLink> {
     match target {
         Target::Net(c) => nodes.get(c.node)?.connect_link(c.ip, mode, resuming).await,
-        Target::Addr(a) => connect_address_link(&a, mode, DIAL_TIMEOUT).await.ok(),
-        Target::Assistant {
+        Target::Addr {
+            address,
+            socks5: Some(proxy),
+        }
+        | Target::Assistant {
             address,
             socks5: Some(proxy),
             ..
         } => connect_socks5_link(proxy, &address, mode, DIAL_TIMEOUT)
             .await
             .ok(),
-        Target::Assistant {
+        Target::Addr {
+            address,
+            socks5: None,
+        }
+        | Target::Assistant {
             address,
             socks5: None,
             ..
@@ -3746,20 +4023,29 @@ async fn better_routes(dialer: Dialer, id: u64, device_id: String) {
     let mut ahead = 0u8;
     loop {
         tokio::time::sleep(BETTER_EVERY).await;
-        let Some((current, now_ms)) = session::route_now(&dialer.ctx, id) else {
+        let Some((current, current_kind, now_ms)) = session::route_now(&dialer.ctx, id) else {
             return;
         };
         if now_ms == 0 {
             continue;
         }
         let (_, nodes) = running(&dialer.nodes);
+        let assistant_eps = dialer.assistant_endpoints(&device_id);
         let (probes, cands) = tokio::join!(
-            dialer.probe(&device_id),
+            dialer.probe_with_assistant(&device_id, &assistant_eps, true),
             candidates(&nodes, &device_id, &dialer.ctx, &dialer.node_ids)
         );
+        let probe_key = dialer.ctx.access.resolve_known_id(&device_id);
         let net = cands.first().map(|c| (c.latency.max(0) as u32, c.direct));
-        let now_direct = if current.is_empty() {
+        let assistant_ok = dialer
+            .probes
+            .assistant_ok_samples(&probe_key, &assistant_eps);
+        let on_assistant = current.is_empty() && current_kind.starts_with("assistant");
+        let on_kyokai = current.is_empty() && !on_assistant;
+        let now_direct = if on_kyokai {
             net.is_some_and(|(_, d)| d)
+        } else if on_assistant {
+            assistant_ok.iter().any(|&(_, d)| d)
         } else {
             true
         };
@@ -3768,8 +4054,11 @@ async fn better_routes(dialer: Dialer, id: u64, device_id: String) {
             .filter(|p| p.state == "ok" && p.address != current)
             .filter_map(|p| p.rtt_ms.map(|r| (r, true)))
             .collect();
-        if !current.is_empty() {
+        if !on_kyokai {
             others.extend(net);
+        }
+        if !on_assistant {
+            others.extend(assistant_ok);
         }
         let better = others
             .iter()
@@ -3856,15 +4145,28 @@ impl Dialer {
             remember,
             kind,
         } = ask;
-        let assistant_active = self.assistant.lock().is_ok_and(|a| a.active());
-        let no_network = running(&self.nodes).1.is_empty() && !assistant_active;
+        let (assistant_active, has_paused_profiles) = self
+            .assistant
+            .lock()
+            .map(|a| (a.active(), a.has_paused_profiles()))
+            .unwrap_or((false, false));
+        let has_builtin_nodes = !running(&self.nodes).1.is_empty();
         match &route {
             Choice::Address(address) => {
                 split_address(address)?;
             }
-            Choice::Network if no_network => return Err("not connected to a network".into()),
+            Choice::Assistant if !assistant_active => {
+                return Err("EasyTier MyGo Assistant is not connected".into());
+            }
+            Choice::KyokaiNetwork if !has_builtin_nodes && !has_paused_profiles => {
+                return Err("not connected to a Kyokai network".into());
+            }
+            Choice::Network if !has_builtin_nodes && !assistant_active => {
+                return Err("not connected to a network".into());
+            }
             Choice::Auto
-                if no_network
+                if !has_builtin_nodes
+                    && !assistant_active
                     && self
                         .ctx
                         .access
@@ -3898,7 +4200,9 @@ impl Dialer {
                         }
                     }
                 }
-                await_routes(&dialer.nodes, &device_id, &ctx, &dialer.node_ids, &stop).await;
+                if !matches!(route, Choice::Assistant | Choice::Address(_)) {
+                    await_routes(&dialer.nodes, &device_id, &ctx, &dialer.node_ids, &stop).await;
+                }
                 let (ids, nodes) = running(&dialer.nodes);
                 let targets = dialer
                     .targets(&nodes, &device_id, &route, resume.is_some())
@@ -3908,7 +4212,7 @@ impl Dialer {
                     .iter()
                     .filter_map(|t| match t {
                         Target::Net(c) => ids.get(c.node).cloned(),
-                        Target::Addr(_) | Target::Assistant { .. } => None,
+                        Target::Addr { .. } | Target::Assistant { .. } => None,
                     })
                     .collect();
                 announcing.dedup();
@@ -3924,6 +4228,7 @@ impl Dialer {
                 .then(|| tokio::spawn(better_routes(dialer.clone(), id, device_id.clone())));
                 let (dialed, over_network) = dial(
                     &ctx,
+                    &dialer.probes,
                     id,
                     &stop,
                     (ids.as_slice(), nodes.as_slice()),
@@ -4017,11 +4322,176 @@ impl Dialer {
         Ok((id, work))
     }
 
+    /// Whether at least one joined built-in Kyokai Network profile is
+    /// currently paused/delegated to EasyTier MyGo Assistant.
+    fn has_delegated_profile(&self) -> bool {
+        self.assistant.lock().is_ok_and(|a| a.has_paused_profiles())
+    }
+
+    /// Builds `Standing` entries for Assistant endpoints using real cached
+    /// `47310` probe reachability, measured RTT, throughput history, and
+    /// per-endpoint consecutive dial failures.
+    fn assistant_standings(
+        &self,
+        probe_key: &str,
+        assistant_eps: &[AssistantEndpoint],
+        host: Option<&crate::access::KnownHost>,
+        again: bool,
+    ) -> Vec<Standing> {
+        let host_assistant_kbps = host.map_or(0, |h| h.assistant.kbps);
+        assistant_eps
+            .iter()
+            .enumerate()
+            .map(|(i, ep)| {
+                let health = self
+                    .probes
+                    .assistant_health(probe_key, &ep.address, ep.socks5);
+                let (reachable, rtt_ms) = match &health.probe {
+                    Some(p) if p.state == "ok" => (true, p.rtt_ms.or(ep.rtt_ms)),
+                    Some(p) => (false, p.rtt_ms),
+                    None => (again && health.fails == 0, ep.rtt_ms),
+                };
+                let kbps = if health.kbps > 0 {
+                    health.kbps
+                } else {
+                    host_assistant_kbps
+                };
+                Standing {
+                    address: format!("assistant://{i}"),
+                    rtt_ms,
+                    reachable,
+                    direct: ep.direct,
+                    kbps,
+                    fails: health.fails,
+                }
+            })
+            .collect()
+    }
+
+    /// Ranks a set of Assistant endpoints best-first (probing them in parallel
+    /// when multiple endpoints exist on an initial attempt).
+    async fn rank_assistant_targets(
+        &self,
+        device_id: &str,
+        assistant_eps: &[AssistantEndpoint],
+        host: Option<&crate::access::KnownHost>,
+        again: bool,
+        prune_assistant: bool,
+    ) -> Vec<Target> {
+        if assistant_eps.is_empty() {
+            return Vec::new();
+        }
+        if assistant_eps.len() == 1 {
+            let ep = &assistant_eps[0];
+            return vec![Target::Assistant {
+                address: ep.address.clone(),
+                socks5: ep.socks5,
+                route_kind: ep.route_kind.clone(),
+            }];
+        }
+        if again {
+            let (me, id, eps) = (self.clone(), device_id.to_owned(), assistant_eps.to_vec());
+            tokio::spawn(async move {
+                me.probe_assistant_only(&id, &eps, prune_assistant).await;
+            });
+        } else {
+            self.probe_assistant_only(device_id, assistant_eps, prune_assistant)
+                .await;
+        }
+        let probe_key = self.ctx.access.resolve_known_id(device_id);
+        let standing = self.assistant_standings(&probe_key, assistant_eps, host, again);
+        rank_routes(standing)
+            .into_iter()
+            .filter_map(|s| {
+                let idx = s
+                    .address
+                    .strip_prefix("assistant://")
+                    .and_then(|n| n.parse::<usize>().ok())?;
+                let ep = assistant_eps.get(idx)?;
+                Some(Target::Assistant {
+                    address: ep.address.clone(),
+                    socks5: ep.socks5,
+                    route_kind: ep.route_kind.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Ranks all `Choice::Auto` candidates (built-in Kyokai Network, EasyTier
+    /// MyGo Assistant endpoints, and saved manual addresses) uniformly using
+    /// verified `47310` probe reachability, consecutive fail counts, throughput
+    /// history, measured RTT, and direct-vs-relay status.
+    #[allow(clippy::too_many_arguments)]
+    fn rank_auto_targets(
+        &self,
+        probe_key: &str,
+        has_builtin_nodes: bool,
+        cands: &[Candidate],
+        assistant_eps: &[AssistantEndpoint],
+        probes: &[Probe],
+        host: Option<&crate::access::KnownHost>,
+        again: bool,
+    ) -> Vec<Target> {
+        let mut standing = Vec::new();
+        if has_builtin_nodes {
+            let best = cands.first();
+            standing.push(Standing {
+                address: String::new(),
+                rtt_ms: best.map(|c| c.latency.max(0) as u32),
+                reachable: best.is_some(),
+                direct: best.is_some_and(|c| c.direct),
+                kbps: host.map_or(0, |h| h.network.kbps),
+                fails: host.map_or(0, |h| h.network.fails),
+            });
+        }
+        standing.extend(self.assistant_standings(probe_key, assistant_eps, host, again));
+        for r in host.iter().flat_map(|h| &h.routes) {
+            let p = probes.iter().find(|p| p.address == r.address);
+            standing.push(Standing {
+                address: r.address.clone(),
+                rtt_ms: p.and_then(|p| p.rtt_ms),
+                reachable: p.is_none_or(|p| p.state == "ok"),
+                direct: true,
+                kbps: r.stats.kbps,
+                fails: r.stats.fails,
+            });
+        }
+        rank_routes(standing)
+            .into_iter()
+            .flat_map(|s| {
+                if s.address.is_empty() {
+                    cands.iter().copied().map(Target::Net).collect::<Vec<_>>()
+                } else if let Some(idx) = s
+                    .address
+                    .strip_prefix("assistant://")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    && let Some(ep) = assistant_eps.get(idx)
+                {
+                    vec![Target::Assistant {
+                        address: ep.address.clone(),
+                        socks5: ep.socks5,
+                        route_kind: ep.route_kind.clone(),
+                    }]
+                } else {
+                    let socks5 = self
+                        .assistant
+                        .lock()
+                        .ok()
+                        .and_then(|st| st.socks5_for_address(&s.address));
+                    vec![Target::Addr {
+                        address: s.address,
+                        socks5,
+                    }]
+                }
+            })
+            .collect()
+    }
+
     /// The targets one attempt tries, in order: standalone EasyTier network
     /// routes, EasyTier MyGo App Network Assistant endpoints (IPv4/IPv6/
     /// ScopedDomain over TUN or SOCKS5), and saved direct addresses; under Auto
-    /// every kept address is looked at first (`probe_address`, all at once) and
-    /// all routes are ranked together (`rank_routes`).
+    /// every kept address and Assistant endpoint is probed in parallel on port
+    /// `47310` and all routes are ranked uniformly (`rank_routes`).
     async fn targets(
         &self,
         nodes: &[Core],
@@ -4030,52 +4500,48 @@ impl Dialer {
         again: bool,
     ) -> Vec<Target> {
         let assistant_eps = self.assistant_endpoints(device_id);
+        let host = self.ctx.access.known(device_id);
+        let probe_key = self.ctx.access.resolve_known_id(device_id);
         match route {
-            Choice::Network => {
+            Choice::Assistant => {
+                self.rank_assistant_targets(device_id, &assistant_eps, host.as_ref(), again, true)
+                    .await
+            }
+            Choice::KyokaiNetwork => {
                 let cands = candidates(nodes, device_id, &self.ctx, &self.node_ids).await;
-                let mut standing = Vec::new();
                 if !cands.is_empty() {
-                    let best = cands[0];
-                    standing.push(Standing {
-                        address: String::new(),
-                        rtt_ms: Some(best.latency.max(0) as u32),
-                        reachable: true,
-                        direct: best.direct,
-                        kbps: 0,
-                        fails: 0,
-                    });
+                    return cands.into_iter().map(Target::Net).collect();
                 }
-                for (i, ep) in assistant_eps.iter().enumerate() {
-                    standing.push(Standing {
-                        address: format!("assistant://{i}"),
-                        rtt_ms: ep.rtt_ms,
-                        reachable: true,
-                        direct: ep.direct,
-                        kbps: 0,
-                        fails: 0,
-                    });
+                if self.has_delegated_profile() {
+                    let et_eps: Vec<AssistantEndpoint> = assistant_eps
+                        .into_iter()
+                        .filter(|e| e.route_kind == "assistant-easytier")
+                        .collect();
+                    return self
+                        .rank_assistant_targets(device_id, &et_eps, host.as_ref(), again, false)
+                        .await;
                 }
-                rank_routes(standing)
-                    .into_iter()
-                    .flat_map(|s| {
-                        if s.address.is_empty() {
-                            cands.iter().copied().map(Target::Net).collect::<Vec<_>>()
-                        } else if let Some(idx) = s
-                            .address
-                            .strip_prefix("assistant://")
-                            .and_then(|n| n.parse::<usize>().ok())
-                            && let Some(ep) = assistant_eps.get(idx)
-                        {
-                            vec![Target::Assistant {
-                                address: ep.address.clone(),
-                                socks5: ep.socks5,
-                                route_kind: ep.route_kind.clone(),
-                            }]
-                        } else {
-                            Vec::new()
-                        }
-                    })
-                    .collect()
+                Vec::new()
+            }
+            Choice::Network => {
+                if !nodes.is_empty() {
+                    let cands = candidates(nodes, device_id, &self.ctx, &self.node_ids).await;
+                    if !cands.is_empty() {
+                        return cands.into_iter().map(Target::Net).collect();
+                    }
+                    if self.has_delegated_profile() {
+                        let et_eps: Vec<AssistantEndpoint> = assistant_eps
+                            .into_iter()
+                            .filter(|e| e.route_kind == "assistant-easytier")
+                            .collect();
+                        return self
+                            .rank_assistant_targets(device_id, &et_eps, host.as_ref(), again, false)
+                            .await;
+                    }
+                    return Vec::new();
+                }
+                self.rank_assistant_targets(device_id, &assistant_eps, host.as_ref(), again, true)
+                    .await
             }
             Choice::Address(a) => {
                 let socks5 = self
@@ -4083,22 +4549,16 @@ impl Dialer {
                     .lock()
                     .ok()
                     .and_then(|st| st.socks5_for_address(a));
-                if let Some(proxy) = socks5 {
-                    vec![Target::Assistant {
-                        address: a.clone(),
-                        socks5: Some(proxy),
-                        route_kind: "assistant".into(),
-                    }]
-                } else {
-                    vec![Target::Addr(a.clone())]
-                }
+                vec![Target::Addr {
+                    address: a.clone(),
+                    socks5,
+                }]
             }
             Choice::Auto => {
-                let host = self.ctx.access.known(device_id);
                 // A redial does not wait for new looks: the last ones rank
                 // the routes (the dial itself proves the device), and new
                 // looks are taken beside it.
-                let kept = self.probes.of(device_id);
+                let kept = self.probes.of(&probe_key);
                 let (probes, cands) = if again {
                     let (me, id) = (self.clone(), device_id.to_owned());
                     tokio::spawn(async move {
@@ -4110,105 +4570,150 @@ impl Dialer {
                     )
                 } else {
                     tokio::join!(
-                        self.probe(device_id),
+                        self.probe_with_assistant(device_id, &assistant_eps, true),
                         candidates(nodes, device_id, &self.ctx, &self.node_ids)
                     )
                 };
-                let mut standing = Vec::new();
-                if !nodes.is_empty() {
-                    let best = cands.first();
-                    standing.push(Standing {
-                        address: String::new(),
-                        rtt_ms: best.map(|c| c.latency.max(0) as u32),
-                        reachable: best.is_some(),
-                        direct: best.is_some_and(|c| c.direct),
-                        kbps: host.as_ref().map_or(0, |h| h.network.kbps),
-                        fails: host.as_ref().map_or(0, |h| h.network.fails),
-                    });
-                }
-                for (i, ep) in assistant_eps.iter().enumerate() {
-                    standing.push(Standing {
-                        address: format!("assistant://{i}"),
-                        rtt_ms: ep.rtt_ms,
-                        reachable: true,
-                        direct: ep.direct,
-                        kbps: host.as_ref().map_or(0, |h| h.network.kbps),
-                        fails: 0,
-                    });
-                }
-                for r in host.iter().flat_map(|h| &h.routes) {
-                    let p = probes.iter().find(|p| p.address == r.address);
-                    standing.push(Standing {
-                        address: r.address.clone(),
-                        rtt_ms: p.and_then(|p| p.rtt_ms),
-                        reachable: p.is_none_or(|p| p.state == "ok"),
-                        direct: true,
-                        kbps: r.stats.kbps,
-                        fails: r.stats.fails,
-                    });
-                }
-                rank_routes(standing)
-                    .into_iter()
-                    .flat_map(|s| {
-                        if s.address.is_empty() {
-                            cands.iter().copied().map(Target::Net).collect::<Vec<_>>()
-                        } else if let Some(idx) = s
-                            .address
-                            .strip_prefix("assistant://")
-                            .and_then(|n| n.parse::<usize>().ok())
-                            && let Some(ep) = assistant_eps.get(idx)
-                        {
-                            vec![Target::Assistant {
-                                address: ep.address.clone(),
-                                socks5: ep.socks5,
-                                route_kind: ep.route_kind.clone(),
-                            }]
-                        } else {
-                            let socks5 = self
-                                .assistant
-                                .lock()
-                                .ok()
-                                .and_then(|st| st.socks5_for_address(&s.address));
-                            if let Some(proxy) = socks5 {
-                                vec![Target::Assistant {
-                                    address: s.address,
-                                    socks5: Some(proxy),
-                                    route_kind: "assistant".into(),
-                                }]
-                            } else {
-                                vec![Target::Addr(s.address)]
-                            }
-                        }
-                    })
-                    .collect()
+                self.rank_auto_targets(
+                    &probe_key,
+                    !nodes.is_empty(),
+                    &cands,
+                    &assistant_eps,
+                    &probes,
+                    host.as_ref(),
+                    again,
+                )
             }
         }
     }
 
-    /// Looks at every address kept for a known host at once, and keeps
-    /// what it found for the status (`Probes`).
+    /// Probes every saved manual address and every Assistant endpoint for
+    /// `device_id` in parallel (bounded concurrency), caching manual probes
+    /// and per-endpoint Assistant probes in [`Probes`].
     pub async fn probe(&self, device_id: &str) -> Vec<Probe> {
+        let assistant_eps = self.assistant_endpoints(device_id);
+        self.probe_with_assistant(device_id, &assistant_eps, true)
+            .await
+    }
+
+    /// Probes saved manual addresses and the supplied `assistant_eps` in
+    /// parallel with bounded concurrency (`MAX_PROBE_CONCURRENCY`).
+    async fn probe_with_assistant(
+        &self,
+        device_id: &str,
+        assistant_eps: &[AssistantEndpoint],
+        prune_assistant: bool,
+    ) -> Vec<Probe> {
+        enum Job {
+            Manual(usize, String),
+            Assistant(AssistantEndpointKey),
+        }
+        enum Outcome {
+            Manual(usize, Probe),
+            Assistant(AssistantEndpointKey, Probe),
+        }
+
+        let probe_key = self.ctx.access.resolve_known_id(device_id);
         let routes = self
             .ctx
             .access
             .known(device_id)
             .map(|h| h.routes)
             .unwrap_or_default();
-        let mut set = tokio::task::JoinSet::new();
+        let mut jobs = Vec::with_capacity(routes.len() + assistant_eps.len());
         for (i, r) in routes.into_iter().enumerate() {
+            jobs.push(Job::Manual(i, r.address));
+        }
+        for ep in assistant_eps {
+            jobs.push(Job::Assistant((ep.address.clone(), ep.socks5)));
+        }
+        let mut set = tokio::task::JoinSet::new();
+        let mut manual_found: Vec<(usize, Probe)> = Vec::new();
+        let mut assistant_found: Vec<(AssistantEndpointKey, Probe)> = Vec::new();
+        let mut iter = jobs.into_iter();
+        let spawn_job = |set: &mut tokio::task::JoinSet<Outcome>, job: Job| {
             let id = device_id.to_owned();
             let ctx = self.ctx.clone();
             let assistant = self.assistant.clone();
-            set.spawn(async move { (i, probe_address(&r.address, &id, &ctx, &assistant).await) });
+            let node_ids = self.node_ids.clone();
+            set.spawn(async move {
+                match job {
+                    Job::Manual(i, addr) => {
+                        Outcome::Manual(i, probe_address(&addr, &id, &ctx, &assistant).await)
+                    }
+                    Job::Assistant((addr, socks5)) => {
+                        let p =
+                            probe_endpoint_with_socks5(&addr, socks5, &id, &ctx, Some(&node_ids))
+                                .await;
+                        Outcome::Assistant((addr, socks5), p)
+                    }
+                }
+            });
+        };
+        for _ in 0..MAX_PROBE_CONCURRENCY {
+            let Some(job) = iter.next() else {
+                break;
+            };
+            spawn_job(&mut set, job);
         }
-        let mut found: Vec<(usize, Probe)> = Vec::new();
-        while let Some(Ok(p)) = set.join_next().await {
-            found.push(p);
+        while let Some(res) = set.join_next().await {
+            if let Ok(done) = res {
+                match done {
+                    Outcome::Manual(i, p) => manual_found.push((i, p)),
+                    Outcome::Assistant(k, p) => assistant_found.push((k, p)),
+                }
+            }
+            if let Some(job) = iter.next() {
+                spawn_job(&mut set, job);
+            }
         }
-        found.sort_by_key(|(i, _)| *i);
-        let found: Vec<Probe> = found.into_iter().map(|(_, p)| p).collect();
-        self.probes.set(device_id, found.clone());
+        manual_found.sort_by_key(|(i, _)| *i);
+        let found: Vec<Probe> = manual_found.into_iter().map(|(_, p)| p).collect();
+        self.probes.set(&probe_key, found.clone());
+        self.probes
+            .set_assistant_probes(&probe_key, assistant_found, prune_assistant);
         found
+    }
+
+    /// Probes only `assistant_eps` with bounded concurrency (`MAX_PROBE_CONCURRENCY`).
+    async fn probe_assistant_only(
+        &self,
+        device_id: &str,
+        assistant_eps: &[AssistantEndpoint],
+        prune_assistant: bool,
+    ) {
+        let probe_key = self.ctx.access.resolve_known_id(device_id);
+        let mut set = tokio::task::JoinSet::new();
+        let mut assistant_found: Vec<(AssistantEndpointKey, Probe)> = Vec::new();
+        let mut iter = assistant_eps.iter().cloned();
+        let spawn_ep = |set: &mut tokio::task::JoinSet<(AssistantEndpointKey, Probe)>,
+                        ep: AssistantEndpoint| {
+            let id = device_id.to_owned();
+            let ctx = self.ctx.clone();
+            let node_ids = self.node_ids.clone();
+            set.spawn(async move {
+                let p =
+                    probe_endpoint_with_socks5(&ep.address, ep.socks5, &id, &ctx, Some(&node_ids))
+                        .await;
+                ((ep.address, ep.socks5), p)
+            });
+        };
+        for _ in 0..MAX_PROBE_CONCURRENCY {
+            let Some(ep) = iter.next() else {
+                break;
+            };
+            spawn_ep(&mut set, ep);
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(pair) = res {
+                assistant_found.push(pair);
+            }
+            if let Some(ep) = iter.next() {
+                spawn_ep(&mut set, ep);
+            }
+        }
+        self.probes
+            .set_assistant_probes(&probe_key, assistant_found, prune_assistant);
     }
 }
 
@@ -4223,14 +4728,15 @@ enum Dialed {
 
 /// Runs the session on the first target that answers (`race`) and proves to
 /// be the device. Another device answering leaves all untried targets
-/// eligible. Notes how each address and the route that carried the session went
-/// (`Access::note_route`), and the network each connection ran over
-/// (`session::dials`).
+/// eligible. Notes how each address, Assistant endpoint, and the route that
+/// carried the session went (`Access::note_route`, `Access::note_assistant_route`,
+/// `Probes`), and the network each connection ran over (`session::dials`).
 /// Inputs: `nodes`, the running nodes and their networks' ids.
 /// Returns: what came of it, and whether a connection opened over a network.
 #[allow(clippy::too_many_arguments)]
 async fn dial(
     ctx: &Arc<Ctx>,
+    probes: &Probes,
     id: u64,
     stop: &Arc<tokio::sync::Notify>,
     (ids, nodes): (&[String], &[Core]),
@@ -4241,6 +4747,7 @@ async fn dial(
     want: &[Permission],
     resume: Option<zeroize::Zeroizing<String>>,
 ) -> (Dialed, bool) {
+    let probe_key = ctx.access.resolve_known_id(device_id);
     let mut rest = targets.to_vec();
     let mut failure = session::Failure::Unreachable;
     let mut over_network = false;
@@ -4248,8 +4755,16 @@ async fn dial(
         let mut failed = Vec::new();
         let won = race_links(&rest, nodes, mode, resume.is_some(), &mut failed).await;
         for &i in &failed {
-            if let Target::Addr(a) = &rest[i] {
-                let _ = ctx.access.note_route(device_id, a, None);
+            match &rest[i] {
+                Target::Addr { address, .. } => {
+                    let _ = ctx.access.note_route(device_id, address, None);
+                }
+                Target::Assistant {
+                    address, socks5, ..
+                } => {
+                    probes.note_assistant_fail(&probe_key, address, *socks5, "unreachable");
+                }
+                Target::Net(_) => {}
             }
         }
         let Some((i, link)) = won else {
@@ -4258,8 +4773,11 @@ async fn dial(
         let target = rest[i].clone();
         let network = match &target {
             Target::Net(c) => ids.get(c.node).map_or(0, |n| network_number(n)),
-            Target::Assistant { .. } => ASSISTANT_NETWORK,
-            Target::Addr(_) => 0,
+            Target::Assistant { .. }
+            | Target::Addr {
+                socks5: Some(_), ..
+            } => ASSISTANT_NETWORK,
+            Target::Addr { socks5: None, .. } => 0,
         };
         over_network |= matches!(target, Target::Net(_)) && network != 0;
         session::dials(ctx, id, target.address(), network, target.route_kind());
@@ -4287,8 +4805,20 @@ async fn dial(
         // host not reached anywhere is told as a changed key.
         if let Some(f) = passed_by(&outcome, &failure) {
             failure = f;
-            if let Target::Addr(a) = &target {
-                let _ = ctx.access.note_route(device_id, a, None);
+            match &target {
+                Target::Addr { address, .. } => {
+                    let _ = ctx.access.note_route(device_id, address, None);
+                }
+                Target::Assistant {
+                    address, socks5, ..
+                } => {
+                    let state = match outcome {
+                        session::Outcome::WrongDevice => "other-device",
+                        _ => "broken",
+                    };
+                    probes.note_assistant_fail(&probe_key, address, *socks5, state);
+                }
+                Target::Net(_) => {}
             }
             // The winner may have overtaken an earlier, valid network.
             // Retry cancelled attempts, skipping only completed failures.
@@ -4300,10 +4830,38 @@ async fn dial(
             continue;
         }
         // What the session saw of its route, for the next ranking.
-        if let Some(seen) = session::route_seen(ctx, id) {
-            let _ = ctx
-                .access
-                .note_route(device_id, target.address(), Some(seen));
+        let connected = matches!(
+            outcome,
+            session::Outcome::Done
+                | session::Outcome::Lost {
+                    connected: true,
+                    ..
+                }
+        ) && !session::unanswered(ctx, id);
+        let seen = session::route_seen(ctx, id);
+        match &target {
+            Target::Assistant {
+                address, socks5, ..
+            } => {
+                if let Some((rtt, kbps)) = seen {
+                    probes.note_assistant_ok(&probe_key, address, *socks5, rtt, kbps);
+                    let _ = ctx
+                        .access
+                        .note_assistant_route(device_id, Some((rtt, kbps)));
+                } else if connected {
+                    probes.note_assistant_ok(&probe_key, address, *socks5, 0, 0);
+                    let _ = ctx.access.note_assistant_route(device_id, Some((0, 0)));
+                } else {
+                    probes.note_assistant_fail(&probe_key, address, *socks5, "broken");
+                }
+            }
+            Target::Net(_) | Target::Addr { .. } => {
+                if let Some(seen) = seen {
+                    let _ = ctx
+                        .access
+                        .note_route(device_id, target.address(), Some(seen));
+                }
+            }
         }
         return (Dialed::Outcome(outcome), over_network);
     }
@@ -5123,6 +5681,8 @@ mod tests {
     #[test]
     fn a_chosen_route_reads_back() {
         assert_eq!(Choice::from_prefer(""), Choice::Auto);
+        assert_eq!(Choice::from_prefer("assistant"), Choice::Assistant);
+        assert_eq!(Choice::from_prefer("kyokai"), Choice::KyokaiNetwork);
         assert_eq!(Choice::from_prefer("network"), Choice::Network);
         assert_eq!(
             Choice::from_prefer("10.0.0.5"),
@@ -5420,7 +5980,14 @@ mod tests {
             assert_eq!(start_delay(&targets, i, false), STAGGER * i as u32);
             assert_eq!(start_delay(&targets, i, true), STAGGER * slots);
         }
-        let preferred = [Target::Addr("localhost".into()), net(0, 1), net(1, 1)];
+        let preferred = [
+            Target::Addr {
+                address: "localhost".into(),
+                socks5: None,
+            },
+            net(0, 1),
+            net(1, 1),
+        ];
         assert_eq!(start_delay(&preferred, 0, true), Duration::ZERO);
         assert_eq!(start_delay(&preferred, 1, true), STAGGER);
         assert_eq!(start_delay(&preferred, 2, true), STAGGER);
@@ -6236,5 +6803,608 @@ mod tests {
         let cands = match_hostname_candidates(&snapshots, leg);
         assert_eq!(cands.len(), 1);
         assert_eq!(cands[0].ip, Ipv4Addr::new(10, 126, 126, 9));
+    }
+
+    /// Helper: spawns a TCP listener serving `host_ctx` on an ephemeral
+    /// loopback port and returns `(addr_string, task)`.
+    async fn serve_tcp_host(host_ctx: Arc<Ctx>) -> (String, tokio::task::JoinHandle<()>) {
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = ln.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, from)) = ln.accept().await else {
+                    break;
+                };
+                let ctx = host_ctx.clone();
+                tokio::spawn(async move {
+                    let _ = session::serve(
+                        ctx,
+                        stream,
+                        Source {
+                            network: ASSISTANT_NETWORK,
+                            ip: from.ip(),
+                        },
+                    )
+                    .await;
+                });
+            }
+        });
+        (addr, task)
+    }
+
+    /// Helper: finds a localhost port that is immediately closed (ECONNREFUSED).
+    fn closed_loopback_addr() -> String {
+        let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = ln.local_addr().unwrap().to_string();
+        drop(ln);
+        addr
+    }
+
+    /// `Choice::Assistant` refuses dialing when Assistant is offline, dials
+    /// ONLY Assistant endpoints (ignoring saved manual routes), and probes
+    /// multiple Assistant endpoints on port `47310` so a live endpoint beats a
+    /// lower-RTT dead endpoint.
+    #[tokio::test]
+    async fn choice_assistant_dials_only_assistant_and_ranks_reachable_first() {
+        let host = session::tests::device("1.6.1");
+        let target_nid = "0123456789abcdef";
+        host.identity.set_node_id(Some(target_nid)).unwrap();
+        let (live_addr, host_task) = serve_tcp_host(host.clone()).await;
+        let dead_addr = closed_loopback_addr();
+
+        let controller = session::tests::device("1.6.1");
+        let manual_addr = "127.0.0.1:47319";
+        controller
+            .access
+            .pin_host(
+                target_nid,
+                "k",
+                &crate::about::About::default(),
+                manual_addr,
+                &[],
+                None,
+                Some(&host.identity.device_id()),
+            )
+            .unwrap();
+        controller
+            .access
+            .set_routes(
+                target_nid,
+                None,
+                None,
+                Some(crate::access::PREFER_ASSISTANT),
+            )
+            .unwrap();
+        assert_eq!(
+            Choice::ask(&controller, target_nid, None, None),
+            Choice::Assistant
+        );
+
+        let assistant = AssistantState::default();
+        let dialer = Dialer {
+            nodes: Arc::default(),
+            ctx: controller.clone(),
+            probes: Arc::default(),
+            stale: Arc::default(),
+            transport: Arc::default(),
+            assistant: assistant.clone(),
+            node_ids: Arc::default(),
+        };
+
+        // Offline Assistant: Choice::Assistant fails pre-flight cleanly.
+        assert!(
+            dialer
+                .start(Ask {
+                    device_id: target_nid.into(),
+                    route: Choice::Assistant,
+                    password: zeroize::Zeroizing::new(String::new()),
+                    want: vec![Permission::ViewScreen],
+                    remember: session::Remember::default(),
+                    kind: session::Kind::Desktop,
+                })
+                .is_err()
+        );
+
+        // Online Assistant with a dead endpoint (reported RTT 2ms) and a live
+        // endpoint (reported RTT 40ms): probing 47310 puts the live endpoint first.
+        {
+            let mut a = assistant.lock().unwrap();
+            a.enabled = true;
+            a.connected = true;
+            a.dataplane = "tun".into();
+            a.peers = sanitize_assistant_peers(vec![
+                AssistantPeerInput {
+                    node_id: target_nid.into(),
+                    endpoints: vec![dead_addr.clone()],
+                    network_kind: "tailscale".into(),
+                    rtt_ms: Some(2),
+                    direct: true,
+                    via_socks5: false,
+                    ..Default::default()
+                },
+                AssistantPeerInput {
+                    node_id: target_nid.into(),
+                    endpoints: vec![live_addr.clone()],
+                    network_kind: "easytier".into(),
+                    rtt_ms: Some(40),
+                    direct: true,
+                    via_socks5: false,
+                    ..Default::default()
+                },
+            ]);
+        }
+
+        let targets = dialer
+            .targets(&[], target_nid, &Choice::Assistant, false)
+            .await;
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert!(
+            targets
+                .iter()
+                .all(|t| matches!(t, Target::Assistant { .. })),
+            "Choice::Assistant must never include manual or Kyokai Network targets: {targets:?}"
+        );
+        assert_eq!(
+            targets[0],
+            Target::Assistant {
+                address: live_addr,
+                socks5: None,
+                route_kind: "assistant-easytier".into(),
+            }
+        );
+        assert_eq!(
+            targets[1],
+            Target::Assistant {
+                address: dead_addr,
+                socks5: None,
+                route_kind: "assistant-tailscale".into(),
+            }
+        );
+
+        host_task.abort();
+    }
+
+    /// `Choice::KyokaiNetwork` stays isolated from Assistant when no built-in
+    /// profile is delegated, gracefully falls back ONLY to Assistant EasyTier
+    /// endpoints when at least one joined built-in profile is paused/delegated,
+    /// and legacy `Choice::Network` keeps backward-compatible fallback when
+    /// zero built-in nodes are active.
+    #[tokio::test]
+    async fn choice_kyokai_network_delegated_fallback_and_legacy_network_compat() {
+        let controller = session::tests::device("1.6.1");
+        let target_nid = "fedcba9876543210";
+        let et_addr = "10.126.126.9:47310".to_owned();
+        let ts_addr = "100.64.0.9:47310".to_owned();
+
+        let assistant = AssistantState::default();
+        {
+            let mut a = assistant.lock().unwrap();
+            a.enabled = true;
+            a.connected = true;
+            a.dataplane = "tun".into();
+            a.peers = sanitize_assistant_peers(vec![
+                AssistantPeerInput {
+                    node_id: target_nid.into(),
+                    endpoints: vec![ts_addr.clone()],
+                    network_kind: "tailscale".into(),
+                    rtt_ms: Some(5),
+                    direct: true,
+                    via_socks5: false,
+                    ..Default::default()
+                },
+                AssistantPeerInput {
+                    node_id: target_nid.into(),
+                    endpoints: vec![et_addr.clone()],
+                    network_kind: "easytier".into(),
+                    rtt_ms: Some(20),
+                    direct: true,
+                    via_socks5: false,
+                    ..Default::default()
+                },
+            ]);
+        }
+
+        let dialer = Dialer {
+            nodes: Arc::default(),
+            ctx: controller.clone(),
+            probes: Arc::default(),
+            stale: Arc::default(),
+            transport: Arc::default(),
+            assistant: assistant.clone(),
+            node_ids: Arc::default(),
+        };
+
+        // 1. No built-in nodes and no delegated/paused profile: Choice::KyokaiNetwork
+        // refuses to start and produces zero targets (no silent leak onto Assistant).
+        assert!(
+            dialer
+                .start(Ask {
+                    device_id: target_nid.into(),
+                    route: Choice::KyokaiNetwork,
+                    password: zeroize::Zeroizing::new(String::new()),
+                    want: vec![Permission::ViewScreen],
+                    remember: session::Remember::default(),
+                    kind: session::Kind::Desktop,
+                })
+                .is_err()
+        );
+        assert!(
+            dialer
+                .targets(&[], target_nid, &Choice::KyokaiNetwork, false)
+                .await
+                .is_empty()
+        );
+
+        // 2. Legacy Choice::Network with zero built-in nodes falls back to
+        // Assistant endpoints for backward compatibility.
+        let legacy_targets = dialer
+            .targets(&[], target_nid, &Choice::Network, false)
+            .await;
+        assert_eq!(legacy_targets.len(), 2, "{legacy_targets:?}");
+
+        // 3. With a joined built-in profile delegated/paused to Assistant,
+        // Choice::KyokaiNetwork gracefully falls back ONLY to Assistant EasyTier
+        // endpoints (never Tailscale).
+        assistant
+            .lock()
+            .unwrap()
+            .paused_profiles
+            .insert("profile-studio".into());
+        let delegated_targets = dialer
+            .targets(&[], target_nid, &Choice::KyokaiNetwork, false)
+            .await;
+        assert_eq!(
+            delegated_targets,
+            vec![Target::Assistant {
+                address: et_addr,
+                socks5: None,
+                route_kind: "assistant-easytier".into(),
+            }]
+        );
+    }
+
+    /// `Choice::Auto` probes Assistant endpoints on port `47310` (both direct
+    /// and over SOCKS5), degrades unreachable endpoints behind a working Kyokai
+    /// Network route (preventing a 300ms stall on an online mesh peer without
+    /// Kyokai listening), degrades endpoints with consecutive dial failures,
+    /// and preserves known-unreachable status on redial (`again = true`).
+    #[tokio::test]
+    async fn auto_probes_assistant_47310_and_falls_back_to_kyokai_network() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let host = session::tests::device("1.6.1");
+        let target_nid = "aabbccddeeff0011";
+        host.identity.set_node_id(Some(target_nid)).unwrap();
+        let host_legacy = host.identity.device_id();
+        let controller = session::tests::device("1.6.1");
+
+        let dead_assistant_addr = closed_loopback_addr();
+        let assistant = AssistantState::default();
+        {
+            let mut a = assistant.lock().unwrap();
+            a.enabled = true;
+            a.connected = true;
+            a.dataplane = "tun".into();
+            a.peers = sanitize_assistant_peers(vec![AssistantPeerInput {
+                node_id: target_nid.into(),
+                legacy_id: host_legacy.clone(),
+                endpoints: vec![dead_assistant_addr.clone()],
+                network_kind: "tailscale".into(),
+                // Faster reported overlay RTT than Kyokai Network, yet 47310 is dead!
+                rtt_ms: Some(1),
+                direct: true,
+                via_socks5: false,
+                ..Default::default()
+            }]);
+        }
+
+        let dialer = Dialer {
+            nodes: Arc::default(),
+            ctx: controller.clone(),
+            probes: Arc::default(),
+            stale: Arc::default(),
+            transport: Arc::default(),
+            assistant: assistant.clone(),
+            node_ids: Arc::default(),
+        };
+
+        let kyokai_cand = Candidate {
+            node: 0,
+            ip: Ipv4Addr::new(10, 126, 126, 9),
+            direct: false,
+            latency: 60,
+        };
+
+        // 1. Probe dead Assistant endpoint on port 47310 -> marked unreachable.
+        let manual_probes = dialer.probe(target_nid).await;
+        let dead_health = dialer
+            .probes
+            .assistant_health(target_nid, &dead_assistant_addr, None);
+        assert_eq!(
+            dead_health.probe.as_ref().map(|p| p.state),
+            Some("unreachable")
+        );
+
+        // 2. Choice::Auto ranks working Kyokai Network (`Target::Net`) FIRST
+        // ahead of the dead Assistant endpoint (even though Assistant reported
+        // 1ms direct vs Kyokai Network's 60ms relay).
+        let assistant_eps = dialer.assistant_endpoints(target_nid);
+        let targets = dialer.rank_auto_targets(
+            target_nid,
+            true,
+            &[kyokai_cand],
+            &assistant_eps,
+            &manual_probes,
+            None,
+            false,
+        );
+        assert_eq!(
+            targets.first(),
+            Some(&Target::Net(kyokai_cand)),
+            "expected working Kyokai Network first ahead of dead Assistant endpoint, got: {targets:?}"
+        );
+
+        // 3. On redial (`again = true`), the known-unreachable Assistant endpoint
+        // remains ranked behind Kyokai Network (never reset to reachable).
+        let redial_targets = dialer.rank_auto_targets(
+            target_nid,
+            true,
+            &[kyokai_cand],
+            &assistant_eps,
+            &manual_probes,
+            None,
+            true,
+        );
+        assert_eq!(
+            redial_targets.first(),
+            Some(&Target::Net(kyokai_cand)),
+            "expected known-unreachable Assistant to stay degraded on redial: {redial_targets:?}"
+        );
+
+        // 4. Unprobed non-failing Assistant endpoint on `again = true` is treated
+        // as reachable (optimistic until background probe completes).
+        let fresh_ep = AssistantEndpoint {
+            address: "10.126.126.55:47310".into(),
+            socks5: None,
+            rtt_ms: Some(10),
+            direct: true,
+            route_kind: "assistant-easytier".into(),
+        };
+        let optimistic = dialer.rank_auto_targets(
+            target_nid,
+            true,
+            &[kyokai_cand],
+            std::slice::from_ref(&fresh_ep),
+            &manual_probes,
+            None,
+            true,
+        );
+        assert!(
+            matches!(optimistic.first(), Some(Target::Assistant { address, .. }) if address == &fresh_ep.address),
+            "expected unprobed non-failing Assistant endpoint on redial to be eligible: {optimistic:?}"
+        );
+
+        // 5. End-to-end `Dialer::targets` with a live manual route + dead
+        // Assistant endpoint puts the live manual route first.
+        let (live_addr, live_host_task) = serve_tcp_host(host.clone()).await;
+        controller
+            .access
+            .pin_host(
+                target_nid,
+                "k",
+                &crate::about::About::default(),
+                &live_addr,
+                &[],
+                None,
+                Some(&host_legacy),
+            )
+            .unwrap();
+        let e2e_auto = dialer.targets(&[], target_nid, &Choice::Auto, false).await;
+        assert_eq!(
+            e2e_auto.first(),
+            Some(&Target::Addr {
+                address: live_addr.clone(),
+                socks5: None,
+            }),
+            "expected live manual route ahead of dead Assistant endpoint: {e2e_auto:?}"
+        );
+
+        // 6. Point Assistant at a LIVE Kyokai host over SOCKS5: Auto probes it
+        // through SOCKS5 (`state == "ok"`), ranks it ahead of slower relayed
+        // Kyokai Network, then consecutive dial failures (`fails >= FAILING`)
+        // degrade it behind Kyokai Network until a connected session clears `fails`.
+        let live_sa: SocketAddr = live_addr.parse().unwrap();
+        let proxy_ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_ln.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = proxy_ln.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut greeting = [0u8; 3];
+                    if c.read_exact(&mut greeting).await.is_err() {
+                        return;
+                    }
+                    let _ = c.write_all(&[0x05, 0x00]).await;
+                    let mut req = [0u8; 4];
+                    if c.read_exact(&mut req).await.is_err() {
+                        return;
+                    }
+                    match req[3] {
+                        0x01 => {
+                            let mut b = [0u8; 6];
+                            let _ = c.read_exact(&mut b).await;
+                        }
+                        0x03 => {
+                            let mut len = [0u8; 1];
+                            let _ = c.read_exact(&mut len).await;
+                            let mut b = vec![0u8; len[0] as usize + 2];
+                            let _ = c.read_exact(&mut b).await;
+                        }
+                        0x04 => {
+                            let mut b = [0u8; 18];
+                            let _ = c.read_exact(&mut b).await;
+                        }
+                        _ => return,
+                    }
+                    if let Ok(mut up) = tokio::net::TcpStream::connect(live_sa).await {
+                        let _ = c
+                            .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                            .await;
+                        let _ = tokio::io::copy_bidirectional(&mut c, &mut up).await;
+                    }
+                });
+            }
+        });
+        {
+            let mut a = assistant.lock().unwrap();
+            a.dataplane = "userspace_socks5".into();
+            a.socks5_addr = Some(proxy_addr);
+            a.peers = sanitize_assistant_peers(vec![AssistantPeerInput {
+                node_id: target_nid.into(),
+                legacy_id: host_legacy.clone(),
+                endpoints: vec![live_addr.clone()],
+                network_kind: "easytier".into(),
+                rtt_ms: Some(1),
+                direct: true,
+                via_socks5: true,
+                ..Default::default()
+            }]);
+        }
+
+        // Probe through SOCKS5 succeeds (`state == "ok"`), using real measured
+        // `47310` RTT to beat a slower Kyokai Network candidate.
+        let manual_probes = dialer.probe(target_nid).await;
+        let live_health = dialer
+            .probes
+            .assistant_health(target_nid, &live_addr, Some(proxy_addr));
+        assert_eq!(live_health.probe.as_ref().map(|p| p.state), Some("ok"));
+        let measured_rtt = live_health
+            .probe
+            .as_ref()
+            .and_then(|p| p.rtt_ms)
+            .expect("live SOCKS5 probe must measure RTT");
+        let slower_kyokai = Candidate {
+            latency: measured_rtt.saturating_add(50) as i32,
+            ..kyokai_cand
+        };
+        let assistant_eps = dialer.assistant_endpoints(target_nid);
+        let healthy_auto = dialer.rank_auto_targets(
+            target_nid,
+            true,
+            &[slower_kyokai],
+            &assistant_eps,
+            &manual_probes,
+            None,
+            false,
+        );
+        assert_eq!(
+            healthy_auto.first(),
+            Some(&Target::Assistant {
+                address: live_addr.clone(),
+                socks5: Some(proxy_addr),
+                route_kind: "assistant-easytier".into(),
+            }),
+            "expected verified low-RTT Assistant endpoint (rtt={measured_rtt}ms) to beat slower Kyokai relay: {healthy_auto:?}"
+        );
+
+        // Simulate 2 consecutive dial failures on that Assistant endpoint:
+        // even after a fresh probe returns "ok", `fails >= FAILING` degrades it
+        // behind healthy Kyokai Network in `Choice::Auto`.
+        dialer
+            .probes
+            .note_assistant_fail(target_nid, &live_addr, Some(proxy_addr), "broken");
+        dialer
+            .probes
+            .note_assistant_fail(target_nid, &live_addr, Some(proxy_addr), "broken");
+        let manual_probes = dialer.probe(target_nid).await;
+        let degraded = dialer.rank_auto_targets(
+            target_nid,
+            true,
+            &[slower_kyokai],
+            &assistant_eps,
+            &manual_probes,
+            None,
+            false,
+        );
+        assert_eq!(
+            degraded.first(),
+            Some(&Target::Net(slower_kyokai)),
+            "expected failing Assistant endpoint (fails=2) to rank behind healthy Kyokai Network: {degraded:?}"
+        );
+
+        // Once a session connects over the Assistant endpoint, fails resets to 0
+        // and throughput is recorded, restoring Assistant's standing.
+        dialer
+            .probes
+            .note_assistant_ok(target_nid, &live_addr, Some(proxy_addr), 1, 30_000);
+        let recovered = dialer
+            .probes
+            .assistant_health(target_nid, &live_addr, Some(proxy_addr));
+        assert_eq!(recovered.fails, 0);
+        assert_eq!(recovered.kbps, 30_000);
+        let restored = dialer.rank_auto_targets(
+            target_nid,
+            true,
+            &[slower_kyokai],
+            &assistant_eps,
+            &manual_probes,
+            None,
+            false,
+        );
+        assert!(matches!(restored.first(), Some(Target::Assistant { .. })));
+
+        proxy_task.abort();
+        live_host_task.abort();
+    }
+
+    /// Live `NodeID` hot-update immediately updates protocol v10 `session::identify`
+    /// announcements and `Network.node_ids` metadata without restarting the
+    /// listener or embedded network.
+    #[test]
+    fn live_node_id_hot_update_propagates_to_handshake_and_metadata() {
+        let dir =
+            std::env::temp_dir().join(format!("kyokai-net-nodeid-hot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(Secrets::memory());
+        let host = session::tests::device("1.6.1");
+        let old_nid = "1111222233334444";
+        let new_nid = "5555666677778888";
+        host.identity.set_node_id(Some(old_nid)).unwrap();
+        let legacy = host.identity.device_id();
+
+        let net = Network::start(&secrets, host.clone(), false, &dir).unwrap();
+        assert_eq!(
+            net.node_ids.legacy_for(old_nid).as_deref(),
+            Some(legacy.as_str())
+        );
+
+        net.handle().block_on(async {
+            let (addr, host_task) = serve_tcp_host(host.clone()).await;
+            let first = identify(&addr).await.unwrap();
+            assert_eq!(first.node_id.as_deref(), Some(old_nid));
+            assert_eq!(first.legacy_id, legacy);
+
+            // Hot-update NodeID without restarting host listener or Network.
+            host.identity.set_node_id(Some(new_nid)).unwrap();
+            net.on_node_id_changed(Some(old_nid), Some(new_nid));
+
+            let second = identify(&addr).await.unwrap();
+            assert_eq!(second.node_id.as_deref(), Some(new_nid));
+            assert_eq!(second.legacy_id, legacy);
+            assert_eq!(net.node_ids.legacy_for(old_nid), None);
+            assert_eq!(
+                net.node_ids.legacy_for(new_nid).as_deref(),
+                Some(legacy.as_str())
+            );
+            assert_eq!(net.node_ids.node_for(&legacy).as_deref(), Some(new_nid));
+
+            host_task.abort();
+        });
+
+        drop(net);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

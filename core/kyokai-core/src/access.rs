@@ -373,11 +373,14 @@ pub struct KnownHost {
     /// (doc/en-us/networking.md, "Routes"), at most MAX_ROUTES.
     #[serde(default)]
     pub routes: Vec<RouteRecord>,
-    /// How the network route went in earlier sessions.
+    /// How the Kyokai network route went in earlier sessions.
     #[serde(default)]
     pub network: RouteStats,
-    /// The route chosen by hand: empty for Auto, `network`, or one of
-    /// `routes`' addresses.
+    /// How EasyTier MyGo Assistant routes went in earlier sessions.
+    #[serde(default)]
+    pub assistant: RouteStats,
+    /// The route chosen by hand: empty for Auto, `assistant`, `kyokai`,
+    /// legacy `network`, or one of `routes`' addresses.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prefer: String,
     /// What the host announced in the last session accepted (`feature`),
@@ -398,8 +401,15 @@ pub struct KnownHost {
 /// Most addresses a known host keeps.
 pub const MAX_ROUTES: usize = 8;
 
-/// `KnownHost::prefer` naming the Kyokai network.
+/// `KnownHost::prefer` naming the legacy combined network route (kept for
+/// backward compatibility with saved configs and older callers).
 pub const PREFER_NETWORK: &str = "network";
+
+/// `KnownHost::prefer` naming EasyTier MyGo App Network Assistant endpoints.
+pub const PREFER_ASSISTANT: &str = "assistant";
+
+/// `KnownHost::prefer` naming Kyokai's own built-in EasyTier networks.
+pub const PREFER_KYOKAI: &str = "kyokai";
 
 /// An address a known host is reached at, and how it went.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1911,6 +1921,7 @@ impl Access {
             address: String::new(),
             routes: Vec::new(),
             network: RouteStats::default(),
+            assistant: RouteStats::default(),
             prefer: String::new(),
             features: Vec::new(),
             pq_key: None,
@@ -1962,8 +1973,31 @@ impl Access {
         self.store_history(KNOWN_HOSTS_NAME, &all)
     }
 
+    /// Notes how an EasyTier MyGo Assistant route to a known host went: a
+    /// session that connected over it with the round trip and bitrate it saw,
+    /// or a dial that failed.
+    /// Side effects: rewrites the known hosts.
+    pub fn note_assistant_route(
+        &self,
+        device_id: &str,
+        outcome: Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        let _editing = self.edit()?;
+        let mut all = self.known_hosts();
+        let target_id = resolve_in(&all, device_id);
+        let Some(host) = all.get_mut(&target_id) else {
+            return Ok(());
+        };
+        match outcome {
+            Some((rtt, kbps)) => host.assistant.connected(rtt, kbps),
+            None => host.assistant.failed(),
+        }
+        self.store_history(KNOWN_HOSTS_NAME, &all)
+    }
+
     /// Changes a known host's routes: adds an address, removes one, or
-    /// chooses the route (empty: Auto; `network`; or an address it keeps).
+    /// chooses the route (empty: Auto; `assistant`; `kyokai`; legacy `network`;
+    /// or an address it keeps).
     /// Inputs: addresses already checked by the caller (`net::split_address`).
     /// Side effects: rewrites the known hosts.
     pub fn set_routes(
@@ -1987,7 +2021,11 @@ impl Access {
             }
         }
         if let Some(p) = prefer {
-            if !(p.is_empty() || p == PREFER_NETWORK || host.routes.iter().any(|r| r.address == p))
+            if !(p.is_empty()
+                || p == PREFER_NETWORK
+                || p == PREFER_ASSISTANT
+                || p == PREFER_KYOKAI
+                || host.routes.iter().any(|r| r.address == p))
             {
                 return Err("not one of its routes".into());
             }
@@ -2092,6 +2130,9 @@ fn merge_known_host(dst: &mut KnownHost, src: KnownHost) {
     if dst.network.last_ok == 0 && src.network.last_ok > 0 {
         dst.network = src.network;
     }
+    if dst.assistant.last_ok == 0 && src.assistant.last_ok > 0 {
+        dst.assistant = src.assistant;
+    }
     for r in src.routes {
         if !dst.routes.iter().any(|e| e.address == r.address) && dst.routes.len() < MAX_ROUTES {
             dst.routes.push(r);
@@ -2176,15 +2217,55 @@ mod tests {
                 .unwrap()
                 .contains("\"address\":\"10.0.0.5\",\"routes\"")
         );
-        // Choosing: Auto, the network, a kept address; nothing else.
+        // Choosing: Auto, assistant, kyokai, legacy network, a kept address; nothing else.
+        assert_eq!(
+            a.set_routes("123456789", None, None, Some(PREFER_ASSISTANT))
+                .unwrap()
+                .prefer,
+            PREFER_ASSISTANT
+        );
+        assert_eq!(
+            a.set_routes("123456789", None, None, Some(PREFER_KYOKAI))
+                .unwrap()
+                .prefer,
+            PREFER_KYOKAI
+        );
+        assert_eq!(
+            a.set_routes("123456789", None, None, Some(PREFER_NETWORK))
+                .unwrap()
+                .prefer,
+            PREFER_NETWORK
+        );
+        assert_eq!(
+            a.set_routes("123456789", None, None, Some(""))
+                .unwrap()
+                .prefer,
+            ""
+        );
         assert!(
-            a.set_routes("123456789", None, None, Some("network"))
-                .is_ok()
+            a.set_routes("123456789", None, None, Some("tailscale"))
+                .is_err()
         );
         assert!(
             a.set_routes("123456789", None, None, Some("10.0.0.9"))
                 .is_err()
         );
+        // Assistant route stats are tracked independently from Kyokai Network.
+        a.note_assistant_route("123456789", None).unwrap();
+        assert_eq!(a.known("123456789").unwrap().assistant.fails, 1);
+        assert_eq!(a.known("123456789").unwrap().network.fails, 0);
+        a.note_assistant_route("123456789", Some((12, 24_000)))
+            .unwrap();
+        let h_asst = a.known("123456789").unwrap();
+        assert_eq!(
+            (
+                h_asst.assistant.fails,
+                h_asst.assistant.rtt_ms,
+                h_asst.assistant.kbps
+            ),
+            (0, 12, 24_000)
+        );
+        assert_eq!(h_asst.network.kbps, 0);
         let h = a
             .set_routes("123456789", None, None, Some("10.0.0.5"))
             .unwrap();

@@ -234,7 +234,7 @@ func run(args []string) error {
 	keysEvery := fs.Duration("keys-every", 0, "watch: press the --keys again at this interval until the watch ends (0: once)")
 	display := fs.Int("display", -1, "watch: show the host's display N (0 first) from the start")
 	actions := fs.String("action", "", "watch: session actions to send, 4 s apart from 2 s on (lock, ctrl-alt-del, block, unblock, privacy-on, privacy-off)")
-	route := fs.String("route", "auto", "route-prefer: auto, network, or one of the device's addresses")
+	route := fs.String("route", "auto", "route-prefer: auto, assistant, kyokai, network, or one of the device's addresses")
 	out := fs.String("out", "", "screenshot: the PNG file to write")
 	if err := parse(fs, args[1:]); err != nil {
 		return err

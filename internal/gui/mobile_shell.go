@@ -927,12 +927,12 @@ func (a *App) mobileOpenService(device, address, service string) {
 // mobileDeviceSnap holds a point-in-time snapshot of a device's row, network
 // reachability, watched telemetry, and ring history for mobileDeviceDetail.
 type mobileDeviceSnap struct {
-	row     *deviceRow
-	netDev  localapi.NetworkDevice
-	online  bool
-	watched *localapi.Watched
-	rings   hostRings
-	onNet   bool
+	row      *deviceRow
+	netDev   localapi.NetworkDevice
+	routeCtx routeContext
+	online   bool
+	watched  *localapi.Watched
+	rings    hostRings
 }
 
 // mobileDeviceSnapshot reads the current status/watch snapshot for device.
@@ -945,11 +945,11 @@ func (a *App) mobileDeviceSnapshot(device string) mobileDeviceSnap {
 	st := *a.status
 	rows := deviceRows(a.status, a.prefs)
 	var snap mobileDeviceSnap
-	snap.onNet = len(st.Network.Networks) > 0 || assistantOnline(st.Assistant)
 	for i := range rows {
 		if rows[i].id == device {
 			r := rows[i]
 			snap.row = &r
+			snap.routeCtx = deviceRouteContext(a.status, r)
 			break
 		}
 	}
@@ -1220,7 +1220,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 						return
 					}
 					r := *snap.row
-					views := routeViews(r, snap.netDev, snap.online, snap.onNet)
+					views := routeViews(r, snap.routeCtx)
 					routeChoice := func(id, label, sub string, chosen bool, pick func(), del func()) {
 						attrs := []style.Attr{
 							style.Width(style.Fill), style.MinHeight(50), style.Padding(8, 12),
@@ -1257,16 +1257,15 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 					routeChoice("mob-rt-auto-"+r.id, L.MobileRouteAuto(), L.MobileRouteAutoHint(), r.prefer == "", func() {
 						go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr("")})
 					}, nil)
-					for i, rv := range views {
+					for _, rv := range views {
 						rv := rv
-						want := rv.address
+						want := rv.prefer
 						lbl := rv.address
 						if rv.address == "" {
-							want = preferNetwork
-							if rv.source == "assistant" {
+							if rv.prefer == preferAssistant {
 								lbl = routeSourceLabel(rv.source, rv.networkKind)
 							} else {
-								lbl = L.MobileRouteNetwork()
+								lbl = L.RouteNetwork()
 							}
 						}
 						var delFn func()
@@ -1276,7 +1275,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 								go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Remove: addr})
 							}
 						}
-						routeChoice("mob-rt-v-"+strconv.Itoa(i)+"-"+r.id, lbl, routeText(rv), r.prefer == want, func() {
+						routeChoice("mob-rt-"+rv.prefer+"-"+r.id, lbl, routeMobileSubLabel(rv), routePreferMatches(r.prefer, rv), func() {
 							go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr(want)})
 						}, delFn)
 					}

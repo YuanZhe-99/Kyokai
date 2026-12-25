@@ -558,3 +558,224 @@ func TestAndroidPhoneNetworkAssistantAndCoexistence(t *testing.T) {
 		ttDev.Close()
 	}
 }
+
+// TestSplitRouteSelectorDesktopAndAndroid verifies that EasyTier MyGo and
+// Kyokai Network appear as independent parallel route choices alongside Auto
+// and manual addresses across Desktop routesCard/routeMenu and Android Device
+// Detail Paths, including delegated built-in profiles, legacy "network"
+// preference compatibility, and routesCard header labeling.
+func TestSplitRouteSelectorDesktopAndAndroid(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+
+	const devID = "a1b2c3d4e5f60718"
+	ms := func(v int) *int { return &v }
+
+	// 1. Unit-level verification of deviceRouteContext, routeViews, routeChosenLabel, and routePreferMatches.
+	i18n.SetLocaleFunc(func() string { return "en" })
+	st := &localapi.Status{
+		DeviceID: "e4a91c087b3d2f10",
+		Assistant: &localapi.AssistantStatus{
+			Enabled:   true,
+			Connected: true,
+			Peers: []localapi.AssistantPeer{
+				{NodeID: devID, DisplayName: "Studio Mac", NetworkKinds: []string{"tailscale"}, RTTMS: 6, HasKyokai: true},
+			},
+		},
+		Network: localapi.NetworkStatus{
+			NetworkNode: localapi.NetworkNode{
+				State: "online",
+				Devices: []localapi.NetworkDevice{
+					{
+						DeviceID:      devID,
+						Path:          "direct",
+						LatencyMS:     6,
+						Source:        "assistant",
+						NetworkKind:   "tailscale",
+						KyokaiPath:    &localapi.ChannelPath{Path: "relay", LatencyMS: 42},
+						AssistantPath: &localapi.ChannelPath{Path: "direct", LatencyMS: 6, NetworkKind: "tailscale"},
+					},
+				},
+			},
+			Networks: []localapi.NetworkState{
+				{
+					ID: "p-lab", Label: "Lab", Joined: true,
+					NetworkNode: localapi.NetworkNode{
+						State:   "online",
+						Devices: []localapi.NetworkDevice{{DeviceID: devID, Path: "relay", LatencyMS: 42}},
+					},
+				},
+			},
+		},
+	}
+	row := deviceRow{
+		id:             devID,
+		prefer:         preferNetwork, // legacy preference must match Kyokai Network
+		netRoute:       localapi.RouteStats{LastOK: 1700000100, KBPS: 12000, Fails: 2},
+		assistantRoute: localapi.RouteStats{LastOK: 1700000200, KBPS: 25000, Fails: 0},
+		routes: []localapi.Route{
+			{Address: "192.168.1.20", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(2)}},
+		},
+	}
+	rc := deviceRouteContext(st, row)
+	views := routeViews(row, rc)
+	if len(views) != 3 {
+		t.Fatalf("expected 3 parallel routes (assistant, kyokai, manual), got %d: %+v", len(views), views)
+	}
+	if views[0].prefer != preferAssistant || !views[0].answers || views[0].rttMS != 6 || views[0].networkKind != "tailscale" || views[0].stats.KBPS != 25000 || views[0].stats.Fails != 0 {
+		t.Fatalf("unexpected Assistant routeView: %+v", views[0])
+	}
+	if views[1].prefer != preferKyokai || !views[1].answers || views[1].rttMS != 42 || views[1].direct || views[1].stats.KBPS != 12000 || views[1].stats.Fails != 2 {
+		t.Fatalf("unexpected Kyokai Network routeView: %+v", views[1])
+	}
+	if views[2].prefer != "192.168.1.20" || !views[2].answers || views[2].rttMS != 2 {
+		t.Fatalf("unexpected manual routeView: %+v", views[2])
+	}
+	if routePreferMatches(preferNetwork, views[0]) || !routePreferMatches(preferNetwork, views[1]) {
+		t.Fatalf("legacy prefer=%q must check Kyokai Network only", preferNetwork)
+	}
+	if routeChosenLabel("") != L.RouteAuto() ||
+		routeChosenLabel(preferAssistant) != L.RouteAssistant() ||
+		routeChosenLabel(preferKyokai) != L.RouteNetwork() ||
+		routeChosenLabel(preferNetwork) != L.RouteNetwork() ||
+		routeChosenLabel("192.168.1.20") != "192.168.1.20" {
+		t.Fatalf("routeChosenLabel mismatch: assistant=%q kyokai=%q legacy=%q",
+			routeChosenLabel(preferAssistant), routeChosenLabel(preferKyokai), routeChosenLabel(preferNetwork))
+	}
+
+	// Delegated built-in Kyokai profiles: Kyokai Network row shows managed-by-EasyTier-MyGo note.
+	delegatedSt := &localapi.Status{
+		DeviceID: "e4a91c087b3d2f10",
+		Assistant: &localapi.AssistantStatus{
+			Enabled:   true,
+			Connected: true,
+			Peers: []localapi.AssistantPeer{
+				{NodeID: devID, NetworkKinds: []string{"easytier"}, RTTMS: 11, HasKyokai: true},
+			},
+		},
+		Network: localapi.NetworkStatus{
+			Networks: []localapi.NetworkState{
+				{ID: "p-home", Label: "Home", Joined: true, DelegatedToAssistant: true, NetworkNode: localapi.NetworkNode{State: "paused"}},
+			},
+		},
+	}
+	delViews := routeViews(deviceRow{id: devID}, deviceRouteContext(delegatedSt, deviceRow{id: devID}))
+	if len(delViews) != 2 || !delViews[1].delegated || !strings.Contains(routeOptionLabel(delViews[1]), L.RouteDelegated()) {
+		t.Fatalf("expected delegated Kyokai Network option, got %+v (%q)", delViews, routeOptionLabel(delViews[1]))
+	}
+
+	// 2. Desktop routesCard rendering across zh-Hans and en: header button shows
+	// EasyTier MyGo when prefer == "assistant" and both channels appear in parallel.
+	for _, lang := range []string{"zh-Hans", "en"} {
+		i18n.SetLocaleFunc(func() string { return lang })
+		a := demoUnifiedApp(t)
+		a.status.Requests = nil
+		a.status.Recent[0].Prefer = preferAssistant
+		a.status.Recent[0].Routes = []localapi.Route{
+			{Address: "192.168.1.20", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(3)}},
+		}
+		a.status.Network.Devices[0].KyokaiPath = &localapi.ChannelPath{Path: "direct", LatencyMS: 18}
+		a.status.Network.Devices[0].AssistantPath = &localapi.ChannelPath{Path: "direct", LatencyMS: 6, NetworkKind: "tailscale"}
+		a.routesEdit = routesForm{device: devID}
+
+		tt := ui.NewTester(a.MainView, 1280, 960)
+		settleFrames(tt)
+		for _, want := range []string{
+			L.RouteChosen(L.RouteAssistant()),
+			L.RouteAssistantTailscale(),
+			L.RouteNetwork() + " · " + L.PathDirect() + " · 18 ms",
+			"192.168.1.20 · 3 ms",
+		} {
+			if !tt.HasText(want) {
+				t.Errorf("Desktop routesCard (%s) missing %q (texts: %q)", lang, want, tt.Texts())
+			}
+		}
+		if tt.HasText(L.RouteChosen(L.RouteNetwork())) {
+			t.Errorf("Desktop routesCard (%s) wrongly displayed Kyokai Network in header when prefer=assistant", lang)
+		}
+		tt.Close()
+	}
+
+	// 3. Android Device Detail Routes card: renders Auto, EasyTier MyGo,
+	// Kyokai Network (live and delegated), and manual address in parallel, and
+	// tapping EasyTier MyGo vs Kyokai Network sends distinct routes.set preferences.
+	for _, lang := range []string{"zh-Hans", "en"} {
+		i18n.SetLocaleFunc(func() string { return lang })
+		sockDir, err := os.MkdirTemp("", "ky-rt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(sockDir, "e.sock")
+		ln, err := localapi.ListenWith(localapi.ListenOptions{Path: sock})
+		if err != nil {
+			_ = os.RemoveAll(sockDir)
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		eng := &recordEngine{}
+		go localapi.ServeWith(ctx, ln, eng, localapi.Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: localapi.CurrentSID()})
+
+		a := demoUnifiedApp(t)
+		a.socket = sock
+		a.initMobile()
+		a.status.Recent[0].Prefer = ""
+		a.status.Recent[0].Routes = []localapi.Route{
+			{Address: "192.168.1.20", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(4)}},
+		}
+		// Only delegated built-in profile -> Kyokai Network shows delegated note.
+		a.status.Network.Networks = []localapi.NetworkState{
+			{ID: "p-home", Label: "Home Mesh", Joined: true, DelegatedToAssistant: true, NetworkNode: localapi.NetworkNode{State: "paused"}},
+		}
+		a.mobile.navTab = 0
+		a.mobile.selectedDev = devID
+		a.mobile.bump()
+
+		tt := ui.NewTester(a.MobileView, 390, 960)
+		settleFrames(tt)
+		for _, want := range []string{
+			L.MobileRouteAuto(),
+			L.RouteAssistantTailscale(),
+			L.RouteNetwork(),
+			L.RouteDelegated(),
+			"192.168.1.20",
+		} {
+			if !tt.HasText(want) {
+				t.Errorf("Android Device Detail Routes (%s) missing %q (texts: %q)", lang, want, tt.Texts())
+			}
+		}
+
+		// Tap EasyTier MyGo -> sends prefer="assistant".
+		if err := tt.Click(L.RouteAssistantTailscale()); err != nil {
+			t.Errorf("Android (%s) click assistant route: %v", lang, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if req, ok := eng.last(localapi.RequestRoutesSet); ok && req.Routes != nil && req.Routes.Prefer != nil && *req.Routes.Prefer == preferAssistant {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if req, ok := eng.last(localapi.RequestRoutesSet); !ok || req.Routes == nil || req.Routes.Prefer == nil || *req.Routes.Prefer != preferAssistant {
+			t.Errorf("Android (%s) tapping EasyTier MyGo did not send prefer=%q: ok=%v req=%+v", lang, preferAssistant, ok, req.Routes)
+		}
+
+		// Tap Kyokai Network -> sends prefer="kyokai".
+		if err := tt.Click(L.RouteNetwork()); err != nil {
+			t.Errorf("Android (%s) click kyokai route: %v", lang, err)
+		}
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if req, ok := eng.last(localapi.RequestRoutesSet); ok && req.Routes != nil && req.Routes.Prefer != nil && *req.Routes.Prefer == preferKyokai {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if req, ok := eng.last(localapi.RequestRoutesSet); !ok || req.Routes == nil || req.Routes.Prefer == nil || *req.Routes.Prefer != preferKyokai {
+			t.Errorf("Android (%s) tapping Kyokai Network did not send prefer=%q: ok=%v req=%+v", lang, preferKyokai, ok, req.Routes)
+		}
+
+		tt.Close()
+		cancel()
+		_ = ln.Close()
+		_ = os.RemoveAll(sockDir)
+	}
+}

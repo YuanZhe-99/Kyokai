@@ -71,6 +71,11 @@ type Host interface {
 	// MyGo NodeID via Earliest-Timestamp-Wins consensus across verified
 	// official sibling MyGoIdentityProvider authorities bound to ANDROID_ID.
 	ResolveNodeID() (string, error)
+	// WatchNodeID registers a callback invoked whenever Android sibling
+	// identity consensus converges this device's canonical 16-hex NodeID in
+	// place (including incoming push updates via MyGoIdentityProvider.call or
+	// foreground resume checks), until the returned closer is closed.
+	WatchNodeID(onChange func(nodeID string)) io.Closer
 	// OpenBridgeFD binds EasyTier MyGo's exported BridgeService and returns a
 	// detached AF_UNIX socketpair file descriptor owned by the caller.
 	OpenBridgeFD() (int, error)

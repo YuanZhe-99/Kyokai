@@ -22,22 +22,209 @@ const (
 	slowKBPS    = 8000
 )
 
-// preferNetwork is a host's chosen route naming the Kyokai network.
-const preferNetwork = "network"
+// Route preference values stored in KnownHost.prefer and sent via routes.set.
+const (
+	preferNetwork   = "network"   // legacy alias naming Kyokai Network
+	preferKyokai    = "kyokai"    // built-in Kyokai Network
+	preferAssistant = "assistant" // EasyTier MyGo App Network Assistant
+)
 
-// routeView is one route to a device as the interface shows it: the
-// network (address "") or an address, its latency now, and whether it
-// answers as the device.
+// routeContext carries a device's independent virtual-network availability and
+// reachability across EasyTier MyGo App Network Assistant and Kyokai's built-in
+// EasyTier networks.
+type routeContext struct {
+	assistantAvailable bool
+	assistantOnline    bool
+	assistantPath      localapi.ChannelPath
+
+	kyokaiAvailable bool
+	kyokaiOnline    bool
+	kyokaiDelegated bool
+	kyokaiPath      localapi.ChannelPath
+}
+
+// isPreferKyokai reports whether prefer selects Kyokai's built-in network
+// (explicit "kyokai" or legacy "network").
+func isPreferKyokai(prefer string) bool {
+	return prefer == preferKyokai || prefer == preferNetwork
+}
+
+// routePreferMatches reports whether a host's saved prefer setting selects v.
+func routePreferMatches(prefer string, v routeView) bool {
+	if prefer == "" {
+		return false
+	}
+	if v.prefer == prefer {
+		return true
+	}
+	return prefer == preferNetwork && v.prefer == preferKyokai
+}
+
+// routeChosenLabel returns the plain-language label for the currently selected
+// route preference in the Addresses card header button.
+func routeChosenLabel(prefer string) string {
+	switch prefer {
+	case "":
+		return L.RouteAuto()
+	case preferAssistant:
+		return L.RouteAssistant()
+	case preferKyokai, preferNetwork:
+		return L.RouteNetwork()
+	default:
+		return prefer
+	}
+}
+
+// deviceMatchesRow reports whether a discovered NetworkDevice matches row r by
+// either canonical 16-hex NodeID or retained 9-digit legacy ID.
+func deviceMatchesRow(d localapi.NetworkDevice, r deviceRow) bool {
+	if d.DeviceID == r.id {
+		return true
+	}
+	if r.legacyID != "" && (d.DeviceID == r.legacyID || d.LegacyID == r.legacyID) {
+		return true
+	}
+	return d.LegacyID != "" && d.LegacyID == r.id
+}
+
+// assistantPeerMatchesRow reports whether an AssistantPeer matches row r by
+// either canonical 16-hex NodeID or retained 9-digit legacy ID.
+func assistantPeerMatchesRow(p localapi.AssistantPeer, r deviceRow) bool {
+	if p.NodeID != "" && p.NodeID == r.id {
+		return true
+	}
+	if r.legacyID != "" && (p.LegacyID == r.legacyID || p.NodeID == r.legacyID) {
+		return true
+	}
+	return p.LegacyID != "" && p.LegacyID == r.id
+}
+
+// mergeChannelPath updates cur with cand when cand is unset, direct over relay,
+// or has lower positive latency.
+func mergeChannelPath(cur *localapi.ChannelPath, have *bool, cand localapi.ChannelPath) {
+	if !*have {
+		*cur = cand
+		*have = true
+		return
+	}
+	curDirect := cur.Path == "direct"
+	candDirect := cand.Path == "direct"
+	if (candDirect && !curDirect) ||
+		(candDirect == curDirect && cand.LatencyMS > 0 && (cur.LatencyMS <= 0 || cand.LatencyMS < cur.LatencyMS)) {
+		if cand.NetworkKind == "" {
+			cand.NetworkKind = cur.NetworkKind
+		}
+		*cur = cand
+	} else if cur.NetworkKind == "" && cand.NetworkKind != "" {
+		cur.NetworkKind = cand.NetworkKind
+	}
+}
+
+// deviceRouteContext builds the independent Assistant and Kyokai Network route
+// availability and reachability state for device r from st.
+func deviceRouteContext(st *localapi.Status, r deviceRow) routeContext {
+	if st == nil {
+		return routeContext{}
+	}
+	var rc routeContext
+
+	joined, delegated := 0, 0
+	for _, n := range st.Network.Networks {
+		rc.kyokaiAvailable = true
+		if n.Joined {
+			joined++
+			if n.DelegatedToAssistant || n.PausedByAssistant || n.State == "paused" {
+				delegated++
+			}
+		}
+		if n.Joined && n.State == "online" {
+			for _, d := range n.Devices {
+				if !deviceMatchesRow(d, r) {
+					continue
+				}
+				mergeChannelPath(&rc.kyokaiPath, &rc.kyokaiOnline, localapi.ChannelPath{
+					Path:      d.Path,
+					LatencyMS: d.LatencyMS,
+					LAN:       d.LAN,
+				})
+			}
+		}
+	}
+
+	for _, d := range st.Network.Devices {
+		if !deviceMatchesRow(d, r) {
+			continue
+		}
+		if d.KyokaiPath != nil {
+			mergeChannelPath(&rc.kyokaiPath, &rc.kyokaiOnline, *d.KyokaiPath)
+			rc.kyokaiAvailable = true
+		} else if d.Source != "assistant" {
+			mergeChannelPath(&rc.kyokaiPath, &rc.kyokaiOnline, localapi.ChannelPath{
+				Path:      d.Path,
+				LatencyMS: d.LatencyMS,
+				LAN:       d.LAN,
+			})
+			rc.kyokaiAvailable = true
+		}
+		if d.AssistantPath != nil {
+			mergeChannelPath(&rc.assistantPath, &rc.assistantOnline, *d.AssistantPath)
+			rc.assistantAvailable = true
+		} else if d.Source == "assistant" {
+			mergeChannelPath(&rc.assistantPath, &rc.assistantOnline, localapi.ChannelPath{
+				Path:        d.Path,
+				LatencyMS:   d.LatencyMS,
+				NetworkKind: d.NetworkKind,
+			})
+			rc.assistantAvailable = true
+		}
+	}
+
+	if assistantOnline(st.Assistant) {
+		rc.assistantAvailable = true
+		for _, p := range st.Assistant.Peers {
+			if !p.HasKyokai || !assistantPeerMatchesRow(p, r) {
+				continue
+			}
+			kind := ""
+			if len(p.NetworkKinds) > 0 {
+				kind = p.NetworkKinds[0]
+			}
+			mergeChannelPath(&rc.assistantPath, &rc.assistantOnline, localapi.ChannelPath{
+				Path:        "direct",
+				LatencyMS:   p.RTTMS,
+				NetworkKind: kind,
+			})
+		}
+	}
+
+	if !rc.kyokaiAvailable && (st.Network.State == "online" || st.Network.State == "connecting") && !assistantOnline(st.Assistant) {
+		rc.kyokaiAvailable = true
+	}
+	if !rc.kyokaiOnline && joined > 0 && delegated == joined {
+		rc.kyokaiDelegated = true
+	}
+	return rc
+}
+
+// routeView is one selectable route to a device as the interface shows it:
+// EasyTier MyGo ("assistant"), Kyokai Network ("kyokai"), or a manual address,
+// with its live latency, delegation status, and whether it currently answers.
 type routeView struct {
+	// prefer is the exact KnownHost.prefer value selecting this route:
+	// preferAssistant, preferKyokai, or a saved manual address.
+	prefer  string
 	address string
-	// source is "" / "kyokai" (Kyokai embedded EasyTier) or "assistant" /
-	// "assistant-easytier" / "assistant-tailscale" (EasyTier MyGo).
+	// source is "kyokai" (Kyokai embedded EasyTier), "assistant" (EasyTier MyGo),
+	// or a manual route's optional provenance.
 	source      string
 	networkKind string
+	// delegated is true on the Kyokai Network option when all joined built-in
+	// profiles are paused locally because EasyTier MyGo manages them.
+	delegated bool
 	// rttMS is its latency now; -1 unknown.
 	rttMS int
-	// answers: the network announces the device, or the address answered
-	// as the device (an address not looked at yet counts as answering).
+	// answers: the virtual channel currently reaches the device, or the address
+	// answered as the device (an address not looked at yet counts as answering).
 	answers bool
 	// state is the latest look's state for an address ("" not looked at).
 	state  string
@@ -85,27 +272,52 @@ func networkPathNote(d localapi.NetworkDevice) string {
 	return strings.Join(parts, " · ")
 }
 
-// routeViews are a device's routes: the network (when this device is on
-// one, or the device is online there), then its addresses in the order
-// they were added.
-func routeViews(r deviceRow, path localapi.NetworkDevice, online, onNetwork bool) []routeView {
+// routeViews builds a device's parallel route choices: EasyTier MyGo (when
+// Assistant is connected, discovered this device, or pinned), Kyokai Network
+// (when any built-in Kyokai profile exists, discovered this device, or pinned),
+// followed by manual saved addresses in the order they were added.
+func routeViews(r deviceRow, rc routeContext) []routeView {
 	var out []routeView
-	if online || onNetwork {
+	if rc.assistantAvailable || rc.assistantOnline || r.prefer == preferAssistant {
 		v := routeView{
-			source:      path.Source,
-			networkKind: path.NetworkKind,
+			prefer:      preferAssistant,
+			source:      "assistant",
+			networkKind: rc.assistantPath.NetworkKind,
 			rttMS:       -1,
-			answers:     online,
-			direct:      path.Path == "direct",
-			stats:       r.netRoute,
+			answers:     rc.assistantOnline,
+			direct:      rc.assistantPath.Path == "direct",
+			stats:       r.assistantRoute,
 		}
-		if online {
-			v.rttMS = path.LatencyMS
+		if rc.assistantOnline {
+			v.rttMS = rc.assistantPath.LatencyMS
+		}
+		out = append(out, v)
+	}
+	if rc.kyokaiAvailable || rc.kyokaiOnline || isPreferKyokai(r.prefer) {
+		v := routeView{
+			prefer:    preferKyokai,
+			source:    "kyokai",
+			delegated: rc.kyokaiDelegated,
+			rttMS:     -1,
+			answers:   rc.kyokaiOnline,
+			direct:    rc.kyokaiPath.Path == "direct",
+			stats:     r.netRoute,
+		}
+		if rc.kyokaiOnline {
+			v.rttMS = rc.kyokaiPath.LatencyMS
 		}
 		out = append(out, v)
 	}
 	for _, rt := range r.routes {
-		v := routeView{address: rt.Address, source: rt.Source, rttMS: -1, answers: true, direct: true, stats: rt.RouteStats}
+		v := routeView{
+			prefer:  rt.Address,
+			address: rt.Address,
+			source:  rt.Source,
+			rttMS:   -1,
+			answers: true,
+			direct:  true,
+			stats:   rt.RouteStats,
+		}
 		if p := rt.Probe; p != nil {
 			v.state, v.answers = p.State, p.State == "ok"
 			if p.RTTMS != nil && v.answers {
@@ -148,9 +360,10 @@ func bestRoute(views []routeView) (routeView, bool) {
 	return sorted[0], true
 }
 
-// routeText words a route for the card's path line and the route menu:
+// routeText words a route for the card's path line and summaries:
 // "Direct · 12 ms", "Relayed · 231 ms", "EasyTier MyGo (Tailscale) · Direct · 8 ms",
-// "192.168.1.20 · 2 ms", or the address and why it does not answer.
+// "Kyokai network · managed by EasyTier MyGo", "192.168.1.20 · 2 ms", or why it
+// does not answer.
 func routeText(v routeView) string {
 	name := v.address
 	if v.address == "" {
@@ -176,6 +389,8 @@ func routeText(v routeView) string {
 		return name + " · " + L.RouteOtherDevice()
 	case v.state == "incompatible" || v.state == "broken":
 		return name + " · " + L.RouteNotKyokai()
+	case v.address == "" && !v.answers && v.delegated:
+		return name + " · " + L.RouteDelegated()
 	case v.address == "" && !v.answers:
 		return name + " · " + L.RouteNotAnswering()
 	case v.rttMS >= 0:
@@ -184,26 +399,46 @@ func routeText(v routeView) string {
 	return name
 }
 
-// routeMenu is the route choice of a device: Auto, the Kyokai network (or
-// EasyTier MyGo), each address with its latency now, and Addresses….
+// routeOptionLabel formats a single-line route option label for route menus and
+// the Desktop Addresses card, always naming Kyokai Network or EasyTier MyGo.
+func routeOptionLabel(v routeView) string {
+	if v.address == "" && v.source != "assistant" && v.answers {
+		return L.RouteNetwork() + " · " + routeText(v)
+	}
+	return routeText(v)
+}
+
+// routeMobileSubLabel formats the secondary detail line under a route radio
+// option in Android's Device Detail Paths card without repeating the title.
+func routeMobileSubLabel(v routeView) string {
+	if v.address != "" {
+		return routeText(v)
+	}
+	if v.answers {
+		way := L.MobilePathRelay()
+		if v.direct {
+			way = L.MobilePathDirect()
+		}
+		if v.rttMS >= 0 {
+			return way + " · " + strconv.Itoa(v.rttMS) + " ms"
+		}
+		return way
+	}
+	if v.delegated {
+		return L.RouteDelegated()
+	}
+	return L.RouteNotAnswering()
+}
+
+// routeMenu is the route choice of a device: Auto, EasyTier MyGo, Kyokai
+// Network, each saved manual address with its latency now, and Addresses….
 func (a *App) routeMenu(m *ui.Menu, r deviceRow, views []routeView) {
 	m.Item(L.RouteAuto()).Checked(r.prefer == "").OnClick(func() {
 		go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr("")})
 	})
 	for _, v := range views {
-		label, want := routeText(v), v.address
-		if v.address == "" {
-			want = preferNetwork
-			if v.source == "assistant" {
-				label = routeText(v)
-			} else {
-				label = L.RouteNetwork()
-				if v.answers {
-					label += " · " + routeText(v)
-				}
-			}
-		}
-		m.Item(label).Checked(r.prefer == want).OnClick(func() {
+		want := v.prefer
+		m.Item(routeOptionLabel(v)).Checked(routePreferMatches(r.prefer, v)).OnClick(func() {
 			go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr(want)})
 		})
 	}
@@ -254,14 +489,7 @@ func (a *App) routesCard(device string) {
 				row = r
 			}
 		}
-		var path localapi.NetworkDevice
-		online := false
-		for _, d := range a.status.Network.Devices {
-			if d.DeviceID == device {
-				path, online = d, true
-			}
-		}
-		views = routeViews(row, path, online, len(a.status.Network.Networks) > 0 || assistantOnline(a.status.Assistant))
+		views = routeViews(row, deviceRouteContext(a.status, row))
 		return
 	}
 	initialRow, _ := read()
@@ -307,29 +535,24 @@ func (a *App) routesCard(device string) {
 					ui.Text(L.RoutesTitle(row.name())).Style(style.FontWeight(600))
 					ui.Text(L.RoutesHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 				})
-				chosen := L.RouteAuto()
-				if row.prefer == preferNetwork {
-					chosen = L.RouteNetwork()
-				} else if row.prefer != "" {
-					chosen = row.prefer
-				}
+				chosen := routeChosenLabel(row.prefer)
 				ui.Button(L.RouteChosen(chosen)).Key("routes-choice").Menu(func(m *ui.Menu) { a.routeMenu(m, row, views) })
 			})
 			for _, v := range views {
 				ui.Divider()
-				ui.Row().Key("route-"+v.address).Style(style.Width(style.Fill), style.MinHeight(routeRowH), style.Gap(gap), style.Align(style.Center)).Children(func() {
+				ui.Row().Key("route-"+v.prefer).Style(style.Width(style.Fill), style.MinHeight(routeRowH), style.Gap(gap), style.Align(style.Center)).Children(func() {
 					dot := style.Palette.Success
 					if !v.answers {
 						dot = style.Palette.TextMuted.Alpha(0.5)
 					}
 					ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(dot))
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						label := routeText(v)
-						if v.address == "" && v.answers && v.source != "assistant" {
-							label = L.RouteNetwork() + " · " + label
+						ui.Text(routeOptionLabel(v)).Style(style.SingleLine(true), style.FontFeatures("tnum"))
+						sub := routeHistory(v.stats)
+						if v.delegated {
+							sub = L.NetworkDelegatedAbout()
 						}
-						ui.Text(label).Style(style.SingleLine(true), style.FontFeatures("tnum"))
-						ui.Text(routeHistory(v.stats)).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						ui.Text(sub).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
 					if v.address != "" {
 						addr := v.address

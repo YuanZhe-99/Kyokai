@@ -326,8 +326,8 @@ type TunnelRequest struct {
 	DeviceID string `json:"device_id"`
 	// Address dials that IP address or domain name alone.
 	Address string `json:"address,omitempty"`
-	// Route is "auto", "network" or one of the host's addresses; empty: the
-	// route chosen for the host.
+	// Route is "auto", "assistant", "kyokai", "network" (legacy) or one of the
+	// host's addresses; empty: the route chosen for the host.
 	Route string `json:"route,omitempty"`
 	// Service is "ssh", "rdp" or "vnc".
 	Service string `json:"service"`
@@ -357,8 +357,8 @@ type ConnectRequest struct {
 	// port) alone, typed for this connection; the device there must prove
 	// to be DeviceID, and the known host keeps the address.
 	Address string `json:"address,omitempty"`
-	// Route is "auto", "network" or one of the host's addresses; empty: the
-	// route chosen for the host (doc/en-us/networking.md, "Routes").
+	// Route is "auto", "assistant", "kyokai", "network" (legacy) or one of the
+	// host's addresses; empty: the route chosen for the host (doc/en-us/networking.md, "Routes").
 	Route string `json:"route,omitempty"`
 	// Nanokvm asks for the computer wired to the host's NanoKVM USB
 	// instead of its desktop (Want is then PermUseNanokvm alone); to this
@@ -581,12 +581,14 @@ type RecentDevice struct {
 	// SavedPassword says whether a password is saved for the host (never
 	// the password).
 	SavedPassword bool `json:"saved_password,omitempty"`
-	// Routes are the addresses it is reached at besides the Kyokai network,
-	// NetworkRoute how the network went, and Prefer the route chosen by
-	// hand (empty: Auto; "network"; or one of Routes' addresses).
-	Routes       []Route    `json:"routes,omitempty"`
-	NetworkRoute RouteStats `json:"network_route"`
-	Prefer       string     `json:"prefer,omitempty"`
+	// Routes are the addresses it is reached at besides the virtual networks,
+	// NetworkRoute how Kyokai Network went, AssistantRoute how EasyTier MyGo
+	// went, and Prefer the route chosen by hand (empty: Auto; "assistant";
+	// "kyokai" or legacy "network"; or one of Routes' addresses).
+	Routes         []Route    `json:"routes,omitempty"`
+	NetworkRoute   RouteStats `json:"network_route"`
+	AssistantRoute RouteStats `json:"assistant_route"`
+	Prefer         string     `json:"prefer,omitempty"`
 	// Saved says what is kept for the host (flags only, never a secret).
 	Saved Saved `json:"saved"`
 	// Features are what the host announced in its last session
@@ -873,6 +875,17 @@ type NetworkState struct {
 	NetworkNode
 }
 
+// ChannelPath records a peer's reachability over one specific virtual network
+// channel (either Kyokai's built-in EasyTier network or EasyTier MyGo Assistant)
+// so route selectors can present both channels independently while
+// NetworkStatus.Devices keeps a single deduplicated summary per peer.
+type ChannelPath struct {
+	Path        string `json:"path"` // "direct" or "relay"
+	LatencyMS   int    `json:"latency_ms"`
+	NetworkKind string `json:"network_kind,omitempty"` // "easytier" or "tailscale" for Assistant
+	LAN         bool   `json:"lan,omitempty"`
+}
+
 // NetworkDevice is another Kyokai device the network routes to. Its
 // DeviceID is what the device announces: a hint, never proof of identity.
 type NetworkDevice struct {
@@ -887,6 +900,12 @@ type NetworkDevice struct {
 	Source string `json:"source,omitempty"`
 	// NetworkKind is "easytier" or "tailscale" when Source == "assistant".
 	NetworkKind string `json:"network_kind,omitempty"`
+	// KyokaiPath retains the peer's built-in Kyokai Network reachability even
+	// when EasyTier MyGo Assistant wins the primary summary fields above.
+	KyokaiPath *ChannelPath `json:"kyokai_path,omitempty"`
+	// AssistantPath retains the peer's EasyTier MyGo Assistant reachability
+	// even when built-in Kyokai Network wins the primary summary fields above.
+	AssistantPath *ChannelPath `json:"assistant_path,omitempty"`
 	// Tunnel is the active underlay tunnel protocol ("udp", "tcp", "quic", etc.).
 	Tunnel string `json:"tunnel,omitempty"`
 	// LossRate is the EasyTier peer-link ping loss rate in percent.
@@ -1309,7 +1328,7 @@ type Battery struct {
 }
 
 // RoutesChange is RequestRoutesSet's: an address to add or remove, or the
-// route to choose ("" Auto, "network", or a kept address).
+// route to choose ("" Auto, "assistant", "kyokai", legacy "network", or a kept address).
 type RoutesChange struct {
 	DeviceID string  `json:"device_id"`
 	Add      string  `json:"add,omitempty"`

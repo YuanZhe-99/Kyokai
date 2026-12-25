@@ -72,6 +72,7 @@ type assistantConfig struct {
 	LegacyID       string
 	Client         *bridge.Client
 	CallCore       func(method string, params, out any) error
+	OnConnect      func()
 	OnChange       func()
 	Logf           func(format string, args ...any)
 	ArbitratorOpts arbitrator.Options
@@ -88,6 +89,7 @@ type assistantManager struct {
 	legacyID       string
 	client         *bridge.Client
 	callCore       func(method string, params, out any) error
+	onConnect      func()
 	onChange       func()
 	logf           func(format string, args ...any)
 	arb            *arbitrator.Arbitrator
@@ -163,6 +165,7 @@ func newAssistantManager(cfg assistantConfig) *assistantManager {
 		legacyID:            cfg.LegacyID,
 		client:              client,
 		callCore:            cfg.CallCore,
+		onConnect:           cfg.OnConnect,
 		onChange:            onChange,
 		logf:                logf,
 		arb:                 arbitrator.New(cfg.ArbitratorOpts),
@@ -298,6 +301,30 @@ func (m *assistantManager) HubDNSAddr() string {
 	return m.hubStatus.DNSAddr
 }
 
+// SetNodeID hot-updates this device's canonical 16-hex NodeID after runtime
+// identity consensus convergence, invalidating the cached assistant.sync payload
+// so self-filtering and status snapshots refresh immediately.
+func (m *assistantManager) SetNodeID(nodeID string) {
+	if m == nil {
+		return
+	}
+	parsed, err := nodeid.Parse(nodeID)
+	if err != nil {
+		return
+	}
+	hexID := parsed.Hex()
+	m.mu.Lock()
+	if m.nodeID == hexID {
+		m.mu.Unlock()
+		return
+	}
+	m.nodeID = hexID
+	m.lastSyncJSON = nil
+	m.mu.Unlock()
+	m.triggerReconcile()
+	m.onChange()
+}
+
 // SetLegacyID updates the host's 9-digit legacy ID (for example after an
 // identity import or reset) and refreshes ServiceRegistration metadata if changed.
 func (m *assistantManager) SetLegacyID(legacyID string) {
@@ -404,9 +431,10 @@ func (m *assistantManager) ResolveAndSync(ctx context.Context, targetID string) 
 		}
 	}
 	needsProxy := dataplaneNeedsSOCKS5(&hubSt)
+	selfNodeID := m.nodeID
 	m.mu.Unlock()
 
-	syncPeers := m.buildSyncPeers(matched, &hubSt, needsProxy)
+	syncPeers := m.buildSyncPeers(matched, &hubSt, needsProxy, selfNodeID)
 	if len(syncPeers) == 0 || m.callCore == nil {
 		return
 	}
@@ -541,10 +569,19 @@ func (m *assistantManager) AnnotateStatus(st *localapi.Status) {
 	if st.Assistant == nil || !st.Assistant.Connected {
 		return
 	}
-	// Merge Kyokai-capable peers discovered via EasyTier MyGo into Network.Devices
-	// so Home and CLI list reachable devices even when standalone meshes are paused.
+	// Preserve built-in Kyokai Network path metadata before merging Assistant peers
+	// so route selectors can display Kyokai Network and EasyTier MyGo independently
+	// while Network.Devices remains deduplicated per DeviceID for Home cards/CLI.
 	idxByID := make(map[string]int, len(st.Network.Devices))
-	for i, d := range st.Network.Devices {
+	for i := range st.Network.Devices {
+		d := &st.Network.Devices[i]
+		if d.Source != "assistant" && d.KyokaiPath == nil {
+			d.KyokaiPath = &localapi.ChannelPath{
+				Path:      d.Path,
+				LatencyMS: d.LatencyMS,
+				LAN:       d.LAN,
+			}
+		}
 		idxByID[d.DeviceID] = i
 	}
 	for _, p := range st.Assistant.Peers {
@@ -562,30 +599,99 @@ func (m *assistantManager) AnnotateStatus(st *localapi.Status) {
 		if len(p.NetworkKinds) > 0 {
 			kind = p.NetworkKinds[0]
 		}
-		dev := localapi.NetworkDevice{
-			DeviceID:    id,
-			LegacyID:    p.LegacyID,
+		assistPath := &localapi.ChannelPath{
 			Path:        "direct",
 			LatencyMS:   p.RTTMS,
-			Source:      "assistant",
 			NetworkKind: kind,
-			Name:        p.DisplayName,
+		}
+		dev := localapi.NetworkDevice{
+			DeviceID:      id,
+			LegacyID:      p.LegacyID,
+			Path:          "direct",
+			LatencyMS:     p.RTTMS,
+			Source:        "assistant",
+			NetworkKind:   kind,
+			AssistantPath: assistPath,
+			Name:          p.DisplayName,
 		}
 		if idx, exists := idxByID[id]; exists {
 			prev := st.Network.Devices[idx]
-			if prev.LegacyID == "" {
-				prev.LegacyID = dev.LegacyID
+			kyPath := prev.KyokaiPath
+			if kyPath == nil && prev.Source != "assistant" {
+				kyPath = &localapi.ChannelPath{
+					Path:      prev.Path,
+					LatencyMS: prev.LatencyMS,
+					LAN:       prev.LAN,
+				}
 			}
+			mergedAssist := pickBetterChannelPath(prev.AssistantPath, assistPath)
+			var merged localapi.NetworkDevice
 			if prev.Path != "direct" || (dev.LatencyMS > 0 && (prev.LatencyMS == 0 || dev.LatencyMS < prev.LatencyMS)) {
-				st.Network.Devices[idx] = dev
+				merged = dev
+				if merged.LegacyID == "" {
+					merged.LegacyID = prev.LegacyID
+				}
+				if merged.Name == "" {
+					merged.Name = prev.Name
+				}
+				merged.LAN = prev.LAN
 			} else {
-				st.Network.Devices[idx] = prev
+				merged = prev
+				if merged.LegacyID == "" {
+					merged.LegacyID = dev.LegacyID
+				}
+				if merged.Name == "" {
+					merged.Name = dev.Name
+				}
 			}
+			merged.KyokaiPath = kyPath
+			merged.AssistantPath = mergedAssist
+			st.Network.Devices[idx] = merged
 			continue
+		}
+		if p.NodeID != "" && p.LegacyID != "" {
+			if lidx, lexists := idxByID[p.LegacyID]; lexists {
+				prev := st.Network.Devices[lidx]
+				if prev.KyokaiPath != nil {
+					cp := *prev.KyokaiPath
+					dev.KyokaiPath = &cp
+				} else if prev.Source != "assistant" {
+					dev.KyokaiPath = &localapi.ChannelPath{
+						Path:      prev.Path,
+						LatencyMS: prev.LatencyMS,
+						LAN:       prev.LAN,
+					}
+				}
+			}
 		}
 		idxByID[id] = len(st.Network.Devices)
 		st.Network.Devices = append(st.Network.Devices, dev)
 	}
+}
+
+// pickBetterChannelPath returns the better of two Assistant ChannelPaths,
+// preferring direct over relay and lower positive latency.
+func pickBetterChannelPath(cur, cand *localapi.ChannelPath) *localapi.ChannelPath {
+	if cur == nil {
+		if cand == nil {
+			return nil
+		}
+		cp := *cand
+		return &cp
+	}
+	if cand == nil {
+		cp := *cur
+		return &cp
+	}
+	curDirect := cur.Path == "direct"
+	candDirect := cand.Path == "direct"
+	if (candDirect && !curDirect) ||
+		(candDirect == curDirect && cand.LatencyMS > 0 && (cur.LatencyMS <= 0 || cand.LatencyMS < cur.LatencyMS)) {
+		cp := *cand
+		return &cp
+	}
+	cp := *cur
+	return &cp
 }
 
 // startWatchLocked starts the bridge.Watch reconnect loop (caller holds m.mu)
@@ -655,18 +761,30 @@ func (m *assistantManager) handleWatchEvent(ev bridge.WatchEvent, ready chan str
 		m.mu.Unlock()
 		return
 	}
+	wasConnected := m.connected
+	prevHubNodeID := ""
+	if m.hubStatus != nil {
+		prevHubNodeID = m.hubStatus.NodeID.Hex()
+	}
 	m.connected = true
 	m.lastErr = ""
+	nextHubNodeID := prevHubNodeID
 	if ev.Status != nil {
 		cp := *ev.Status
 		m.hubStatus = &cp
+		nextHubNodeID = cp.NodeID.Hex()
 	}
 	if ev.Peers != nil {
 		m.hubPeers = append([]bridge.PeerRecord(nil), ev.Peers...)
 	}
+	onConnect := m.onConnect
+	shouldReconcileNodeID := onConnect != nil && (!wasConnected || (nextHubNodeID != "" && nextHubNodeID != prevHubNodeID))
 	m.signalWatchReadyLocked(ready)
 	m.mu.Unlock()
 
+	if shouldReconcileNodeID {
+		go onConnect()
+	}
 	m.triggerReconcile()
 	m.onChange()
 }
@@ -822,6 +940,7 @@ func (m *assistantManager) reconcileOnce(ctx context.Context) {
 		m.evals = evalMap
 	}
 	peers := m.mergedPeersLocked()
+	selfNodeID := m.nodeID
 	m.mu.Unlock()
 
 	// 7. Build and push deduplicated assistant.sync payload into kyokai-core.
@@ -851,7 +970,7 @@ func (m *assistantManager) reconcileOnce(ctx context.Context) {
 				}
 			}
 		}
-		payload.Peers = m.buildSyncPeers(peers, hubCopy, needsProxy)
+		payload.Peers = m.buildSyncPeers(peers, hubCopy, needsProxy, selfNodeID)
 	}
 
 	raw, err := json.Marshal(payload)
@@ -1132,7 +1251,7 @@ func (m *assistantManager) mergedPeersLocked() []bridge.PeerRecord {
 }
 
 // buildSyncPeers translates bridge peer records into sanitized candidate routes for kyokai-core.
-func (m *assistantManager) buildSyncPeers(peers []bridge.PeerRecord, hubSt *bridge.Status, viaSOCKS5 bool) []assistantPeerSync {
+func (m *assistantManager) buildSyncPeers(peers []bridge.PeerRecord, hubSt *bridge.Status, viaSOCKS5 bool, selfNodeID string) []assistantPeerSync {
 	if len(peers) == 0 {
 		return nil
 	}
@@ -1140,7 +1259,7 @@ func (m *assistantManager) buildSyncPeers(peers []bridge.PeerRecord, hubSt *brid
 	out := make([]assistantPeerSync, 0, len(peers))
 	for _, p := range peers {
 		nid := p.NodeID.Hex()
-		if nid != "" && nid == m.nodeID {
+		if nid != "" && nid == selfNodeID {
 			continue
 		}
 		legacy, hasKyokai, port := inspectKyokaiPeer(p)

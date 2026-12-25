@@ -536,3 +536,233 @@ func TestAssistantInboundOverlayFailsClosedWhenUnassigned(t *testing.T) {
 		t.Fatalf("buildOverlayLocalIPs = %v, want %v", ips, wantIPs)
 	}
 }
+
+// TestAnnotateStatusPreservesBothVirtualChannels verifies that AnnotateStatus
+// keeps Network.Devices deduplicated per DeviceID while retaining independent
+// KyokaiPath and AssistantPath channel metadata whether Assistant or built-in
+// Kyokai Network wins the primary summary.
+func TestAnnotateStatusPreservesBothVirtualChannels(t *testing.T) {
+	selfID, _ := nodeid.Parse("1111222233334444")
+	peerA, _ := nodeid.Parse("a1b2c3d4e5f60718")
+	peerB, _ := nodeid.Parse("b2c3d4e5f6071829")
+
+	mgr := newAssistantManager(assistantConfig{
+		StateDir: t.TempDir(),
+		NodeID:   selfID.Hex(),
+	})
+	mgr.mu.Lock()
+	mgr.connected = true
+	mgr.hubStatus = &bridge.Status{
+		Protocol:  bridge.Protocol,
+		NodeID:    selfID,
+		Dataplane: bridge.DataplaneTUN,
+		Networks: []bridge.NetworkStatus{
+			{ID: "ts-1", Kind: "tailscale", Name: "office", Connected: true},
+			{ID: "et-1", Kind: "easytier", Name: "lab", Connected: true},
+		},
+	}
+	mgr.hubPeers = []bridge.PeerRecord{
+		{
+			NodeID:      peerA,
+			DisplayName: "Studio Mac",
+			NetworkIDs:  []string{"ts-1"},
+			RTTMs:       6,
+			Services:    []bridge.ServiceRegistration{{AppID: kyokaiAppID, Service: kyokaiServiceName, Port: 47310}},
+		},
+		{
+			NodeID:      peerB,
+			DisplayName: "Lab Box",
+			NetworkIDs:  []string{"et-1"},
+			RTTMs:       24,
+			Services:    []bridge.ServiceRegistration{{AppID: kyokaiAppID, Service: kyokaiServiceName, Port: 47310}},
+		},
+	}
+	mgr.mu.Unlock()
+
+	st := &localapi.Status{
+		DeviceID: selfID.Hex(),
+		Network: localapi.NetworkStatus{
+			NetworkNode: localapi.NetworkNode{
+				State: "online",
+				Devices: []localapi.NetworkDevice{
+					// Peer A: slower built-in relay (42ms) vs faster Assistant Tailscale (6ms).
+					{DeviceID: peerA.Hex(), Path: "relay", LatencyMS: 42, LAN: true},
+					// Peer B: faster built-in direct (3ms) vs slower Assistant EasyTier (24ms).
+					{DeviceID: peerB.Hex(), Path: "direct", LatencyMS: 3},
+				},
+			},
+		},
+	}
+	mgr.AnnotateStatus(st)
+
+	if len(st.Network.Devices) != 2 {
+		t.Fatalf("expected 2 deduplicated Network.Devices, got %d: %+v", len(st.Network.Devices), st.Network.Devices)
+	}
+	devA := st.Network.Devices[0]
+	if devA.Source != "assistant" || devA.NetworkKind != "tailscale" || devA.LatencyMS != 6 {
+		t.Fatalf("Peer A primary summary should prefer faster Assistant Tailscale: %+v", devA)
+	}
+	if devA.KyokaiPath == nil || devA.KyokaiPath.Path != "relay" || devA.KyokaiPath.LatencyMS != 42 || !devA.KyokaiPath.LAN {
+		t.Fatalf("Peer A lost built-in KyokaiPath: %+v", devA.KyokaiPath)
+	}
+	if devA.AssistantPath == nil || devA.AssistantPath.Path != "direct" || devA.AssistantPath.LatencyMS != 6 || devA.AssistantPath.NetworkKind != "tailscale" {
+		t.Fatalf("Peer A AssistantPath mismatch: %+v", devA.AssistantPath)
+	}
+
+	devB := st.Network.Devices[1]
+	if devB.Source == "assistant" || devB.Path != "direct" || devB.LatencyMS != 3 {
+		t.Fatalf("Peer B primary summary should keep faster built-in direct 3ms: %+v", devB)
+	}
+	if devB.KyokaiPath == nil || devB.KyokaiPath.Path != "direct" || devB.KyokaiPath.LatencyMS != 3 {
+		t.Fatalf("Peer B KyokaiPath mismatch: %+v", devB.KyokaiPath)
+	}
+	if devB.AssistantPath == nil || devB.AssistantPath.LatencyMS != 24 || devB.AssistantPath.NetworkKind != "easytier" {
+		t.Fatalf("Peer B lost AssistantPath when built-in won: %+v", devB.AssistantPath)
+	}
+}
+
+// TestLiveNodeIDHotReconciliation verifies that connecting to EasyTier MyGo
+// (and the post-startup consensus check) re-runs local NodeID resolution, calls
+// core RPC "device.set_node_id", hot-updates handler.nodeID and assistantManager,
+// filters self out of synced peers, and notifies attached GUIs via poke.
+func TestLiveNodeIDHotReconciliation(t *testing.T) {
+	initialID, _ := nodeid.Parse("1111222233334444")
+	convergedID, _ := nodeid.Parse("e4a91c087b3d2f10")
+
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:  bridge.Protocol,
+			NodeID:    convergedID,
+			Dataplane: bridge.DataplaneAndroidUserspace,
+			Networks: []bridge.NetworkStatus{
+				{ID: "hub-et", Kind: "easytier", Name: "home", Connected: true},
+			},
+		},
+		peers: []bridge.PeerRecord{
+			{
+				// Peer carrying the converged self NodeID should be filtered out once hot-synced.
+				NodeID:      convergedID,
+				DisplayName: "This Phone",
+				IPv4s:       []string{"10.126.126.9"},
+				NetworkIDs:  []string{"hub-et"},
+				Services:    []bridge.ServiceRegistration{{AppID: kyokaiAppID, Service: kyokaiServiceName, Port: 47310}},
+			},
+		},
+	}
+	client, _ := startFakeBridge(t, fb)
+
+	var mu sync.Mutex
+	resolvedHex := convergedID.Hex()
+	var setNodeIDCalls []string
+	var lastSync assistantSyncPayload
+	var syncCount int
+
+	h := &handler{
+		nodeID: initialID.Hex(),
+		poke:   make(chan struct{}, 1),
+		resolveNodeID: func() (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return resolvedHex, nil
+		},
+		setCoreNodeID: func(nodeID string) error {
+			mu.Lock()
+			setNodeIDCalls = append(setNodeIDCalls, nodeID)
+			mu.Unlock()
+			return nil
+		},
+	}
+	h.assistant = newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: true,
+		NodeID:         initialID.Hex(),
+		Client:         client,
+		OnConnect:      h.reconcileNodeID,
+		OnChange:       h.changed,
+		CallCore: func(method string, params, out any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				var p assistantSyncPayload
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				lastSync = p
+				syncCount++
+				mu.Unlock()
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.assistant.Start(ctx)
+	defer h.assistant.Close()
+
+	// WatchEvent connect should immediately trigger reconcileNodeID -> device.set_node_id.
+	waitUntil(t, 3*time.Second, func() bool {
+		h.mu.Lock()
+		cur := h.nodeID
+		h.mu.Unlock()
+		return cur == convergedID.Hex()
+	}, "handler.nodeID did not hot-update after EasyTier MyGo connected")
+
+	mu.Lock()
+	if !slices.Equal(setNodeIDCalls, []string{convergedID.Hex()}) {
+		t.Fatalf("device.set_node_id calls = %v, want [%s]", setNodeIDCalls, convergedID.Hex())
+	}
+	mu.Unlock()
+
+	// Once assistantManager has the new self NodeID, self peer is excluded from assistant.sync.
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return syncCount > 0 && lastSync.Connected && len(lastSync.Peers) == 0
+	}, "assistant.sync did not refresh self-filtering after SetNodeID")
+
+	// Verify h.changed() signaled poke.
+	select {
+	case <-h.poke:
+	default:
+		// Re-run a second change via scheduleNodeIDReconcile to verify timer path and poke.
+	}
+	nextID, _ := nodeid.Parse("0011223344556677")
+	mu.Lock()
+	resolvedHex = nextID.Hex()
+	mu.Unlock()
+	h.scheduleNodeIDReconcile(ctx, 20*time.Millisecond)
+	waitUntil(t, 2*time.Second, func() bool {
+		h.mu.Lock()
+		cur := h.nodeID
+		h.mu.Unlock()
+		return cur == nextID.Hex()
+	}, "scheduleNodeIDReconcile did not hot-update NodeID")
+	select {
+	case <-h.poke:
+	default:
+		t.Fatal("expected h.changed() poke after live NodeID update")
+	}
+
+	// Verify push convergence (MyGoIdentityConsensus.onConverged -> applyConvergedNodeID)
+	// also hot-updates core RPC, handler.nodeID, assistantManager, and signals poke
+	// even without EasyTier MyGo watch events.
+	pushedID := "aabbccddeeff0011"
+	h.applyConvergedNodeID(pushedID)
+	h.mu.Lock()
+	curAfterPush := h.nodeID
+	h.mu.Unlock()
+	if curAfterPush != pushedID {
+		t.Fatalf("handler.nodeID after push = %q, want %q", curAfterPush, pushedID)
+	}
+	mu.Lock()
+	lastCall := setNodeIDCalls[len(setNodeIDCalls)-1]
+	mu.Unlock()
+	if lastCall != pushedID {
+		t.Fatalf("last device.set_node_id call after push = %q, want %q", lastCall, pushedID)
+	}
+	select {
+	case <-h.poke:
+	default:
+		t.Fatal("expected h.changed() poke after pushed NodeID update")
+	}
+}

@@ -456,29 +456,32 @@ func TestBestRoute(t *testing.T) {
 			{Address: "10.9.9.9", Probe: &localapi.RouteProbe{State: "unreachable"}},
 		},
 	}
-	relay := localapi.NetworkDevice{Path: "relay", LatencyMS: 231}
+	relay := localapi.ChannelPath{Path: "relay", LatencyMS: 231}
 	for _, c := range []struct {
 		name  string
 		edit  func(r *deviceRow)
-		path  localapi.NetworkDevice
-		on    bool
+		rc    routeContext
 		want  string
 		label string
 	}{
-		{"the LAN beats the relay", func(*deviceRow) {}, relay, true, "192.168.1.20", "192.168.1.20 · 2 ms"},
-		{"failing twice goes behind", func(r *deviceRow) { r.routes[0].Fails = 2 }, relay, true, "", "Relayed · 231 ms"},
-		{"remembered slow goes behind", func(r *deviceRow) { r.routes[0].KBPS = 900 }, relay, true, "", "Relayed · 231 ms"},
-		{"offline network: the address", func(*deviceRow) {}, localapi.NetworkDevice{}, false, "192.168.1.20", "192.168.1.20 · 2 ms"},
+		{"the LAN beats the relay", func(*deviceRow) {}, routeContext{kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay}, "192.168.1.20", "192.168.1.20 · 2 ms"},
+		{"failing twice goes behind", func(r *deviceRow) { r.routes[0].Fails = 2 }, routeContext{kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay}, "", "Relayed · 231 ms"},
+		{"remembered slow goes behind", func(r *deviceRow) { r.routes[0].KBPS = 900 }, routeContext{kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay}, "", "Relayed · 231 ms"},
+		{"offline network: the address", func(*deviceRow) {}, routeContext{kyokaiAvailable: true}, "192.168.1.20", "192.168.1.20 · 2 ms"},
+		{"online assistant beats offline kyokai and relay", func(r *deviceRow) { r.routes[0].Fails = 2 }, routeContext{
+			assistantAvailable: true, assistantOnline: true, assistantPath: localapi.ChannelPath{Path: "direct", LatencyMS: 8, NetworkKind: "tailscale"},
+			kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay,
+		}, "", "EasyTier MyGo (Tailscale) · Direct · 8 ms"},
 	} {
 		r := row
 		r.routes = slices.Clone(row.routes)
 		c.edit(&r)
-		best, ok := bestRoute(routeViews(r, c.path, c.on, true))
+		best, ok := bestRoute(routeViews(r, c.rc))
 		if !ok || best.address != c.want || routeText(best) != c.label {
 			t.Errorf("%s: %q %q, want %q %q", c.name, best.address, routeText(best), c.want, c.label)
 		}
 	}
-	if v := routeViews(row, relay, true, true); routeText(v[2]) != "office.example.org · another device answers" {
+	if v := routeViews(row, routeContext{kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay}); routeText(v[2]) != "office.example.org · another device answers" {
 		t.Errorf("another device: %q", routeText(v[2]))
 	}
 }

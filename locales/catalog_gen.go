@@ -10285,6 +10285,18 @@ func (msgs Messages) RouteChosen(route string) string {
 	return Catalog.Format(msgs.locale, "RouteChosen", map[string]any{"route": route})
 }
 
+// RouteDelegated says "managed by EasyTier MyGo"
+// in the language the app shows.
+func RouteDelegated() string {
+	return Catalog.Say("RouteDelegated", nil)
+}
+
+// RouteDelegated says "managed by EasyTier MyGo"
+// in the language of msgs.
+func (msgs Messages) RouteDelegated() string {
+	return Catalog.Format(msgs.locale, "RouteDelegated", nil)
+}
+
 // RouteFailing says "failed lately"
 // in the language the app shows.
 func RouteFailing() string {
@@ -10429,13 +10441,13 @@ func (msgs Messages) RoutesFailed() string {
 	return Catalog.Format(msgs.locale, "RoutesFailed", nil)
 }
 
-// RoutesHint says "Kyokai reaches this device through the Kyokai network and these IP addresses or domain names. Auto takes the best at …"
+// RoutesHint says "Kyokai reaches this device through EasyTier MyGo, the Kyokai network, and these IP addresses or domain names. Auto ta…"
 // in the language the app shows.
 func RoutesHint() string {
 	return Catalog.Say("RoutesHint", nil)
 }
 
-// RoutesHint says "Kyokai reaches this device through the Kyokai network and these IP addresses or domain names. Auto takes the best at …"
+// RoutesHint says "Kyokai reaches this device through EasyTier MyGo, the Kyokai network, and these IP addresses or domain names. Auto ta…"
 // in the language of msgs.
 func (msgs Messages) RoutesHint() string {
 	return Catalog.Format(msgs.locale, "RoutesHint", nil)

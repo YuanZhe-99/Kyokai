@@ -1469,6 +1469,7 @@
       }
     }
   },
+  "RouteDelegated": "managed by EasyTier MyGo",
   "RouteFailing": "failed lately",
   "RouteFixed": "{route} · chosen",
   "@RouteFixed": {
@@ -1495,7 +1496,7 @@
   "RoutesAddHint": "IP address or domain name, port optional",
   "RoutesDone": "Done",
   "RoutesFailed": "The routes could not be changed. Check the address.",
-  "RoutesHint": "Kyokai reaches this device through the Kyokai network and these IP addresses or domain names. Auto takes the best at every connection, by its delay now and how well it went before; a route chosen by hand is used alone.",
+  "RoutesHint": "Kyokai reaches this device through EasyTier MyGo, the Kyokai network, and these IP addresses or domain names. Auto takes the best at every connection, by its delay now and how well it went before; a route chosen by hand is used alone.",
   "RoutesTitle": "Addresses of {device}",
   "@RoutesTitle": {
     "placeholders": {

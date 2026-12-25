@@ -188,9 +188,21 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 		if opts.DefaultName != "" && st.Name == "" {
 			_ = lib.Call("device.set_name", map[string]any{"name": opts.DefaultName}, nil)
 		}
-		h := &handler{lib: lib, stop: cancel, started: time.Now(), sessions: map[chan localapi.Response]bool{}, poke: make(chan struct{}, 1),
+		h := &handler{
+			lib: lib, stop: cancel, started: time.Now(), sessions: map[chan localapi.Response]bool{}, poke: make(chan struct{}, 1),
 			runMode: runMode, stateDir: opts.StateDir, update: opts.Update, remove: opts.Remove, controllerOnly: opts.ControllerOnly,
-			nodeID: localNodeIDHex}
+			nodeID: localNodeIDHex, logf: logf,
+			resolveNodeID: func() (string, error) {
+				nid, nerr := androidhost.RefreshLocalNodeID()
+				if nerr != nil {
+					return "", nerr
+				}
+				return nid.Hex(), nil
+			},
+			setCoreNodeID: func(nodeID string) error {
+				return lib.Call("device.set_node_id", map[string]string{"node_id": nodeID}, nil)
+			},
+		}
 		legacyID := st.LegacyDeviceID
 		if legacyID == "" && len(st.DeviceID) == 9 {
 			legacyID = st.DeviceID
@@ -203,6 +215,7 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 			NodeID:         localNodeIDHex,
 			LegacyID:       legacyID,
 			CallCore:       lib.Call,
+			OnConnect:      h.reconcileNodeID,
 			OnChange:       h.changed,
 			Logf:           logf,
 		})
@@ -221,6 +234,8 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 		_, _ = h.status() // refresh protected mode after importing a store
 		h.updateServe()
 		h.assistant.Start(ctx)
+		h.watchAndroidNodeID(ctx)
+		h.scheduleNodeIDReconcile(ctx, nodeIDReconcileDelay)
 		go h.publish(ctx)
 	}
 	switch {
@@ -295,10 +310,21 @@ type handler struct {
 	background bool
 	// controllerOnly keeps host.serve at "none" (Android).
 	controllerOnly bool
-	// nodeID is this device's deterministic 16-hex MyGo NodeID.
+	// nodeID is this device's deterministic 16-hex MyGo NodeID (guarded by mu).
 	nodeID string
 	// legacyID is this device's 9-digit Ed25519 legacy Kyokai 1.5 ID.
 	legacyID string
+	// logf receives non-secret engine diagnostics.
+	logf func(format string, args ...any)
+	// resolveNodeID resolves the canonical 16-hex local MyGo NodeID (injectable
+	// for tests; defaults to nodeid.LocalNodeID).
+	resolveNodeID func() (string, error)
+	// setCoreNodeID hot-updates the live NodeID inside kyokai-core via RPC
+	// ("device.set_node_id"; injectable for tests).
+	setCoreNodeID func(nodeID string) error
+	// nodeIDMu serializes live NodeID hot-reconciliation without holding mu
+	// across Android consensus IPC or core RPC calls.
+	nodeIDMu sync.Mutex
 	// assistant manages EasyTier MyGo App Network Assistant IPC, arbitration, and proxying.
 	assistant *assistantManager
 	// served is what the core was last told to serve.
@@ -1097,15 +1123,124 @@ func (h *handler) status() (*localapi.Status, error) {
 	return h.localStatus(st), nil
 }
 
+// nodeIDReconcileDelay is how long after engine activation Kyokai re-checks
+// local NodeID consensus so sibling Android apps that launch right after Kyokai
+// converge cleanly without requiring a restart.
+const nodeIDReconcileDelay = 3 * time.Second
+
+// scheduleNodeIDReconcile triggers one asynchronous NodeID consensus check after
+// delay unless ctx is cancelled first.
+func (h *handler) scheduleNodeIDReconcile(ctx context.Context, delay time.Duration) {
+	if h == nil || h.resolveNodeID == nil {
+		return
+	}
+	go func() {
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			h.reconcileNodeID()
+		}
+	}()
+}
+
+// watchAndroidNodeID subscribes to push NodeID convergence callbacks from
+// Android's MyGoIdentityConsensus.onConverged (for example when another sibling
+// APK opens later and pushes an earlier timestamp into Kyokai's provider) until
+// ctx is cancelled.
+func (h *handler) watchAndroidNodeID(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	unsub := androidhost.OnNodeIDConverged(func(newID string) {
+		go h.applyConvergedNodeID(newID)
+	})
+	go func() {
+		<-ctx.Done()
+		unsub()
+	}()
+}
+
+// reconcileNodeID re-runs androidhost.RefreshLocalNodeID() (triggering Android
+// MyGoIdentityConsensus.resolve() against awake sibling providers) and, when a
+// different valid 16-hex NodeID wins, hot-updates kyokai-core ("device.set_node_id"),
+// handler.nodeID, and assistantManager, then notifies attached GUIs immediately.
+func (h *handler) reconcileNodeID() {
+	if h == nil || h.resolveNodeID == nil {
+		return
+	}
+	h.nodeIDMu.Lock()
+	defer h.nodeIDMu.Unlock()
+
+	raw, err := h.resolveNodeID()
+	if err != nil {
+		return
+	}
+	h.applyConvergedNodeIDLocked(raw)
+}
+
+// applyConvergedNodeID hot-updates this engine to a newly converged 16-hex
+// NodeID pushed by Android's MyGoIdentityConsensus.onConverged listener.
+func (h *handler) applyConvergedNodeID(raw string) {
+	if h == nil {
+		return
+	}
+	h.nodeIDMu.Lock()
+	defer h.nodeIDMu.Unlock()
+	h.applyConvergedNodeIDLocked(raw)
+}
+
+// applyConvergedNodeIDLocked performs the serialized RPC and state hot-update
+// (caller holds h.nodeIDMu).
+func (h *handler) applyConvergedNodeIDLocked(raw string) {
+	parsed, err := nodeid.Parse(raw)
+	if err != nil {
+		return
+	}
+	nextID := parsed.Hex()
+
+	h.mu.Lock()
+	prevID := h.nodeID
+	h.mu.Unlock()
+	if nextID == "" || nextID == prevID {
+		return
+	}
+
+	if h.setCoreNodeID != nil {
+		if err := h.setCoreNodeID(nextID); err != nil {
+			if h.logf != nil {
+				h.logf("failed to hot-update core NodeID (%s -> %s): %v", prevID, nextID, err)
+			}
+			return
+		}
+	}
+
+	h.mu.Lock()
+	h.nodeID = nextID
+	h.mu.Unlock()
+	if h.assistant != nil {
+		h.assistant.SetNodeID(nextID)
+	}
+	if h.logf != nil {
+		h.logf("reconciled local MyGo NodeID: %s -> %s", prevID, nextID)
+	}
+	h.changed()
+}
+
 // localStatus projects one public core snapshot for both direct and attached clients.
 // Older ABI 11 cores already supply a complete network summary.
 func (h *handler) localStatus(st coreStatus) *localapi.Status {
 	if st.Network.State == "" && st.Network.Networks != nil {
 		st.Network.NetworkNode = networkSummary(st.Network.Networks)
 	}
+	h.mu.Lock()
+	fallbackNodeID := h.nodeID
+	h.mu.Unlock()
 	nid := st.NodeID
 	if nid == "" {
-		nid = h.nodeID
+		nid = fallbackNodeID
 	}
 	legacyID := st.LegacyDeviceID
 	if legacyID == "" {

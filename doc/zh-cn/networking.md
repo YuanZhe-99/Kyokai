@@ -63,11 +63,11 @@ Kyokai 设备通过三条互补通道彼此互联：经由本机 **EasyTier MyGo
 
 ## 路径
 
-每个已知主机维护一组**路径**：活动的 EasyTier MyGo 组网助手路径（EasyTier 与 Tailscale）、已加入的自建 EasyTier 网络，以及最多 **8 个已保存地址**（IP 或域名，默认端口 `47310`），通过 `routes.set`（**地址…**）管理。活动会话通过 `route_kind` 报告当前路由类型（`kyokai`、`assistant-easytier`、`assistant-tailscale` 或 `direct`）。路径仅指明“去哪里找设备”，不影响密码学身份校验或恢复令牌的有效性。
+每个已知主机维护一组**路径**：活动的 EasyTier MyGo 组网助手路径（EasyTier 与 Tailscale）、已加入的自建 EasyTier 网络，以及最多 **8 个已保存地址**（IP 或域名，默认端口 `47310`），通过 `routes.set`（**地址…**）管理。`NetworkDevice` 在保持按设备去重汇总的同时独立保留 `kyokai_path` 与 `assistant_path` 通道状态，使桌面端与 Android 路径选择器能够并列呈现**自动**（`""`）、**EasyTier MyGo**（`"assistant"`）、**Kyokai 网络**（`"kyokai"`，并向后兼容旧版 `"network"`）以及已保存的手动地址。活动会话通过 `route_kind` 报告当前路由类型（`kyokai`、`assistant-easytier`、`assistant-tailscale` 或 `direct`）。路径仅指明“去哪里找设备”，不影响密码学身份校验或恢复令牌的有效性。
 
-- **自动（默认）**：每次连接与重连时重新评估路径。EasyTier 网络直接读取节点路由表的直连/中继与延迟，无需额外拨号；已保存地址在 3 秒超时内并行测速并读取 `host_hello`（`ok`、`unreachable`、`other-device`、`incompatible`、`broken`）。掉线重拨立即依据最近测速排序并同步刷新探测。`rank_routes` 依次优先：确认为目标设备、近期未连续两次拨号失败、未被记为慢速（低于 8 Mbit/s 且低于最优路径一半），再按低延迟与直连优于中继排序。拨号采用快速回退并行连接（300 ms 错峰），自动跳过错误设备或公钥不匹配的地址（仅当全部路径均无法匹配固定密钥时才报 `key-changed`）。
+- **自动（默认）**：每次连接与重连时重新评估路径。自建 Kyokai 网络直接读取节点路由表的直连/中继与延迟，无需额外拨号；`EasyTier MyGo` 组网助手端点（直连或经由本机回环 SOCKS5）与已保存手动地址均在 3 秒超时内并行探测 `:47310` `host_hello`（`ok`、`unreachable`、`other-device`、`incompatible`、`broken`）并记录连续拨号失败次数，确保仅在线于 Tailscale/EasyTier 但未运行 Kyokai 的对端不会拖慢向可用 Kyokai 网络路径的切换。掉线重拨立即依据最近测速排序并同步刷新探测。`rank_routes` 依次优先：确认为目标设备、近期未连续两次拨号失败、未被记为慢速（低于 8 Mbit/s 且低于最优路径一半），再按低延迟与直连优于中继排序。拨号采用快速回退并行连接（300 ms 错峰），自动跳过错误设备或公钥不匹配的地址（仅当全部路径均无法匹配固定密钥时才报 `key-changed`）。
 - **EasyTier 故障切换**：断线重连轮到 EasyTier 网络路径时，每个已加入网络的首个候选会同时起拨（同一网络其余候选保持 300 ms 错峰），`auto` 传输在内嵌数据面上同时竞速 QUIC 与 TCP。仅胜出链路进入会话认证，遇到错误设备或密钥变更时较慢候选仍保持有效。
-- **手动固定路径**：指定 Kyokai 网络或单个地址后，拨号与重连始终只使用该路径。
+- **手动固定路径**：指定 **EasyTier MyGo**（`"assistant"`）、**Kyokai 网络**（`"kyokai"`）或单个地址后，拨号与重连严格限定在该通道。若指定 `"kyokai"` 时所有已加入的自建网络配置均因交由 EasyTier MyGo 接管而本地暂停，核心会自动回退至 EasyTier MyGo 的 EasyTier 端点而不会造成黑洞断联。
 - **路径记忆（`RouteMeter`）**：记录上次成功时间、连续失败次数、平滑 RTT 与有效吞吐（仅在活动视频流达到足够吞吐或出现排队拥塞时更新，因此静止画面或低画质预设不会误判高速路径为慢速）。主页显示期间每 60 秒后台探测最多 16 台带地址设备的延迟（`routes.probe`）。
 
 ## 切换路径
@@ -98,7 +98,7 @@ NAT 映射老化、Wi-Fi 切换或拔网线常造成无声断链，TCP 与 EasyT
 | `address` | 分配到的虚拟 IPv4 地址（汇总取首个在线网络） |
 | `nat` | STUN 探测的 NAT 类型（`unknown`、`open`、`no-pat`、`full-cone`、`restricted`、`port-restricted`、`symmetric`、`symmetric-easy`、`symmetric-firewall`） |
 | `listen_port` | 当前直连监听端口（`47311–47320`） |
-| `devices` | 网络可达的 Kyokai 设备：广播设备 ID、`direct`/`relay`、延迟（ms）、可选公开友好名称 `name` 及 `lan`（内嵌后端检测到中继对端的 `GetIpList` 接口地址落在本机私有 IPv4 网段内时为真，每分钟至多探测一次、超时 3 秒） |
+| `devices` | 网络可达的 Kyokai 设备：广播设备 ID、`direct`/`relay`、延迟（ms）、可选公开友好名称 `name`、独立的 `kyokai_path` / `assistant_path` 通道可达快照及 `lan`（内嵌后端检测到中继对端的 `GetIpList` 接口地址落在本机私有 IPv4 网段内时为真，每分钟至多探测一次、超时 3 秒） |
 | `networks` | 按添加顺序排列的分网络状态（`id`、`label`、`joined`、`public_net_id`、`delegated_to_assistant`、`legacy_broadcast_active` 及上述字段），配合 `Status.assistant` 展示 EasyTier MyGo 共享网络 |
 | `unreachable` | 使用官方 EasyTier 核心时，提示本机回环 `47310` 端口被占用，导致其他设备无法连入 |
 
