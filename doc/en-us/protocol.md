@@ -39,7 +39,7 @@ OPAQUE (`opaque-ke` 4: Ristretto255, TripleDH + SHA-512, Argon2id) runs inside t
 |---|---|---|
 | 4 | host → controller | `challenge`: one OPAQUE response per slot (unset slots return synthetic fake responses so configured slots remain indistinguishable) |
 | 5 | controller → host | `login`: the matched slot and OPAQUE finalization plus controller `about`, or empty slot if neither opened |
-| 6 | host → controller | `verdict`: accepted (`granted` permissions, optional `resume` token, host `about`, `via`: `key`/`password`/`confirmation`/`resume`, and optional `media_key` for multi-stream QUIC/KCP), or refused (`password`, `denied`, `timeout`, `busy`, `rate-limited`, `absent`, `service-down`) |
+| 6 | host → controller | `verdict`: accepted (`granted` permissions, optional `resume` token, host `about`, `via`: `key`/`password`/`confirmation`/`resume`, optional `media_key` for multi-stream QUIC/KCP, and optional `direct_endpoints` advertising the host's clean direct addresses strictly post-auth), or refused (`password`, `denied`, `timeout`, `busy`, `rate-limited`, `absent`, `service-down`, never carrying `direct_endpoints`) |
 
 A passwordless `client_hello` skips frames 4–5 and delivers `verdict` as frame 4 after host confirmation (up to 60 s). On refusal, the host flushes `verdict` and waits up to 3 seconds for the controller to close so the refusal reason is not lost in transit.
 
@@ -87,7 +87,7 @@ With `nanokvm`, `client_hello` sets `nanokvm: true` and requests `use-nanokvm` a
 
 ## Status watchers
 
-With `status`, `client_hello` sets `watch: true` and requests `see-status` alone. Hosts admit silently via password/key grants (never prompting; no resume token) and push `system` snapshots (`at`, `uptime_s`, `cpu`, `memory`, `gpu`, `disk`, `disk_io`, `net`, `battery`, `services`, `offers`) every 2 s, or every 5 s while all active watchers request `{"type": "pace", "slow": true}`. Watchers close after 15 s of silence or immediately if `see-status` is revoked.
+With `status`, `client_hello` sets `watch: true` and requests `see-status` alone. Hosts admit silently via password/key grants (never prompting; no resume token) and push `system` snapshots (`at`, `uptime_s`, `cpu`, `memory`, `gpu`, `disk`, `disk_io`, `net`, `battery`, `services`, `offers`, and optional `direct_endpoints`, where `[]` clears stale peer-shared `"auto"` routes when direct address access is turned off) every 2 s, or every 5 s while all active watchers request `{"type": "pace", "slow": true}`. Watchers close after 15 s of silence or immediately if `see-status` is revoked.
 
 ## Compatibility
 

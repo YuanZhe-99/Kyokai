@@ -8,7 +8,7 @@ use crate::auth::{Slot, Slots};
 use crate::store::Secrets;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -189,13 +189,19 @@ pub struct ByAddress {
     pub on: bool,
     /// Address ranges (`192.168.0.0/16`, `fe80::/10`) or single addresses.
     pub ranges: Vec<String>,
+    /// Optional user-configured external DDNS hostname, IP, or URL (normalized
+    /// to `host` or `host:port`) shared with authenticated controllers while
+    /// `on` is true.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub announced: String,
 }
 
 impl Default for ByAddress {
     fn default() -> Self {
         ByAddress {
-            on: false,
+            on: cfg!(not(target_os = "android")),
             ranges: DEFAULT_BY_ADDRESS_RANGES.map(String::from).to_vec(),
+            announced: String::new(),
         }
     }
 }
@@ -398,8 +404,20 @@ pub struct KnownHost {
     pub legacy_id: Option<String>,
 }
 
-/// Most addresses a known host keeps.
+/// Most manual addresses a known host keeps.
 pub const MAX_ROUTES: usize = 8;
+
+/// Most peer-advertised automatic direct addresses a host shares or a
+/// controller keeps per known host.
+pub const MAX_AUTO_ROUTES: usize = 12;
+
+/// `RouteRecord::source` naming a user-added route (default/empty on disk;
+/// never removed automatically).
+pub const ROUTE_SOURCE_MANUAL: &str = "manual";
+
+/// `RouteRecord::source` naming a direct endpoint synced automatically from
+/// the authenticated peer.
+pub const ROUTE_SOURCE_AUTO: &str = "auto";
 
 /// `KnownHost::prefer` naming the legacy combined network route (kept for
 /// backward compatibility with saved configs and older callers).
@@ -415,11 +433,31 @@ pub const PREFER_KYOKAI: &str = "kyokai";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RouteRecord {
     pub address: String,
+    /// Provenance: `"manual"` (default/empty for user-added routes — never
+    /// auto-deleted) or `"auto"` (synced automatically from the authenticated peer).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// Unix seconds when it was added.
     #[serde(default)]
     pub added: u64,
     #[serde(flatten)]
     pub stats: RouteStats,
+}
+
+impl RouteRecord {
+    /// Reports whether this route was synced automatically from the peer.
+    pub fn is_auto(&self) -> bool {
+        self.source == ROUTE_SOURCE_AUTO
+    }
+
+    /// Returns the effective provenance label (`"manual"` or `"auto"`).
+    pub fn source_name(&self) -> &str {
+        if self.source.is_empty() {
+            ROUTE_SOURCE_MANUAL
+        } else {
+            self.source.as_str()
+        }
+    }
 }
 
 /// How a route went in earlier sessions: what Auto remembers besides the
@@ -473,6 +511,7 @@ impl KnownHost {
         if !old.is_empty() && !self.routes.iter().any(|r| r.address == old) {
             self.routes.push(RouteRecord {
                 address: old,
+                source: String::new(),
                 added: self.last,
                 stats: RouteStats {
                     last_ok: self.last,
@@ -487,33 +526,189 @@ impl KnownHost {
         if address.is_empty() {
             return Some(&mut self.network);
         }
+        let norm = crate::net::normalize_address(address).ok();
         self.routes
             .iter_mut()
-            .find(|r| r.address == address)
+            .find(|r| {
+                r.address == address
+                    || norm
+                        .as_deref()
+                        .is_some_and(|n| route_matches(&r.address, n))
+            })
             .map(|r| &mut r.stats)
     }
 
-    /// Adds an address unless it is kept already; with MAX_ROUTES kept, the
-    /// one used longest ago gives way.
+    /// Adds an address unless it is kept already (preserving an existing
+    /// `"auto"` route's provenance so dialing it via Auto never converts it
+    /// into a permanent manual route); with MAX_ROUTES manual routes kept, the
+    /// manual one used longest ago gives way.
     /// Returns: whether the routes changed.
     pub fn add_route(&mut self, address: &str) -> bool {
-        if address.is_empty() || self.routes.iter().any(|r| r.address == address) {
+        if address.is_empty() {
             return false;
         }
-        if self.routes.len() >= MAX_ROUTES
-            && let Some(i) = (0..self.routes.len())
-                .filter(|&i| self.prefer != self.routes[i].address)
-                .min_by_key(|&i| self.routes[i].stats.last_ok.max(self.routes[i].added))
+        let canonical =
+            crate::net::normalize_address(address).unwrap_or_else(|_| address.to_owned());
+        if self
+            .routes
+            .iter()
+            .any(|r| r.address == address || route_matches(&r.address, &canonical))
         {
-            self.routes.remove(i);
+            return false;
         }
+        self.evict_oldest_manual_if_full();
         self.routes.push(RouteRecord {
-            address: address.to_owned(),
+            address: canonical,
+            source: ROUTE_SOURCE_MANUAL.to_owned(),
             added: unix_now(),
             stats: RouteStats::default(),
         });
         true
     }
+
+    /// Adds a user-supplied manual route; if the address already exists as an
+    /// `"auto"` route, promotes it to `"manual"` while preserving its stats.
+    /// Returns: whether the routes changed.
+    pub fn add_manual_route(&mut self, address: &str) -> bool {
+        if address.is_empty() {
+            return false;
+        }
+        let canonical =
+            crate::net::normalize_address(address).unwrap_or_else(|_| address.to_owned());
+        if let Some(existing) = self
+            .routes
+            .iter_mut()
+            .find(|r| r.address == address || route_matches(&r.address, &canonical))
+        {
+            if existing.is_auto() {
+                existing.source = ROUTE_SOURCE_MANUAL.to_owned();
+                existing.address = canonical;
+                return true;
+            }
+            return false;
+        }
+        self.evict_oldest_manual_if_full();
+        self.routes.push(RouteRecord {
+            address: canonical,
+            source: ROUTE_SOURCE_MANUAL.to_owned(),
+            added: unix_now(),
+            stats: RouteStats::default(),
+        });
+        true
+    }
+
+    /// Evicts the least-recently-used non-preferred manual route when manual
+    /// routes have reached `MAX_ROUTES`.
+    fn evict_oldest_manual_if_full(&mut self) {
+        let manual_count = self.routes.iter().filter(|r| !r.is_auto()).count();
+        if manual_count >= MAX_ROUTES
+            && let Some(i) = (0..self.routes.len())
+                .filter(|&i| !self.routes[i].is_auto() && self.prefer != self.routes[i].address)
+                .min_by_key(|&i| self.routes[i].stats.last_ok.max(self.routes[i].added))
+        {
+            self.routes.remove(i);
+        }
+    }
+
+    /// Replaces this known host's `"auto"` routes with the fresh
+    /// peer-advertised direct endpoints, keeping all `"manual"` routes
+    /// untouched, preserving `RouteStats` for unchanged `"auto"` addresses, and
+    /// discarding loopback, Fake-IPs, sentinels, bare zones, and this device's
+    /// own non-loopback local interface IPs.
+    /// Returns: whether `self.routes` or `self.prefer` changed.
+    pub fn sync_auto_routes(&mut self, endpoints: &[String], local_ips: &HashSet<IpAddr>) -> bool {
+        self.sync_auto_routes_with(endpoints, local_ips, false)
+    }
+
+    /// Shared implementation of [`KnownHost::sync_auto_routes`] with an
+    /// explicit `allow_loopback` knob for same-host tests.
+    pub(crate) fn sync_auto_routes_with(
+        &mut self,
+        endpoints: &[String],
+        local_ips: &HashSet<IpAddr>,
+        allow_loopback: bool,
+    ) -> bool {
+        let mut manual = Vec::new();
+        let mut prev_auto: HashMap<String, RouteRecord> = HashMap::new();
+        let mut manual_keys: HashSet<String> = HashSet::new();
+
+        for r in &self.routes {
+            let key =
+                crate::net::normalize_address(&r.address).unwrap_or_else(|_| r.address.clone());
+            if r.is_auto() {
+                prev_auto.insert(key, r.clone());
+            } else {
+                manual_keys.insert(key);
+                manual.push(r.clone());
+            }
+        }
+
+        let mut fresh_auto = Vec::new();
+        let mut seen_auto: HashSet<String> = HashSet::new();
+        let now = unix_now();
+        for raw in endpoints {
+            if fresh_auto.len() >= MAX_AUTO_ROUTES {
+                break;
+            }
+            let Ok(norm) = crate::net::normalize_address(raw) else {
+                continue;
+            };
+            let Ok((host, _)) = crate::net::split_address(&norm) else {
+                continue;
+            };
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                let ip = ip.to_canonical();
+                if crate::net::is_forbidden_direct_ip(ip, allow_loopback) {
+                    continue;
+                }
+                if !ip.is_loopback() && local_ips.contains(&ip) {
+                    continue;
+                }
+            } else if !crate::net::is_valid_host_domain(&host) {
+                continue;
+            }
+            if manual_keys.contains(&norm) || !seen_auto.insert(norm.clone()) {
+                continue;
+            }
+            if let Some(mut old) = prev_auto.remove(&norm) {
+                old.address = norm;
+                old.source = ROUTE_SOURCE_AUTO.to_owned();
+                fresh_auto.push(old);
+            } else {
+                fresh_auto.push(RouteRecord {
+                    address: norm,
+                    source: ROUTE_SOURCE_AUTO.to_owned(),
+                    added: now,
+                    stats: RouteStats::default(),
+                });
+            }
+        }
+
+        let mut next = manual;
+        next.extend(fresh_auto);
+        let mut next_prefer = self.prefer.clone();
+        if !next_prefer.is_empty()
+            && next_prefer != PREFER_NETWORK
+            && next_prefer != PREFER_ASSISTANT
+            && next_prefer != PREFER_KYOKAI
+            && !next.iter().any(|r| r.address == next_prefer)
+        {
+            next_prefer.clear();
+        }
+        if next == self.routes && next_prefer == self.prefer {
+            return false;
+        }
+        self.routes = next;
+        self.prefer = next_prefer;
+        true
+    }
+}
+
+/// Reports whether stored route `existing` names the same canonical endpoint as
+/// `canonical` (already normalized by `net::normalize_address`).
+fn route_matches(existing: &str, canonical: &str) -> bool {
+    existing == canonical
+        || crate::net::normalize_address(existing).ok().as_deref() == Some(canonical)
 }
 
 /// What this device keeps for signing in to one host besides its password
@@ -726,6 +921,9 @@ pub struct Access {
     /// run (unioned with persistent `KnownHost.legacy_id` mappings in
     /// [`Access::promoted_ids`] so GUIs migrate `gui.json` idempotently).
     promoted: Mutex<BTreeMap<String, String>>,
+    /// Proxy-clean locally detected direct endpoints pushed by the Go engine
+    /// (`assistant.sync` `direct_endpoints`), in memory only.
+    local_direct_endpoints: Mutex<Vec<String>>,
 }
 
 impl Access {
@@ -745,6 +943,7 @@ impl Access {
             memory: Mutex::new(memory),
             editing: Mutex::default(),
             promoted: Mutex::default(),
+            local_direct_endpoints: Mutex::default(),
         };
         access.roll_grants_forward()?;
         Ok(access)
@@ -1006,8 +1205,9 @@ impl Access {
         Ok(())
     }
 
-    /// Whether and from where this host accepts sessions by address (off
-    /// unless the host user turned it on).
+    /// Whether and from where this host accepts sessions by address (on by
+    /// default on desktop within `DEFAULT_BY_ADDRESS_RANGES`, off on Android;
+    /// any saved user choice is preserved verbatim).
     pub fn by_address(&self) -> ByAddress {
         self.secrets
             .get(BY_ADDRESS_NAME)
@@ -1025,7 +1225,153 @@ impl Access {
             .filter(|r| !r.is_empty())
             .collect();
         by.check()?;
+        let announced = by.announced.trim();
+        if announced.is_empty() {
+            by.announced.clear();
+        } else {
+            let norm = crate::net::normalize_address(announced)?;
+            let (host, _) = crate::net::split_address(&norm)?;
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                if crate::net::is_forbidden_direct_ip(ip, false) {
+                    return Err(format!(
+                        "{announced:?} cannot be announced as a direct address"
+                    ));
+                }
+            } else if !crate::net::is_valid_host_domain(&host) {
+                return Err(format!("{announced:?} is not a valid announced host name"));
+            }
+            by.announced = norm;
+        }
         self.store(BY_ADDRESS_NAME, &by)
+    }
+
+    /// Replaces the host's in-memory list of locally detected proxy-clean
+    /// direct endpoints pushed by the Go engine (`assistant.sync`).
+    pub fn set_local_direct_endpoints(&self, endpoints: Vec<String>) {
+        let mut clean = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in endpoints {
+            let Ok(norm) = crate::net::normalize_address(&raw) else {
+                continue;
+            };
+            if seen.insert(norm.clone()) {
+                clean.push(norm);
+            }
+        }
+        if let Ok(mut slot) = self.local_direct_endpoints.lock() {
+            *slot = clean;
+        }
+    }
+
+    /// Returns the clean direct endpoints this host advertises to authenticated
+    /// peers after login and in authenticated status watches.
+    /// Returns: empty list whenever `by_address.on == false` or `serve == None`
+    /// so controllers clear stale auto-shared LAN addresses; otherwise up to
+    /// `MAX_AUTO_ROUTES` (12) filtered endpoints admitted by `by_address.ranges`
+    /// plus valid `.local`/`*.ts.net`/`*.et.net`/`*.mygo.internal` domains and
+    /// any user-configured `by_address.announced` address.
+    pub fn advertised_direct_endpoints(&self) -> Vec<String> {
+        if self.serve() == Serve::None {
+            return Vec::new();
+        }
+        let by = self.by_address();
+        if !by.on {
+            return Vec::new();
+        }
+        let detected = self
+            .local_direct_endpoints
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+
+        let announced = (!by.announced.is_empty())
+            .then(|| crate::net::normalize_address(&by.announced).ok())
+            .flatten()
+            .filter(|norm| {
+                crate::net::split_address(norm).is_ok_and(|(host, _)| {
+                    if let Ok(ip) = host.parse::<IpAddr>() {
+                        !crate::net::is_forbidden_direct_ip(ip, false)
+                    } else {
+                        crate::net::is_valid_host_domain(&host)
+                    }
+                })
+            });
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        // Reserve one slot if the user configured an explicit announced address
+        // so it is never truncated by the 12-entry cap.
+        let detected_limit = if announced.is_some() {
+            MAX_AUTO_ROUTES - 1
+        } else {
+            MAX_AUTO_ROUTES
+        };
+        for raw in detected {
+            if out.len() >= detected_limit {
+                break;
+            }
+            let Ok(norm) = crate::net::normalize_address(&raw) else {
+                continue;
+            };
+            let Ok((host, _)) = crate::net::split_address(&norm) else {
+                continue;
+            };
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                let ip = ip.to_canonical();
+                if crate::net::is_forbidden_direct_ip(ip, false) || !by.admits(ip) {
+                    continue;
+                }
+            } else if !crate::net::is_valid_detected_domain(&host) {
+                continue;
+            }
+            if seen.insert(norm.clone()) {
+                out.push(norm);
+            }
+        }
+        if let Some(ext) = announced
+            && seen.insert(ext.clone())
+        {
+            out.push(ext);
+        }
+        out
+    }
+
+    /// Collects this device's own non-loopback interface IPs (combining OS
+    /// interfaces and Go-detected local endpoints) so a controller never adds
+    /// its own address as a peer's `"auto"` route.
+    fn own_non_loopback_ips(&self) -> HashSet<IpAddr> {
+        let mut ips = crate::net::local_non_loopback_ips();
+        if let Ok(local) = self.local_direct_endpoints.lock() {
+            for raw in local.iter() {
+                if let Ok((host, _)) = crate::net::split_address(raw)
+                    && let Ok(ip) = host.parse::<IpAddr>()
+                {
+                    let ip = ip.to_canonical();
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        ips.insert(ip);
+                    }
+                }
+            }
+        }
+        ips
+    }
+
+    /// Replaces a known host's `"auto"` routes with the fresh peer-advertised
+    /// direct endpoints received after cryptographic authentication.
+    /// Side effects: rewrites known hosts only when routes or `prefer` changed.
+    pub fn sync_auto_routes(&self, device_id: &str, endpoints: &[String]) -> Result<bool, String> {
+        let local_ips = self.own_non_loopback_ips();
+        let _editing = self.edit()?;
+        let mut all = self.known_hosts();
+        let target_id = resolve_in(&all, device_id);
+        let Some(host) = all.get_mut(&target_id) else {
+            return Ok(false);
+        };
+        if !host.sync_auto_routes(endpoints, &local_ips) {
+            return Ok(false);
+        }
+        self.store_history(KNOWN_HOSTS_NAME, &all)?;
+        Ok(true)
     }
 
     /// What the permanent password admits with nobody at the computer
@@ -2012,24 +2358,42 @@ impl Access {
         let target_id = resolve_in(&all, device_id);
         let host = all.get_mut(&target_id).ok_or("not a known host")?;
         if let Some(a) = add {
-            host.add_route(a);
+            host.add_manual_route(a);
         }
         if let Some(a) = remove {
-            host.routes.retain(|r| r.address != a);
-            if host.prefer == a {
+            let norm = crate::net::normalize_address(a).ok();
+            host.routes.retain(|r| {
+                r.address != a
+                    && !norm
+                        .as_deref()
+                        .is_some_and(|n| route_matches(&r.address, n))
+            });
+            if host.prefer == a
+                || norm
+                    .as_deref()
+                    .is_some_and(|n| route_matches(&host.prefer, n))
+            {
                 host.prefer.clear();
             }
         }
         if let Some(p) = prefer {
-            if !(p.is_empty()
-                || p == PREFER_NETWORK
-                || p == PREFER_ASSISTANT
-                || p == PREFER_KYOKAI
-                || host.routes.iter().any(|r| r.address == p))
-            {
-                return Err("not one of its routes".into());
+            if p.is_empty() || p == PREFER_NETWORK || p == PREFER_ASSISTANT || p == PREFER_KYOKAI {
+                host.prefer = p.to_owned();
+            } else {
+                let norm = crate::net::normalize_address(p).ok();
+                let matched = host
+                    .routes
+                    .iter()
+                    .find(|r| {
+                        r.address == p
+                            || norm
+                                .as_deref()
+                                .is_some_and(|n| route_matches(&r.address, n))
+                    })
+                    .map(|r| r.address.clone())
+                    .ok_or("not one of its routes")?;
+                host.prefer = matched;
             }
-            host.prefer = p.to_owned();
         }
         let host = host.clone();
         self.store_history(KNOWN_HOSTS_NAME, &all)?;
@@ -2134,7 +2498,20 @@ fn merge_known_host(dst: &mut KnownHost, src: KnownHost) {
         dst.assistant = src.assistant;
     }
     for r in src.routes {
-        if !dst.routes.iter().any(|e| e.address == r.address) && dst.routes.len() < MAX_ROUTES {
+        if dst.routes.iter().any(|e| e.address == r.address) {
+            continue;
+        }
+        let count = dst
+            .routes
+            .iter()
+            .filter(|e| e.is_auto() == r.is_auto())
+            .count();
+        let limit = if r.is_auto() {
+            MAX_AUTO_ROUTES
+        } else {
+            MAX_ROUTES
+        };
+        if count < limit {
             dst.routes.push(r);
         }
     }
@@ -2985,7 +3362,8 @@ mod tests {
     }
 
     /// Connections by address are accepted only while on, and only from
-    /// the listed ranges.
+    /// the listed ranges; on desktop `ByAddress::default().on` is true (bounded
+    /// by `DEFAULT_BY_ADDRESS_RANGES`), while on Android it defaults to false.
     #[test]
     fn by_address_admits_listed_ranges() {
         let on = ByAddress {
@@ -3009,10 +3387,22 @@ mod tests {
             let ip: IpAddr = ip.parse().unwrap();
             assert_eq!(on.admits(ip), ok, "{ip}");
         }
-        assert!(!ByAddress::default().admits("192.168.1.20".parse().unwrap()));
+        let default = ByAddress::default();
+        assert_eq!(default.on, cfg!(not(target_os = "android")));
+        assert_eq!(
+            default.admits("192.168.1.20".parse().unwrap()),
+            cfg!(not(target_os = "android"))
+        );
+        assert!(!default.admits("8.8.8.8".parse().unwrap()));
+        let off = ByAddress {
+            on: false,
+            ..ByAddress::default()
+        };
+        assert!(!off.admits("192.168.1.20".parse().unwrap()));
         let one = ByAddress {
             on: true,
             ranges: vec!["127.0.0.1".into(), "0.0.0.0/0".into()],
+            announced: String::new(),
         };
         assert!(one.admits("127.0.0.1".parse().unwrap()));
         assert!(one.admits("8.8.8.8".parse().unwrap()));
@@ -3027,9 +3417,143 @@ mod tests {
             let by = ByAddress {
                 on: true,
                 ranges: vec![range.into()],
+                announced: String::new(),
             };
             assert_eq!(by.check().is_ok(), ok, "{range:?}");
         }
+    }
+
+    /// Advertised direct endpoints obey `by_address.on`, `serve`,
+    /// `by_address.ranges`, the 12-entry cap, and filter loopback, Fake-IPs,
+    /// EasyTier sentinels, and bare overlay zone suffixes; `sync_auto_routes`
+    /// updates only `"auto"` routes without touching `"manual"` routes or
+    /// losing unchanged route stats.
+    #[test]
+    fn advertised_endpoints_and_auto_route_sync_behave_safely() {
+        let a = access();
+        a.set_local_direct_endpoints(vec![
+            "192.168.1.20:47310".into(),
+            "127.0.0.1:47310".into(),
+            "198.18.0.5:47310".into(),
+            "100.100.100.1:47310".into(),
+            "100.100.100.2:47310".into(),
+            "100.100.100.53:47310".into(),
+            "169.254.1.2:47310".into(),
+            "[fd4d:7947:6f00::1]:47310".into(),
+            "et.net".into(),
+            "tail12345.ts.net".into(),
+            "mygo.internal".into(),
+            "workstation.local:47310".into(),
+            "workstation.tail12345.ts.net:47310".into(),
+            "workstation.et.net".into(),
+            "workstation.home.mygo.internal".into(),
+            "8.8.8.8:47310".into(),
+        ]);
+        a.set_by_address(ByAddress {
+            on: true,
+            ranges: DEFAULT_BY_ADDRESS_RANGES.map(String::from).to_vec(),
+            announced: "https://ddns.example.com:54321/kyokai".into(),
+        })
+        .unwrap();
+        assert_eq!(a.by_address().announced, "ddns.example.com:54321");
+
+        let adv = a.advertised_direct_endpoints();
+        assert_eq!(
+            adv,
+            vec![
+                "192.168.1.20",
+                "workstation.local",
+                "workstation.tail12345.ts.net",
+                "workstation.et.net",
+                "workstation.home.mygo.internal",
+                "ddns.example.com:54321",
+            ]
+        );
+
+        // When host serves nobody or by_address is off, advertise [] so
+        // controllers clear stale auto-shared addresses.
+        a.set_serve(Serve::None);
+        assert!(a.advertised_direct_endpoints().is_empty());
+        a.set_serve(Serve::All);
+        a.set_by_address(ByAddress {
+            on: false,
+            ranges: DEFAULT_BY_ADDRESS_RANGES.map(String::from).to_vec(),
+            announced: "ddns.example.com:54321".into(),
+        })
+        .unwrap();
+        assert!(a.advertised_direct_endpoints().is_empty());
+
+        // Reject forbidden or bare announced addresses.
+        for bad in [
+            "127.0.0.1",
+            "198.18.0.1",
+            "100.100.100.2",
+            "et.net",
+            "tail12345.ts.net",
+            "mygo.internal",
+            "ftp://example.com",
+        ] {
+            assert!(
+                a.set_by_address(ByAddress {
+                    on: true,
+                    ranges: DEFAULT_BY_ADDRESS_RANGES.map(String::from).to_vec(),
+                    announced: bad.into(),
+                })
+                .is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+
+        // Controller side: manual routes survive, auto routes preserve stats,
+        // self non-loopback IPs and invalid entries are filtered out, and empty
+        // peer list clears only auto routes.
+        let mut host: KnownHost = serde_json::from_str(r#"{"key":"k","last":1}"#).unwrap();
+        assert!(host.add_manual_route("10.0.0.5"));
+        let local_ips: HashSet<IpAddr> = ["192.168.1.99".parse().unwrap()].into_iter().collect();
+        let peer_eps: Vec<String> = vec![
+            "10.0.0.5:47310".into(),   // already manual -> never duplicated
+            "192.168.1.99".into(),     // controller's own IP -> discarded
+            "127.0.0.1".into(),        // loopback -> discarded
+            "198.18.0.9".into(),       // Fake-IP -> discarded
+            "100.100.100.2".into(),    // sentinel -> discarded
+            "tail12345.ts.net".into(), // bare zone -> discarded
+            "https://192.168.1.20:47310/foo".into(),
+            "workstation.local:47310".into(),
+        ];
+        assert!(host.sync_auto_routes(&peer_eps, &local_ips));
+        assert_eq!(host.routes.len(), 3);
+        assert!(!host.routes[0].is_auto());
+        assert_eq!(host.routes[0].address, "10.0.0.5");
+        assert!(host.routes[1].is_auto());
+        assert_eq!(host.routes[1].address, "192.168.1.20");
+        assert!(host.routes[2].is_auto());
+        assert_eq!(host.routes[2].address, "workstation.local");
+
+        // Record stats on an auto route, then re-sync with same + changed list.
+        host.stats_mut("192.168.1.20").unwrap().connected(2, 42_000);
+        // Dialing an auto route through pin_host/add_route keeps it "auto".
+        assert!(!host.add_route("192.168.1.20"));
+        assert!(host.routes[1].is_auto());
+        // Updating auto routes preserves stats for unchanged addresses.
+        assert!(host.sync_auto_routes(
+            &["192.168.1.20".into(), "workstation.et.net".into()],
+            &local_ips,
+        ));
+        assert_eq!(host.routes.len(), 3);
+        assert_eq!(host.routes[1].address, "192.168.1.20");
+        assert_eq!(host.routes[1].stats.kbps, 42_000);
+        assert_eq!(host.routes[2].address, "workstation.et.net");
+        // Idempotent when unchanged.
+        assert!(!host.sync_auto_routes(
+            &["192.168.1.20".into(), "workstation.et.net".into()],
+            &local_ips,
+        ));
+        // Empty peer update clears auto routes while leaving manual routes intact.
+        host.prefer = "192.168.1.20".into();
+        assert!(host.sync_auto_routes(&[], &local_ips));
+        assert_eq!(host.routes.len(), 1);
+        assert_eq!(host.routes[0].address, "10.0.0.5");
+        assert!(host.prefer.is_empty());
     }
 
     /// With No logs the connection history lives in memory only: none of

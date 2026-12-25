@@ -61,6 +61,7 @@ type assistantSyncPayload struct {
 	OverlayCIDRs    []string            `json:"overlay_cidrs,omitempty"`
 	PausedProfiles  []string            `json:"paused_profiles,omitempty"`
 	Peers           []assistantPeerSync `json:"peers,omitempty"`
+	DirectEndpoints []string            `json:"direct_endpoints"`
 }
 
 // assistantConfig configures an assistantManager instance.
@@ -262,6 +263,7 @@ func (m *assistantManager) Configure(req localapi.AssistantSettings) (*localapi.
 			clear(m.resolvedPeers)
 			m.lastErr = ""
 			m.arb.Reset()
+			m.lastDirectAt = time.Time{}
 			m.teardownSessionsLocked()
 		}
 	}
@@ -371,6 +373,20 @@ func (m *assistantManager) NotifyProfilesChanged() {
 	if m == nil {
 		return
 	}
+	m.triggerReconcile()
+}
+
+// NotifyDirectEndpointsChanged invalidates cached direct endpoint detection
+// and schedules an immediate refresh and assistant.sync push to kyokai-core
+// (called when by_address settings change).
+func (m *assistantManager) NotifyDirectEndpointsChanged() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.lastDirectAt = time.Time{}
+	m.lastSyncJSON = nil
+	m.mu.Unlock()
 	m.triggerReconcile()
 }
 
@@ -771,6 +787,9 @@ func (m *assistantManager) handleWatchEvent(ev bridge.WatchEvent, ready chan str
 	nextHubNodeID := prevHubNodeID
 	if ev.Status != nil {
 		cp := *ev.Status
+		if m.hubStatus == nil || m.hubStatus.DNSAddr != cp.DNSAddr || len(m.hubStatus.Networks) != len(cp.Networks) {
+			m.lastDirectAt = time.Time{}
+		}
 		m.hubStatus = &cp
 		nextHubNodeID = cp.NodeID.Hex()
 	}
@@ -801,6 +820,9 @@ func (m *assistantManager) handleDisconnect(err error, ready chan struct{}) {
 		m.lastErr = err.Error()
 	} else {
 		m.lastErr = ""
+	}
+	if wasConnected {
+		m.lastDirectAt = time.Time{}
 	}
 	m.teardownSessionsLocked()
 	m.signalWatchReadyLocked(ready)
@@ -873,10 +895,14 @@ func (m *assistantManager) reconcileOnce(ctx context.Context) {
 		go func(hc *bridge.Status) {
 			eps := detectCleanDirectEndpoints(ctx, hc)
 			m.mu.Lock()
+			changed := !slices.Equal(m.directEndpoints, eps)
 			m.directEndpoints = eps
 			m.lastDirectAt = time.Now()
 			m.directRefreshing = false
 			m.mu.Unlock()
+			if changed {
+				m.triggerReconcile()
+			}
 			m.onChange()
 		}(hubCopy)
 	}
@@ -941,19 +967,29 @@ func (m *assistantManager) reconcileOnce(ctx context.Context) {
 	}
 	peers := m.mergedPeersLocked()
 	selfNodeID := m.nodeID
+	directEndpoints := make([]string, len(m.directEndpoints))
+	copy(directEndpoints, m.directEndpoints)
 	m.mu.Unlock()
 
 	// 7. Build and push deduplicated assistant.sync payload into kyokai-core.
 	payload := assistantSyncPayload{
-		Enabled:        enabled,
-		Connected:      connected,
-		SOCKS5Addr:     socks5Addr,
-		PausedProfiles: pausedProfiles,
+		Enabled:         enabled,
+		Connected:       connected,
+		SOCKS5Addr:      socks5Addr,
+		PausedProfiles:  pausedProfiles,
+		DirectEndpoints: directEndpoints,
 	}
 	if connected && hubCopy != nil {
 		payload.Dataplane = string(hubCopy.Dataplane)
 		payload.CallerRouted = hubCopy.CallerRouted
 		payload.DNSAddr = hubCopy.DNSAddr
+		// Always push active overlay CIDRs so kyokai-core's socks5_for_address
+		// routes peer-synced non-CGNAT EasyTier / Tailscale IPv6 direct routes
+		// through the Assistant SOCKS5 proxy even in userspace_socks5,
+		// android_userspace, or controller-only modes. InboundOverlay stays
+		// strictly gated on desktop TUN/VPN host serving below.
+		cidrs := buildOverlayCIDRs(hubCopy, peers)
+		payload.OverlayCIDRs = cidrs
 		if !m.controllerOnly && servingHost {
 			// Always enable loopback 127.0.0.1:47310 while Assistant is connected
 			// and host access is active: zero physical LAN exposure, and serves
@@ -962,11 +998,9 @@ func (m *assistantManager) reconcileOnce(ctx context.Context) {
 			payload.InboundLoopback = true
 			if hubCopy.Dataplane == bridge.DataplaneTUN || hubCopy.Dataplane == bridge.DataplaneAndroidVPN {
 				localIPs := buildOverlayLocalIPs(hubCopy)
-				cidrs := buildOverlayCIDRs(hubCopy, peers)
 				if len(localIPs) > 0 && len(cidrs) > 0 {
 					payload.InboundOverlay = true
 					payload.OverlayLocalIPs = localIPs
-					payload.OverlayCIDRs = cidrs
 				}
 			}
 		}
@@ -1288,7 +1322,7 @@ func (m *assistantManager) buildSyncPeers(peers []bridge.PeerRecord, hubSt *brid
 		for _, ip := range filterPeerIPs(p.IPv6s, p.SameHostVerified) {
 			addEP(ip)
 		}
-		if d := strings.TrimSpace(p.ScopedDomain); d != "" {
+		if d := strings.TrimSpace(p.ScopedDomain); d != "" && !isBareOverlayZone(d) {
 			addEP(d)
 		}
 		if len(eps) == 0 {
@@ -1334,10 +1368,7 @@ func dataplaneNeedsSOCKS5(st *bridge.Status) bool {
 
 // dataplaneNeedsInboundForward reports whether inbound virtual streams arrive via bridge.ListenInbound.
 func dataplaneNeedsInboundForward(st *bridge.Status) bool {
-	if st == nil {
-		return false
-	}
-	return st.Dataplane == bridge.DataplaneUserspaceSOCKS5 || st.Dataplane == bridge.DataplaneAndroidUserspace
+	return dataplaneNeedsSOCKS5(st)
 }
 
 // inspectKyokaiPeer checks whether p advertises Kyokai via bridge ServiceRegistration
@@ -1417,7 +1448,7 @@ func filterPeerIPs(raw []string, allowLoopback bool) []string {
 		if ip.IsLoopback() && !allowLoopback {
 			continue
 		}
-		if netaddr.IsInvalidProxyOrReservedIP(ip) {
+		if netaddr.IsInvalidProxyOrReservedIP(ip) || netaddr.IsEasyTierSentinelIP(ip) {
 			continue
 		}
 		str := ip.String()

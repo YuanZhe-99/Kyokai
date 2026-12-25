@@ -779,3 +779,105 @@ func TestSplitRouteSelectorDesktopAndAndroid(t *testing.T) {
 		_ = os.RemoveAll(sockDir)
 	}
 }
+
+// TestDirectAddressesAndAutoRoutesUI verifies Desktop Settings › Network
+// detected copyable direct address chips + Announced external address field,
+// and Desktop routesCard + Android Device Detail Routes differentiation between
+// "manual" (removable) and "auto" (Shared by device, non-removable) routes.
+func TestDirectAddressesAndAutoRoutesUI(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+
+	for raw, want := range map[string]string{
+		"192.168.1.20":                 "192.168.1.20:47310",
+		"192.168.1.20:54321":           "192.168.1.20:54321",
+		"fd7a:115c:a1e0::1":            "[fd7a:115c:a1e0::1]:47310",
+		"workstation.local":            "workstation.local",
+		"workstation.local:47310":      "workstation.local",
+		"workstation.tail12345.ts.net": "workstation.tail12345.ts.net",
+		"workstation.et.net:47310":     "workstation.et.net",
+		"home.example.com:54321":       "home.example.com:54321",
+	} {
+		if got := formatDirectEndpointDisplay(raw); got != want {
+			t.Errorf("formatDirectEndpointDisplay(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	ms := func(n int) *int { return &n }
+	devID := "a1b2c3d4e5f60718"
+
+	for _, lang := range []string{"zh-Hans", "en"} {
+		i18n.SetLocaleFunc(func() string { return lang })
+
+		// 1. Desktop Settings › Network › ByAddress: detected endpoints + announced field.
+		a := demoUnifiedApp(t)
+		a.status.ByAddress = localapi.ByAddress{
+			On:        true,
+			Ranges:    []string{"192.168.0.0/16", "100.64.0.0/10"},
+			Announced: "home.example.com:54321",
+			Endpoints: []string{"192.168.1.20", "workstation.local", "workstation.tail12345.ts.net", "workstation.et.net"},
+			Port:      47310,
+		}
+		a.settingsOpen = true
+		a.page = pageNetwork
+		tt := ui.NewTester(a.MainView, 1280, 1080)
+		settleFrames(tt)
+		for _, want := range []string{
+			L.ByAddressDetected(),
+			"192.168.1.20:47310",
+			"workstation.local",
+			"workstation.tail12345.ts.net",
+			"workstation.et.net",
+			L.ByAddressAnnounced(),
+		} {
+			if !tt.HasText(want) {
+				t.Errorf("Desktop Network ByAddress (%s) missing %q (texts: %q)", lang, want, tt.Texts())
+			}
+		}
+		tt.Close()
+
+		// 2. Desktop routesCard: auto route shows Shared by device badge; manual route keeps Remove.
+		a2 := demoUnifiedApp(t)
+		a2.status.Requests = nil
+		a2.status.Recent[0].Routes = []localapi.Route{
+			{Address: "manual.example.org:54321", Source: "manual", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(9)}},
+			{Address: "192.168.1.20", Source: "auto", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(1)}},
+		}
+		a2.routesEdit = routesForm{device: devID}
+		tt2 := ui.NewTester(a2.MainView, 1280, 960)
+		settleFrames(tt2)
+		for _, want := range []string{
+			"manual.example.org:54321 · 9 ms",
+			"192.168.1.20 · 1 ms",
+			L.RouteSharedByDevice(),
+			L.ActionRemove(),
+		} {
+			if !tt2.HasText(want) {
+				t.Errorf("Desktop routesCard (%s) missing %q (texts: %q)", lang, want, tt2.Texts())
+			}
+		}
+		tt2.Close()
+
+		// 3. Android Device Detail Routes: auto route shows Shared by device label alongside manual route.
+		a3 := demoUnifiedApp(t)
+		a3.initMobile()
+		a3.status.Recent[0].Routes = []localapi.Route{
+			{Address: "manual.example.org:54321", Source: "manual", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(9)}},
+			{Address: "192.168.1.20", Source: "auto", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(1)}},
+		}
+		a3.mobile.navTab = 0
+		a3.mobile.selectedDev = devID
+		a3.mobile.bump()
+		tt3 := ui.NewTester(a3.MobileView, 390, 960)
+		settleFrames(tt3)
+		for _, want := range []string{
+			"manual.example.org:54321",
+			"192.168.1.20",
+			L.RouteSharedByDevice(),
+		} {
+			if !tt3.HasText(want) {
+				t.Errorf("Android Device Detail Routes (%s) missing %q (texts: %q)", lang, want, tt3.Texts())
+			}
+		}
+		tt3.Close()
+	}
+}

@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/YuanZhe-99/MyGo-Network/bridge"
 	"github.com/YuanZhe-99/MyGo-Network/dialer"
+	"github.com/YuanZhe-99/MyGo-Network/netaddr"
 )
 
-// TestSanitizeDirectAddress checks blocking of proxy Fake-IPs (198.18.0.0/15)
-// and EasyTier Fusion sentinels, plus direct MagicDNS/Hub DNS fallback when
-// system DNS is poisoned by a proxy TUN.
+// TestSanitizeDirectAddress checks URL normalization (http://, https://,
+// tcp://, kyokai://, stripping scheme and /path), blocking of proxy Fake-IPs
+// (198.18.0.0/15), EasyTier Fusion sentinels, and bare overlay zones, plus
+// direct MagicDNS/Hub DNS fallback when system DNS is poisoned by a proxy TUN.
 func TestSanitizeDirectAddress(t *testing.T) {
 	origSys := lookupSystemIP
 	origDirect := lookupDirectDNSAt
@@ -23,7 +27,7 @@ func TestSanitizeDirectAddress(t *testing.T) {
 
 	lookupSystemIP = func(_ context.Context, host string) ([]net.IP, error) {
 		switch host {
-		case "workstation.tail.ts.net", "box.office.mygo.internal", "poisoned.example.com":
+		case "workstation.tail12345.ts.net", "box.office.mygo.internal", "poisoned.example.com":
 			return []net.IP{net.ParseIP("198.18.0.42")}, nil
 		case "clean.local":
 			return []net.IP{net.ParseIP("192.168.1.50")}, nil
@@ -35,7 +39,7 @@ func TestSanitizeDirectAddress(t *testing.T) {
 		if server == "127.0.0.153:53" && host == "box.office.mygo.internal" {
 			return []net.IP{net.ParseIP("10.126.126.5")}, nil
 		}
-		if server == "100.100.100.100:53" && host == "workstation.tail.ts.net" {
+		if server == "100.100.100.100:53" && host == "workstation.tail12345.ts.net" {
 			return []net.IP{net.ParseIP("100.64.0.9")}, nil
 		}
 		return nil, errors.New("not found")
@@ -52,17 +56,31 @@ func TestSanitizeDirectAddress(t *testing.T) {
 		wantSubstr string
 	}{
 		{"clean ipv4", "192.168.1.10", "", true, "192.168.1.10", nil, ""},
-		{"clean ipv6 port", "[fd00::5]:47310", "", true, "[fd00::5]:47310", nil, ""},
+		{"clean ipv4 default port normalized", "192.168.1.10:47310", "", true, "192.168.1.10", nil, ""},
+		{"clean ipv6 default port normalized", "[fd00::5]:47310", "", true, "fd00::5", nil, ""},
+		{"clean ipv6 custom port", "[fd00::5]:54321", "", true, "[fd00::5]:54321", nil, ""},
+		{"https url with path normalized", "https://Home.Example.Com:54321/kyokai/connect?x=1", "", false, "home.example.com:54321", nil, ""},
+		{"http url default port normalized", "http://192.168.1.20:47310/status", "", false, "192.168.1.20", nil, ""},
+		{"tcp url normalized", "tcp://workstation.local:47310/abc", "", false, "workstation.local", nil, ""},
+		{"kyokai url ipv6 normalized", "kyokai://[fd7a:115c:a1e0::1]:47312/path", "", false, "[fd7a:115c:a1e0::1]:47312", nil, ""},
+		{"unsupported ftp url rejected", "ftp://example.com:47310", "", false, "", nil, "unsupported"},
+		{"url userinfo rejected", "https://user:pass@example.com:47310", "", false, "", nil, "invalid"},
+		{"bare cidr rejected", "192.168.1.0/24", "", false, "", nil, "invalid"},
 		{"fake ip literal", "198.18.0.1", "", true, "", dialer.ErrFakeIPBlocked, ""},
 		{"fake ip literal with port", "198.19.12.34:47310", "", false, "", dialer.ErrFakeIPBlocked, ""},
+		{"easytier sentinel gw", "100.100.100.1", "", true, "", nil, "sentinel"},
 		{"easytier sentinel v4", "100.100.100.2", "", true, "", nil, "sentinel"},
+		{"easytier sentinel mygo dns", "100.100.100.53", "", true, "", nil, "sentinel"},
 		{"easytier sentinel dns", "127.0.0.153:47310", "", true, "", nil, "sentinel"},
 		{"easytier sentinel v6", "[fd4d:7947:6f00::1]:47310", "", true, "", nil, "sentinel"},
-		{"overlay ts.net bypasses fake-ip via quad100", "workstation.tail.ts.net", "", true, "100.64.0.9:47310", nil, ""},
-		{"overlay mygo.internal bypasses fake-ip via hub dns", "box.office.mygo.internal:47310", "127.0.0.153:53", true, "10.126.126.5:47310", nil, ""},
+		{"bare et.net zone rejected", "et.net", "", false, "", nil, "bare DNS zone"},
+		{"bare tailnet ts.net zone rejected", "tail12345.ts.net", "", false, "", nil, "bare DNS zone"},
+		{"bare mygo.internal zone rejected", "mygo.internal", "", false, "", nil, "bare DNS zone"},
+		{"overlay ts.net bypasses fake-ip via quad100", "workstation.tail12345.ts.net", "", true, "100.64.0.9", nil, ""},
+		{"overlay mygo.internal bypasses fake-ip via hub dns", "box.office.mygo.internal:47310", "127.0.0.153:53", true, "10.126.126.5", nil, ""},
 		{"general poisoned host fails closed", "poisoned.example.com", "", true, "", dialer.ErrFakeIPBlocked, ""},
 		{"clean local mDNS preserved", "clean.local", "", true, "clean.local", nil, ""},
-		{"route add keeps hostname without DNS dial", "workstation.tail.ts.net", "", false, "workstation.tail.ts.net", nil, ""},
+		{"route add keeps hostname without DNS dial", "workstation.tail12345.ts.net", "", false, "workstation.tail12345.ts.net", nil, ""},
 	}
 
 	for _, tc := range cases {
@@ -87,5 +105,56 @@ func TestSanitizeDirectAddress(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive enforces
+// that Channel 3 direct endpoint detection always preserves Tailscale and
+// EasyTier IPs and *.ts.net / *.et.net domains even when EasyTier MyGo
+// Assistant is active locally, while stripping sentinels, Fake-IPs, and bare zones.
+func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testing.T) {
+	origDetect := detectLocalEndpoints
+	t.Cleanup(func() { detectLocalEndpoints = origDetect })
+
+	detectLocalEndpoints = func(_ context.Context, _ string, _ *bridge.Status) []netaddr.AdvertisedEndpoint {
+		return []netaddr.AdvertisedEndpoint{
+			{Addr: "workstation.home.mygo.internal:47310", Kind: "easytier"},
+			{Addr: "192.168.1.20:47310", Kind: "lan"},
+			{Addr: "workstation.local:47310", Kind: "mdns"},
+			{Addr: "100.64.22.10:47310", Kind: "tailscale"},
+			{Addr: "workstation.tail12345.ts.net:47310", Kind: "tailscale"},
+			{Addr: "10.126.126.10:47310", Kind: "easytier"},
+			{Addr: "workstation.et.net:47310", Kind: "easytier"},
+			// Invalid entries that must be stripped defensively:
+			{Addr: "127.0.0.1:47310", Kind: "lan"},
+			{Addr: "198.18.0.5:47310", Kind: "lan"},
+			{Addr: "100.100.100.1:47310", Kind: "easytier"},
+			{Addr: "100.100.100.2:47310", Kind: "easytier"},
+			{Addr: "100.100.100.53:47310", Kind: "easytier"},
+			{Addr: "et.net:47310", Kind: "easytier"},
+			{Addr: "tail12345.ts.net:47310", Kind: "tailscale"},
+			{Addr: "mygo.internal:47310", Kind: "easytier"},
+		}
+	}
+
+	hubSt := &bridge.Status{
+		Dataplane: bridge.DataplaneTUN,
+		Networks: []bridge.NetworkStatus{
+			{ID: "ts-1", Kind: "tailscale", Connected: true, SelfIPv4: "100.64.22.10"},
+			{ID: "et-1", Kind: "easytier", Connected: true, SelfIPv4: "10.126.126.10"},
+		},
+	}
+	got := detectCleanDirectEndpoints(context.Background(), hubSt)
+	want := []string{
+		"192.168.1.20",
+		"workstation.local",
+		"100.64.22.10",
+		"workstation.tail12345.ts.net",
+		"10.126.126.10",
+		"workstation.et.net",
+		"workstation.home.mygo.internal",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("detectCleanDirectEndpoints = %v, want %v", got, want)
 	}
 }

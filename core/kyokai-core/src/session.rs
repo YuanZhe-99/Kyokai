@@ -356,6 +356,13 @@ struct Verdict {
     /// and Datagram channel keys (`transport::ChannelKeys`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     media_key: Option<String>,
+    /// With an acceptance: the host's currently advertised clean direct
+    /// endpoints (`LAN IP`, `.local`, `*.ts.net`, `*.et.net`, `*.mygo.internal`,
+    /// optional announced external address) when `by_address.on` is enabled, or
+    /// `Some(vec![])` when disabled so controllers clear stale auto-shared
+    /// routes. Never sent on refusal (zero pre-auth IP leak).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct_endpoints: Option<Vec<String>>,
 }
 
 /// How a host admitted a controller (`Verdict.via`).
@@ -2955,6 +2962,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         via: None,
         key: None,
         media_key: None,
+        direct_endpoints: None,
     };
     if ctx.access.require_pq() && (!ch.noise.is_pq() || client_pq_key.is_none()) {
         let _ = ch.send(&refuse(Refusal::Denied)).await;
@@ -3018,6 +3026,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             via: Some(Via::Resume),
             key: None,
             media_key: media_key_b64,
+            direct_endpoints: Some(ctx.access.advertised_direct_endpoints()),
         }))
         .await?;
         // A resumed controller sent no description: the last one stands.
@@ -3316,6 +3325,7 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         via: Some(via),
         key: admitting_key,
         media_key: media_key_b64,
+        direct_endpoints: Some(ctx.access.advertised_direct_endpoints()),
     }))
     .await?;
     Ok(Admitted {
@@ -3913,6 +3923,11 @@ pub async fn connect_link(
                 host_legacy_opt,
             ),
         };
+        // Sync peer-advertised direct endpoints strictly after cryptographic
+        // authentication and host acceptance.
+        if let Some(eps) = verdict.direct_endpoints.as_deref() {
+            let _ = ctx.access.sync_auto_routes(&canonical_host_id, eps);
+        }
         // The key the host admitted is the one offered next time; a host
         // that admitted another way no longer takes the one remembered.
         match verdict.via {
@@ -3955,7 +3970,16 @@ pub async fn connect_link(
             let arr: [u8; 32] = bytes.try_into().ok()?;
             Some(zeroize::Zeroizing::new(arr))
         });
-        Ok((ch, granted, verdict.resume, kind, h3, kem_ss, media_key))
+        Ok((
+            ch,
+            granted,
+            verdict.resume,
+            kind,
+            h3,
+            kem_ss,
+            media_key,
+            canonical_host_id,
+        ))
     };
     // A session closed here while it signs in or waits for the host's
     // answer ends at once (regression: a close took effect only once the
@@ -3974,7 +3998,7 @@ pub async fn connect_link(
         // A tunnel carries the GUI's bytes until either side ends; with a
         // token from a host that moves sessions, a connection that fails or
         // falls silent is resumed with nothing lost or repeated.
-        Ok((ch, granted, token, Kind::Tunnel(_), _, _, _)) => {
+        Ok((ch, granted, token, Kind::Tunnel(_), _, _, _, _)) => {
             ctx.sessions.update(id, |e| {
                 e.state = State::Connected;
                 e.granted = granted;
@@ -4008,7 +4032,7 @@ pub async fn connect_link(
         }
         // A status watch hands the host's samples to the watch manager, and
         // the lease's pace to the host.
-        Ok((ch, granted, _, Kind::Watch, _, _, _)) => {
+        Ok((ch, granted, _, Kind::Watch, _, _, _, canonical_host_id)) => {
             ctx.sessions.update(id, |e| {
                 e.state = State::Connected;
                 e.granted = granted;
@@ -4016,13 +4040,16 @@ pub async fn connect_link(
             let Channel { stream, noise, .. } = ch;
             let pace = ctx.watching.pace(&device_id);
             let result = crate::watch::follow(stream, noise, &stop, pace, |sample| {
+                if let Some(eps) = sample.direct_endpoints.as_deref() {
+                    let _ = ctx.access.sync_auto_routes(&canonical_host_id, eps);
+                }
                 ctx.watching.sampled(&device_id, sample)
             })
             .await;
             ctx.sessions.end(id, result.err());
             Outcome::Done
         }
-        Ok((ch, granted, token, Kind::Desktop | Kind::Nanokvm, h3, kem_ss, media_key)) => {
+        Ok((ch, granted, token, Kind::Desktop | Kind::Nanokvm, h3, kem_ss, media_key, _)) => {
             let clipboard = shared(&ctx, &granted);
             let side = ctx.sessions.side(id, granted).ok_or(Failure::Broken);
             let active_media = match (media_handle, media_key) {
@@ -8089,6 +8116,7 @@ mod compat_tests {
             via: Some(Via::Key),
             key: Some("k".into()),
             media_key: None,
+            direct_endpoints: Some(vec!["192.168.1.20".into(), "workstation.local".into()]),
         };
         let old: legacy::Verdict =
             serde_json::from_value(serde_json::to_value(&verdict).unwrap()).unwrap();
@@ -11083,6 +11111,7 @@ pub(crate) mod tests {
         let on = |ranges: &[&str]| ByAddress {
             on: true,
             ranges: ranges.iter().map(|r| r.to_string()).collect(),
+            announced: String::new(),
         };
         let identify = |net: &crate::net::Network| {
             net.handle()
@@ -11096,7 +11125,12 @@ pub(crate) mod tests {
         net.accept_by_address();
         assert_eq!(net.by_address_status()["port"], crate::net::KYOKAI_PORT);
         assert_eq!(identify(&net), Ok(host.identity.device_id()));
-        host.access.set_by_address(ByAddress::default()).unwrap();
+        host.access
+            .set_by_address(ByAddress {
+                on: false,
+                ..ByAddress::default()
+            })
+            .unwrap();
         net.accept_by_address();
         assert!(net.by_address_status()["port"].is_null());
         // A macOS runner once answered right after the listener closed:
@@ -11171,6 +11205,12 @@ pub(crate) mod tests {
     #[test]
     fn a_joined_network_restarts() {
         let host = device("0.3.0");
+        host.access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
         let dir = std::env::temp_dir().join(format!("kyokai-restart-{}", std::process::id()));
         let mut net =
             crate::net::Network::start(host.access.secrets(), host.clone(), false, &dir).unwrap();
@@ -12621,6 +12661,13 @@ mod route_tests {
     #[test]
     fn auto_takes_the_route_that_is_the_device() {
         let (host, squatter, controller) = (host(), self::host(), device("1.0.0"));
+        controller
+            .access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
         let net = Network::start(
             controller.access.secrets(),
             controller.clone(),
@@ -12766,6 +12813,7 @@ mod hardening_tests {
             via: Some(Via::Password),
             key: None,
             media_key: None,
+            direct_endpoints: None,
         })
         .await
         .unwrap();
@@ -15235,6 +15283,7 @@ mod hardening_tests {
                     via: Some(Via::Password),
                     key: None,
                     media_key: None,
+                    direct_endpoints: None,
                 })
                 .await;
         });
@@ -15252,5 +15301,196 @@ mod hardening_tests {
         .await;
         assert!(matches!(outcome, Outcome::WrongDevice));
         assert!(controller.access.known(fake_nid).is_none());
+    }
+
+    /// Direct endpoints are exchanged strictly AFTER authentication (never on
+    /// refusal), sync as `"auto"` routes without touching `"manual"` routes
+    /// (including EasyTier & Tailscale IPs and `*.ts.net`/`*.et.net` domains
+    /// even when Host runs EasyTier MyGo Assistant and Controller does not),
+    /// and clear when the host disables `by_address.on` across sessions and
+    /// authenticated status watches.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn direct_endpoints_sync_only_after_auth_and_clear_when_disabled() {
+        let host = device("1.6.2");
+        let controller = device("1.6.2");
+        let host_id = host.identity.device_id();
+        let src = |ip: &str| Source {
+            network: 1,
+            ip: ip.parse().unwrap(),
+        };
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen, Permission::SeeStatus])
+            .unwrap();
+        host.access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("correct-pass", &host.identity.public_key())
+            .unwrap();
+        // Host advertises LAN, .local, Tailscale IP + *.ts.net, EasyTier IP + *.et.net,
+        // and *.mygo.internal alongside forbidden entries that must be stripped.
+        host.access.set_local_direct_endpoints(vec![
+            "10.22.33.44:47310".into(),
+            "100.64.22.10:47310".into(),
+            "workstation.local:47310".into(),
+            "workstation.tail12345.ts.net:47310".into(),
+            "workstation.et.net:47310".into(),
+            "workstation.home.mygo.internal:47310".into(),
+            "127.0.0.1:47310".into(),
+            "198.18.0.5:47310".into(),
+            "100.100.100.1:47310".into(),
+            "100.100.100.2:47310".into(),
+            "100.100.100.53:47310".into(),
+            "et.net".into(),
+            "tail12345.ts.net".into(),
+            "mygo.internal".into(),
+        ]);
+        host.access
+            .set_by_address(crate::access::ByAddress {
+                on: true,
+                ranges: crate::access::DEFAULT_BY_ADDRESS_RANGES
+                    .map(String::from)
+                    .to_vec(),
+                announced: "https://home.example.com:54321/path".into(),
+            })
+            .unwrap();
+
+        // 1. Wrong password: refused -> zero endpoints leaked or recorded.
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let h_task = tokio::spawn(serve(host.clone(), b, src("10.0.0.1")));
+        let (cid, stop) = begin(&controller, &host_id, Remember::default());
+        let _ = connect(
+            controller.clone(),
+            cid,
+            stop,
+            a,
+            host_id.clone(),
+            zeroize::Zeroizing::new("wrong-pass".into()),
+            vec![Permission::ViewScreen],
+            None,
+        )
+        .await;
+        h_task.abort();
+        assert!(controller.access.known(&host_id).is_none());
+
+        // 2. Correct password: host accepts and shares clean direct endpoints
+        //    (including Tailscale 100.x + *.ts.net and EasyTier 10.x + *.et.net);
+        //    controller without Assistant records them as "auto" routes.
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let h_task = tokio::spawn(serve(host.clone(), b, src("10.0.0.2")));
+        let (cid, stop) = begin(&controller, &host_id, Remember::default());
+        let stop_later = stop.clone();
+        let c_task = tokio::spawn(connect(
+            controller.clone(),
+            cid,
+            stop,
+            a,
+            host_id.clone(),
+            zeroize::Zeroizing::new("correct-pass".into()),
+            vec![Permission::ViewScreen],
+            None,
+        ));
+        // Wait for OPAQUE handshake & Verdict to settle (debug Argon2id may take > 1s).
+        for _ in 0..300 {
+            if controller
+                .access
+                .known(&host_id)
+                .is_some_and(|h| !h.routes.is_empty())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = controller.sessions.close(cid);
+        stop_later.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(2), c_task).await;
+        h_task.abort();
+
+        let known = controller.access.known(&host_id).expect("pinned host");
+        let addrs: Vec<(&str, &str)> = known
+            .routes
+            .iter()
+            .map(|r| (r.address.as_str(), r.source_name()))
+            .collect();
+        assert_eq!(
+            addrs,
+            vec![
+                ("10.22.33.44", "auto"),
+                ("100.64.22.10", "auto"),
+                ("workstation.local", "auto"),
+                ("workstation.tail12345.ts.net", "auto"),
+                ("workstation.et.net", "auto"),
+                ("workstation.home.mygo.internal", "auto"),
+                ("home.example.com:54321", "auto"),
+            ]
+        );
+
+        // Add a manual route; connect an authenticated status watch while
+        // by_address is still on, wait for a live sample, then turn off
+        // by_address on host -> live watch Sample clears auto routes while
+        // manual route survives!
+        controller
+            .access
+            .set_routes(
+                &host_id,
+                Some("https://manual.example.org:47310/x"),
+                None,
+                None,
+            )
+            .unwrap();
+        controller.watching.expect(&host_id);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let h_task = tokio::spawn(serve(host.clone(), b, src("10.0.0.3")));
+        let (wid, wstop) = begin_as(&controller, &host_id, Remember::default(), Kind::Watch);
+        let wstop_later = wstop.clone();
+        let w_task = tokio::spawn(connect(
+            controller.clone(),
+            wid,
+            wstop,
+            a,
+            host_id.clone(),
+            zeroize::Zeroizing::new("correct-pass".into()),
+            vec![Permission::SeeStatus],
+            None,
+        ));
+        // Wait for the authenticated watch to deliver at least one sample.
+        let has_sample = || {
+            controller.watching.list().as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|v| v["device_id"] == host_id && v["sample"].is_object())
+            })
+        };
+        for _ in 0..300 {
+            if has_sample() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(has_sample());
+        host.access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
+        for _ in 0..300 {
+            if controller
+                .access
+                .known(&host_id)
+                .is_some_and(|h| h.routes.len() == 1)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = controller.sessions.close(wid);
+        wstop_later.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(2), w_task).await;
+        h_task.abort();
+
+        let after = controller.access.known(&host_id).expect("still pinned");
+        assert_eq!(after.routes.len(), 1);
+        assert_eq!(after.routes[0].address, "manual.example.org");
+        assert_eq!(after.routes[0].source_name(), "manual");
     }
 }

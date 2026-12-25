@@ -853,16 +853,88 @@ func (msgs Messages) BackupTitle() string {
 	return Catalog.Format(msgs.locale, "BackupTitle", nil)
 }
 
-// ByAddressAbout says "By IP address or domain name, on port 47310. A password or your OK is still needed."
+// ByAddressAbout says "By IP address, domain name, or URL on port 47310. A password or your OK is still needed."
 // in the language the app shows.
 func ByAddressAbout() string {
 	return Catalog.Say("ByAddressAbout", nil)
 }
 
-// ByAddressAbout says "By IP address or domain name, on port 47310. A password or your OK is still needed."
+// ByAddressAbout says "By IP address, domain name, or URL on port 47310. A password or your OK is still needed."
 // in the language of msgs.
 func (msgs Messages) ByAddressAbout() string {
 	return Catalog.Format(msgs.locale, "ByAddressAbout", nil)
+}
+
+// ByAddressAnnounced says "Announced external address (DDNS / URL)"
+// in the language the app shows.
+func ByAddressAnnounced() string {
+	return Catalog.Say("ByAddressAnnounced", nil)
+}
+
+// ByAddressAnnounced says "Announced external address (DDNS / URL)"
+// in the language of msgs.
+func (msgs Messages) ByAddressAnnounced() string {
+	return Catalog.Format(msgs.locale, "ByAddressAnnounced", nil)
+}
+
+// ByAddressAnnouncedHint says "Optional public hostname, IP, or URL (for example https://home.example.com:47310) shared with authenticated devices w…"
+// in the language the app shows.
+func ByAddressAnnouncedHint() string {
+	return Catalog.Say("ByAddressAnnouncedHint", nil)
+}
+
+// ByAddressAnnouncedHint says "Optional public hostname, IP, or URL (for example https://home.example.com:47310) shared with authenticated devices w…"
+// in the language of msgs.
+func (msgs Messages) ByAddressAnnouncedHint() string {
+	return Catalog.Format(msgs.locale, "ByAddressAnnouncedHint", nil)
+}
+
+// ByAddressAnnouncedPlaceholder says "https://home.example.com:47310"
+// in the language the app shows.
+func ByAddressAnnouncedPlaceholder() string {
+	return Catalog.Say("ByAddressAnnouncedPlaceholder", nil)
+}
+
+// ByAddressAnnouncedPlaceholder says "https://home.example.com:47310"
+// in the language of msgs.
+func (msgs Messages) ByAddressAnnouncedPlaceholder() string {
+	return Catalog.Format(msgs.locale, "ByAddressAnnouncedPlaceholder", nil)
+}
+
+// ByAddressDetected says "Detected direct addresses"
+// in the language the app shows.
+func ByAddressDetected() string {
+	return Catalog.Say("ByAddressDetected", nil)
+}
+
+// ByAddressDetected says "Detected direct addresses"
+// in the language of msgs.
+func (msgs Messages) ByAddressDetected() string {
+	return Catalog.Format(msgs.locale, "ByAddressDetected", nil)
+}
+
+// ByAddressDetectedHint says "Clean local network, .local, and overlay addresses shared automatically with signed-in devices."
+// in the language the app shows.
+func ByAddressDetectedHint() string {
+	return Catalog.Say("ByAddressDetectedHint", nil)
+}
+
+// ByAddressDetectedHint says "Clean local network, .local, and overlay addresses shared automatically with signed-in devices."
+// in the language of msgs.
+func (msgs Messages) ByAddressDetectedHint() string {
+	return Catalog.Format(msgs.locale, "ByAddressDetectedHint", nil)
+}
+
+// ByAddressDetectedNone says "No local direct addresses detected yet."
+// in the language the app shows.
+func ByAddressDetectedNone() string {
+	return Catalog.Say("ByAddressDetectedNone", nil)
+}
+
+// ByAddressDetectedNone says "No local direct addresses detected yet."
+// in the language of msgs.
+func (msgs Messages) ByAddressDetectedNone() string {
+	return Catalog.Format(msgs.locale, "ByAddressDetectedNone", nil)
 }
 
 // ByAddressFailed says "Not accepting yet: port 47310 is in use or blocked on this computer."
@@ -877,13 +949,13 @@ func (msgs Messages) ByAddressFailed() string {
 	return Catalog.Format(msgs.locale, "ByAddressFailed", nil)
 }
 
-// ByAddressHint says "Other devices can connect by this computer's IP address or domain name (port 47310), without a network. They still ne…"
+// ByAddressHint says "Other devices can connect by this computer's IP address, domain name, or URL (port 47310), without a network. They st…"
 // in the language the app shows.
 func ByAddressHint() string {
 	return Catalog.Say("ByAddressHint", nil)
 }
 
-// ByAddressHint says "Other devices can connect by this computer's IP address or domain name (port 47310), without a network. They still ne…"
+// ByAddressHint says "Other devices can connect by this computer's IP address, domain name, or URL (port 47310), without a network. They st…"
 // in the language of msgs.
 func (msgs Messages) ByAddressHint() string {
 	return Catalog.Format(msgs.locale, "ByAddressHint", nil)
@@ -913,13 +985,13 @@ func (msgs Messages) ByAddressRangesHint() string {
 	return Catalog.Format(msgs.locale, "ByAddressRangesHint", nil)
 }
 
-// ByAddressSaved says "Address ranges saved."
+// ByAddressSaved says "Direct address settings saved."
 // in the language the app shows.
 func ByAddressSaved() string {
 	return Catalog.Say("ByAddressSaved", nil)
 }
 
-// ByAddressSaved says "Address ranges saved."
+// ByAddressSaved says "Direct address settings saved."
 // in the language of msgs.
 func (msgs Messages) ByAddressSaved() string {
 	return Catalog.Format(msgs.locale, "ByAddressSaved", nil)
@@ -5677,13 +5749,13 @@ func (msgs Messages) MobileRouteAdd() string {
 	return Catalog.Format(msgs.locale, "MobileRouteAdd", nil)
 }
 
-// MobileRouteAddHint says "IP or host name, optionally with :port"
+// MobileRouteAddHint says "IP, hostname, or URL (optional :port)"
 // in the language the app shows.
 func MobileRouteAddHint() string {
 	return Catalog.Say("MobileRouteAddHint", nil)
 }
 
-// MobileRouteAddHint says "IP or host name, optionally with :port"
+// MobileRouteAddHint says "IP, hostname, or URL (optional :port)"
 // in the language of msgs.
 func (msgs Messages) MobileRouteAddHint() string {
 	return Catalog.Format(msgs.locale, "MobileRouteAddHint", nil)
@@ -10393,6 +10465,18 @@ func (msgs Messages) RouteOtherDevice() string {
 	return Catalog.Format(msgs.locale, "RouteOtherDevice", nil)
 }
 
+// RouteSharedByDevice says "Shared by device"
+// in the language the app shows.
+func RouteSharedByDevice() string {
+	return Catalog.Say("RouteSharedByDevice", nil)
+}
+
+// RouteSharedByDevice says "Shared by device"
+// in the language of msgs.
+func (msgs Messages) RouteSharedByDevice() string {
+	return Catalog.Format(msgs.locale, "RouteSharedByDevice", nil)
+}
+
 // RoutesAdd says "Add"
 // in the language the app shows.
 func RoutesAdd() string {
@@ -10405,13 +10489,13 @@ func (msgs Messages) RoutesAdd() string {
 	return Catalog.Format(msgs.locale, "RoutesAdd", nil)
 }
 
-// RoutesAddHint says "IP address or domain name, port optional"
+// RoutesAddHint says "IP, hostname, or URL (port optional)"
 // in the language the app shows.
 func RoutesAddHint() string {
 	return Catalog.Say("RoutesAddHint", nil)
 }
 
-// RoutesAddHint says "IP address or domain name, port optional"
+// RoutesAddHint says "IP, hostname, or URL (port optional)"
 // in the language of msgs.
 func (msgs Messages) RoutesAddHint() string {
 	return Catalog.Format(msgs.locale, "RoutesAddHint", nil)

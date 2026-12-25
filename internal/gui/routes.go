@@ -232,6 +232,12 @@ type routeView struct {
 	stats  localapi.RouteStats
 }
 
+// isAuto reports whether v is a peer-shared direct address synced
+// automatically after authentication (as opposed to a user-added manual route).
+func (v routeView) isAuto() bool {
+	return v.address != "" && v.source == "auto"
+}
+
 // routeSourceLabel returns the plain-language transport label for a route's
 // source ("assistant", "assistant-easytier", "assistant-tailscale", or Kyokai).
 func routeSourceLabel(source, networkKind string) string {
@@ -554,7 +560,15 @@ func (a *App) routesCard(device string) {
 						}
 						ui.Text(sub).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					if v.address != "" {
+					if v.isAuto() {
+						ui.Text(L.RouteSharedByDevice()).Style(
+							style.FontSize(sizeSmall),
+							style.TextColor(style.Palette.TextMuted),
+							style.SingleLine(true), style.NoShrink(true),
+							style.Padding(2, 8), style.Radius(chipRadius),
+							style.Background(style.Palette.TextMuted.Alpha(0.12)),
+						)
+					} else if v.address != "" {
 						addr := v.address
 						ui.Button(L.ActionRemove()).Key("route-rm-" + addr).OnClick(func() {
 							go a.setRoutes(localapi.RoutesChange{DeviceID: device, Remove: addr})

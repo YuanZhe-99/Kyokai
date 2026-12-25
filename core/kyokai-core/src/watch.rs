@@ -135,6 +135,7 @@ pub async fn host<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         {
                             s.nanokvm = access.nanokvm().offered();
                         }
+                        s.direct_endpoints = Some(access.advertised_direct_endpoints());
                         send(&mut noise, &mut buf, &mut wr, &Message::System(Box::new(s))).await?;
                     }
                 }

@@ -15,6 +15,7 @@ import (
 	"github.com/YuanZhe-99/MyGo-Helper/localipc"
 	"github.com/YuanZhe-99/MyGo-Network/arbitrator"
 	"github.com/YuanZhe-99/MyGo-Network/bridge"
+	"github.com/YuanZhe-99/MyGo-Network/netaddr"
 	"github.com/YuanZhe-99/MyGo-Network/netkey"
 	"github.com/YuanZhe-99/MyGo-Network/nodeid"
 )
@@ -765,4 +766,158 @@ func TestLiveNodeIDHotReconciliation(t *testing.T) {
 	default:
 		t.Fatal("expected h.changed() poke after pushed NodeID update")
 	}
+}
+
+// TestAssistantSyncPushesDirectEndpoints verifies that assistantManager pushes
+// proxy-clean local direct endpoints (including Tailscale & EasyTier IPs and
+// *.ts.net / *.et.net domains even while Assistant is connected) into
+// kyokai-core via assistant.sync and refreshes immediately on
+// NotifyDirectEndpointsChanged.
+func TestAssistantSyncPushesDirectEndpoints(t *testing.T) {
+	origDetect := detectLocalEndpoints
+	t.Cleanup(func() { detectLocalEndpoints = origDetect })
+
+	var detectMu sync.Mutex
+	detected := []netaddr.AdvertisedEndpoint{
+		{Addr: "192.168.1.20:47310", Kind: "lan"},
+		{Addr: "workstation.local:47310", Kind: "mdns"},
+		{Addr: "100.64.0.10:47310", Kind: "tailscale"},
+		{Addr: "workstation.tail12345.ts.net:47310", Kind: "tailscale"},
+		{Addr: "10.126.126.10:47310", Kind: "easytier"},
+		{Addr: "workstation.et.net:47310", Kind: "easytier"},
+	}
+	detectLocalEndpoints = func(_ context.Context, _ string, _ *bridge.Status) []netaddr.AdvertisedEndpoint {
+		detectMu.Lock()
+		defer detectMu.Unlock()
+		return append([]netaddr.AdvertisedEndpoint(nil), detected...)
+	}
+
+	selfID, _ := nodeid.Parse("1111222233334444")
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:      bridge.Protocol,
+			NodeID:        selfID,
+			HelperEnabled: true,
+			Dataplane:     bridge.DataplaneTUN,
+			CallerRouted:  true,
+		},
+	}
+	client, _ := startFakeBridge(t, fb)
+
+	var mu sync.Mutex
+	var lastSync assistantSyncPayload
+	mgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: false,
+		NodeID:         selfID.Hex(),
+		LegacyID:       "123456789",
+		Client:         client,
+		CallCore: func(method string, params, _ any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				var p assistantSyncPayload
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				lastSync = p
+				mu.Unlock()
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	wantInitial := []string{
+		"192.168.1.20",
+		"workstation.local",
+		"100.64.0.10",
+		"workstation.tail12345.ts.net",
+		"10.126.126.10",
+		"workstation.et.net",
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return lastSync.Connected && slices.Equal(lastSync.DirectEndpoints, wantInitial)
+	}, "assistant.sync did not push initial clean direct endpoints")
+
+	// Simulate LAN IP change + by_address update notification.
+	detectMu.Lock()
+	detected = []netaddr.AdvertisedEndpoint{
+		{Addr: "192.168.2.50:47310", Kind: "lan"},
+		{Addr: "workstation.et.net:47310", Kind: "easytier"},
+	}
+	detectMu.Unlock()
+	mgr.NotifyDirectEndpointsChanged()
+
+	wantUpdated := []string{"192.168.2.50", "workstation.et.net"}
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Equal(lastSync.DirectEndpoints, wantUpdated)
+	}, "assistant.sync did not push updated direct endpoints after NotifyDirectEndpointsChanged")
+}
+
+// TestAssistantSyncIncludesOverlayCIDRsInUserspaceAndControllerOnly verifies
+// that userspace_socks5 and Android controller-only sessions still sync
+// overlay_cidrs (e.g. non-CGNAT EasyTier 10.126.126.0/24 and Tailscale
+// fd7a:115c:a1e0::/48) so kyokai-core routes peer-synced "auto" direct
+// endpoints through SOCKS5 while keeping InboundOverlay disabled.
+func TestAssistantSyncIncludesOverlayCIDRsInUserspaceAndControllerOnly(t *testing.T) {
+	selfID, _ := nodeid.Parse("1111222233334444")
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:      bridge.Protocol,
+			NodeID:        selfID,
+			HelperEnabled: false,
+			Dataplane:     bridge.DataplaneUserspaceSOCKS5,
+			CallerRouted:  false,
+			Networks: []bridge.NetworkStatus{
+				{ID: "et-1", Kind: "easytier", Connected: true, SelfIPv4: "10.126.126.2"},
+				{ID: "ts-1", Kind: "tailscale", Connected: true, SelfIPv4: "100.64.22.2"},
+			},
+		},
+	}
+	client, _ := startFakeBridge(t, fb)
+
+	var mu sync.Mutex
+	var lastSync assistantSyncPayload
+	mgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: true,
+		NodeID:         selfID.Hex(),
+		LegacyID:       "123456789",
+		Client:         client,
+		CallCore: func(method string, params, _ any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				var p assistantSyncPayload
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				lastSync = p
+				mu.Unlock()
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return lastSync.Connected &&
+			!lastSync.InboundOverlay &&
+			slices.Contains(lastSync.OverlayCIDRs, "10.126.126.0/24") &&
+			slices.Contains(lastSync.OverlayCIDRs, "100.64.0.0/10") &&
+			slices.Contains(lastSync.OverlayCIDRs, "fd7a:115c:a1e0::/48")
+	}, "assistant.sync did not populate overlay_cidrs in userspace/controller-only mode")
 }

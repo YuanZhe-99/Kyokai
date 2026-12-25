@@ -137,6 +137,10 @@ pub struct AssistantSync {
     /// Full Assistant peer route table for this snapshot (omitted/null clears).
     #[serde(default)]
     pub peers: Option<Vec<AssistantPeerInput>>,
+    /// Proxy-clean locally detected direct endpoints for this host (`LAN IP`,
+    /// `.local`, `*.ts.net`, `*.et.net`, `*.mygo.internal`), pushed by Go.
+    #[serde(default)]
+    pub direct_endpoints: Option<Vec<String>>,
 }
 
 /// Incremental or full Assistant peer-route update pushed via `assistant.routes`.
@@ -1192,6 +1196,9 @@ impl Network {
             self.probes.clear_assistant();
         }
         let new_peers = sync.peers.map(sanitize_assistant_peers);
+        if let Some(direct_endpoints) = sync.direct_endpoints {
+            self.ctx.access.set_local_direct_endpoints(direct_endpoints);
+        }
 
         {
             let mut a = self
@@ -2208,13 +2215,17 @@ impl Network {
         }));
     }
 
-    /// Accepting by address as the status shows it: the setting, and
-    /// whether it listens for direct address connections.
+    /// Accepting by address as the status shows it: the setting, any
+    /// user-configured external announced address, the clean endpoints
+    /// advertised to authenticated peers, and whether it listens.
     pub fn by_address_status(&self) -> Value {
         let by = self.ctx.access.by_address();
+        let endpoints = self.ctx.access.advertised_direct_endpoints();
         json!({
             "on": by.on,
             "ranges": by.ranges,
+            "announced": by.announced,
+            "endpoints": endpoints,
             "port": (by.on && self.by_address.is_some()).then_some(KYOKAI_PORT),
             "error": self.by_address_error,
         })
@@ -2472,6 +2483,27 @@ async fn look_lan(node: Arc<NativeCoreInstance>, peer: u32, lan: Lan) {
     {
         entry.1 = on;
     }
+}
+
+/// This device's own non-loopback interface IP addresses (IPv4 and IPv6),
+/// used on the controller side so a device never adds its own IP as an
+/// `"auto"` route for a peer.
+pub(crate) fn local_non_loopback_ips() -> HashSet<IpAddr> {
+    use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
+    NetworkInterface::show()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.internal)
+        .flat_map(|i| i.addr)
+        .filter_map(|a| {
+            let ip = match a {
+                Addr::V4(v4) => IpAddr::V4(v4.ip),
+                Addr::V6(v6) => IpAddr::V6(v6.ip),
+            }
+            .to_canonical();
+            (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+        })
+        .collect()
 }
 
 /// This device's own IPv4 addresses with their netmasks, loopback and
@@ -3061,9 +3093,16 @@ impl Choice {
     /// address), else the one chosen for the host (Auto when none).
     pub fn ask(ctx: &Ctx, device_id: &str, address: Option<&str>, route: Option<&str>) -> Choice {
         match (address.map(str::trim), route.map(str::trim)) {
-            (Some(a), _) if !a.is_empty() => Choice::Address(a.to_owned()),
+            (Some(a), _) if !a.is_empty() => {
+                Choice::Address(normalize_address(a).unwrap_or_else(|_| a.to_owned()))
+            }
             (_, Some("auto")) => Choice::Auto,
-            (_, Some(r)) if !r.is_empty() => Choice::from_prefer(r),
+            (_, Some(r)) if !r.is_empty() => match r {
+                crate::access::PREFER_ASSISTANT
+                | crate::access::PREFER_KYOKAI
+                | crate::access::PREFER_NETWORK => Choice::from_prefer(r),
+                _ => Choice::Address(normalize_address(r).unwrap_or_else(|_| r.to_owned())),
+            },
             _ => ctx
                 .access
                 .known(device_id)
@@ -3857,18 +3896,43 @@ fn listen_tcp(any: IpAddr, port: u16) -> std::io::Result<tokio::net::TcpListener
     tokio::net::TcpListener::from_std(socket.into())
 }
 
-/// Splits an address as typed into a host and a port: an IP address or
-/// domain name, with KYOKAI_PORT unless it names one (`host:port`,
-/// `[v6]:port`).
+/// Supported URL schemes accepted when parsing direct addresses.
+const DIRECT_URL_SCHEMES: [&str; 4] = ["https://", "http://", "tcp://", "kyokai://"];
+
+/// Strips an optional supported URL scheme (`http://`, `https://`, `tcp://`,
+/// `kyokai://`) and any trailing `/path`, `?query`, or `#fragment` from a
+/// direct address input.
+fn strip_direct_url_scheme(input: &str) -> Result<&str, ()> {
+    let lower = input.to_ascii_lowercase();
+    for scheme in DIRECT_URL_SCHEMES {
+        if lower.starts_with(scheme) {
+            let rest = &input[scheme.len()..];
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.is_empty() || authority.contains('@') {
+                return Err(());
+            }
+            return Ok(authority);
+        }
+    }
+    if input.contains("://") {
+        return Err(());
+    }
+    Ok(input)
+}
+
+/// Splits an address as typed into a host and a port: an IP address, domain
+/// name, or URL (`http://`, `https://`, `tcp://`, `kyokai://`, stripping scheme
+/// and trailing `/path`), with `KYOKAI_PORT` (`47310`) unless it names a port
+/// (`host:port`, `[v6]:port`).
 pub fn split_address(address: &str) -> Result<(String, u16), String> {
     let bad = || format!("{address:?} is not an address");
-    let a = address.trim();
-    if a.is_empty()
-        || a.len() > 270
-        || a.contains("://")
-        || a.chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '/')
+    let raw = address.trim();
+    if raw.is_empty() || raw.len() > 270 || raw.chars().any(|c| c.is_whitespace() || c.is_control())
     {
+        return Err(bad());
+    }
+    let a = strip_direct_url_scheme(raw).map_err(|()| bad())?;
+    if a.is_empty() || a.chars().any(|c| matches!(c, '/' | '?' | '#' | '@')) {
         return Err(bad());
     }
     if let Ok(ip) = a.parse::<IpAddr>() {
@@ -3891,10 +3955,138 @@ pub fn split_address(address: &str) -> Result<(String, u16), String> {
         Some(p) => p.parse::<u16>().ok().filter(|&p| p != 0).ok_or_else(bad)?,
         None => KYOKAI_PORT,
     };
-    if host.is_empty() {
+    let host = host.trim_end_matches('.');
+    if host.is_empty() || host.contains(':') && host.parse::<Ipv6Addr>().is_err() {
         return Err(bad());
     }
     Ok((host.to_owned(), port))
+}
+
+/// Normalizes a direct address or URL (`http://`, `https://`, `tcp://`,
+/// `kyokai://`, stripping scheme and `/path`) to canonical `host` (when port
+/// is default `47310`) or `host:port` / `[ipv6]:port`.
+pub fn normalize_address(address: &str) -> Result<String, String> {
+    let (host, port) = split_address(address)?;
+    let canon = match host.parse::<IpAddr>() {
+        Ok(ip) => ip.to_canonical().to_string(),
+        Err(_) => host.to_ascii_lowercase(),
+    };
+    if port == KYOKAI_PORT {
+        Ok(canon)
+    } else if canon.contains(':') {
+        Ok(format!("[{canon}]:{port}"))
+    } else {
+        Ok(format!("{canon}:{port}"))
+    }
+}
+
+/// Reports whether `ip` is forbidden from being advertised or auto-synced as a
+/// direct endpoint (unspecified, multicast, loopback unless `allow_loopback`,
+/// proxy Fake-IP `198.18.0.0/15`, link-local `169.254.0.0/16` / `fe80::/10`,
+/// and EasyTier MyGo Fusion/DNS sentinels `100.100.100.{1,2,53,100,101}`,
+/// `127.0.0.153`, `169.254.53.53`, `fd4d:7947:6f00::/48`).
+pub(crate) fn is_forbidden_direct_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    let ip = ip.to_canonical();
+    if ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            if o == [127, 0, 0, 153] {
+                return true;
+            }
+            if v4.is_loopback() && !allow_loopback {
+                return true;
+            }
+            // Proxy Fake-IP 198.18.0.0/15
+            if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
+                return true;
+            }
+            // Link-local APIPA 169.254.0.0/16 (includes 169.254.53.53)
+            if v4.is_link_local() {
+                return true;
+            }
+            // EasyTier MyGo Fusion / MagicDNS sentinels
+            if o[0] == 100 && o[1] == 100 && o[2] == 100 && matches!(o[3], 1 | 2 | 53 | 100 | 101) {
+                return true;
+            }
+            false
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() && !allow_loopback {
+                return true;
+            }
+            let s = v6.segments();
+            // Unzoned link-local fe80::/10
+            if (s[0] & 0xffc0) == 0xfe80 {
+                return true;
+            }
+            // EasyTier MyGo Fusion IPv6 sentinel prefix fd4d:7947:6f00::/48
+            if s[0] == 0xfd4d && s[1] == 0x7947 && s[2] == 0x6f00 {
+                return true;
+            }
+            false
+        }
+    }
+}
+
+/// Reports whether `host` is a bare overlay/local DNS zone suffix rather than a
+/// connectable host FQDN (`et.net`, `<tailnet>.ts.net`, `mygo.internal`,
+/// `local`, `localhost`).
+pub(crate) fn is_bare_overlay_zone(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h == "localhost" || h.ends_with(".localhost") || h == "local" {
+        return true;
+    }
+    let labels: Vec<&str> = h.split('.').collect();
+    if labels.iter().any(|l| l.is_empty()) {
+        return true;
+    }
+    if h == "et.net" || (h.ends_with(".et.net") && labels.len() < 3) {
+        return true;
+    }
+    if h == "ts.net" || (h.ends_with(".ts.net") && labels.len() < 4) {
+        return true;
+    }
+    if h == "mygo.internal" || (h.ends_with(".mygo.internal") && labels.len() < 3) {
+        return true;
+    }
+    if h.ends_with(".local") && labels.len() < 2 {
+        return true;
+    }
+    false
+}
+
+/// Reports whether `host` is a valid auto-detected mDNS or overlay host FQDN
+/// (`.local`, `*.ts.net`, `*.et.net`, `*.mygo.internal`, never a bare zone).
+pub(crate) fn is_valid_detected_domain(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !is_valid_host_domain(&h) {
+        return false;
+    }
+    h.ends_with(".local")
+        || h.ends_with(".ts.net")
+        || h.ends_with(".et.net")
+        || h.ends_with(".mygo.internal")
+}
+
+/// Reports whether `host` is a syntactically valid, non-bare host domain name
+/// suitable for user-announced external DDNS or peer-shared direct endpoints.
+pub(crate) fn is_valid_host_domain(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.len() > 253 || is_bare_overlay_zone(&h) {
+        return false;
+    }
+    h.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// Opens a TCP connection to an address as typed: every address its name
@@ -6058,7 +6250,8 @@ mod tests {
         assert_eq!(aggregate(Vec::new())["devices"], json!([]));
     }
 
-    /// An address as typed: a host and Kyokai's port unless it names one.
+    /// An address as typed: an IP, domain, or URL (`http://`, `https://`,
+    /// `tcp://`, `kyokai://`) with Kyokai's port unless it names one.
     #[test]
     fn addresses_as_typed() {
         for (address, want) in [
@@ -6075,9 +6268,28 @@ mod tests {
                 Some(("fd7a:115c:a1e0::1", 47312)),
             ),
             ("[fe80::1]", Some(("fe80::1", 47310))),
+            ("tcp://a:1", Some(("a", 1))),
+            (
+                "https://office.example.org:47310/connect",
+                Some(("office.example.org", 47310)),
+            ),
+            (
+                "http://192.168.1.20:5000/status?x=1",
+                Some(("192.168.1.20", 5000)),
+            ),
+            (
+                "kyokai://[fd7a:115c:a1e0::1]:47312/path",
+                Some(("fd7a:115c:a1e0::1", 47312)),
+            ),
+            (
+                "KYOKAI://workstation.local./",
+                Some(("workstation.local", 47310)),
+            ),
             ("", None),
             ("a b", None),
-            ("tcp://a:1", None),
+            ("ftp://a:1", None),
+            ("https://user:pass@office.example.org", None),
+            ("192.168.1.0/24", None),
             ("a:0", None),
             ("a:x", None),
             (":47310", None),
@@ -6086,6 +6298,18 @@ mod tests {
             let got = split_address(address).ok();
             let want = want.map(|(h, p)| (h.to_owned(), p));
             assert_eq!(got, want, "{address:?}");
+        }
+        for (raw, want) in [
+            ("https://Workstation.Local:47310/foo", "workstation.local"),
+            ("http://192.168.1.20:47310/", "192.168.1.20"),
+            ("tcp://192.168.1.20:54321/bar", "192.168.1.20:54321"),
+            ("kyokai://[fd7a:115c:a1e0::1]:47310", "fd7a:115c:a1e0::1"),
+            (
+                "kyokai://[fd7a:115c:a1e0::1]:47312/x",
+                "[fd7a:115c:a1e0::1]:47312",
+            ),
+        ] {
+            assert_eq!(normalize_address(raw).unwrap(), want, "{raw:?}");
         }
     }
 
@@ -6440,6 +6664,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let secrets = Arc::new(Secrets::memory());
         let ctx = session::tests::device("1.6.0");
+        ctx.access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
         let mut net = Network::start(&secrets, ctx, false, &dir).unwrap();
 
         // Unspecified wildcard address in overlay_local_ips is rejected.
@@ -6550,6 +6780,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let secrets = Arc::new(Secrets::memory());
         let ctx = session::tests::device("1.6.0");
+        ctx.access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
         let mut net = Network::start(&secrets, ctx, false, &dir).unwrap();
 
         // Add an unjoined profile so no real EasyTier network is dialed.
@@ -7373,6 +7609,12 @@ mod tests {
         let old_nid = "1111222233334444";
         let new_nid = "5555666677778888";
         host.identity.set_node_id(Some(old_nid)).unwrap();
+        host.access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
         let legacy = host.identity.device_id();
 
         let net = Network::start(&secrets, host.clone(), false, &dir).unwrap();

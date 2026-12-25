@@ -199,6 +199,7 @@ func run(args []string) error {
 	address := fs.String("address", "", "identify, connect: the host's IP address or domain name (connect: instead of the network); route-add, route-remove: the address")
 	byAddress := fs.String("by-address", "", "access: accept connections by address (true, false)")
 	ranges := fs.String("ranges", "", "access: the address ranges connections by address are accepted from (comma-separated; with --by-address)")
+	announced := fs.String("announced", "", "access: optional external DDNS hostname, IP, or URL shared with authenticated devices (with --by-address)")
 	direct := fs.Bool("direct", false, "network-set: try direct (hole-punched) paths; omitted keeps the current choice")
 	name := fs.String("name", "", "network-set, network-profile: the network name; name-set: this device's friendly name")
 	network := fs.String("network", "", "network-profile, network-remove, network-restart: the network's id (network-profile: none adds one)")
@@ -283,7 +284,23 @@ func run(args []string) error {
 			req.RequirePQ = &on
 		}
 		if *byAddress != "" {
-			req.ByAddress = &localapi.ByAddress{On: *byAddress == "true", Ranges: append([]string{}, list(*ranges)...)}
+			req.ByAddress = &localapi.ByAddress{
+				On:        *byAddress == "true",
+				Ranges:    append([]string{}, list(*ranges)...),
+				Announced: strings.TrimSpace(*announced),
+			}
+		} else if *announced != "" {
+			st, err := client.Do(context.Background(), localapi.Request{Type: localapi.RequestStatus})
+			if err != nil {
+				return err
+			}
+			cur := st.Status.ByAddress
+			cur.Announced = strings.TrimSpace(*announced)
+			req.ByAddress = &localapi.ByAddress{
+				On:        cur.On,
+				Ranges:    cur.Ranges,
+				Announced: cur.Announced,
+			}
 		}
 	case "password-grants":
 		g := append([]string{}, list(*grant)...) // never null: empty grants nothing
@@ -635,10 +652,16 @@ func printStatus(s *localapi.Status) {
 		if b.Port != 0 {
 			fmt.Printf(", listening on %d", b.Port)
 		}
+		if b.Announced != "" {
+			fmt.Printf(", announced %s", b.Announced)
+		}
 		if b.Error != "" {
 			fmt.Printf(", not listening: %s", b.Error)
 		}
 		fmt.Println()
+		if len(b.Endpoints) > 0 {
+			fmt.Printf("  direct endpoints: %s\n", strings.Join(b.Endpoints, ", "))
+		}
 	}
 	for _, r := range s.Requests {
 		fmt.Printf("request %d  from %s %q  wants %s  known %v  new key %v  password %v  key %q  service %q\n",
@@ -657,7 +680,11 @@ func printStatus(s *localapi.Status) {
 					probe += fmt.Sprintf(" %d ms", *p.RTTMS)
 				}
 			}
-			fmt.Printf("  route %s  %s  last ok %d  rtt %d ms  %d kbit/s  fails %d\n", rt.Address, probe, rt.LastOK, rt.RTTMS, rt.KBPS, rt.Fails)
+			src := ""
+			if rt.Source == "auto" {
+				src = " [auto]"
+			}
+			fmt.Printf("  route %s%s  %s  last ok %d  rtt %d ms  %d kbit/s  fails %d\n", rt.Address, src, probe, rt.LastOK, rt.RTTMS, rt.KBPS, rt.Fails)
 		}
 	}
 	for _, w := range s.Watchers {

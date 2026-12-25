@@ -534,7 +534,19 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 			if ranges == nil {
 				ranges = []string{}
 			}
-			params["by_address"] = map[string]any{"on": req.ByAddress.On, "ranges": ranges}
+			announced := strings.TrimSpace(req.ByAddress.Announced)
+			if announced != "" {
+				clean, err := sanitizeAnnouncedAddress(announced)
+				if err != nil {
+					return localapi.Fail(localapi.CodeInvalid, "%v", err)
+				}
+				announced = clean
+			}
+			params["by_address"] = map[string]any{
+				"on":        req.ByAddress.On,
+				"ranges":    ranges,
+				"announced": announced,
+			}
 		}
 		if p := req.ServicePorts; p != nil {
 			ports := map[string]int{}
@@ -551,7 +563,11 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if req.Nanokvm != nil {
 			params["nanokvm"] = req.Nanokvm
 		}
-		return h.command("access.settings", params)
+		resp := h.command("access.settings", params)
+		if resp.OK && req.ByAddress != nil {
+			h.assistant.NotifyDirectEndpointsChanged()
+		}
+		return resp
 	case localapi.RequestPermission:
 		if req.Permission == "" {
 			return localapi.Fail(localapi.CodeInvalid, "permission missing")

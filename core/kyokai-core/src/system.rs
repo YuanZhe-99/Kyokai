@@ -56,6 +56,12 @@ pub struct Sample {
     /// controller offers only what will work.
     #[serde(default, deserialize_with = "crate::access::known_permissions")]
     pub offers: Vec<Permission>,
+    /// The host's currently advertised clean direct endpoints (populated per
+    /// watcher after authentication; `Some(vec![])` when direct address access
+    /// is disabled so controllers clear stale auto-shared routes; `None` from
+    /// older hosts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_endpoints: Option<Vec<String>>,
 }
 
 /// The processor's load, 0–100, over its logical cores: in all, and the
@@ -337,6 +343,7 @@ impl Probe {
             services: Vec::new(),
             nanokvm: false,
             offers: Vec::new(),
+            direct_endpoints: None,
         }
     }
 }

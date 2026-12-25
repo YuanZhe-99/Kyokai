@@ -566,7 +566,7 @@ func settingsHits() []settingsHit {
 		{pageAccess, L.SettingsSoundSource(), L.SoundSourceAbout()},
 		{pageNetwork, L.AssistantTitle(), join(L.AssistantSectionTitle(), L.AssistantAbout(), L.AssistantSharedNetworks())},
 		{pageNetwork, L.NetworkOwnTitle(), join(L.NetworkTitle(), L.NetworkAdd(), L.NetworkJoin())},
-		{pageNetwork, L.ByAddressTitle(), L.ByAddressAbout()},
+		{pageNetwork, L.ByAddressTitle(), join(L.ByAddressAbout(), L.ByAddressDetected(), L.ByAddressAnnounced())},
 		{pageNetwork, L.NetworkDirect(), L.NetworkDirectAbout()},
 		{pageNetwork, L.NetworkLatencyFirst(), L.NetworkLatencyFirstHint()},
 		{pageNetwork, L.NetworkTransport(), L.NetworkTransportHint()},

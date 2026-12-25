@@ -1,5 +1,17 @@
 # Version history
 
+## 1.6.2 (2026-12-25)
+
+- **Desktop direct-address default, URL normalization, and authenticated peer direct-endpoint auto-sync (`kyokai-core`, `internal/engine`, `internal/localapi`)**:
+  - Enabled **Accept connections by address** (`ByAddress::default().on = true`) by default on desktop hosts—strictly bounded by `DEFAULT_BY_ADDRESS_RANGES` (private LAN, link-local, `100.64.0.0/10` CGNAT/Tailscale, `fc00::/7`, `fe80::/10`) and full Kyokai cryptographic authentication while preserving any previously saved preference untouched and keeping Android controller-only devices disabled by default.
+  - Added URL normalization (`http://`, `https://`, `tcp://`, `kyokai://`, stripping scheme and trailing path/query/fragment to canonical `host` or `host:port` with default port `47310`) across direct-connect, tunnel, route management, and announced external address inputs.
+  - Added host direct-endpoint advertisement (`assistant.sync` `direct_endpoints` + optional user-configured `by_address.announced`) and strictly post-authentication peer auto-sync (`direct_endpoints` on accepting `verdict` and authenticated `watch` `system` samples—never pre-auth): hosts advertise up to 12 proxy-clean direct addresses (LAN IP, `.local`, Tailscale `100.x`/`*.ts.net`, EasyTier `10.x`/`*.et.net`, `*.mygo.internal`, and optional DDNS/URL—always preserving EasyTier and Tailscale virtual IPs and domains even when EasyTier MyGo App Network Assistant is active, and advertising `[]` when direct address access or host serving is disabled). Controllers sync peer-shared routes (`source: "auto"`) via `KnownHost::sync_auto_routes` without modifying or removing `"manual"` routes, filtering loopback, Fake-IPs, sentinels, link-local, bare zones, and the controller's own non-loopback IPs while preserving `RouteStats` so `Choice::Auto` seamlessly probes and upgrades to direct wire speed ([networking.md](networking.md), [protocol.md](protocol.md)).
+- **Detected direct addresses, announced external address, and `"Shared by device"` routes in Desktop, Android, and CLI (`internal/gui`, `internal/ctl`, `locales`)**:
+  - Displayed copyable detected local direct address chips and an optional **Announced external address (DDNS / URL)** input under Desktop **Settings › Network › Accept connections by address** (plus `--announced` and direct endpoint output in `kyokai access` / `kyokai status`, and detected local endpoints in Android Diagnostics).
+  - Updated Desktop **Addresses…** (`routes.go`) and Android Device Detail **Paths** (`mobile_shell.go`) across all four locales (`en`, `zh-Hans`, `zh-Hant`, `ja`) to display peer-synced `"auto"` routes with a **Shared by device** label alongside removable `"manual"` routes and URL-capable address inputs ([gui.md](gui.md)).
+- Core ABI 11, local API 2, session protocol 10, and stored identities remain backward-compatible. Android uses `versionCode = 10602`.
+- Upstreams checked on 2026-12-25: updated MyGo-Network v0.1.3 → v0.1.4; checked, unchanged: Go 1.27.5, MyGo v1.0.0-beta.16, MyGo-UI v0.1.2, MyGo-Helper v0.1.1, EasyTier v2.7.2 (`2d5d1c9`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16 (`5d4a3dc`), and smoltcp 0.14.0.
+
 ## 1.6.1 (2026-12-25)
 
 - **Android signing allowlist, bidirectional `NodeID` consensus, and live `NodeID` hot-sync (`internal/androidhost`, `internal/engine`, `kyokai-core`)**:

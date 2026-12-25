@@ -1269,13 +1269,21 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 							}
 						}
 						var delFn func()
-						if rv.address != "" {
+						if rv.address != "" && !rv.isAuto() {
 							addr := rv.address
 							delFn = func() {
 								go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Remove: addr})
 							}
 						}
-						routeChoice("mob-rt-"+rv.prefer+"-"+r.id, lbl, routeMobileSubLabel(rv), routePreferMatches(r.prefer, rv), func() {
+						sub := routeMobileSubLabel(rv)
+						if rv.isAuto() {
+							if sub != "" {
+								sub = L.RouteSharedByDevice() + " · " + sub
+							} else {
+								sub = L.RouteSharedByDevice()
+							}
+						}
+						routeChoice("mob-rt-"+rv.prefer+"-"+r.id, lbl, sub, routePreferMatches(r.prefer, rv), func() {
 							go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr(want)})
 						}, delFn)
 					}
@@ -2249,6 +2257,17 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 							hw = "HW"
 						}
 						ui.Textf("Decoder %s: %s (%s, max %d×%d)", strings.ToUpper(d.Codec), d.Name, hw, d.MaxWidth, d.MaxHeight).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					}
+					if st.Assistant != nil && len(st.Assistant.DirectEndpoints) > 0 {
+						disp := make([]string, 0, len(st.Assistant.DirectEndpoints))
+						for _, ep := range st.Assistant.DirectEndpoints {
+							if f := formatDirectEndpointDisplay(ep); f != "" {
+								disp = append(disp, f)
+							}
+						}
+						if len(disp) > 0 {
+							ui.Text(L.ByAddressDetected()+": "+strings.Join(disp, ", ")).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+						}
 					}
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))

@@ -3,6 +3,7 @@ package gui
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,7 @@ type accessForm struct {
 	permanent     string
 	keysOpen      bool
 	ranges        *string
+	announced     *string
 	// ports are the service ports while edited (nil follows the engine).
 	ports   *[3]string
 	trusted []localapi.TrustedDevice
@@ -705,8 +707,34 @@ func (a *App) protectedCard() {
 	})
 }
 
+// formatDirectEndpointDisplay formats a clean direct endpoint for Settings
+// display and clipboard copy: IP literals show explicit ":47310" (e.g.
+// "192.168.1.20:47310", "[fd7a::1]:47310") while hostnames omit the default
+// port ("host.local", "host.tail1234.ts.net", "host.et.net") and retain custom
+// ports ("ddns.example.com:54321").
+func formatDirectEndpointDisplay(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		if ip := net.ParseIP(h); ip != nil {
+			return net.JoinHostPort(ip.String(), p)
+		}
+		if p == "47310" {
+			return h
+		}
+		return net.JoinHostPort(h, p)
+	}
+	if ip := net.ParseIP(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")); ip != nil {
+		return net.JoinHostPort(ip.String(), "47310")
+	}
+	return s
+}
+
 // byAddressRows are the Network page's connections by address: the switch,
-// and while it is on the ranges they are accepted from (edited, then saved).
+// and while it is on the host's detected clean direct addresses (copyable),
+// optional external announced DDNS/URL, and accepted source address ranges.
 func (a *App) byAddressRows(r *rows) {
 	a.ensureSigs()
 	busy := func() bool { return a.isBusy("access") }
@@ -731,12 +759,14 @@ func (a *App) byAddressRows(r *rows) {
 				on := byOn.Peek()
 				a.mu.Lock()
 				var ranges []string
+				var announced string
 				if a.status != nil {
 					ranges = a.status.ByAddress.Ranges
+					announced = a.status.ByAddress.Announced
 				}
 				a.mu.Unlock()
 				a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings,
-					ByAddress: &localapi.ByAddress{On: on, Ranges: ranges}}, nil)
+					ByAddress: &localapi.ByAddress{On: on, Ranges: ranges, Announced: announced}}, nil)
 			})
 		})
 	})
@@ -752,12 +782,75 @@ func (a *App) byAddressRows(r *rows) {
 			}
 			return strings.Join(a.status.ByAddress.Ranges, "\n")
 		}, a.statusRev, a.uiRev)
+		announcedSig := syncedSignal(func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.access.announced != nil {
+				return *a.access.announced
+			}
+			if a.status == nil {
+				return ""
+			}
+			return a.status.ByAddress.Announced
+		}, a.statusRev, a.uiRev)
 		edited := func() bool {
 			a.uiRev.Get()
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			return a.access.ranges != nil
+			return a.access.ranges != nil || a.access.announced != nil
 		}
+		r.block("by-address-detected", func() {
+			ui.Text(L.ByAddressDetected()).Style(style.FontWeight(500))
+			ui.Dynamic(func() {
+				a.statusRev.Get()
+				a.mu.Lock()
+				var eps []string
+				if a.status != nil {
+					if len(a.status.ByAddress.Endpoints) > 0 {
+						eps = slices.Clone(a.status.ByAddress.Endpoints)
+					} else if a.status.Assistant != nil && len(a.status.Assistant.DirectEndpoints) > 0 {
+						eps = slices.Clone(a.status.Assistant.DirectEndpoints)
+					}
+				}
+				a.mu.Unlock()
+				if len(eps) == 0 {
+					ui.Text(L.ByAddressDetectedNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+				} else {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() {
+						for i, raw := range eps {
+							disp := formatDirectEndpointDisplay(raw)
+							if disp == "" {
+								continue
+							}
+							addrCopy := disp
+							ui.Row().Key("by-addr-ep-"+strconv.Itoa(i)).Style(
+								style.Padding(4, 10), style.Radius(chipRadius), style.Align(style.Center), style.Gap(6),
+								style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+							).Children(func() {
+								ui.Text(addrCopy).Style(style.FontSize(sizeSmall), style.FontFeatures("tnum"), style.SingleLine(true))
+								iconButton("by-addr-copy-"+strconv.Itoa(i), rowCopy, L.ActionCopy()+" "+addrCopy, func() {
+									a.copyText(addrCopy)
+									a.update(func() { a.setToast(L.Copied(), false) })
+								})
+							})
+						}
+					})
+				}
+			})
+			ui.Text(L.ByAddressDetectedHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		})
+		r.block("by-address-announced", func() {
+			ui.Text(L.ByAddressAnnounced()).Style(style.FontWeight(500))
+			ui.TextInput(announcedSig).Placeholder(L.ByAddressAnnouncedPlaceholder()).Key("by-address-announced-in").Label(L.ByAddressAnnounced()).
+				Style(style.Width(style.Fill)).Disabled(busy).OnChange(func() {
+				v := announcedSig.Peek()
+				a.mu.Lock()
+				a.access.announced = &v
+				a.mu.Unlock()
+				a.bumpUI()
+			})
+			ui.Text(L.ByAddressAnnouncedHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		})
 		r.block("by-address-ranges", func() {
 			ui.Text(L.ByAddressRanges()).Style(style.FontWeight(500))
 			ui.TextArea(rangesSig).Key("by-address-ranges-in").Style(style.Width(style.Fill), style.MinHeight(inputAreaH)).Disabled(busy).OnChange(func() {
@@ -774,14 +867,21 @@ func (a *App) byAddressRows(r *rows) {
 					ui.Button(L.ActionCancel()).Key("by-address-cancel").Disabled(busy).OnClick(func() {
 						a.mu.Lock()
 						a.access.ranges = nil
+						a.access.announced = nil
 						a.mu.Unlock()
 						a.bumpUI()
 					})
 					ui.PrimaryButton(L.ActionSave()).Key("by-address-save").Disabled(busy).OnClick(func() {
-						v := rangesSig.Peek()
+						rVal := rangesSig.Peek()
+						aVal := strings.TrimSpace(announcedSig.Peek())
 						a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings,
-							ByAddress: &localapi.ByAddress{On: true, Ranges: append([]string{}, lines(v)...)}}, func() {
+							ByAddress: &localapi.ByAddress{
+								On:        true,
+								Ranges:    append([]string{}, lines(rVal)...),
+								Announced: aVal,
+							}}, func() {
 							a.access.ranges = nil
+							a.access.announced = nil
 							a.setToast(L.ByAddressSaved(), false)
 						})
 					})

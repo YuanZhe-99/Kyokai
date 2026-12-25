@@ -419,12 +419,19 @@ type ServicePorts struct {
 	VNC int `json:"vnc,omitempty"`
 }
 
-// ByAddress is whether a host accepts connections by address (TCP on
-// this computer's own addresses, port 47310) and the source address
-// ranges it accepts them from.
+// ByAddress is whether a host accepts connections by address (TCP/UDP on
+// this computer's own addresses, port 47310), the source address ranges it
+// accepts them from, an optional user-configured external announced DDNS/URL,
+// and the clean direct endpoints currently advertised to authenticated peers.
 type ByAddress struct {
 	On     bool     `json:"on"`
 	Ranges []string `json:"ranges"`
+	// Announced is an optional external hostname, IP, or URL (normalized to
+	// host or host:port) shared with authenticated peers when On is true.
+	Announced string `json:"announced,omitempty"`
+	// Endpoints are the proxy-clean direct addresses currently advertised to
+	// authenticated peers (status only; empty when On is false).
+	Endpoints []string `json:"endpoints,omitempty"`
 	// Port is where it listens, 0 when it does not (status only).
 	Port int `json:"port,omitempty"`
 	// Error says why it could not listen (status only).
@@ -1284,6 +1291,9 @@ type SystemSample struct {
 	Offers []string `json:"offers,omitempty"`
 	// Nanokvm says whether the host offers its NanoKVM USB.
 	Nanokvm bool `json:"nanokvm,omitempty"`
+	// DirectEndpoints are the host's currently advertised clean direct
+	// endpoints pushed over authenticated watch sessions.
+	DirectEndpoints []string `json:"direct_endpoints,omitempty"`
 }
 
 // CPUUse is the processor's load, 0–100, its logical cores, and the
@@ -1340,8 +1350,9 @@ type RoutesChange struct {
 // earlier sessions went over it, and the latest look at it.
 type Route struct {
 	Address string `json:"address"`
-	// Source optionally identifies route provenance ("manual", "assistant-easytier",
-	// "assistant-tailscale", or "direct").
+	// Source identifies route provenance: "manual" (default/empty for
+	// user-added routes — never auto-deleted) or "auto" (automatically synced
+	// from the authenticated peer).
 	Source string `json:"source,omitempty"`
 	Added  int64  `json:"added"` // Unix seconds
 	RouteStats

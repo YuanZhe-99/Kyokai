@@ -39,7 +39,7 @@ OPAQUE（`opaque-ke` 4：Ristretto255、TripleDH + SHA-512、Argon2id）在加�
 |---|---|---|
 | 4 | 被控端 → 控制端 | `challenge`：两个槽位各返回一条 OPAQUE 响应（未设置的槽位返回伪造响应，防止探测槽位状态） |
 | 5 | 控制端 → 被控端 | `login`：密码解开的槽位编号、OPAQUE 完成载荷与控制端 `about`（若两个槽位均未解开则为空槽位） |
-| 6 | 被控端 → 控制端 | `verdict`：同意（`granted` 权限、可选 `resume` 令牌、被控端 `about`、准入途径 `via`：`key`/`password`/`confirmation`/`resume` 及供多流 QUIC/KCP 使用的 `media_key`），或拒绝（`password`、`denied`、`timeout`、`busy`、`rate-limited`、`absent`、`service-down`） |
+| 6 | 被控端 → 控制端 | `verdict`：同意（`granted` 权限、可选 `resume` 令牌、被控端 `about`、准入途径 `via`：`key`/`password`/`confirmation`/`resume`、供多流 QUIC/KCP 使用的 `media_key` 及严格仅在认证后公布本机纯净直连地址的可选 `direct_endpoints`），或拒绝（`password`、`denied`、`timeout`、`busy`、`rate-limited`、`absent`、`service-down`，绝不携带 `direct_endpoints`） |
 
 无密码 `client_hello` 跳过第 4–5 帧，待被控端用户确认（最长 60 秒）后在第 4 帧直接返回 `verdict`。拒绝连接时，被控端刷新写出 `verdict` 并保持连接最多 3 秒等待控制端关闭，确保拒绝原因可靠送达。
 
@@ -87,7 +87,7 @@ OPAQUE（`opaque-ke` 4：Ristretto255、TripleDH + SHA-512、Argon2id）在加�
 
 ## 状态查看者
 
-协商 `status` 后，`client_hello` 置 `watch: true` 并仅申请 `see-status`。被控端仅在密码/密钥自动授权内静默放行（不弹窗、不发恢复令牌），每 2 秒推送 `system` 采样（`at`、`uptime_s`、`cpu`、`memory`、`gpu`、`disk`、`disk_io`、`net`、`battery`、`services`、`offers`）；全部查看者均请求 `{"type": "pace", "slow": true}` 时放缓至每 5 秒。静默 15 秒或移除 `see-status` 授权即结束。
+协商 `status` 后，`client_hello` 置 `watch: true` 并仅申请 `see-status`。被控端仅在密码/密钥自动授权内静默放行（不弹窗、不发恢复令牌），每 2 秒推送 `system` 采样（`at`、`uptime_s`、`cpu`、`memory`、`gpu`、`disk`、`disk_io`、`net`、`battery`、`services`、`offers` 及可选 `direct_endpoints`，关闭按地址直连时以 `[]` 通知控制端清理陈旧的 `"auto"` 对端共享路径）；全部查看者均请求 `{"type": "pace", "slow": true}` 时放缓至每 5 秒。静默 15 秒或移除 `see-status` 授权即结束。
 
 ## 兼容性
 

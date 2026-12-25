@@ -1,5 +1,17 @@
 # 版本历史
 
+## 1.6.2（2026-12-25）
+
+- **桌面端默认开启按地址直连、URL 归一化与认证后对端直连地址自动同步（`kyokai-core`、`internal/engine`、`internal/localapi`）**：
+  - 在桌面被控端默认开启**接受地址直接连接**（`ByAddress::default().on = true`），继续严格受限于 `DEFAULT_BY_ADDRESS_RANGES`（私网局域网、链路本地、`100.64.0.0/10` CGNAT/Tailscale、`fc00::/7`、`fe80::/10`）与完整 Kyokai 密码学认证；已保存的历史用户偏好保持原样不变，仅作控制端的 Android 设备仍默认关闭。
+  - 在直连拨号、服务隧道、路径管理与对外公布地址输入中统一支持 URL 格式（`http://`、`https://`、`tcp://`、`kyokai://`），自动剥离协议前缀与尾部路径/查询/锚点并归一化为 `host` 或 `host:port`（默认端口 `47310`）。
+  - 新增被控端直连端点公布（`assistant.sync` `direct_endpoints` + 可选用户配置 `by_address.announced`）与严格认证后对端自动同步（仅在同意 `verdict` 与已认证 `watch` `system` 采样中携带 `direct_endpoints`，认证前零泄漏）：被控端公布最多 12 条纯净直连地址（局域网 IP、`.local`、Tailscale `100.x`/`*.ts.net`、EasyTier `10.x`/`*.et.net`、`*.mygo.internal` 及可选 DDNS/URL——即便本机已启用 EasyTier MyGo 组网助手也始终保留 EasyTier 与 Tailscale 虚拟 IP 和域名，关闭按地址直连或停用被控服务时公布 `[]`）；控制端通过 `KnownHost::sync_auto_routes` 同步 `"auto"` 路径且绝不改动或删除 `"manual"` 手动路径，过滤回环、Fake-IP、哨兵、链路本地、裸后缀及控制端本机非回环 IP，并保留未变地址的 `RouteStats`，让 `Choice::Auto` 自动探测并升级至局域网或直连线速（[networking.md](networking.md)、[protocol.md](protocol.md)）。
+- **桌面端、Android 与命令行展示检测到的直连地址、对外公布地址与“对端自动同步”路径（`internal/gui`、`internal/ctl`、`locales`）**：
+  - 在桌面端**设置 › 网络 › 接受地址直接连接**下展示可一键复制的本机检测直连地址与可选**对外公布地址（DDNS / URL）**输入框（同步在 `kyokai access --announced`、`kyokai status` 与 Android 诊断页展示）。
+  - 更新桌面端**地址…**（`routes.go`）、Android 设备详情**路径**（`mobile_shell.go`）及四种语言目录（`en`、`zh-Hans`、`zh-Hant`、`ja`），为对端同步的 `"auto"` 路径标注**对端自动同步**，同时保留手动路径的移除能力与 URL 输入支持（[gui.md](gui.md)）。
+- 核心 ABI 11、本地 API 2、会话协议 10 与既有身份存储保持向后兼容。Android 使用 `versionCode = 10602`。
+- 上游于 2026-12-25 检查：更新 MyGo-Network v0.1.3 → v0.1.4；检查未变更：Go 1.27.5、MyGo v1.0.0-beta.16、MyGo-UI v0.1.2、MyGo-Helper v0.1.1、EasyTier v2.7.2（`2d5d1c9`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16（`5d4a3dc`）、smoltcp 0.14.0。
+
 ## 1.6.1（2026-12-25）
 
 - **Android 签名白名单、双向 `NodeID` 共识与在线 `NodeID` 热同步（`internal/androidhost`、`internal/engine`、`kyokai-core`）**：

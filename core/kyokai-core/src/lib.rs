@@ -1693,14 +1693,14 @@ fn call(input: &[u8]) -> Result<Value, String> {
             let r: Set = serde_json::from_value(req.params)
                 .map_err(|e| format!("bad routes request: {e}"))?;
             let device_id = identity::parse_device_id(&r.device_id).ok_or("bad Device ID")?;
-            let add = r.add.as_deref().map(str::trim).filter(|a| !a.is_empty());
-            if let Some(a) = add {
-                net::split_address(a)?;
-            }
+            let add = match r.add.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                Some(a) => Some(net::normalize_address(a)?),
+                None => None,
+            };
             try_core(|c| {
                 let host = c.ctx.access.set_routes(
                     &device_id,
-                    add,
+                    add.as_deref(),
                     r.remove.as_deref(),
                     r.prefer.as_deref().map(str::trim),
                 )?;
@@ -1814,11 +1814,11 @@ fn call(input: &[u8]) -> Result<Value, String> {
             })
         }
         "session.identify" => {
-            let address = req.params["address"]
+            let raw_address = req.params["address"]
                 .as_str()
                 .ok_or("bad address")?
                 .to_owned();
-            net::split_address(&address)?;
+            let address = net::normalize_address(&raw_address)?;
             // Dialing may take seconds: not under the core's lock.
             let (handle, ctx, assistant) = {
                 let guard = CORE.lock().map_err(|_| "core state poisoned")?;
@@ -2432,15 +2432,17 @@ fn status(separate_networks: bool) -> Value {
     status
 }
 
-/// A known host's addresses for the status: each with what earlier
-/// sessions remember of it and the latest look at it (`probe`, or null).
+/// A known host's addresses for the status: each with its provenance
+/// (`"manual"` or `"auto"`), what earlier sessions remember of it and the
+/// latest look at it (`probe`, or null).
 fn routes_json(host: &access::KnownHost, probes: &[net::Probe]) -> Value {
     host.routes
         .iter()
         .map(|r| {
             json!({
-                "address": r.address, "added": r.added, "last_ok": r.stats.last_ok,
-                "rtt_ms": r.stats.rtt_ms, "kbps": r.stats.kbps, "fails": r.stats.fails,
+                "address": r.address, "source": r.source_name(), "added": r.added,
+                "last_ok": r.stats.last_ok, "rtt_ms": r.stats.rtt_ms,
+                "kbps": r.stats.kbps, "fails": r.stats.fails,
                 "probe": probes.iter().find(|p| p.address == r.address),
             })
         })
@@ -2804,12 +2806,48 @@ mod tests {
             )["ok"],
             false
         );
-        // assistant.sync and assistant.routes roundtrip cleanly.
+        // assistant.sync and assistant.routes roundtrip cleanly, including direct_endpoints.
         let sync_ok = roundtrip(
             kyokai_call,
-            r#"{"method":"assistant.sync","params":{"enabled":true,"connected":true,"dataplane":"userspace_socks5","socks5_addr":"127.0.0.1:19877","peers":[{"node_id":"fedcba9876543210","endpoints":["10.0.0.2:47310"],"network_kind":"easytier","via_socks5":true}]}}"#,
+            r#"{"method":"assistant.sync","params":{"enabled":true,"connected":true,"dataplane":"userspace_socks5","socks5_addr":"127.0.0.1:19877","direct_endpoints":["192.168.1.20:47310","workstation.local:47310","127.0.0.1:47310","et.net"],"peers":[{"node_id":"fedcba9876543210","endpoints":["10.0.0.2:47310"],"network_kind":"easytier","via_socks5":true}]}}"#,
         );
         assert_eq!(sync_ok["ok"], true, "{sync_ok}");
+        // While host.serve == "none", advertised direct endpoints stay empty.
+        let st_none = roundtrip(kyokai_call, r#"{"method":"status"}"#);
+        assert_eq!(st_none["result"]["by_address"]["endpoints"], json!([]));
+        // Enabling host.serve == "all" + announced external URL surfaces clean endpoints.
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"host.serve","params":{"serve":"all"}}"#,
+            )["ok"],
+            true
+        );
+        let ba_set = roundtrip(
+            kyokai_call,
+            r#"{"method":"access.settings","params":{"by_address":{"on":true,"ranges":["192.168.0.0/16"],"announced":"https://home.example.com:54321/kyokai"}}}"#,
+        );
+        assert_eq!(ba_set["ok"], true, "{ba_set}");
+        let st_ba = roundtrip(kyokai_call, r#"{"method":"status"}"#);
+        assert_eq!(
+            st_ba["result"]["by_address"]["announced"],
+            "home.example.com:54321"
+        );
+        assert_eq!(
+            st_ba["result"]["by_address"]["endpoints"],
+            json!([
+                "192.168.1.20",
+                "workstation.local",
+                "home.example.com:54321"
+            ])
+        );
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"access.settings","params":{"by_address":{"on":false,"ranges":["192.168.0.0/16"],"announced":""}}}"#,
+            )["ok"],
+            true
+        );
         let routes_ok = roundtrip(
             kyokai_call,
             r#"{"method":"assistant.routes","params":{"replace":false,"peers":[{"node_id":"1122334455667788","endpoints":["100.64.0.2:47310"],"network_kind":"tailscale"}]}}"#,
