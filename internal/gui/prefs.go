@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -702,4 +704,357 @@ func (a *App) forgetUses(device string) {
 	delete(uses, device)
 	p.Uses = uses
 	a.setPrefs(p)
+}
+
+// mergeViewerPrefs merges a promoted legacy 9-digit ViewerPrefs into a newer
+// 16-hex NodeID entry, keeping explicit non-zero values on cur while carrying
+// over saved display modes, profiles, and viewer preferences from old.
+func mergeViewerPrefs(cur, old ViewerPrefs) ViewerPrefs {
+	if cur.Preset == 0 && old.Preset != 0 {
+		cur.Preset = old.Preset
+	}
+	if cur.FPS == "" {
+		cur.FPS = old.FPS
+	}
+	cur.Full = cur.Full || old.Full
+	if cur.Codec == "" {
+		cur.Codec = old.Codec
+	}
+	if cur.Size == "" {
+		cur.Size = old.Size
+	}
+	if cur.Swap == nil && old.Swap != nil {
+		v := *old.Swap
+		cur.Swap = &v
+	}
+	cur.Mute = cur.Mute || old.Mute
+	if cur.Volume == 0 {
+		cur.Volume = old.Volume
+	}
+	cur.DynamicResize = cur.DynamicResize || old.DynamicResize
+	cur.DisableHiDPI = cur.DisableHiDPI || old.DisableHiDPI
+	cur.NoVirtualDisplay = cur.NoVirtualDisplay || old.NoVirtualDisplay
+	if cur.HostResolution == "" {
+		cur.HostResolution = old.HostResolution
+	}
+	if cur.Scale == 0 {
+		cur.Scale = old.Scale
+	}
+	cur.Folded = cur.Folded || old.Folded
+	cur.Original = cur.Original || old.Original
+	cur.NoClipboard = cur.NoClipboard || old.NoClipboard
+	if cur.Custom == 0 {
+		cur.Custom = old.Custom
+	}
+	cur.Software = cur.Software || old.Software
+	cur.LockAfter = cur.LockAfter || old.LockAfter
+	if cur.MultiDisplay == nil && old.MultiDisplay != nil {
+		cp := *old.MultiDisplay
+		cp.Selected = slices.Clone(old.MultiDisplay.Selected)
+		cp.Offsets = maps.Clone(old.MultiDisplay.Offsets)
+		cur.MultiDisplay = &cp
+	}
+	if cur.Profile == "" {
+		cur.Profile = old.Profile
+	}
+	if len(cur.Displays) == 0 && len(old.Displays) > 0 {
+		cur.Displays = slices.Clone(old.Displays)
+	}
+	return cur
+}
+
+// mergeServiceViewerPrefs merges a promoted legacy ServiceViewerPrefs into cur,
+// preserving explicit settings on cur and filling unset fields from old.
+func mergeServiceViewerPrefs(cur, old ServiceViewerPrefs) ServiceViewerPrefs {
+	if cur.DisplayMode == "" {
+		cur.DisplayMode = old.DisplayMode
+	}
+	if cur.Resolution == "" {
+		cur.Resolution = old.Resolution
+	}
+	if cur.Scale == 0 {
+		cur.Scale = old.Scale
+	}
+	cur.DisableHiDPI = cur.DisableHiDPI || old.DisableHiDPI
+	cur.DisableHardwareCodec = cur.DisableHardwareCodec || old.DisableHardwareCodec
+	cur.SoundMuted = cur.SoundMuted || old.SoundMuted
+	if cur.Volume == 0 {
+		cur.Volume = old.Volume
+	}
+	if cur.Quality == "" {
+		cur.Quality = old.Quality
+	}
+	if cur.MaxFPS == 0 {
+		cur.MaxFPS = old.MaxFPS
+	}
+	cur.ShowHUD = cur.ShowHUD || old.ShowHUD
+	cur.Folded = cur.Folded || old.Folded
+	cur.ReverseScroll = cur.ReverseScroll || old.ReverseScroll
+	return cur
+}
+
+// migratePromotedIDs atomically and idempotently migrates per-device maps and
+// slices inside p from legacy 9-digit IDs to verified 16-hex unified NodeIDs
+// reported by the engine in Status.PromotedIDs.
+// Inputs: p is the GUI Prefs struct to update; promoted maps old_9d -> new_16hex.
+// Returns: true if any entry in p changed (requiring gui.json persistence).
+func migratePromotedIDs(p *Prefs, promoted map[string]string) bool {
+	if p == nil || len(promoted) == 0 {
+		return false
+	}
+	pairs := make(map[string]string, len(promoted))
+	for oldRaw, newRaw := range promoted {
+		oldID := localapi.NormalizeDeviceID(oldRaw)
+		newID := localapi.NormalizeDeviceID(newRaw)
+		if oldID == "" || newID == "" || oldID == newID {
+			continue
+		}
+		pairs[oldID] = newID
+	}
+	if len(pairs) == 0 {
+		return false
+	}
+
+	changed := false
+
+	// 1. Viewers (includes DisplayProfile default assignment and display refs).
+	if len(p.Viewers) > 0 {
+		var viewers map[string]ViewerPrefs
+		for oldID, newID := range pairs {
+			oldVP, ok := p.Viewers[oldID]
+			if !ok {
+				continue
+			}
+			if viewers == nil {
+				viewers = maps.Clone(p.Viewers)
+			}
+			if curVP, exists := viewers[newID]; exists {
+				viewers[newID] = mergeViewerPrefs(curVP, oldVP)
+			} else {
+				viewers[newID] = oldVP
+			}
+			delete(viewers, oldID)
+			changed = true
+		}
+		if viewers != nil {
+			p.Viewers = viewers
+		}
+	}
+
+	// 2. ServiceViewers ("<device_id>:<service>").
+	if len(p.ServiceViewers) > 0 {
+		var svs map[string]ServiceViewerPrefs
+		for k, oldSV := range p.ServiceViewers {
+			dev, svc, ok := strings.Cut(k, ":")
+			if !ok {
+				continue
+			}
+			newID, ok := pairs[dev]
+			if !ok {
+				continue
+			}
+			if svs == nil {
+				svs = maps.Clone(p.ServiceViewers)
+			}
+			newKey := newID + ":" + svc
+			if curSV, exists := svs[newKey]; exists {
+				svs[newKey] = mergeServiceViewerPrefs(curSV, oldSV)
+			} else {
+				svs[newKey] = oldSV
+			}
+			delete(svs, k)
+			changed = true
+		}
+		if svs != nil {
+			p.ServiceViewers = svs
+		}
+	}
+
+	// 3. Aliases.
+	if len(p.Aliases) > 0 {
+		var aliases map[string]string
+		for oldID, newID := range pairs {
+			oldAlias, ok := p.Aliases[oldID]
+			if !ok {
+				continue
+			}
+			if aliases == nil {
+				aliases = maps.Clone(p.Aliases)
+			}
+			if aliases[newID] == "" && oldAlias != "" {
+				aliases[newID] = oldAlias
+			}
+			delete(aliases, oldID)
+			changed = true
+		}
+		if aliases != nil {
+			p.Aliases = aliases
+		}
+	}
+
+	// 4. Uses (additive merge of service action counts).
+	if len(p.Uses) > 0 {
+		var uses map[string]map[string]int
+		for oldID, newID := range pairs {
+			oldUses, ok := p.Uses[oldID]
+			if !ok {
+				continue
+			}
+			if uses == nil {
+				uses = make(map[string]map[string]int, len(p.Uses))
+				for k, v := range p.Uses {
+					uses[k] = maps.Clone(v)
+				}
+			}
+			dst := uses[newID]
+			if dst == nil {
+				dst = map[string]int{}
+			}
+			for act, n := range oldUses {
+				dst[act] += n
+			}
+			if len(dst) > 0 {
+				uses[newID] = dst
+			}
+			delete(uses, oldID)
+			changed = true
+		}
+		if uses != nil {
+			p.Uses = uses
+		}
+	}
+
+	// 5. Terminals (per-device SSH look overrides).
+	if len(p.Terminals) > 0 {
+		var terms map[string]TermLook
+		for oldID, newID := range pairs {
+			oldTerm, ok := p.Terminals[oldID]
+			if !ok {
+				continue
+			}
+			if terms == nil {
+				terms = maps.Clone(p.Terminals)
+			}
+			if curTerm, exists := terms[newID]; exists {
+				terms[newID] = curTerm.over(oldTerm)
+			} else {
+				terms[newID] = oldTerm
+			}
+			delete(terms, oldID)
+			changed = true
+		}
+		if terms != nil {
+			p.Terminals = terms
+		}
+	}
+
+	// 6. KeyboardOS ("<device_id>:<kind>").
+	if len(p.KeyboardOS) > 0 {
+		var kb map[string]string
+		for k, val := range p.KeyboardOS {
+			dev, kind, ok := strings.Cut(k, ":")
+			if !ok {
+				continue
+			}
+			newID, ok := pairs[dev]
+			if !ok {
+				continue
+			}
+			if kb == nil {
+				kb = maps.Clone(p.KeyboardOS)
+			}
+			newKey := newID + ":" + kind
+			if kb[newKey] == "" && val != "" {
+				kb[newKey] = val
+			}
+			delete(kb, k)
+			changed = true
+		}
+		if kb != nil {
+			p.KeyboardOS = kb
+		}
+	}
+
+	// 7. MobileRecentTargets (rewrite formatted/compact old IDs and deduplicate).
+	if len(p.MobileRecentTargets) > 0 {
+		rewritten := false
+		out := make([]string, 0, len(p.MobileRecentTargets))
+		seen := make(map[string]bool, len(p.MobileRecentTargets))
+		for _, rt := range p.MobileRecentTargets {
+			next := rt
+			if dev, addr := parseTarget(rt); addr == "" && dev != "" {
+				if newID, ok := pairs[dev]; ok {
+					next = formatDeviceID(newID)
+					rewritten = true
+				}
+			}
+			norm := next
+			if dev, addr := parseTarget(next); addr == "" && dev != "" {
+				norm = dev
+			}
+			if seen[norm] {
+				rewritten = true
+				continue
+			}
+			seen[norm] = true
+			out = append(out, next)
+		}
+		if rewritten {
+			p.MobileRecentTargets = out
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+// applyPromotedIDsLocked migrates persisted Prefs and live in-memory UI state
+// for any old_9d -> new_16hex promotions reported by the engine.
+// Notes: caller holds a.mu.
+func (a *App) applyPromotedIDsLocked(promoted map[string]string) bool {
+	if len(promoted) == 0 {
+		return false
+	}
+	prefsChanged := migratePromotedIDs(&a.prefs, promoted)
+	for oldRaw, newRaw := range promoted {
+		oldID := localapi.NormalizeDeviceID(oldRaw)
+		newID := localapi.NormalizeDeviceID(newRaw)
+		if oldID == "" || newID == "" || oldID == newID {
+			continue
+		}
+		if a.activeProfiles != nil {
+			if prof, ok := a.activeProfiles[oldID]; ok {
+				if a.activeProfiles[newID] == "" {
+					a.activeProfiles[newID] = prof
+				}
+				delete(a.activeProfiles, oldID)
+			}
+		}
+		if a.watch.rings != nil {
+			if ring, ok := a.watch.rings[oldID]; ok {
+				if a.watch.rings[newID] == nil {
+					a.watch.rings[newID] = ring
+				}
+				delete(a.watch.rings, oldID)
+			}
+		}
+		if a.rename.device == oldID {
+			a.rename.device = newID
+		}
+		if a.routesEdit.device == oldID {
+			a.routesEdit.device = newID
+		}
+		if a.mobile != nil {
+			if a.mobile.selectedDev == oldID {
+				a.mobile.selectedDev = newID
+			}
+			if a.mobile.aliasDev == oldID {
+				a.mobile.aliasDev = newID
+			}
+		}
+	}
+	if prefsChanged {
+		a.prefsChangedLocked()
+	}
+	return prefsChanged
 }

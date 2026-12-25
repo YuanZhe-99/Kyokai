@@ -6,8 +6,9 @@
 
 | 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 重启后设备 ID 保持不变 | 设备 ID 派生自受系统凭据库保护的 `secrets.bin` 中 Ed25519 密钥，应用与引擎重启后保持一致。 | `scripts/smoke.sh user`、`TestCoreUpgrade`、`store::tests` |
-| 网络切换不改变设备 ID | 增删 EasyTier 网络、虚拟 IP 变动或监听端口变动绝不影响设备 ID。 | `net::tests`、`session::tests` |
+| 重启与切换运行方式后设备 ID 保持不变 | 主 `4x4` 设备 ID（`16` 位十六进制）基于系统安装指纹（Android 为 `MyGoIdentityProvider` 共识）确定性计算，跨重启与用户态/特权助手模式完全一致；Ed25519 + ML-DSA-65 密码学密钥持久保存在受系统凭据库保护的 `secrets.bin` 中。 | `scripts/smoke.sh user`、`TestCoreUpgrade`、`store::tests`、`MyGo-Network/nodeid` 测试 |
+| 网络切换不改变设备 ID | 增删 EasyTier 网络、开关组网助手、虚拟 IP 变动或监听端口变动绝不影响 `4x4` 设备 ID 或旧版 9 位兼容 ID。 | `net::tests`、`session::tests` |
+| 旧版 9 位兼容与原位自动升级 | `host_hello` / `client_hello` 中双签绑定的 `mygo_node_id` 完整兼容按 9 位旧版 ID 拨号的对端，并将已保存的 9 位 `known_hosts`、服务凭据与 `gui.json` 偏好原子升级为 `16` 位十六进制 `NodeID`，不拆分既有 TOFU 固定密钥。 | `session::tests`、`access::tests`、`internal/gui` 偏好升级测试 |
 | 加密身份备份与恢复 | `identity.export` / `identity.import` 仅凭正确口令（≥ 10 字符）完整恢复 Ed25519 + ML-DSA-65 密钥、OPAQUE 固定密码记录、受信任设备与已知主机。 | `backup::tests::a_backup_restores_the_same_identity_and_only_with_its_passphrase` |
 | 拒绝密码学身份不匹配 | 被控端出示变更的 Ed25519 或 ML-DSA-65 公钥（或固定后剥离 ML-DSA-65）时，在登录前即拒绝。 | `session::tests::a_changed_host_key_is_refused`、`session::hardening_tests` |
 
@@ -25,8 +26,9 @@
 
 | 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| 免 TUN 标准 EasyTier 网络 | 最多同时加入 8 个标准 EasyTier 网络并共用一个设备 ID，无需 TUN 与管理员权限，凭设备 ID 自动寻址。 | `net::tests`、`threenode`（`--ignored`） |
-| 按地址连接与多路径排序 | 无需 EasyTier 即可按 IP/域名连接，**自动**模式下综合网络与已保存地址择优，拒绝冒名设备且不破坏已固定密钥。 | `net::route_tests` |
+| EasyTier MyGo 组网助手接入与重复组网仲裁 | 通过本地 IPC（`mygo-netbridge/v1`，支持 TUN 或用户态 / Android 无系统 VPN 协同 SOCKS5 TCP+UDP 及入站 `:47310` 转发）复用 EasyTier MyGo 的活动 EasyTier 与 Tailscale 网络，并自动暂停重复的自建 EasyTier 网络（桌面端默认保留旧版主机名广播）。 | `internal/engine` 组网助手与仲裁测试、`net::tests`、`transport::tests` |
+| 免 TUN 标准 EasyTier 网络 | 最多同时加入 8 个标准 EasyTier 网络，无需 TUN 与管理员权限，凭 `4x4` 设备 ID 或旧版 9 位 ID 自动寻址。 | `net::tests`、`threenode`（`--ignored`） |
+| 按地址连接与多路径排序 | 支持按 IP/域名连接（自动过滤代理 TUN、Fake-IP、蜂窝 CGNAT 与 `100.100.100.2` 融合哨兵地址并直接解析 MagicDNS 域名），**自动**模式下综合组网助手、自建网络与已保存地址择优，拒绝冒名设备且不破坏已固定密钥。 | `net::route_tests`、`MyGo-Network/netaddr` 测试 |
 | 故障切换与主动迁路 | 断线或静默超时（含 QUIC/KCP 单视频流中断及 TCP 延迟控制回包宽限）在 60 秒内经中继或备用网络自动恢复且不重放输入；健康 `move` 会话在出现明显更优路径时平滑迁移。 | `session::tests::a_dropped_session_resumes_without_a_new_login`、`threenode`、`desktop_recovery_after_direct_cut`（`--ignored`） |
 
 ## 远程桌面与实时查看器播放
@@ -71,7 +73,7 @@
 
 由于单机桌面上注入的输入事件会回传给自身，完整远程桌面端到端验收须在两台电脑（A 为控制端，B 为被控端）上进行：
 
-1. A 与 B 加入同一标准 EasyTier 网络（或 B 开启**接受地址直接连接**）。
+1. A 与 B 通过 **EasyTier MyGo 组网助手**共享同一网络，或加入同一标准 EasyTier 网络（或 B 开启**接受地址直接连接**）。
 2. B 在主页显示其持久化设备 ID 与临时（或固定）密码。
 3. A 仅凭 B 的设备 ID 与密码发起连接（无需手填 IP），确认协商为混合后量子加密。
 4. A 查看 B 的桌面画面并操作鼠标与键盘（含快捷键与剪贴板同步），并按需打开 SSH/RDP/VNC 隧道。

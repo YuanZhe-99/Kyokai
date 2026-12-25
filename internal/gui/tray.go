@@ -136,7 +136,7 @@ func (a *App) trayStatusText() string {
 	}
 	a.mu.Unlock()
 	if id != "" {
-		return L.TrayDeviceID(groupDigits(id))
+		return L.TrayDeviceID(formatDeviceID(id))
 	}
 	return L.EngineStarting()
 }
@@ -354,11 +354,12 @@ func (a *App) snapshotTrayPanel() trayPanelSnapshot {
 	st := a.status
 	snap.deviceID = st.DeviceID
 	for _, ns := range st.Network.Networks {
-		if ns.State == "connected" {
+		if ns.State == "online" || ns.State == "connected" {
 			snap.onlineNets++
 		}
 	}
-	if snap.onlineNets == 0 && st.Network.State == "connected" {
+	snap.onlineNets += assistantConnectedCount(st.Assistant)
+	if snap.onlineNets == 0 && (st.Network.State == "online" || st.Network.State == "connected" || assistantOnline(st.Assistant)) {
 		snap.onlineNets = 1
 	}
 	snap.requests = slices.Clone(st.Requests)
@@ -449,11 +450,11 @@ func (a *App) trayPanelView() {
 					}
 					ui.Text(msg).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 				} else if snap.deviceID != "" {
-					idText := groupDigits(snap.deviceID)
+					idText := formatDeviceID(snap.deviceID)
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Text(L.TrayPanelDeviceID()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
-							ui.Text(idText).Style(style.FontSize(18), style.FontWeight(style.Semibold), style.FontFeatures("tnum"))
+							ui.Text(idText).Style(style.FontSize(sizeHeading), style.FontWeight(style.Semibold), style.FontFeatures("tnum"), style.NoWrap(true))
 						})
 						lbl := func() string {
 							if copied.Get() {

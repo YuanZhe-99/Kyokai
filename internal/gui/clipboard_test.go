@@ -296,6 +296,7 @@ func TestClipboardHistoryCopySkipsMarkMineAndSendClipUseDeliversWhenBusy(t *test
 	a.mobile.bump()
 	mtt := ui.NewTester(a.MobileView, 390, 844)
 	mtt.Frame()
+	mtt.Advance(500 * time.Millisecond)
 	mtt.Frame()
 	if err := mtt.Click(L.MobileCopy()); err != nil {
 		t.Fatalf("mobile clipboard history copy click: %v", err)

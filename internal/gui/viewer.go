@@ -2430,6 +2430,7 @@ func (v *viewer) barState() (bar, *hostActions, bool) {
 	if v.app != nil {
 		b.path = v.app.pathTo(v.device)
 		b.route = v.app.routeOf(v.device)
+		b.routeKind = v.app.routeKindOf(v.device)
 	}
 	return b, actions, control
 }
@@ -3006,6 +3007,9 @@ type bar struct {
 	path localapi.NetworkDevice
 	// route is the address the session takes, "" over the network.
 	route string
+	// routeKind classifies the session's active transport provenance
+	// ("kyokai", "assistant-easytier", "assistant-tailscale", "direct").
+	routeKind string
 	// paused: the engine refuses input as behind (media INPUT).
 	paused bool
 	// pq reports whether this session negotiated post-quantum key exchange
@@ -3773,6 +3777,12 @@ func viewPath(b bar, out bool) pathView {
 		tip = L.ViewerRelayedHint() + "\n\n" + tip
 	default:
 		p.word = L.ViewerPathDirect()
+	}
+	switch {
+	case strings.HasPrefix(b.routeKind, "assistant"):
+		tip = L.ViewerViaAssistant(routeSourceLabel(b.routeKind, "")) + "\n" + tip
+	case b.path.Source == "assistant":
+		tip = L.ViewerViaAssistant(routeSourceLabel(b.path.Source, b.path.NetworkKind)) + "\n" + tip
 	}
 	if out {
 		p.dot, p.delay = style.Palette.Danger, L.ViewerPathTimeout()

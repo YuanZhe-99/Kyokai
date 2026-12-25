@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo/plugins/loading"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 )
 
 // The sidebar's icons: original line drawings in one style (24×24,
@@ -411,6 +413,7 @@ const (
 	sizeHeading     float32 = 16
 	sizeTitle       float32 = 22
 	sizeDeviceID    float32 = 34
+	sizeNodeID      float32 = 23
 	navIconSize     float32 = 16 // the sidebar's icons
 	cardRadius      float32 = 12
 	cardPad         float32 = 16
@@ -647,7 +650,7 @@ func labelled(control func(), label string) {
 	})
 }
 
-// groupDigits writes a Device ID in groups of three: "482 916 735".
+// groupDigits writes a numeric Device ID in groups of three: "482 916 735".
 func groupDigits(id string) string {
 	out := make([]byte, 0, len(id)+len(id)/3)
 	for i := range len(id) {
@@ -657,6 +660,23 @@ func groupDigits(id string) string {
 		out = append(out, id[i])
 	}
 	return string(out)
+}
+
+// formatDeviceID formats a canonical 16-hex MyGo NodeID into four 4-hex groups
+// ("e4a9 1c08 7b3d 2f10") or a legacy 9-digit Kyokai 1.5 peer ID into three
+// 3-digit groups ("482 916 735").
+func formatDeviceID(id string) string {
+	return localapi.FormatNodeID(id)
+}
+
+// deviceIDFontSize picks the Home card Device ID font size so 19-character
+// 4x4 NodeIDs stay on one clean line without clipping while preserving the
+// larger scale for legacy 9-digit fallback IDs.
+func deviceIDFontSize(id string) float32 {
+	if len(formatDeviceID(id)) > 12 {
+		return sizeNodeID
+	}
+	return sizeDeviceID
 }
 
 // groupHex splits a fingerprint into groups of four for reading aloud.

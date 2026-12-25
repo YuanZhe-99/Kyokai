@@ -31,7 +31,8 @@
 
 ## 设备身份
 
-- **Ed25519 设备密钥**：由系统密码学随机源生成并保存在 `secrets.bin` 中。9 位**设备 ID**（`100 000 000–999 999 999`）由 `SHA-256("kyokai/device-id/v1" || ed25519_pub)` 的前 8 字节映射得到。设备 ID 仅用于查找，完整 SHA-256 公钥指纹才构成密码学身份。
+- **统一 `4x4` 设备 ID（`NodeID`）**：确定性的 64 位寻址标识（`16` 位小写十六进制字符，格式化为 `e4a9 1c08 7b3d 2f10`），由 `MyGo-Network/nodeid.LocalNodeID()` 计算（桌面端基于操作系统安装指纹计算 `HMAC-SHA256("mygo/node-id/v1", platform || "\x00" || parts...)[:8]`，若全零则将第 7 字节置为 `1`，在用户态与特权助手模式下完全一致；Android 端通过绑定 `ANDROID_ID` 并经 `MyGoCertAllowlist` 活动签名证书 SHA-256 核验的 `MyGoIdentityProvider`“最早时间戳优先”共识在支持该功能的同系列 MyGo 应用间保持一致）。密码学私钥绝不从 `NodeID` 派生。
+- **Ed25519 设备密钥与旧版 9 位兼容 ID**：由系统密码学随机源生成并保存在 `secrets.bin` 中。旧版 9 位兼容 ID（`100 000 000–999 999 999`，仅在设置中只读展示以兼容旧版控制端）由 `SHA-256("kyokai/device-id/v1" || ed25519_pub)` 的前 8 字节映射得到。`4x4` 设备 ID 与旧版 9 位 ID 均仅作寻址句柄，完整 SHA-256 公钥指纹与握手双签绑定才构成密码学身份。
 - **ML-DSA-65 设备密钥**：由 32 字节种子（`device_pq_key`，随加密身份备份一并导出）与 Ed25519 并行生成，其 SHA-256 指纹与 Ed25519 指纹并列展示在安全页面及 `kyokai status` 中。
 
 ## 后量子密码体系
@@ -91,6 +92,7 @@ Kyokai 将传统算法与 NIST FIPS 203 / FIPS 204 后量子算法混合部署�
 | 隧道背后的本机服务 | 未授权访问信任 localhost 的本地服务 | 每个服务独立权限且默认关闭自动授权；端口由被控端设定；macOS VNC UDP 媒体仅在核验 `RFB 003.889\n` 且确认目标端口归属 Apple 媒体守护进程后开放；双向有界缓冲；已保存密码限所有者/操作者读取 |
 | 登录密钥 | 证明重放或私钥泄露 | 证明对第 2 帧后的握手哈希与双方设备公钥签名；私钥常驻 `kyokai-core`；`keys.sign` 严格限定 RFC 4252 SSH 用户认证载荷与所有者/操作者权限；新 Kyokai 密钥仅允许 ML-DSA-65 |
 | 本地 API 与特权助手 | 本机其他用户操控引擎或篡改助手程序 | 内核对端凭据鉴权（仅操作者与本机 `kyokai` 组）；管理员独占程序与状态目录；单次读取并校验签名清单或 Apple 代码签名后再部署 |
+| 组网助手本地 IPC | 本机未受信任进程伪造桥接、窃取组网密钥或绕过被控端准入 | 与 EasyTier MyGo 的管理套接字 `ctl.sock` 严格隔离且零密钥暴露（在 `kyokai-core` 内单向计算 `SHA-256("mygo-netkey-pub\x00" \|\| netkey)[:16]`——16 字节 / 32 位小写十六进制——作为 `PublicNetID`）；Android `BridgeService` 与 `MyGoIdentityProvider` 强制校验 `GET_SIGNING_CERTIFICATES` 活动签名 SHA-256 白名单（拒绝 `hasMultipleSigners`）；经组网助手承载的连接均执行完整 Noise XX + ML-KEM-1024 端到端认证与逐权限准入 |
 | 会话代理 | 冒充代理/助手提权注入或向特权进程投喂恶意媒体 | Windows 随机单实例 SYSTEM 专属命名管道或 Unix root 套接字（校验进程路径与活动座席 UID）；特权助手绝不解码远程音视频或剪贴板图片 |
 | 剪贴板文件 | 路径穿越、覆盖已有文件、撑爆磁盘或以特权身份读文件 | 独立 `files` 权限；严格校验相对路径；1,000 项 / 1 GiB 上限；写入会话专属隔离目录并在断连时删除；Windows 助手模拟控制台用户；macOS/Linux root 助手禁用文件共享 |
 | 被控端用户主导权 | 控制端利用键鼠屏蔽或隐私模式锁死本机用户 | 两者均需 `control-input` 且随会话自动解除，本机用户随时可按 `Ctrl+Alt+Shift+Esc` 或 `Ctrl+Alt+Del` 立即恢复 |

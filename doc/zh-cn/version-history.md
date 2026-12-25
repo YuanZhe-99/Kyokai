@@ -1,5 +1,16 @@
 # 版本历史
 
+## 1.6.0（2026-12-24）
+
+- **统一 `4x4` `NodeID`、线缆双签 `"node-id"` 握手扩展与原位自动升级（`kyokai-core`、`internal/*`、`locales`）**：
+  - 将主页、设备卡片、查看器标题栏、被控端入站确认卡片、系统托盘、Android 控制端页面及 `kyokai` 命令行（`kyokai id`）的主设备 ID 切换为确定性的 16 位十六进制 `4x4` `NodeID`（`e4a9 1c08 7b3d 2f10`，桌面端经 `MyGo-Network/nodeid.LocalNodeID()` 跨用户态与特权助手保持一致，Android 端通过经活动签名证书校验的 `MyGoIdentityProvider`“最早时间戳优先”共识达成一致）。`secrets.bin` 中的 `Ed25519`、`ML-DSA-65` 密钥与 `opaque_permanent` 保持原样不变，只读的 9 位**旧版兼容 ID**（`kyokai id --legacy`）移至**设置 › 安全与隐私**。
+  - 新增向后兼容的线缆协议 10 能力标记 `"node-id"`，使用 `Ed25519`（`mygo_node_id_sig`）与 `ML-DSA-65`（`mygo_node_id_pq_sig`）双重签名绑定 `mygo_node_id`；支持 `MyGo-Network/nodeid.ParseTarget` 单框解析 `4x4` `NodeID`、9 位旧版 ID 与直接 IP/域名地址，并在握手核验后对 `known_hosts`、`saved.<id>`、`saved_password.<id>`、`trusted_devices` 与 `gui.json` 设备偏好执行原位原子升级（`promoted_ids`；[identity-and-access.md](identity-and-access.md)、[protocol.md](protocol.md)）。
+- **EasyTier MyGo 组网助手接入、重复组网仲裁与纯净直连地址（`kyokai-core`、`internal/engine`、`internal/androidhost`、`internal/gui`、`internal/ctl`）**：
+  - 新增**通过 EasyTier MyGo 组网助手接入**（`UseAppAssistant`，默认开启，持久化于 `assistant.json`，命令行 `kyokai assistant`），经 `mygo-netbridge/v1` 本地 IPC（桌面 `bridge.sock`、Android `BridgeService` Binder 五参数 `Os.socketpair`）自动共享运行中的 EasyTier 与 Tailscale 网络——同时支持系统 TUN/VPN（关闭**接受地址直接连接**时仅绑定融合模式 `127.0.0.1:47310` 回环与独立 TUN `overlay_local_ips` 并对空 `overlay_cidrs` 失效关闭，零物理网卡暴露）以及免 TUN 用户态与 Android **无系统 VPN 协同模式**（基于回环 RFC 1928 SOCKS5 `CONNECT` + 双模式 `UDP ASSOCIATE` 的 `socks5.rs` + `UdpHub` 完整承载 QUIC-BBR 与 KCP-Turbo）、桌面 `:47310` 服务注册、入站虚拟流转发与待机唤醒租约（[networking.md](networking.md)、[gui.md](gui.md)）。
+  - 新增零密钥跨 FFI 的 `PublicNetID`（`[:16]`）重复组网仲裁（`MyGo-Network/arbitrator`，以 3 秒断开防抖自动暂停重叠自建 EasyTier 网络，桌面端可选保留 `KeepLegacyHostBroadcast` 被动 1.5 主机名广播），以及 `MyGo-Network/netaddr` 对代理 TUN、`198.18.0.0/15` Fake-IP、蜂窝 CGNAT 与 `100.100.100.2` 融合哨兵地址的过滤与 `.local`、`.ts.net`、`.et.net`、`.mygo.internal` 的 Hub DNS / MagicDNS 直查解析。
+- 核心 ABI 11、本地 API 2、会话协议 10 与既有身份存储保持向后兼容。Android 使用 `versionCode = 10600`。
+- 上游于 2026-12-24 检查：更新 MyGo v1.0.0-beta.15 → v1.0.0-beta.16、MyGo-UI v0.1.1 → v0.1.2、MyGo-Helper v0.1.0 → v0.1.1，新增 MyGo-Network v0.1.2（`golang.org/x/mod` v0.44.0，已同步更新 `THIRD_PARTY_NOTICES.md` MIT 声明）；检查未变更：Go 1.27.5、EasyTier v2.7.2（`2d5d1c9`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16（`5d4a3dc`）、smoltcp 0.14.0。
+
 ## 1.5.4（2026-12-23）
 
 - 将内嵌 EasyTier 从 v2.7.1 预发布版（`0d9c52b`）升级至 v2.7.2 正式版（`2d5d1c9`），同步更新 Windows `protoc` 构建适配脚本（`scripts/core-cargo.sh`），并随 `easytier-proto` 的 `zip` 构建依赖移除 `zstd` 特性，清理 `core/deny.toml` 中已失效的 `zstd` 告警忽略项与 `bzip2-1.0.6` 许可项。

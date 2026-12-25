@@ -408,7 +408,7 @@ func m3StatusChip(mc mobileColors, key, text string, col s.Color, clickable bool
 	pill.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.Background(col), s.NoShrink(true))
-			ui.Text(text).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true), s.MaxWidth(homeCardMinW/2))
+			ui.Text(text).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true), s.MaxWidth(280))
 		})
 	})
 	return pill

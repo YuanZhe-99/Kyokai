@@ -553,6 +553,198 @@ func (msgs Messages) AppearanceLight() string {
 	return Catalog.Format(msgs.locale, "AppearanceLight", nil)
 }
 
+// AssistantAbout says "Share active EasyTier and Tailscale networks from EasyTier MyGo automatically without duplicating connections."
+// in the language the app shows.
+func AssistantAbout() string {
+	return Catalog.Say("AssistantAbout", nil)
+}
+
+// AssistantAbout says "Share active EasyTier and Tailscale networks from EasyTier MyGo automatically without duplicating connections."
+// in the language of msgs.
+func (msgs Messages) AssistantAbout() string {
+	return Catalog.Format(msgs.locale, "AssistantAbout", nil)
+}
+
+// AssistantAndroidNoVPN says "No-system-VPN coexistence mode"
+// in the language the app shows.
+func AssistantAndroidNoVPN() string {
+	return Catalog.Say("AssistantAndroidNoVPN", nil)
+}
+
+// AssistantAndroidNoVPN says "No-system-VPN coexistence mode"
+// in the language of msgs.
+func (msgs Messages) AssistantAndroidNoVPN() string {
+	return Catalog.Format(msgs.locale, "AssistantAndroidNoVPN", nil)
+}
+
+// AssistantAndroidNoVPNHint says "Connecting through EasyTier MyGo in userspace without occupying Android's system VPN slot, so third-party VPN apps co…"
+// in the language the app shows.
+func AssistantAndroidNoVPNHint() string {
+	return Catalog.Say("AssistantAndroidNoVPNHint", nil)
+}
+
+// AssistantAndroidNoVPNHint says "Connecting through EasyTier MyGo in userspace without occupying Android's system VPN slot, so third-party VPN apps co…"
+// in the language of msgs.
+func (msgs Messages) AssistantAndroidNoVPNHint() string {
+	return Catalog.Format(msgs.locale, "AssistantAndroidNoVPNHint", nil)
+}
+
+// AssistantHint says "When EasyTier MyGo is running on this device with App Network Assistant enabled, Kyokai shares its connected EasyTier…"
+// in the language the app shows.
+func AssistantHint() string {
+	return Catalog.Say("AssistantHint", nil)
+}
+
+// AssistantHint says "When EasyTier MyGo is running on this device with App Network Assistant enabled, Kyokai shares its connected EasyTier…"
+// in the language of msgs.
+func (msgs Messages) AssistantHint() string {
+	return Catalog.Format(msgs.locale, "AssistantHint", nil)
+}
+
+// AssistantKindEasyTier says "EasyTier"
+// in the language the app shows.
+func AssistantKindEasyTier() string {
+	return Catalog.Say("AssistantKindEasyTier", nil)
+}
+
+// AssistantKindEasyTier says "EasyTier"
+// in the language of msgs.
+func (msgs Messages) AssistantKindEasyTier() string {
+	return Catalog.Format(msgs.locale, "AssistantKindEasyTier", nil)
+}
+
+// AssistantKindTailscale says "Tailscale"
+// in the language the app shows.
+func AssistantKindTailscale() string {
+	return Catalog.Say("AssistantKindTailscale", nil)
+}
+
+// AssistantKindTailscale says "Tailscale"
+// in the language of msgs.
+func (msgs Messages) AssistantKindTailscale() string {
+	return Catalog.Format(msgs.locale, "AssistantKindTailscale", nil)
+}
+
+// AssistantNetworkOffline says "Disconnected"
+// in the language the app shows.
+func AssistantNetworkOffline() string {
+	return Catalog.Say("AssistantNetworkOffline", nil)
+}
+
+// AssistantNetworkOffline says "Disconnected"
+// in the language of msgs.
+func (msgs Messages) AssistantNetworkOffline() string {
+	return Catalog.Format(msgs.locale, "AssistantNetworkOffline", nil)
+}
+
+// AssistantNoSharedNetworks says "Connected to EasyTier MyGo, with no active shared network yet."
+// in the language the app shows.
+func AssistantNoSharedNetworks() string {
+	return Catalog.Say("AssistantNoSharedNetworks", nil)
+}
+
+// AssistantNoSharedNetworks says "Connected to EasyTier MyGo, with no active shared network yet."
+// in the language of msgs.
+func (msgs Messages) AssistantNoSharedNetworks() string {
+	return Catalog.Format(msgs.locale, "AssistantNoSharedNetworks", nil)
+}
+
+// AssistantNotDetectedHint says "No running EasyTier MyGo detected; using Kyokai's own networks or direct addresses below."
+// in the language the app shows.
+func AssistantNotDetectedHint() string {
+	return Catalog.Say("AssistantNotDetectedHint", nil)
+}
+
+// AssistantNotDetectedHint says "No running EasyTier MyGo detected; using Kyokai's own networks or direct addresses below."
+// in the language of msgs.
+func (msgs Messages) AssistantNotDetectedHint() string {
+	return Catalog.Format(msgs.locale, "AssistantNotDetectedHint", nil)
+}
+
+// AssistantPeerCount says "{count, plural, one {# peer} other {# peers}}"
+// in the language the app shows.
+func AssistantPeerCount(count int) string {
+	return Catalog.Say("AssistantPeerCount", map[string]any{"count": count})
+}
+
+// AssistantPeerCount says "{count, plural, one {# peer} other {# peers}}"
+// in the language of msgs.
+func (msgs Messages) AssistantPeerCount(count int) string {
+	return Catalog.Format(msgs.locale, "AssistantPeerCount", map[string]any{"count": count})
+}
+
+// AssistantSectionTitle says "EasyTier MyGo App Network Assistant"
+// in the language the app shows.
+func AssistantSectionTitle() string {
+	return Catalog.Say("AssistantSectionTitle", nil)
+}
+
+// AssistantSectionTitle says "EasyTier MyGo App Network Assistant"
+// in the language of msgs.
+func (msgs Messages) AssistantSectionTitle() string {
+	return Catalog.Format(msgs.locale, "AssistantSectionTitle", nil)
+}
+
+// AssistantSharedNetworks says "Shared networks"
+// in the language the app shows.
+func AssistantSharedNetworks() string {
+	return Catalog.Say("AssistantSharedNetworks", nil)
+}
+
+// AssistantSharedNetworks says "Shared networks"
+// in the language of msgs.
+func (msgs Messages) AssistantSharedNetworks() string {
+	return Catalog.Format(msgs.locale, "AssistantSharedNetworks", nil)
+}
+
+// AssistantStatusConnected says "{count, plural, =0 {Connected to Assistant} one {Connected to Assistant · # shared network} other {Connected to Assi…"
+// in the language the app shows.
+func AssistantStatusConnected(count int) string {
+	return Catalog.Say("AssistantStatusConnected", map[string]any{"count": count})
+}
+
+// AssistantStatusConnected says "{count, plural, =0 {Connected to Assistant} one {Connected to Assistant · # shared network} other {Connected to Assi…"
+// in the language of msgs.
+func (msgs Messages) AssistantStatusConnected(count int) string {
+	return Catalog.Format(msgs.locale, "AssistantStatusConnected", map[string]any{"count": count})
+}
+
+// AssistantStatusNotDetected says "Not detected"
+// in the language the app shows.
+func AssistantStatusNotDetected() string {
+	return Catalog.Say("AssistantStatusNotDetected", nil)
+}
+
+// AssistantStatusNotDetected says "Not detected"
+// in the language of msgs.
+func (msgs Messages) AssistantStatusNotDetected() string {
+	return Catalog.Format(msgs.locale, "AssistantStatusNotDetected", nil)
+}
+
+// AssistantStatusOff says "Off"
+// in the language the app shows.
+func AssistantStatusOff() string {
+	return Catalog.Say("AssistantStatusOff", nil)
+}
+
+// AssistantStatusOff says "Off"
+// in the language of msgs.
+func (msgs Messages) AssistantStatusOff() string {
+	return Catalog.Format(msgs.locale, "AssistantStatusOff", nil)
+}
+
+// AssistantTitle says "Connect via EasyTier MyGo App Network Assistant"
+// in the language the app shows.
+func AssistantTitle() string {
+	return Catalog.Say("AssistantTitle", nil)
+}
+
+// AssistantTitle says "Connect via EasyTier MyGo App Network Assistant"
+// in the language of msgs.
+func (msgs Messages) AssistantTitle() string {
+	return Catalog.Format(msgs.locale, "AssistantTitle", nil)
+}
+
 // AutoInstallDaily says "Every day at"
 // in the language the app shows.
 func AutoInstallDaily() string {
@@ -949,25 +1141,25 @@ func (msgs Messages) ConnectIdentifying() string {
 	return Catalog.Format(msgs.locale, "ConnectIdentifying", nil)
 }
 
-// ConnectNeedsNetwork says "To connect by Device ID, join a network on the Network page first. An IP address or domain name works without one."
+// ConnectNeedsNetwork says "To connect by Device ID, connect via EasyTier MyGo App Network Assistant or join a network on the Network page. An IP…"
 // in the language the app shows.
 func ConnectNeedsNetwork() string {
 	return Catalog.Say("ConnectNeedsNetwork", nil)
 }
 
-// ConnectNeedsNetwork says "To connect by Device ID, join a network on the Network page first. An IP address or domain name works without one."
+// ConnectNeedsNetwork says "To connect by Device ID, connect via EasyTier MyGo App Network Assistant or join a network on the Network page. An IP…"
 // in the language of msgs.
 func (msgs Messages) ConnectNeedsNetwork() string {
 	return Catalog.Format(msgs.locale, "ConnectNeedsNetwork", nil)
 }
 
-// ConnectPlaceholder says "Device ID or address"
+// ConnectPlaceholder says "Device ID (4×4), legacy ID, or address"
 // in the language the app shows.
 func ConnectPlaceholder() string {
 	return Catalog.Say("ConnectPlaceholder", nil)
 }
 
-// ConnectPlaceholder says "Device ID or address"
+// ConnectPlaceholder says "Device ID (4×4), legacy ID, or address"
 // in the language of msgs.
 func (msgs Messages) ConnectPlaceholder() string {
 	return Catalog.Format(msgs.locale, "ConnectPlaceholder", nil)
@@ -2413,6 +2605,30 @@ func (msgs Messages) IdentityIDAbout() string {
 	return Catalog.Format(msgs.locale, "IdentityIDAbout", nil)
 }
 
+// IdentityLegacyID says "Legacy 1.5 Device ID"
+// in the language the app shows.
+func IdentityLegacyID() string {
+	return Catalog.Say("IdentityLegacyID", nil)
+}
+
+// IdentityLegacyID says "Legacy 1.5 Device ID"
+// in the language of msgs.
+func (msgs Messages) IdentityLegacyID() string {
+	return Catalog.Format(msgs.locale, "IdentityLegacyID", nil)
+}
+
+// IdentityLegacyIDAbout says "Retained solely so un-upgraded Kyokai 1.5 controllers can still connect to this host."
+// in the language the app shows.
+func IdentityLegacyIDAbout() string {
+	return Catalog.Say("IdentityLegacyIDAbout", nil)
+}
+
+// IdentityLegacyIDAbout says "Retained solely so un-upgraded Kyokai 1.5 controllers can still connect to this host."
+// in the language of msgs.
+func (msgs Messages) IdentityLegacyIDAbout() string {
+	return Catalog.Format(msgs.locale, "IdentityLegacyIDAbout", nil)
+}
+
 // IdentityPQFingerprint says "Post-quantum fingerprint"
 // in the language the app shows.
 func IdentityPQFingerprint() string {
@@ -3349,13 +3565,13 @@ func (msgs Messages) MobileConnect() string {
 	return Catalog.Format(msgs.locale, "MobileConnect", nil)
 }
 
-// MobileConnectHint says "Device ID, name or address"
+// MobileConnectHint says "Device ID (4×4), legacy ID, or address"
 // in the language the app shows.
 func MobileConnectHint() string {
 	return Catalog.Say("MobileConnectHint", nil)
 }
 
-// MobileConnectHint says "Device ID, name or address"
+// MobileConnectHint says "Device ID (4×4), legacy ID, or address"
 // in the language of msgs.
 func (msgs Messages) MobileConnectHint() string {
 	return Catalog.Format(msgs.locale, "MobileConnectHint", nil)
@@ -6937,6 +7153,30 @@ func (msgs Messages) NetworkConnecting() string {
 	return Catalog.Format(msgs.locale, "NetworkConnecting", nil)
 }
 
+// NetworkDelegatedAbout says "Paused locally because EasyTier MyGo already connects this network."
+// in the language the app shows.
+func NetworkDelegatedAbout() string {
+	return Catalog.Say("NetworkDelegatedAbout", nil)
+}
+
+// NetworkDelegatedAbout says "Paused locally because EasyTier MyGo already connects this network."
+// in the language of msgs.
+func (msgs Messages) NetworkDelegatedAbout() string {
+	return Catalog.Format(msgs.locale, "NetworkDelegatedAbout", nil)
+}
+
+// NetworkDelegatedBadge says "Managed by EasyTier MyGo"
+// in the language the app shows.
+func NetworkDelegatedBadge() string {
+	return Catalog.Say("NetworkDelegatedBadge", nil)
+}
+
+// NetworkDelegatedBadge says "Managed by EasyTier MyGo"
+// in the language of msgs.
+func (msgs Messages) NetworkDelegatedBadge() string {
+	return Catalog.Format(msgs.locale, "NetworkDelegatedBadge", nil)
+}
+
 // NetworkDeviceCount says "{count, plural, =0 {No Kyokai devices} one {# Kyokai device} other {# Kyokai devices}}"
 // in the language the app shows.
 func NetworkDeviceCount(count int) string {
@@ -7297,6 +7537,54 @@ func (msgs Messages) NetworkLatencyFirstHint() string {
 	return Catalog.Format(msgs.locale, "NetworkLatencyFirstHint", nil)
 }
 
+// NetworkLegacyBroadcast says "Broadcast standalone hostname to Kyokai 1.5 clients"
+// in the language the app shows.
+func NetworkLegacyBroadcast() string {
+	return Catalog.Say("NetworkLegacyBroadcast", nil)
+}
+
+// NetworkLegacyBroadcast says "Broadcast standalone hostname to Kyokai 1.5 clients"
+// in the language of msgs.
+func (msgs Messages) NetworkLegacyBroadcast() string {
+	return Catalog.Format(msgs.locale, "NetworkLegacyBroadcast", nil)
+}
+
+// NetworkLegacyBroadcastAbout says "Keep a passive local node on overlapping networks so un-upgraded Kyokai 1.5 controllers can still find this host."
+// in the language the app shows.
+func NetworkLegacyBroadcastAbout() string {
+	return Catalog.Say("NetworkLegacyBroadcastAbout", nil)
+}
+
+// NetworkLegacyBroadcastAbout says "Keep a passive local node on overlapping networks so un-upgraded Kyokai 1.5 controllers can still find this host."
+// in the language of msgs.
+func (msgs Messages) NetworkLegacyBroadcastAbout() string {
+	return Catalog.Format(msgs.locale, "NetworkLegacyBroadcastAbout", nil)
+}
+
+// NetworkLegacyBroadcastBadge says "Legacy 1.5 broadcast"
+// in the language the app shows.
+func NetworkLegacyBroadcastBadge() string {
+	return Catalog.Say("NetworkLegacyBroadcastBadge", nil)
+}
+
+// NetworkLegacyBroadcastBadge says "Legacy 1.5 broadcast"
+// in the language of msgs.
+func (msgs Messages) NetworkLegacyBroadcastBadge() string {
+	return Catalog.Format(msgs.locale, "NetworkLegacyBroadcastBadge", nil)
+}
+
+// NetworkLegacyBroadcastHint says "On by default on desktops. Once all devices connecting to this computer have upgraded past Kyokai 1.5, you can turn t…"
+// in the language the app shows.
+func NetworkLegacyBroadcastHint() string {
+	return Catalog.Say("NetworkLegacyBroadcastHint", nil)
+}
+
+// NetworkLegacyBroadcastHint says "On by default on desktops. Once all devices connecting to this computer have upgraded past Kyokai 1.5, you can turn t…"
+// in the language of msgs.
+func (msgs Messages) NetworkLegacyBroadcastHint() string {
+	return Catalog.Format(msgs.locale, "NetworkLegacyBroadcastHint", nil)
+}
+
 // NetworkListenPort says "port {port}"
 // in the language the app shows.
 func NetworkListenPort(port string) string {
@@ -7321,13 +7609,13 @@ func (msgs Messages) NetworkName() string {
 	return Catalog.Format(msgs.locale, "NetworkName", nil)
 }
 
-// NetworkNone says "No network yet. Add one to reach other devices by their Device ID."
+// NetworkNone says "No Kyokai network yet. Add one below, or connect via EasyTier MyGo App Network Assistant above."
 // in the language the app shows.
 func NetworkNone() string {
 	return Catalog.Say("NetworkNone", nil)
 }
 
-// NetworkNone says "No network yet. Add one to reach other devices by their Device ID."
+// NetworkNone says "No Kyokai network yet. Add one below, or connect via EasyTier MyGo App Network Assistant above."
 // in the language of msgs.
 func (msgs Messages) NetworkNone() string {
 	return Catalog.Format(msgs.locale, "NetworkNone", nil)
@@ -7379,6 +7667,18 @@ func NetworkOptionsHint() string {
 // in the language of msgs.
 func (msgs Messages) NetworkOptionsHint() string {
 	return Catalog.Format(msgs.locale, "NetworkOptionsHint", nil)
+}
+
+// NetworkOwnTitle says "Kyokai's own networks"
+// in the language the app shows.
+func NetworkOwnTitle() string {
+	return Catalog.Say("NetworkOwnTitle", nil)
+}
+
+// NetworkOwnTitle says "Kyokai's own networks"
+// in the language of msgs.
+func (msgs Messages) NetworkOwnTitle() string {
+	return Catalog.Format(msgs.locale, "NetworkOwnTitle", nil)
 }
 
 // NetworkRemoveConfirm says "Remove {name}? Kyokai leaves this network and forgets its servers, network name and secret."
@@ -7487,6 +7787,30 @@ func NetworkSummary(joined int, online int) string {
 // in the language of msgs.
 func (msgs Messages) NetworkSummary(joined int, online int) string {
 	return Catalog.Format(msgs.locale, "NetworkSummary", map[string]any{"joined": joined, "online": online})
+}
+
+// NetworkSummaryAssistantAndOwn says "Assistant: {shared} shared · Kyokai networks: {online} of {joined} connected."
+// in the language the app shows.
+func NetworkSummaryAssistantAndOwn(shared int, online int, joined int) string {
+	return Catalog.Say("NetworkSummaryAssistantAndOwn", map[string]any{"shared": shared, "online": online, "joined": joined})
+}
+
+// NetworkSummaryAssistantAndOwn says "Assistant: {shared} shared · Kyokai networks: {online} of {joined} connected."
+// in the language of msgs.
+func (msgs Messages) NetworkSummaryAssistantAndOwn(shared int, online int, joined int) string {
+	return Catalog.Format(msgs.locale, "NetworkSummaryAssistantAndOwn", map[string]any{"shared": shared, "online": online, "joined": joined})
+}
+
+// NetworkSummaryAssistantOnly says "{shared, plural, =0 {Connected via EasyTier MyGo App Network Assistant.} one {Connected via EasyTier MyGo · # shared…"
+// in the language the app shows.
+func NetworkSummaryAssistantOnly(shared int) string {
+	return Catalog.Say("NetworkSummaryAssistantOnly", map[string]any{"shared": shared})
+}
+
+// NetworkSummaryAssistantOnly says "{shared, plural, =0 {Connected via EasyTier MyGo App Network Assistant.} one {Connected via EasyTier MyGo · # shared…"
+// in the language of msgs.
+func (msgs Messages) NetworkSummaryAssistantOnly(shared int) string {
+	return Catalog.Format(msgs.locale, "NetworkSummaryAssistantOnly", map[string]any{"shared": shared})
 }
 
 // NetworkSummaryNone says "Not in any network yet."
@@ -8485,13 +8809,13 @@ func (msgs Messages) PickOpenKind(kind string) string {
 	return Catalog.Format(msgs.locale, "PickOpenKind", map[string]any{"kind": kind})
 }
 
-// PickSearch says "Name, Device ID or address"
+// PickSearch says "Name, Device ID, legacy ID, or address"
 // in the language the app shows.
 func PickSearch() string {
 	return Catalog.Say("PickSearch", nil)
 }
 
-// PickSearch says "Name, Device ID or address"
+// PickSearch says "Name, Device ID, legacy ID, or address"
 // in the language of msgs.
 func (msgs Messages) PickSearch() string {
 	return Catalog.Format(msgs.locale, "PickSearch", nil)
@@ -8543,42 +8867,6 @@ func PointerLockReset() string {
 // in the language of msgs.
 func (msgs Messages) PointerLockReset() string {
 	return Catalog.Format(msgs.locale, "PointerLockReset", nil)
-}
-
-// ProtectedAbout says "Locks settings and outgoing connections until the permanent password turns it off."
-// in the language the app shows.
-func ProtectedAbout() string {
-	return Catalog.Say("ProtectedAbout", nil)
-}
-
-// ProtectedAbout says "Locks settings and outgoing connections until the permanent password turns it off."
-// in the language of msgs.
-func (msgs Messages) ProtectedAbout() string {
-	return Catalog.Format(msgs.locale, "ProtectedAbout", nil)
-}
-
-// ProtectedConfirm says "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password t…"
-// in the language the app shows.
-func ProtectedConfirm() string {
-	return Catalog.Say("ProtectedConfirm", nil)
-}
-
-// ProtectedConfirm says "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password t…"
-// in the language of msgs.
-func (msgs Messages) ProtectedConfirm() string {
-	return Catalog.Format(msgs.locale, "ProtectedConfirm", nil)
-}
-
-// ProtectedHint says "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and secur…"
-// in the language the app shows.
-func ProtectedHint() string {
-	return Catalog.Say("ProtectedHint", nil)
-}
-
-// ProtectedHint says "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and secur…"
-// in the language of msgs.
-func (msgs Messages) ProtectedHint() string {
-	return Catalog.Format(msgs.locale, "ProtectedHint", nil)
 }
 
 // ProfileEditorAddMain says "Put a pane in the main window"
@@ -9445,6 +9733,42 @@ func (msgs Messages) ProfilesSwitch() string {
 	return Catalog.Format(msgs.locale, "ProfilesSwitch", nil)
 }
 
+// ProtectedAbout says "Locks settings and outgoing connections until the permanent password turns it off."
+// in the language the app shows.
+func ProtectedAbout() string {
+	return Catalog.Say("ProtectedAbout", nil)
+}
+
+// ProtectedAbout says "Locks settings and outgoing connections until the permanent password turns it off."
+// in the language of msgs.
+func (msgs Messages) ProtectedAbout() string {
+	return Catalog.Format(msgs.locale, "ProtectedAbout", nil)
+}
+
+// ProtectedConfirm says "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password t…"
+// in the language the app shows.
+func ProtectedConfirm() string {
+	return Catalog.Say("ProtectedConfirm", nil)
+}
+
+// ProtectedConfirm says "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password t…"
+// in the language of msgs.
+func (msgs Messages) ProtectedConfirm() string {
+	return Catalog.Format(msgs.locale, "ProtectedConfirm", nil)
+}
+
+// ProtectedHint says "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and secur…"
+// in the language the app shows.
+func ProtectedHint() string {
+	return Catalog.Say("ProtectedHint", nil)
+}
+
+// ProtectedHint says "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and secur…"
+// in the language of msgs.
+func (msgs Messages) ProtectedHint() string {
+	return Catalog.Format(msgs.locale, "ProtectedHint", nil)
+}
+
 // ProtectedNeedsPermanent says "Set a permanent password in Access first."
 // in the language the app shows.
 func ProtectedNeedsPermanent() string {
@@ -9889,6 +10213,42 @@ func (msgs Messages) RouteAddresses() string {
 	return Catalog.Format(msgs.locale, "RouteAddresses", nil)
 }
 
+// RouteAssistant says "EasyTier MyGo"
+// in the language the app shows.
+func RouteAssistant() string {
+	return Catalog.Say("RouteAssistant", nil)
+}
+
+// RouteAssistant says "EasyTier MyGo"
+// in the language of msgs.
+func (msgs Messages) RouteAssistant() string {
+	return Catalog.Format(msgs.locale, "RouteAssistant", nil)
+}
+
+// RouteAssistantEasyTier says "EasyTier MyGo (EasyTier)"
+// in the language the app shows.
+func RouteAssistantEasyTier() string {
+	return Catalog.Say("RouteAssistantEasyTier", nil)
+}
+
+// RouteAssistantEasyTier says "EasyTier MyGo (EasyTier)"
+// in the language of msgs.
+func (msgs Messages) RouteAssistantEasyTier() string {
+	return Catalog.Format(msgs.locale, "RouteAssistantEasyTier", nil)
+}
+
+// RouteAssistantTailscale says "EasyTier MyGo (Tailscale)"
+// in the language the app shows.
+func RouteAssistantTailscale() string {
+	return Catalog.Say("RouteAssistantTailscale", nil)
+}
+
+// RouteAssistantTailscale says "EasyTier MyGo (Tailscale)"
+// in the language of msgs.
+func (msgs Messages) RouteAssistantTailscale() string {
+	return Catalog.Format(msgs.locale, "RouteAssistantTailscale", nil)
+}
+
 // RouteAuto says "Auto"
 // in the language the app shows.
 func RouteAuto() string {
@@ -10141,30 +10501,6 @@ func (msgs Messages) RunModeChanged() string {
 	return Catalog.Format(msgs.locale, "RunModeChanged", nil)
 }
 
-// RunModeSaveFailed says "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again."
-// in the language the app shows.
-func RunModeSaveFailed() string {
-	return Catalog.Say("RunModeSaveFailed", nil)
-}
-
-// RunModeSaveFailed says "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again."
-// in the language of msgs.
-func (msgs Messages) RunModeSaveFailed() string {
-	return Catalog.Format(msgs.locale, "RunModeSaveFailed", nil)
-}
-
-// RunModeServiceFailed says "Your Device ID moved. Check the helper and the active mode in Settings before retrying."
-// in the language the app shows.
-func RunModeServiceFailed() string {
-	return Catalog.Say("RunModeServiceFailed", nil)
-}
-
-// RunModeServiceFailed says "Your Device ID moved. Check the helper and the active mode in Settings before retrying."
-// in the language of msgs.
-func (msgs Messages) RunModeServiceFailed() string {
-	return Catalog.Format(msgs.locale, "RunModeServiceFailed", nil)
-}
-
 // RunModeFollow says "Follow Kyokai"
 // in the language the app shows.
 func RunModeFollow() string {
@@ -10331,6 +10667,30 @@ func RunModeReplaceIdentity() string {
 // in the language of msgs.
 func (msgs Messages) RunModeReplaceIdentity() string {
 	return Catalog.Format(msgs.locale, "RunModeReplaceIdentity", nil)
+}
+
+// RunModeSaveFailed says "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again."
+// in the language the app shows.
+func RunModeSaveFailed() string {
+	return Catalog.Say("RunModeSaveFailed", nil)
+}
+
+// RunModeSaveFailed says "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again."
+// in the language of msgs.
+func (msgs Messages) RunModeSaveFailed() string {
+	return Catalog.Format(msgs.locale, "RunModeSaveFailed", nil)
+}
+
+// RunModeServiceFailed says "Your Device ID moved. Check the helper and the active mode in Settings before retrying."
+// in the language the app shows.
+func RunModeServiceFailed() string {
+	return Catalog.Say("RunModeServiceFailed", nil)
+}
+
+// RunModeServiceFailed says "Your Device ID moved. Check the helper and the active mode in Settings before retrying."
+// in the language of msgs.
+func (msgs Messages) RunModeServiceFailed() string {
+	return Catalog.Format(msgs.locale, "RunModeServiceFailed", nil)
 }
 
 // RunModeSwitch says "Switch"
@@ -16235,6 +16595,18 @@ func ViewerUnsupported(codec string) string {
 // in the language of msgs.
 func (msgs Messages) ViewerUnsupported(codec string) string {
 	return Catalog.Format(msgs.locale, "ViewerUnsupported", map[string]any{"codec": codec})
+}
+
+// ViewerViaAssistant says "Routed via {via}"
+// in the language the app shows.
+func ViewerViaAssistant(via string) string {
+	return Catalog.Say("ViewerViaAssistant", map[string]any{"via": via})
+}
+
+// ViewerViaAssistant says "Routed via {via}"
+// in the language of msgs.
+func (msgs Messages) ViewerViaAssistant(via string) string {
+	return Catalog.Format(msgs.locale, "ViewerViaAssistant", map[string]any{"via": via})
 }
 
 // ViewerVirtualRetina says "Virtual Retina display"

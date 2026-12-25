@@ -226,7 +226,7 @@ impl ByAddress {
 }
 
 /// Reads `a.b.c.d/n`, `v6/n` or a single address (a full-length prefix).
-fn parse_range(range: &str) -> Option<(IpAddr, u8)> {
+pub(crate) fn parse_range(range: &str) -> Option<(IpAddr, u8)> {
     let (ip, len) = match range.split_once('/') {
         Some((ip, len)) => (ip.parse::<IpAddr>().ok()?, len.parse::<u8>().ok()?),
         None => {
@@ -239,7 +239,7 @@ fn parse_range(range: &str) -> Option<(IpAddr, u8)> {
 }
 
 /// Whether `ip` lies in the network `net`/`len` (both of one family).
-fn in_range(net: IpAddr, len: u8, ip: IpAddr) -> bool {
+pub(crate) fn in_range(net: IpAddr, len: u8, ip: IpAddr) -> bool {
     match (net, ip) {
         (IpAddr::V4(n), IpAddr::V4(i)) => {
             let mask = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
@@ -251,6 +251,13 @@ fn in_range(net: IpAddr, len: u8, ip: IpAddr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Reports whether `ip` (after canonicalizing IPv4-mapped IPv6) falls inside
+/// any parsed `(net, prefix_len)` CIDR range.
+pub(crate) fn ip_in_parsed_ranges(ip: IpAddr, ranges: &[(IpAddr, u8)]) -> bool {
+    let ip = ip.to_canonical();
+    ranges.iter().any(|&(net, len)| in_range(net, len, ip))
 }
 
 /// Which of the host's passwords open it (Permissions, "Passwords and
@@ -326,6 +333,10 @@ const MAX_RECENT: usize = 8;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Trusted {
     pub device_id: String,
+    /// Legacy 9-digit Device ID derived from the controller's Ed25519 key when
+    /// `device_id` displays a unified 16-hex `NodeID`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_id: Option<String>,
     /// Unix seconds.
     pub first: u64,
     pub last: u64,
@@ -377,6 +388,11 @@ pub struct KnownHost {
     /// post-quantum authenticated handshake (`pq-identity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pq_key: Option<String>,
+    /// Legacy 9-digit Device ID derived from `key` (`identity::device_id`),
+    /// kept when this host is keyed by its unified 16-hex `NodeID` so dialing
+    /// by either ID resolves to the single unified record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_id: Option<String>,
 }
 
 /// Most addresses a known host keeps.
@@ -696,6 +712,10 @@ pub struct Access {
     /// changes at once (a session noting its route while the person adds
     /// one) do not drop one of them.
     editing: Mutex<()>,
+    /// Legacy 9-digit -> canonical 16-hex `NodeID` promotions observed in this
+    /// run (unioned with persistent `KnownHost.legacy_id` mappings in
+    /// [`Access::promoted_ids`] so GUIs migrate `gui.json` idempotently).
+    promoted: Mutex<BTreeMap<String, String>>,
 }
 
 impl Access {
@@ -714,6 +734,7 @@ impl Access {
             serve: Mutex::default(),
             memory: Mutex::new(memory),
             editing: Mutex::default(),
+            promoted: Mutex::default(),
         };
         access.roll_grants_forward()?;
         Ok(access)
@@ -1005,9 +1026,10 @@ impl Access {
         &self,
         key: &str,
         device_id: &str,
+        legacy_id: Option<&str>,
         want: &[Permission],
     ) -> Option<Vec<Permission>> {
-        if !self.without_asking() || self.claims_other_key(key, device_id) {
+        if !self.without_asking() || self.claims_other_key(key, device_id, legacy_id) {
             return None;
         }
         let grants = self.password_grants();
@@ -1086,18 +1108,33 @@ impl Access {
     /// asking: Connect without asking is on, everything it wants is a
     /// password grant, and its key is not a new one claiming a Device ID
     /// the host trusts under another key.
-    pub fn admits_by_password(&self, key: &str, device_id: &str, want: &[Permission]) -> bool {
+    pub fn admits_by_password(
+        &self,
+        key: &str,
+        device_id: &str,
+        legacy_id: Option<&str>,
+        want: &[Permission],
+    ) -> bool {
         let grants = self.password_grants();
         self.without_asking()
             && want.iter().all(|p| grants.contains(p))
-            && !self.claims_other_key(key, device_id)
+            && !self.claims_other_key(key, device_id, legacy_id)
     }
 
-    /// Whether `key` is new and its Device ID is trusted under another key
+    /// Whether `key` is new and either its canonical ID (`device_id`) or its
+    /// legacy 9-digit ID (`legacy_id`) is trusted under another key
     /// (the interface says "a new key claiming this ID").
-    fn claims_other_key(&self, key: &str, device_id: &str) -> bool {
+    fn claims_other_key(&self, key: &str, device_id: &str, legacy_id: Option<&str>) -> bool {
         let trusted = self.trusted();
-        !trusted.contains_key(key) && trusted.values().any(|t| t.device_id == device_id)
+        if trusted.contains_key(key) {
+            return false;
+        }
+        trusted.values().any(|t| {
+            t.device_id == device_id
+                || t.legacy_id.as_deref() == Some(device_id)
+                || legacy_id
+                    .is_some_and(|leg| t.device_id == leg || t.legacy_id.as_deref() == Some(leg))
+        })
     }
 
     /// Refuses a source or controller key that is blocked, and unpinned
@@ -1194,6 +1231,7 @@ impl Access {
         &self,
         key: &str,
         device_id: &str,
+        legacy_id: Option<&str>,
         want: Vec<Permission>,
         about: &About,
         password: bool,
@@ -1201,7 +1239,7 @@ impl Access {
         service: Option<crate::tunnel::Service>,
     ) -> Result<(u64, Decision), Refusal> {
         let known = self.trusted().contains_key(key);
-        let new_key = self.claims_other_key(key, device_id);
+        let new_key = self.claims_other_key(key, device_id, legacy_id);
         let mut p = self.pending.lock().map_err(|_| Refusal::Busy)?;
         p.1.retain(|q| !q.reply.is_closed());
         if p.1.len() >= MAX_PENDING || p.1.iter().any(|q| q.key == key) {
@@ -1297,12 +1335,14 @@ impl Access {
     }
 
     /// Records an accepted controller, pinning its post-quantum device key
-    /// (`pq_key`) on first post-quantum authenticated session.
+    /// (`pq_key`) on first post-quantum authenticated session and promoting its
+    /// display ID from legacy 9-digit to unified 16-hex `NodeID` when present.
     /// Side effects: rewrites the secrets store.
     pub fn trust(
         &self,
         key: &str,
         device_id: &str,
+        legacy_id: Option<&str>,
         granted: &[Permission],
         about: &About,
         pq_key: Option<&str>,
@@ -1312,12 +1352,25 @@ impl Access {
         let mut all = self.trusted();
         let entry = all.entry(key.to_owned()).or_insert(Trusted {
             device_id: device_id.to_owned(),
+            legacy_id: None,
             first: now,
             last: now,
             granted: Vec::new(),
             about: About::default(),
             pq_key: None,
         });
+        if let Some(leg) = legacy_id
+            && leg != device_id
+            && crate::identity::is_legacy_id(leg)
+            && crate::identity::is_node_id(device_id)
+        {
+            if entry.device_id == leg
+                && let Ok(mut p) = self.promoted.lock()
+            {
+                p.insert(leg.to_owned(), device_id.to_owned());
+            }
+            entry.legacy_id = Some(leg.to_owned());
+        }
         entry.about = about.clone();
         entry.last = now;
         entry.device_id = device_id.to_owned();
@@ -1480,36 +1533,252 @@ impl Access {
         }
     }
 
+    /// Resolves a host ID (`16-hex` NodeID or `9-digit` legacy ID) to the
+    /// canonical key currently stored in `known_hosts` (falling back to
+    /// `device_id` if not yet known).
+    pub fn resolve_known_id(&self, device_id: &str) -> String {
+        let all = self.known_hosts();
+        resolve_in(&all, device_id)
+    }
+
+    /// Returns the legacy 9-digit ID associated with `device_id` (if known or
+    /// derivable from the pinned host's Ed25519 key).
+    pub fn legacy_id_for(&self, device_id: &str) -> Option<String> {
+        if crate::identity::is_legacy_id(device_id) {
+            return Some(device_id.to_owned());
+        }
+        let host = self.known(device_id)?;
+        if let Some(leg) = host.legacy_id {
+            return Some(leg);
+        }
+        let pk: [u8; 32] = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            host.key.as_bytes(),
+        )
+        .ok()?
+        .try_into()
+        .ok()?;
+        Some(crate::identity::device_id(&pk))
+    }
+
+    /// Returns all legacy 9-digit -> canonical 16-hex `NodeID` promotions
+    /// observed or recorded on pinned hosts and trusted controllers so GUIs
+    /// can migrate `gui.json` records idempotently.
+    pub fn promoted_ids(&self) -> BTreeMap<String, String> {
+        let mut out = self.promoted.lock().map(|p| p.clone()).unwrap_or_default();
+        for (id, h) in self.known_hosts() {
+            if let Some(leg) = h.legacy_id
+                && leg != id
+                && crate::identity::is_legacy_id(&leg)
+                && crate::identity::is_node_id(&id)
+            {
+                out.insert(leg, id);
+            }
+        }
+        for t in self.trusted().into_values() {
+            if let Some(leg) = t.legacy_id
+                && leg != t.device_id
+                && crate::identity::is_legacy_id(&leg)
+                && crate::identity::is_node_id(&t.device_id)
+            {
+                out.insert(leg, t.device_id);
+            }
+        }
+        out
+    }
+
+    /// Atomically promotes an existing pinned 9-digit host record (`old_id`)
+    /// to its cryptographically verified unified 16-hex `NodeID` (`new_id`),
+    /// re-keying `known_hosts`, `saved.<id>`, and `saved_password.<id>` (and
+    /// updating `trusted_devices` display ID if that peer key is also trusted)
+    /// without splitting TOFU pins or losing saved credentials.
+    /// Inputs: `host_key` (base64 Ed25519) and optional `host_pq_key` (base64
+    /// ML-DSA-65) must have been verified over the handshake together with the
+    /// signed `new_id`.
+    /// Returns: `Ok(true)` if a legacy `known_hosts` record was re-keyed.
+    pub fn promote_host(
+        &self,
+        host_key: &str,
+        host_pq_key: Option<&str>,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<bool, String> {
+        if !crate::identity::is_legacy_id(old_id) || !crate::identity::is_node_id(new_id) {
+            return Ok(false);
+        }
+        let _editing = self.edit()?;
+        let mut all = self.known_hosts();
+        let promoted = self.promote_in_map(&mut all, host_key, host_pq_key, old_id, new_id)?;
+        if promoted {
+            self.store_history(KNOWN_HOSTS_NAME, &all)?;
+        }
+        let mut trusted = self.trusted();
+        if let Some(entry) = trusted.get_mut(host_key)
+            && (entry.device_id == old_id || entry.legacy_id.is_none())
+        {
+            if entry.device_id == old_id {
+                entry.device_id = new_id.to_owned();
+                if let Ok(mut p) = self.promoted.lock() {
+                    p.insert(old_id.to_owned(), new_id.to_owned());
+                }
+            }
+            entry.legacy_id = Some(old_id.to_owned());
+            self.store_history(TRUSTED_NAME, &trusted)?;
+        }
+        Ok(promoted)
+    }
+
+    /// Re-keys `old_id -> new_id` inside `all` when `old_id` matches `host_key`
+    /// and any pinned `pq_key`, migrating `saved_password.*` and `saved.*`.
+    /// Caller holds `self.edit()`.
+    fn promote_in_map(
+        &self,
+        all: &mut BTreeMap<String, KnownHost>,
+        host_key: &str,
+        host_pq_key: Option<&str>,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<bool, String> {
+        let Some(old) = all.get(old_id) else {
+            if let Some(existing) = all.get_mut(new_id)
+                && existing.key == host_key
+                && existing.legacy_id.is_none()
+            {
+                existing.legacy_id = Some(old_id.to_owned());
+                return Ok(true);
+            }
+            return Ok(false);
+        };
+        if old.key != host_key {
+            return Ok(false);
+        }
+        if let Some(pinned_pq) = old.pq_key.as_deref()
+            && host_pq_key != Some(pinned_pq)
+        {
+            return Ok(false);
+        }
+        if let Some(existing) = all.get(new_id)
+            && existing.key != host_key
+        {
+            return Ok(false);
+        }
+        let mut old = all.remove(old_id).expect("checked");
+        if old.pq_key.is_none()
+            && let Some(pq) = host_pq_key
+        {
+            old.pq_key = Some(pq.to_owned());
+        }
+        old.legacy_id = Some(old_id.to_owned());
+        match all.get_mut(new_id) {
+            Some(existing) => {
+                merge_known_host(existing, old);
+            }
+            None => {
+                all.insert(new_id.to_owned(), old);
+            }
+        }
+        // Migrate saved password and saved service/key sign-ins atomically.
+        let old_pw_key = format!("{SAVED_PASSWORD_PREFIX}{old_id}");
+        let new_pw_key = format!("{SAVED_PASSWORD_PREFIX}{new_id}");
+        if let Some(pw) = self.secrets.get(&old_pw_key) {
+            if self.secrets.get(&new_pw_key).is_none() {
+                self.secrets.set(&new_pw_key, &pw)?;
+            }
+            self.secrets.remove(&old_pw_key)?;
+        }
+        let old_saved_key = format!("{SAVED_PREFIX}{old_id}");
+        let new_saved_key = format!("{SAVED_PREFIX}{new_id}");
+        if let Some(old_text) = self.secrets.get(&old_saved_key) {
+            if let Ok(old_saved) = serde_json::from_str::<Saved>(&old_text) {
+                let mut merged = self
+                    .secrets
+                    .get(&new_saved_key)
+                    .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+                    .unwrap_or_default();
+                if merged.key.is_none() {
+                    merged.key = old_saved.key;
+                }
+                if merged.ssh.is_none() {
+                    merged.ssh = old_saved.ssh;
+                }
+                if merged.rdp.is_none() {
+                    merged.rdp = old_saved.rdp;
+                }
+                if merged.vnc.is_none() {
+                    merged.vnc = old_saved.vnc;
+                }
+                if !merged.is_empty() {
+                    self.store(&new_saved_key, &merged)?;
+                }
+            }
+            self.secrets.remove(&old_saved_key)?;
+        }
+        if let Ok(mut p) = self.promoted.lock() {
+            p.insert(old_id.to_owned(), new_id.to_owned());
+        }
+        Ok(true)
+    }
+
     /// The host key pinned for a Device ID, if any (controller side).
     #[cfg(test)]
     pub fn known_host(&self, device_id: &str) -> Option<String> {
-        self.known_hosts().remove(device_id).map(|h| h.key)
+        self.known(device_id).map(|h| h.key)
     }
 
     /// Keeps a host's password for later connections (controller side), in
     /// the encrypted secrets store like every other secret.
     pub fn save_password(&self, device_id: &str, password: &str) -> Result<(), String> {
+        let id = self.resolve_known_id(device_id);
         self.secrets
-            .set(&format!("{SAVED_PASSWORD_PREFIX}{device_id}"), password)
+            .set(&format!("{SAVED_PASSWORD_PREFIX}{id}"), password)
     }
 
     /// The password kept for a host, if any.
     pub fn saved_password(&self, device_id: &str) -> Option<zeroize::Zeroizing<String>> {
+        let id = self.resolve_known_id(device_id);
         self.secrets
-            .get(&format!("{SAVED_PASSWORD_PREFIX}{device_id}"))
+            .get(&format!("{SAVED_PASSWORD_PREFIX}{id}"))
+            .or_else(|| {
+                (id != device_id)
+                    .then(|| {
+                        self.secrets
+                            .get(&format!("{SAVED_PASSWORD_PREFIX}{device_id}"))
+                    })
+                    .flatten()
+            })
     }
 
     /// Forgets the password kept for a host.
     pub fn forget_password(&self, device_id: &str) -> Result<(), String> {
+        let id = self.resolve_known_id(device_id);
+        let legacy = self.known(&id).and_then(|h| h.legacy_id);
         self.secrets
-            .remove(&format!("{SAVED_PASSWORD_PREFIX}{device_id}"))
+            .remove(&format!("{SAVED_PASSWORD_PREFIX}{id}"))?;
+        if id != device_id {
+            self.secrets
+                .remove(&format!("{SAVED_PASSWORD_PREFIX}{device_id}"))?;
+        }
+        if let Some(leg) = legacy
+            && leg != id
+            && leg != device_id
+        {
+            self.secrets
+                .remove(&format!("{SAVED_PASSWORD_PREFIX}{leg}"))?;
+        }
+        Ok(())
     }
 
     /// What this device keeps for signing in to a host besides its password
     /// (controller side).
     pub fn saved(&self, device_id: &str) -> Saved {
+        let id = self.resolve_known_id(device_id);
         self.secrets
-            .get(&format!("{SAVED_PREFIX}{device_id}"))
+            .get(&format!("{SAVED_PREFIX}{id}"))
+            .or_else(|| {
+                (id != device_id)
+                    .then(|| self.secrets.get(&format!("{SAVED_PREFIX}{device_id}")))
+                    .flatten()
+            })
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default()
     }
@@ -1517,7 +1786,8 @@ impl Access {
     /// Keeps what this device saves for a host; an empty entry is removed.
     /// Side effects: rewrites the secrets store.
     pub fn set_saved(&self, device_id: &str, saved: &Saved) -> Result<(), String> {
-        let name = format!("{SAVED_PREFIX}{device_id}");
+        let id = self.resolve_known_id(device_id);
+        let name = format!("{SAVED_PREFIX}{id}");
         if saved.is_empty() {
             return self.secrets.remove(&name);
         }
@@ -1527,12 +1797,13 @@ impl Access {
     /// Remembers the login key a host admitted, or forgets the one
     /// remembered (None) when the host admitted another way.
     pub fn remember_key(&self, device_id: &str, key: Option<&str>) -> Result<(), String> {
-        let mut saved = self.saved(device_id);
+        let id = self.resolve_known_id(device_id);
+        let mut saved = self.saved(&id);
         if saved.key.as_deref() == key {
             return Ok(());
         }
         saved.key = key.map(String::from);
-        self.set_saved(device_id, &saved)
+        self.set_saved(&id, &saved)
     }
 
     /// Saves the sign-in of one of a host's services (`credentials.set`):
@@ -1548,7 +1819,8 @@ impl Access {
         if !["", "key", "password", "account", "none"].contains(&new.method.as_str()) {
             return Err("bad sign-in method".into());
         }
-        let mut saved = self.saved(device_id);
+        let id = self.resolve_known_id(device_id);
+        let mut saved = self.saved(&id);
         let slot = saved.service(service);
         let old = slot.take().unwrap_or_default();
         new.password = match new.password {
@@ -1560,17 +1832,18 @@ impl Access {
             new.host_key = old.host_key;
         }
         *slot = Some(new);
-        self.set_saved(device_id, &saved)
+        self.set_saved(&id, &saved)
     }
 
     /// Forgets the sign-in of one of a host's services, the key it
     /// admitted (`key`) or its Kyokai password (`password`).
     pub fn forget_credentials(&self, device_id: &str, what: &str) -> Result<(), String> {
-        let mut saved = self.saved(device_id);
+        let id = self.resolve_known_id(device_id);
+        let mut saved = self.saved(&id);
         match what {
             // The Kyokai password alone (regression: it was refused as an
             // unknown service, so only Forget all removed it).
-            "password" => return self.forget_password(device_id),
+            "password" => return self.forget_password(&id),
             "key" => saved.key = None,
             _ => {
                 let s: crate::tunnel::Service = serde_json::from_value(json!(what))
@@ -1578,23 +1851,39 @@ impl Access {
                 *saved.service(s) = None;
             }
         }
-        self.set_saved(device_id, &saved)
+        self.set_saved(&id, &saved)
     }
 
     /// Forgets everything kept for signing in to a host: its password and
     /// its saved entry.
     pub fn forget_saved(&self, device_id: &str) -> Result<(), String> {
-        self.forget_password(device_id)?;
-        self.secrets.remove(&format!("{SAVED_PREFIX}{device_id}"))
+        let id = self.resolve_known_id(device_id);
+        let legacy = self.known(&id).and_then(|h| h.legacy_id);
+        self.forget_password(&id)?;
+        self.secrets.remove(&format!("{SAVED_PREFIX}{id}"))?;
+        if id != device_id {
+            self.secrets.remove(&format!("{SAVED_PREFIX}{device_id}"))?;
+        }
+        if let Some(leg) = legacy
+            && leg != id
+            && leg != device_id
+        {
+            self.secrets.remove(&format!("{SAVED_PREFIX}{leg}"))?;
+        }
+        Ok(())
     }
 
-    /// Pins a host key for its Device ID, or refreshes its last connection
-    // (controller side), keeping its routes, adding the address dialed and
-    /// noting that its route connected.
+    /// Pins a host key for its canonical ID, or refreshes its last connection
+    /// (controller side), keeping its routes, adding the address dialed and
+    /// noting that its route connected. When `legacy_id` is supplied and a
+    /// matching legacy record exists under the same `key`, it is promoted
+    /// atomically in place.
     /// Inputs: `address`, the address dialed, or empty over the network;
-    /// `features`, what the host announced in this session.
+    /// `features`, what the host announced in this session; `legacy_id`, the
+    /// host's 9-digit Ed25519-derived ID when `device_id` is a 16-hex `NodeID`.
     /// Notes: a new key (the person trusted it) keeps the routes: they are
     /// where the device is, whatever its key.
+    #[allow(clippy::too_many_arguments)]
     pub fn pin_host(
         &self,
         device_id: &str,
@@ -1603,26 +1892,40 @@ impl Access {
         address: &str,
         features: &[String],
         pq_key: Option<&str>,
+        legacy_id: Option<&str>,
     ) -> Result<(), String> {
         let _editing = self.edit()?;
         let mut all = self.known_hosts();
-        let host = all
-            .entry(device_id.to_owned())
-            .or_insert_with(|| KnownHost {
-                key: String::new(),
-                last: 0,
-                about: About::default(),
-                address: String::new(),
-                routes: Vec::new(),
-                network: RouteStats::default(),
-                prefer: String::new(),
-                features: Vec::new(),
-                pq_key: None,
-            });
+        if let Some(old_id) = legacy_id
+            && old_id != device_id
+            && crate::identity::is_legacy_id(old_id)
+            && crate::identity::is_node_id(device_id)
+        {
+            let _ = self.promote_in_map(&mut all, key, pq_key, old_id, device_id)?;
+        }
+        let target_id = resolve_in(&all, device_id);
+        let host = all.entry(target_id).or_insert_with(|| KnownHost {
+            key: String::new(),
+            last: 0,
+            about: About::default(),
+            address: String::new(),
+            routes: Vec::new(),
+            network: RouteStats::default(),
+            prefer: String::new(),
+            features: Vec::new(),
+            pq_key: None,
+            legacy_id: None,
+        });
         if host.key != key {
             host.pq_key = pq_key.map(str::to_owned);
         } else if let Some(pq) = pq_key {
             host.pq_key = Some(pq.to_owned());
+        }
+        if let Some(old_id) = legacy_id
+            && old_id != device_id
+            && crate::identity::is_legacy_id(old_id)
+        {
+            host.legacy_id = Some(old_id.to_owned());
         }
         host.key = key.to_owned();
         host.last = unix_now();
@@ -1648,7 +1951,8 @@ impl Access {
     ) -> Result<(), String> {
         let _editing = self.edit()?;
         let mut all = self.known_hosts();
-        let Some(stats) = all.get_mut(device_id).and_then(|h| h.stats_mut(address)) else {
+        let target_id = resolve_in(&all, device_id);
+        let Some(stats) = all.get_mut(&target_id).and_then(|h| h.stats_mut(address)) else {
             return Ok(());
         };
         match outcome {
@@ -1671,7 +1975,8 @@ impl Access {
     ) -> Result<KnownHost, String> {
         let _editing = self.edit()?;
         let mut all = self.known_hosts();
-        let host = all.get_mut(device_id).ok_or("not a known host")?;
+        let target_id = resolve_in(&all, device_id);
+        let host = all.get_mut(&target_id).ok_or("not a known host")?;
         if let Some(a) = add {
             host.add_route(a);
         }
@@ -1693,9 +1998,12 @@ impl Access {
         Ok(host)
     }
 
-    /// A host this device connected to (controller side).
+    /// A host this device connected to (controller side), resolving either its
+    /// canonical 16-hex `NodeID` or its legacy 9-digit alias.
     pub fn known(&self, device_id: &str) -> Option<KnownHost> {
-        self.known_hosts().remove(device_id)
+        let mut all = self.known_hosts();
+        let target_id = resolve_in(&all, device_id);
+        all.remove(&target_id)
     }
 
     /// Notes what a known host announced (a status watch), leaving when it
@@ -1703,7 +2011,8 @@ impl Access {
     pub fn note_features(&self, device_id: &str, features: &[String]) -> Result<(), String> {
         let _editing = self.edit()?;
         let mut all = self.known_hosts();
-        match all.get_mut(device_id) {
+        let target_id = resolve_in(&all, device_id);
+        match all.get_mut(&target_id) {
             Some(h) if h.features != features => h.features = features.to_vec(),
             _ => return Ok(()),
         }
@@ -1722,7 +2031,14 @@ impl Access {
     pub fn forget_host(&self, device_id: &str) -> Result<(), String> {
         let _editing = self.edit()?;
         let mut all = self.known_hosts();
-        all.remove(device_id).ok_or("not a known host")?;
+        let target_id = resolve_in(&all, device_id);
+        let removed = all.remove(&target_id).ok_or("not a known host")?;
+        if let Ok(mut p) = self.promoted.lock() {
+            if let Some(leg) = &removed.legacy_id {
+                p.remove(leg);
+            }
+            p.retain(|_, v| v != &target_id);
+        }
         self.store_history(KNOWN_HOSTS_NAME, &all)
     }
 
@@ -1741,6 +2057,45 @@ impl Access {
         let text =
             zeroize::Zeroizing::new(serde_json::to_string(value).map_err(|e| e.to_string())?);
         self.secrets.set(name, &text)
+    }
+}
+
+fn resolve_in(all: &BTreeMap<String, KnownHost>, device_id: &str) -> String {
+    if all.contains_key(device_id) {
+        return device_id.to_owned();
+    }
+    if let Some((canonical, _)) = all
+        .iter()
+        .find(|(_, h)| h.legacy_id.as_deref() == Some(device_id))
+    {
+        return canonical.clone();
+    }
+    device_id.to_owned()
+}
+
+/// Merges a promoted legacy `KnownHost` record into an existing unified record
+/// for the exact same host key without dropping saved routes or PQ pins.
+fn merge_known_host(dst: &mut KnownHost, src: KnownHost) {
+    dst.last = dst.last.max(src.last);
+    if dst.pq_key.is_none() {
+        dst.pq_key = src.pq_key;
+    }
+    if dst.legacy_id.is_none() {
+        dst.legacy_id = src.legacy_id;
+    }
+    if dst.prefer.is_empty() {
+        dst.prefer = src.prefer;
+    }
+    if dst.features.is_empty() {
+        dst.features = src.features;
+    }
+    if dst.network.last_ok == 0 && src.network.last_ok > 0 {
+        dst.network = src.network;
+    }
+    for r in src.routes {
+        if !dst.routes.iter().any(|e| e.address == r.address) && dst.routes.len() < MAX_ROUTES {
+            dst.routes.push(r);
+        }
     }
 }
 
@@ -1765,7 +2120,7 @@ mod tests {
     #[test]
     fn concurrent_history_changes_all_land() {
         let a = access();
-        a.pin_host("123456789", "k", &About::default(), "", &[], None)
+        a.pin_host("123456789", "k", &About::default(), "", &[], None, None)
             .unwrap();
         std::thread::scope(|s| {
             for i in 0..8 {
@@ -1798,10 +2153,19 @@ mod tests {
         assert_eq!(h.routes[0].address, "10.0.0.5");
         assert_eq!(h.prefer, "");
         let about = About::default();
-        a.pin_host("123456789", "k", &about, "", &[], None).unwrap();
-        a.pin_host("123456789", "k", &about, "host.example:4000", &[], None)
+        a.pin_host("123456789", "k", &about, "", &[], None, None)
             .unwrap();
-        a.pin_host("123456789", "k", &about, "10.0.0.5", &[], None)
+        a.pin_host(
+            "123456789",
+            "k",
+            &about,
+            "host.example:4000",
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
+        a.pin_host("123456789", "k", &about, "10.0.0.5", &[], None, None)
             .unwrap();
         let h = a.known("123456789").unwrap();
         let addresses: Vec<_> = h.routes.iter().map(|r| r.address.as_str()).collect();
@@ -1939,6 +2303,7 @@ mod tests {
         a.trust(
             "key-A",
             "100000002",
+            None,
             &[Permission::ViewScreen],
             &About::default(),
             None,
@@ -1948,6 +2313,7 @@ mod tests {
             .ask(
                 "key-B",
                 "100000002",
+                None,
                 vec![Permission::ViewScreen, Permission::ControlInput],
                 &About::default(),
                 false,
@@ -1968,6 +2334,7 @@ mod tests {
             a.ask(
                 "key-B",
                 "100000002",
+                None,
                 vec![],
                 &About::default(),
                 true,
@@ -2000,30 +2367,41 @@ mod tests {
             ("key-A", "100000002", &[], true),
         ];
         for (key, id, want, expected) in cases {
-            assert_eq!(a.admits_by_password(key, id, want), *expected, "{want:?}");
+            assert_eq!(
+                a.admits_by_password(key, id, None, want),
+                *expected,
+                "{want:?}"
+            );
         }
-        a.trust("key-A", "100000002", &[ViewScreen], &About::default(), None)
-            .unwrap();
-        assert!(a.admits_by_password("key-A", "100000002", &[ViewScreen]));
+        a.trust(
+            "key-A",
+            "100000002",
+            None,
+            &[ViewScreen],
+            &About::default(),
+            None,
+        )
+        .unwrap();
+        assert!(a.admits_by_password("key-A", "100000002", None, &[ViewScreen]));
         assert!(
-            !a.admits_by_password("key-B", "100000002", &[ViewScreen]),
+            !a.admits_by_password("key-B", "100000002", None, &[ViewScreen]),
             "a new key claiming a trusted Device ID always asks"
         );
         // Sound is granted by a correct password unless the host's user
         // takes it out, and is its own permission.
         assert!(a.password_grants().contains(&HearSound));
-        assert!(a.admits_by_password("key-A", "100000002", &[ViewScreen, HearSound]));
+        assert!(a.admits_by_password("key-A", "100000002", None, &[ViewScreen, HearSound]));
         assert_eq!(serde_json::to_value(HearSound).unwrap(), "hear-sound");
         a.set_password_grants(vec![UseSsh, ViewScreen, ViewScreen])
             .unwrap();
         assert_eq!(a.password_grants(), vec![ViewScreen, UseSsh]);
-        assert!(!a.admits_by_password("key-A", "100000002", &[ControlInput]));
+        assert!(!a.admits_by_password("key-A", "100000002", None, &[ControlInput]));
         a.set_password_grants(Vec::new()).unwrap();
         assert!(
-            a.admits_by_password("key-A", "100000002", &[]),
+            a.admits_by_password("key-A", "100000002", None, &[]),
             "an empty set still admits a login that asks for nothing"
         );
-        assert!(!a.admits_by_password("key-A", "100000002", &[ViewScreen]));
+        assert!(!a.admits_by_password("key-A", "100000002", None, &[ViewScreen]));
     }
 
     #[test]
@@ -2508,6 +2886,7 @@ mod tests {
             "",
             &[],
             Some("pq-H"),
+            None,
         )
         .unwrap();
         assert_eq!(a.known_host("100000002").as_deref(), Some("key-H"));
@@ -2579,11 +2958,12 @@ mod tests {
     fn no_logs_keeps_the_history_in_memory() {
         let secrets = Arc::new(Secrets::memory());
         let a = Access::load(secrets.clone()).unwrap();
-        a.pin_host("100000002", "key-H", &About::default(), "", &[], None)
+        a.pin_host("100000002", "key-H", &About::default(), "", &[], None, None)
             .unwrap();
         a.trust(
             "key-C",
             "100000003",
+            None,
             &[Permission::ViewScreen],
             &About::default(),
             None,
@@ -2595,7 +2975,7 @@ mod tests {
         assert!(secrets.get(TRUSTED_NAME).is_none());
         // Still known for this run, and new connections stay in memory.
         assert_eq!(a.known_host("100000002").as_deref(), Some("key-H"));
-        a.pin_host("100000004", "key-J", &About::default(), "", &[], None)
+        a.pin_host("100000004", "key-J", &About::default(), "", &[], None, None)
             .unwrap();
         assert!(secrets.get(KNOWN_HOSTS_NAME).is_none());
         assert_eq!(a.recent().len(), 2);
@@ -2694,5 +3074,110 @@ mod tests {
         let vnc = reloaded.saved(id).vnc.unwrap();
         assert_eq!(vnc.host_key, "sha256:bbbb");
         assert_eq!(vnc.password.as_deref().map(String::as_str), Some("vncpass"));
+    }
+
+    #[test]
+    fn in_place_promotion_migrates_known_host_credentials_and_trusted_display() {
+        use crate::tunnel::Service;
+        let secrets = Arc::new(Secrets::memory());
+        let a = Access::load(secrets.clone()).unwrap();
+        let old_id = "482916735";
+        let new_id = "e4a91c087b3d2f10";
+
+        a.pin_host(
+            old_id,
+            "key-host",
+            &About {
+                name: "Workstation".into(),
+                ..About::default()
+            },
+            "192.168.1.50",
+            &["tunnel".into()],
+            Some("pq-host"),
+            None,
+        )
+        .unwrap();
+        a.save_password(old_id, "host-pw-secret").unwrap();
+        a.remember_key(old_id, Some("login-key-1")).unwrap();
+        a.save_credentials(
+            old_id,
+            Service::Ssh,
+            Credentials {
+                method: "password".into(),
+                user: "alice".into(),
+                password: Some(zeroize::Zeroizing::new("ssh-pass".into())),
+                host_key: "ssh-ed25519 AAAA".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        a.trust(
+            "key-host",
+            old_id,
+            None,
+            &[Permission::ViewScreen],
+            &About::default(),
+            Some("pq-host"),
+        )
+        .unwrap();
+
+        // Wrong Ed25519 key or downgraded PQ key must NOT promote.
+        assert!(
+            !a.promote_host("key-other", Some("pq-host"), old_id, new_id)
+                .unwrap()
+        );
+        assert!(!a.promote_host("key-host", None, old_id, new_id).unwrap());
+        assert!(a.known(old_id).is_some());
+        assert!(a.known(new_id).is_none());
+
+        // Matching Ed25519 + ML-DSA-65 promotes atomically in place.
+        assert!(
+            a.promote_host("key-host", Some("pq-host"), old_id, new_id)
+                .unwrap()
+        );
+        assert_eq!(a.recent().len(), 1);
+        assert_eq!(a.recent()[0].0, new_id);
+        assert_eq!(a.recent()[0].1.legacy_id.as_deref(), Some(old_id));
+        assert_eq!(a.recent()[0].1.key, "key-host");
+        assert_eq!(a.recent()[0].1.pq_key.as_deref(), Some("pq-host"));
+        assert_eq!(a.recent()[0].1.routes.len(), 1);
+        assert_eq!(a.recent()[0].1.routes[0].address, "192.168.1.50");
+
+        // Both old_id and new_id resolve to the single unified record and credentials!
+        assert_eq!(a.resolve_known_id(old_id), new_id);
+        assert_eq!(a.resolve_known_id(new_id), new_id);
+        assert_eq!(a.legacy_id_for(new_id).as_deref(), Some(old_id));
+        assert_eq!(
+            a.saved_password(new_id).as_deref().map(String::as_str),
+            Some("host-pw-secret")
+        );
+        assert_eq!(
+            a.saved_password(old_id).as_deref().map(String::as_str),
+            Some("host-pw-secret")
+        );
+        assert!(secrets.get(&format!("saved_password.{old_id}")).is_none());
+        assert!(secrets.get(&format!("saved.{old_id}")).is_none());
+        assert_eq!(a.saved(new_id).key.as_deref(), Some("login-key-1"));
+        assert_eq!(a.saved(old_id).ssh.unwrap().host_key, "ssh-ed25519 AAAA");
+
+        // Trusted device display ID promoted too, while keeping key pin.
+        let trusted = a.trusted();
+        assert_eq!(trusted["key-host"].device_id, new_id);
+        assert_eq!(trusted["key-host"].legacy_id.as_deref(), Some(old_id));
+        // Another key claiming EITHER the old 9-digit ID or the new 16-hex NodeID is flagged.
+        assert!(!a.admits_by_password("key-impostor", old_id, None, &[Permission::ViewScreen]));
+        assert!(!a.admits_by_password(
+            "key-impostor",
+            new_id,
+            Some(old_id),
+            &[Permission::ViewScreen]
+        ));
+
+        // Promoted mapping survives reload from persistent secrets store.
+        let reloaded = Access::load(secrets).unwrap();
+        assert_eq!(
+            reloaded.promoted_ids().get(old_id).map(String::as_str),
+            Some(new_id)
+        );
     }
 }

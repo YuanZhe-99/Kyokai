@@ -44,18 +44,21 @@
 
 | 分组 | 命令 |
 |---|---|
-| 此设备 | `status`、`password`、`regenerate`、`permanent`、`name-set`、`access`、`password-grants`、`trusted`、`untrust`、`backup`、`restore`、`reset-identity` |
-| 网络 | `network`、`network-set`、`networks`、`network-profile`、`network-remove`、`network-direct`、`network-transport`、`network-fec`、`network-restart`、`network-backend`、`cores`、`core-install` |
+| 此设备 | `status`、`id`、`password`、`regenerate`、`permanent`、`name-set`、`access`、`password-grants`、`trusted`、`untrust`、`backup`、`restore`、`reset-identity` |
+| 网络 | `network`、`network-set`、`networks`、`assistant`、`network-profile`、`network-remove`、`network-direct`、`network-transport`、`network-fec`、`network-restart`、`network-backend`、`cores`、`core-install` |
 | 会话与设备 | `connect`、`identify`、`close`、`allow`、`deny`、`forget`、`remove`、`devices`、`route-add`、`route-remove`、`route-prefer`、`screenshot`、`watch`、`watch-status` |
 | 密钥、隧道与登录 | `keys`、`keys-generate`、`keys-remove`、`authorized`、`authorized-add`、`authorized-remove`、`tunnel`、`credentials-set`、`credentials-get`、`credentials-forget` |
 | 引擎与助手 | `background`、`helper-update`、`move`、`capture-show`、`no-logs`、`protect`、`clipboard-mine`、`legacy-ai-clear`、`logs`、`shutdown` |
 | 帮助与版本 | `help`、`version` |
 
 常见用法说明：
+- `id` 输出本机统一 `4x4` `NodeID`（例如 `e4a9 1c08 7b3d 2f10`），传入 `--legacy` 则输出 9 位旧版兼容 ID（`--json` 输出 `device_id`、`node_id`、`node_id_formatted` 与 `legacy_device_id`）。
+- `assistant` 查看 EasyTier MyGo 组网助手连接状态、宿主 `NodeID`、数据面类型、共享 EasyTier/Tailscale 网络、在线节点及过滤代理网卡后的直连地址，或通过 `--enabled true|false` 与 `--keep-legacy-broadcast true|false` 更新配置。
+- `connect`、`tunnel`、`forget`、`remove`、`route-*`、`credentials-*` 与 `watch-status` 的 `--device` 参数同时接受 `4x4` `NodeID`（空格分隔、连字符、`mg:` 前缀或连续 16 位十六进制）与 9 位旧版 ID；`connect` 与 `tunnel` 的 `--device` 还直接接受 IP 或域名地址（`MyGo-Network/nodeid.ParseTarget`），未指定设备 ID 时自动先执行 `session.identify`。
 - `devices` 列出已知设备及其保存的路径（图形界面自定义的本地别名保存在 `gui.json` 中）。
 - `tunnel --listen PORT` 将被控端的 SSH、远程桌面或 VNC 映射至本机回环地址（`127.0.0.1`），每个入站连接开启一条加密隧道。省略 `--listen` 时则直接桥接标准输入输出，供 OpenSSH `ProxyCommand`（含 `sftp` 与 `scp`）使用：
   ```bash
-  sftp -o ProxyCommand="kyokai tunnel --device 482916735 --service ssh" user@kyokai
+  sftp -o ProxyCommand="kyokai tunnel --device e4a91c087b3d2f10 --service ssh" user@kyokai
   ```
 - `access -require-pq true|false` 配置**强制使用后量子加密**（[identity-and-access.md](identity-and-access.md)）。`keys-generate` 生成后量子 ML-DSA-65 登录密钥并输出 `kyokai-mldsa65` 公钥行；`authorized-add` 仅接受 `kyokai-mldsa65` 公钥并拒绝新的 `ssh-ed25519` 密钥。`status` 显示后量子指纹（`pq_fingerprint`）、策略开关（`require_pq`）以及每个会话的 `pq` 与 `pq_identity` 标志。
 - `move --socket SOURCE --to DESTINATION` 在用户引擎与特权助手之间迁移加密存储，采用与服务端鉴权一致的规范化路径校验（Windows 忽略大小写），在清空源端前核验对端运行方式相反且已导入一致的设备 ID 与公钥指纹（[run-modes.md](run-modes.md)）。

@@ -1651,9 +1651,18 @@ func (a *App) networkState() (string, s.Color) {
 	case "online":
 		return L.ShellOnline(), s.Palette.Success
 	case "connecting":
+		if assistantOnline(st.Assistant) {
+			return L.ShellOnline(), s.Palette.Success
+		}
 		return L.NetworkConnecting(), s.Palette.Warning
 	case "error":
+		if assistantOnline(st.Assistant) {
+			return L.ShellOnline(), s.Palette.Success
+		}
 		return L.NetworkError(), s.Palette.Danger
+	}
+	if assistantOnline(st.Assistant) {
+		return L.ShellOnline(), s.Palette.Success
 	}
 	return L.ShellOffline(), s.Palette.TextMuted
 }

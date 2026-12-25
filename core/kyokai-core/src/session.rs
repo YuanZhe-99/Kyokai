@@ -79,6 +79,8 @@ pub mod feature {
     pub const KCP_V1: &str = "kcp-v1";
     /// Compact binary control frames (0x08 RTT probe, 0x09 cursor, 0x0A frame ack).
     pub const COMPACT_CTRL: &str = "compact-ctrl";
+    /// Unified 64-bit (16-hex) MyGo `NodeID` bound under Ed25519 + ML-DSA-65 signatures.
+    pub const NODE_ID: &str = "node-id";
 }
 
 /// The features this build announces.
@@ -100,6 +102,7 @@ pub const FEATURES: &[&str] = &[
     feature::QUIC_V1,
     feature::KCP_V1,
     feature::COMPACT_CTRL,
+    feature::NODE_ID,
     #[cfg(any(windows, target_os = "macos"))]
     feature::DYNAMIC_DISPLAY,
     #[cfg(windows)]
@@ -135,6 +138,8 @@ const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"kyokai/session/v1";
 const STATIC_TAG: &[u8] = b"kyokai/noise-static/v1";
 const PQ_STATIC_TAG: &[u8] = b"kyokai/pq-static/v1";
+const NODE_ID_ED_TAG: &[u8] = b"kyokai/node-id/ed25519/v1";
+const NODE_ID_PQ_TAG: &[u8] = b"kyokai/node-id/mldsa65/v1";
 /// Shown to controllers (AGPL-3.0 section 13).
 pub const SOURCE_URL: &str = "https://github.com/YuanZhe-99/Kyokai";
 pub(crate) const MAX_FRAME: usize = 65_535;
@@ -209,6 +214,15 @@ struct HostHello {
     /// ML-DSA-65 signature binding Noise static, Ed25519 key and KEM `ek`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pq_signature: Option<String>,
+    /// Unified 64-bit MyGo `NodeID` (16 lowercase hex, non-zero; `node-id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mygo_node_id: Option<String>,
+    /// Ed25519 signature binding `mygo_node_id` to Noise static, Ed25519 key, and KEM `ek`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mygo_node_id_sig: Option<String>,
+    /// ML-DSA-65 signature binding `mygo_node_id` to Noise static, Ed25519 key, and KEM `ek`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mygo_node_id_pq_sig: Option<String>,
 }
 
 /// Permissions requested in `ClientHello`: keeps known permissions while
@@ -291,6 +305,15 @@ struct ClientHello {
     /// ML-DSA-65 signature binding Noise static, Ed25519 key and KEM `ct`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pq_signature: Option<String>,
+    /// Unified 64-bit MyGo `NodeID` (16 lowercase hex, non-zero; `node-id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mygo_node_id: Option<String>,
+    /// Ed25519 signature binding `mygo_node_id` to Noise static, Ed25519 key, and KEM `ct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mygo_node_id_sig: Option<String>,
+    /// ML-DSA-65 signature binding `mygo_node_id` to Noise static, Ed25519 key, and KEM `ct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mygo_node_id_pq_sig: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1246,6 +1269,10 @@ struct Entry {
     /// This computer's own NanoKVM, opened by its own GUI (`local_kvm`).
     local: bool,
     device_id: String,
+    /// Host side: base64 Ed25519 key of the connecting controller, kept
+    /// internally so `untrust(key)` always terminates its sessions regardless
+    /// of display ID promotion.
+    peer_key: String,
     state: State,
     failure: Option<Failure>,
     granted: Vec<Permission>,
@@ -1280,6 +1307,10 @@ struct Entry {
     remember: Remember,
     /// Controller side: the address dialed, or empty over the network.
     address: String,
+    /// Controller side: human/API classification of the active route
+    /// (`"kyokai"`, `"assistant-easytier"`, `"assistant-tailscale"`,
+    /// `"assistant"`, or `"direct"`).
+    route_kind: String,
     /// The network its current connection runs over (`net::network_number`;
     /// 0 by address), which restarting that network's node would cut.
     network: u64,
@@ -1665,6 +1696,7 @@ impl Sessions {
             kind: Kind::Desktop,
             local: false,
             device_id: device_id.to_owned(),
+            peer_key: String::new(),
             state: State::Connecting,
             failure: None,
             granted: Vec::new(),
@@ -1685,6 +1717,7 @@ impl Sessions {
             meter: Arc::default(),
             remember: Remember::default(),
             address: String::new(),
+            route_kind: String::new(),
             network: 0,
             restart_network: None,
             removed: false,
@@ -1932,12 +1965,13 @@ impl Sessions {
             .unwrap_or_default()
     }
 
-    /// Asks every live host session with a device to end.
-    fn close_host_sessions(&self, device_id: &str) {
+    /// Asks every live host session matching `peer_key` or `device_id` to end.
+    fn close_host_sessions(&self, peer_key: &str, device_id: &str) {
         if let Ok(mut s) = self.inner.lock() {
             for e in s.1.iter_mut().filter(|e| {
                 e.role == Role::Host
-                    && e.device_id == device_id
+                    && ((!peer_key.is_empty() && e.peer_key == peer_key)
+                        || e.device_id == device_id)
                     && !matches!(e.state, State::Closed | State::Failed)
             }) {
                 e.closing = true;
@@ -2006,23 +2040,31 @@ impl Sessions {
     }
 
     /// Takes a host off the interface's list: its sessions from here end
-    /// and are no longer listed (Home's Remove).
-    pub fn remove_host(&self, device_id: &str) {
+    /// and are no longer listed (Home's Remove), matching any of `ids`
+    /// (both canonical 16-hex `NodeID` and legacy 9-digit alias).
+    pub fn remove_host_ids(&self, ids: &[&str]) {
         let mut s = self.inner.lock().expect("sessions lock");
         s.1.retain(|e| {
             !(e.role == Role::Controller
-                && e.device_id == device_id
+                && ids.iter().any(|&id| e.device_id == id)
                 && matches!(e.state, State::Closed | State::Failed))
         });
         for e in
             s.1.iter_mut()
-                .filter(|e| e.role == Role::Controller && e.device_id == device_id)
+                .filter(|e| e.role == Role::Controller && ids.iter().any(|&id| e.device_id == id))
         {
             e.removed = true;
             e.stop.notify_one();
         }
         drop(s);
         self.changed.notify_all();
+    }
+
+    /// Takes a host off the interface's list: its sessions from here end
+    /// and are no longer listed (Home's Remove).
+    #[cfg(test)]
+    pub fn remove_host(&self, device_id: &str) {
+        self.remove_host_ids(&[device_id]);
     }
 
     /// The sessions, for the status (never a secret).
@@ -2050,6 +2092,8 @@ impl Sessions {
                     },
                     // A controller's route: an address, or empty for the network.
                     "route": (e.role == Role::Controller).then_some(&e.address),
+                    "route_kind": (e.role == Role::Controller && !e.route_kind.is_empty())
+                        .then_some(&e.route_kind),
                     "restart_network": e.restart_network,
                 })
             })
@@ -2269,16 +2313,16 @@ fn sign_pq_static(identity: &Identity, noise_static: &[u8], kem: &[u8]) -> Strin
 }
 
 /// Verifies optional ML-DSA-65 device identity fields in a hello.
-/// Returns: `Ok(Some(pq_key_b64))` when both fields are present and valid,
-/// `Ok(None)` when both are absent, or `Err(Failure::Broken)` on partial or
-/// invalid data.
+/// Returns: `Ok(Some((pq_key_b64, pq_pk_bytes)))` when both fields are present
+/// and valid, `Ok(None)` when both are absent, or `Err(Failure::Broken)` on
+/// partial or invalid data.
 fn verify_pq_static(
     pq_device_key: Option<&str>,
     pq_signature: Option<&str>,
     noise_static: Option<&[u8]>,
     ed_pub: &[u8; 32],
     kem: &[u8],
-) -> Result<Option<String>, Failure> {
+) -> Result<Option<(String, Vec<u8>)>, Failure> {
     match (pq_device_key, pq_signature) {
         (None, None) => Ok(None),
         (Some(key_b64), Some(sig_b64)) => {
@@ -2292,7 +2336,98 @@ fn verify_pq_static(
             if !crate::pq::verify_dsa65(&pk, &msg, &sig) {
                 return Err(Failure::Broken);
             }
-            Ok(Some(key_b64.to_owned()))
+            Ok(Some((key_b64.to_owned(), pk)))
+        }
+        _ => Err(Failure::Broken),
+    }
+}
+
+/// Builds the domain-separated transcript binding a peer's 8-byte `mygo_node_id`
+/// to its ephemeral Noise static key, Ed25519 device key, and ML-KEM material.
+fn node_id_message(
+    tag: &[u8],
+    noise_static: &[u8],
+    ed_pub: &[u8; 32],
+    kem: &[u8],
+    node_id_bytes: &[u8; identity::NODE_ID_BYTES],
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(
+        tag.len() + noise_static.len() + 32 + kem.len() + identity::NODE_ID_BYTES,
+    );
+    msg.extend_from_slice(tag);
+    msg.extend_from_slice(noise_static);
+    msg.extend_from_slice(ed_pub);
+    msg.extend_from_slice(kem);
+    msg.extend_from_slice(node_id_bytes);
+    msg
+}
+
+/// Signs this device's optional unified `mygo_node_id` under Ed25519 and
+/// (when `include_pq` is true) ML-DSA-65, bound to the current handshake.
+/// Returns: `(mygo_node_id, mygo_node_id_sig, mygo_node_id_pq_sig)`.
+fn sign_node_id(
+    identity: &Identity,
+    noise_static: &[u8],
+    kem: &[u8],
+    include_pq: bool,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(nid) = identity.node_id() else {
+        return (None, None, None);
+    };
+    let Some(bytes) = identity::node_id_bytes(&nid) else {
+        return (None, None, None);
+    };
+    let ed_pub = identity.public_key();
+    let ed_msg = node_id_message(NODE_ID_ED_TAG, noise_static, &ed_pub, kem, &bytes);
+    let ed_sig = STANDARD.encode(identity.sign(&ed_msg));
+    let pq_sig = include_pq.then(|| {
+        let pq_msg = node_id_message(NODE_ID_PQ_TAG, noise_static, &ed_pub, kem, &bytes);
+        STANDARD.encode(identity.pq_sign(&pq_msg))
+    });
+    (Some(nid), Some(ed_sig), pq_sig)
+}
+
+/// Verifies optional `mygo_node_id` fields in a hello under both Ed25519 and
+/// (whenever `pq_pk` is present) ML-DSA-65 static signatures.
+/// Returns: `Ok(Some(canonical_16hex))` when valid, `Ok(None)` when absent, or
+/// `Err(Failure::Broken)` on any partial, malformed, or tampered fields.
+fn verify_node_id(
+    mygo_node_id: Option<&str>,
+    mygo_node_id_sig: Option<&str>,
+    mygo_node_id_pq_sig: Option<&str>,
+    noise_static: Option<&[u8]>,
+    ed_pub: &[u8; 32],
+    pq_pk: Option<&[u8]>,
+    kem: &[u8],
+) -> Result<Option<String>, Failure> {
+    match (mygo_node_id, mygo_node_id_sig, mygo_node_id_pq_sig) {
+        (None, None, None) => Ok(None),
+        (Some(nid), Some(ed_sig_b64), pq_sig_opt) => {
+            let bytes = identity::node_id_bytes(nid).ok_or(Failure::Broken)?;
+            let noise_static = noise_static.ok_or(Failure::Broken)?;
+            let ed_sig: [u8; 64] = STANDARD
+                .decode(ed_sig_b64)
+                .ok()
+                .and_then(|s| s.try_into().ok())
+                .ok_or(Failure::Broken)?;
+            let ed_msg = node_id_message(NODE_ID_ED_TAG, noise_static, ed_pub, kem, &bytes);
+            if !identity::verify(ed_pub, &ed_msg, &ed_sig) {
+                return Err(Failure::Broken);
+            }
+            match (pq_pk, pq_sig_opt) {
+                (Some(pk), Some(pq_sig_b64)) => {
+                    let pq_sig = STANDARD.decode(pq_sig_b64).map_err(|_| Failure::Broken)?;
+                    let pq_msg = node_id_message(NODE_ID_PQ_TAG, noise_static, ed_pub, kem, &bytes);
+                    if !crate::pq::verify_dsa65(pk, &pq_msg, &pq_sig) {
+                        return Err(Failure::Broken);
+                    }
+                }
+                (None, None) => {}
+                // Either PQ key was present without a PQ NodeID signature
+                // (stripping/tamper) or a stray PQ signature arrived without a PQ key.
+                _ => return Err(Failure::Broken),
+            }
+            Ok(Some(nid.to_owned()))
         }
         _ => Err(Failure::Broken),
     }
@@ -2353,6 +2488,8 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
         // 2: <- e, ee, s, es + host_hello (with ephemeral ML-KEM-1024 + ML-DSA-65 binding)
         let kem = crate::pq::EphemeralKem::generate();
         let kem_ek = kem.ek_bytes().to_vec();
+        let (mygo_node_id, mygo_node_id_sig, mygo_node_id_pq_sig) =
+            sign_node_id(&ctx.identity, &my_static, &kem_ek, true);
         let hello = HostHello {
             protocol: PROTOCOL,
             version: ctx.version.clone(),
@@ -2367,6 +2504,9 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
             }),
             pq_device_key: Some(STANDARD.encode(ctx.identity.pq_public_key())),
             pq_signature: Some(sign_pq_static(&ctx.identity, &my_static, &kem_ek)),
+            mygo_node_id,
+            mygo_node_id_sig,
+            mygo_node_id_pq_sig,
         };
         let payload = serde_json::to_vec(&hello).map_err(|_| Failure::Broken)?;
         let n = hs.write_message(&payload, &mut buf)?;
@@ -2419,11 +2559,22 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
             &client.signature,
             remote_static.as_deref(),
         )?;
-        let client_pq_key = verify_pq_static(
+        let client_pq = verify_pq_static(
             client.pq_device_key.as_deref(),
             client.pq_signature.as_deref(),
             remote_static.as_deref(),
             &client_key,
+            &kem_ct,
+        )?;
+        let client_pq_key = client_pq.as_ref().map(|(b64, _)| b64.clone());
+        let client_pq_pk = client_pq.as_ref().map(|(_, pk)| pk.as_slice());
+        let client_node_id = verify_node_id(
+            client.mygo_node_id.as_deref(),
+            client.mygo_node_id_sig.as_deref(),
+            client.mygo_node_id_pq_sig.as_deref(),
+            remote_static.as_deref(),
+            &client_key,
+            client_pq_pk,
             &kem_ct,
         )?;
         let channel = Channel {
@@ -2436,6 +2587,7 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
             client,
             client_key,
             client_pq_key,
+            client_node_id,
             context,
             h2,
             h3,
@@ -2443,11 +2595,17 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
         ))
     }
     .await;
-    let Ok((mut ch, client, client_key, client_pq_key, context, h2, h3, kem_ss)) = result else {
+    let Ok((mut ch, client, client_key, client_pq_key, client_node_id, context, h2, h3, kem_ss)) =
+        result
+    else {
         return;
     };
-    let device_id = identity::device_id(&client_key);
-    let (id, stop) = ctx.sessions.open(Role::Host, &device_id);
+    let client_legacy_id = identity::device_id(&client_key);
+    let display_id = client_node_id
+        .clone()
+        .unwrap_or_else(|| client_legacy_id.clone());
+    let client_key_b64 = STANDARD.encode(client_key);
+    let (id, stop) = ctx.sessions.open(Role::Host, &display_id);
     let cut = ctx.sessions.cut(id);
     let kind = match (client.tunnel, client.watch, client.nanokvm) {
         (Some(s), _, _) => Kind::Tunnel(s),
@@ -2457,6 +2615,7 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
     };
     ctx.sessions.update(id, |e| {
         e.kind = kind;
+        e.peer_key = client_key_b64;
         e.network = from.network;
         e.peer_version = client.version.clone();
         e.features = Peer {
@@ -2483,6 +2642,10 @@ pub async fn serve_link(ctx: Arc<Ctx>, link: crate::transport::SessionLink, from
         &client,
         &client_key,
         client_pq_key.as_deref(),
+        &display_id,
+        client_node_id
+            .is_some()
+            .then_some(client_legacy_id.as_str()),
         Handshake {
             context: &context,
             h2: &h2,
@@ -2772,6 +2935,8 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     client: &ClientHello,
     client_key: &[u8; 32],
     client_pq_key: Option<&str>,
+    display_id: &str,
+    legacy_id: Option<&str>,
     hs: Handshake<'_>,
     from: Source,
     id: u64,
@@ -2963,7 +3128,6 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         (None, None) => (None, client.about.clone()),
     };
     let peer = about.unwrap_or_default().clean();
-    let device_id = identity::device_id(client_key);
     // A tunnel asks for its service's permission and a watcher for
     // `see-status`, whatever they named.
     let mut want = match kind {
@@ -2989,7 +3153,10 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         Some(Proven::Password(Slot::Permanent) | Proven::Key(_))
     );
     let unattended = (lasting && ctx.access.serve() != Serve::All)
-        .then(|| ctx.access.unattended(&key_b64, &device_id, &want))
+        .then(|| {
+            ctx.access
+                .unattended(&key_b64, display_id, legacy_id, &want)
+        })
         .flatten();
     if unattended.is_none() && ctx.access.serve() != Serve::All {
         let _ = ch.send(&refuse(Refusal::Absent)).await;
@@ -3001,8 +3168,11 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
         None => (Via::Confirmation, None),
     };
     // A correct password or key within what the host lets it grant.
-    let by_proof = (proven.is_some() && ctx.access.admits_by_password(&key_b64, &device_id, &want))
-        .then(|| want.clone());
+    let by_proof = (proven.is_some()
+        && ctx
+            .access
+            .admits_by_password(&key_b64, display_id, legacy_id, &want))
+    .then(|| want.clone());
     let (granted, origin) = match unattended.or(by_proof) {
         Some(granted) => {
             let origin = match &proven {
@@ -3030,7 +3200,8 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
             };
             let (ask_id, decision) = match ctx.access.ask(
                 &key_b64,
-                &device_id,
+                display_id,
+                legacy_id,
                 want,
                 &peer,
                 proven.is_some(),
@@ -3111,9 +3282,14 @@ async fn host_login<S: AsyncRead + AsyncWrite + Unpin>(
     };
     // A watcher leaves no trace among the trusted devices.
     if kind != Kind::Watch {
-        let _ = ctx
-            .access
-            .trust(&key_b64, &device_id, &granted, &peer, client_pq_key);
+        let _ = ctx.access.trust(
+            &key_b64,
+            display_id,
+            legacy_id,
+            &granted,
+            &peer,
+            client_pq_key,
+        );
     }
     // A desktop always gets a resume token; a tunnel when the controller
     // can carry it on (`move`).
@@ -3220,7 +3396,7 @@ pub fn local_kvm(
     if chosen.video.is_empty() || chosen.serial.is_empty() {
         return Err("choose the NanoKVM USB's capture card and serial port first".into());
     }
-    let own = ctx.identity.device_id();
+    let own = ctx.identity.canonical_id();
     let remote = ctx.sessions.host_kvm();
     if !remote.is_empty() && !take_over {
         return Err(KVM_IN_USE.into());
@@ -3407,20 +3583,61 @@ pub async fn connect_link(
         }
         let host_key = verify_static(&host.device_key, &host.signature, hs.get_remote_static())?;
         let kem_ek = decode_kem_offer(host.pq_kem.as_ref())?;
-        let host_pq_key = verify_pq_static(
+        let host_pq = verify_pq_static(
             host.pq_device_key.as_deref(),
             host.pq_signature.as_deref(),
             hs.get_remote_static(),
             &host_key,
             kem_ek.as_deref().unwrap_or(&[]),
         )?;
+        let host_pq_key = host_pq.as_ref().map(|(b64, _)| b64.clone());
+        let host_pq_pk = host_pq.as_ref().map(|(_, pk)| pk.as_slice());
+        let host_node_id = verify_node_id(
+            host.mygo_node_id.as_deref(),
+            host.mygo_node_id_sig.as_deref(),
+            host.mygo_node_id_pq_sig.as_deref(),
+            hs.get_remote_static(),
+            &host_key,
+            host_pq_pk,
+            kem_ek.as_deref().unwrap_or(&[]),
+        )?;
         let peer = Peer {
             features: host.features.clone(),
         };
-        if identity::device_id(&host_key) != device_id {
+        let host_legacy_id = identity::device_id(&host_key);
+        if identity::is_node_id(&device_id) {
+            if host_node_id.as_deref() != Some(device_id.as_str()) {
+                return Err(Failure::WrongDevice);
+            }
+        } else if identity::is_legacy_id(&device_id) {
+            if host_legacy_id != device_id {
+                return Err(Failure::WrongDevice);
+            }
+        } else {
             return Err(Failure::WrongDevice);
         }
-        let known = ctx.access.known(&device_id);
+        let canonical_host_id = host_node_id
+            .clone()
+            .unwrap_or_else(|| host_legacy_id.clone());
+        let host_legacy_opt = host_node_id.is_some().then_some(host_legacy_id.as_str());
+        // Look up any existing pinned host record:
+        // - First by canonical_host_id (or dialed device_id, which resolves
+        //   promoted legacy aliases transparently).
+        // - When dialing a newly upgraded 16-hex NodeID before promotion has
+        //   run, match an existing 9-digit legacy record ONLY when its pinned
+        //   Ed25519 key equals host.device_key (preventing unrelated 30-bit
+        //   collisions from blocking new hosts while enforcing PQ pin checks).
+        let known = ctx
+            .access
+            .known(&canonical_host_id)
+            .or_else(|| ctx.access.known(&device_id))
+            .or_else(|| {
+                host_node_id.as_ref().and_then(|_| {
+                    ctx.access
+                        .known(&host_legacy_id)
+                        .filter(|k| k.key == host.device_key)
+                })
+            });
         if let Some(ref k) = known {
             if k.key != host.device_key {
                 return Err(Failure::KeyChanged);
@@ -3429,6 +3646,19 @@ pub async fn connect_link(
                 && host_pq_key.as_deref() != Some(pinned_pq)
             {
                 return Err(Failure::KeyChanged);
+            }
+            // The pinned host cryptographically proved possession of its
+            // pinned Ed25519 (+ ML-DSA-65) key and dual-signed mygo_node_id:
+            // promote its legacy 9-digit record and credentials in-place now.
+            if host_node_id.is_some() {
+                let _ = ctx.access.promote_host(
+                    &host.device_key,
+                    host_pq_key.as_deref(),
+                    &host_legacy_id,
+                    &canonical_host_id,
+                );
+                ctx.sessions
+                    .update(id, |e| e.device_id = canonical_host_id.clone());
             }
         }
         let use_pq_kem = peer.has(feature::PQ_KEM) && kem_ek.is_some();
@@ -3455,12 +3685,23 @@ pub async fn connect_link(
         if !offered {
             return Err(Failure::Unsupported);
         }
+        // If dialing a newly-upgraded 16-hex NodeID promoted an existing
+        // 9-digit record above and the caller supplied no explicit password,
+        // pick up the promoted record's saved password now.
+        let mut effective_password = password.clone();
+        if effective_password.is_empty()
+            && known.is_some()
+            && let Some(saved_pw) = ctx.access.saved_password(&canonical_host_id)
+        {
+            effective_password = saved_pw;
+            ctx.sessions.update(id, |e| e.remember.saved = true);
+        }
         // 3: -> s, se + client_hello with both credential requests, or
         // none (and this device's description) to ask without a password
-        let half = if password.is_empty() {
+        let half = if effective_password.is_empty() {
             None
         } else {
-            Some(auth::client_start(&password).map_err(|_| Failure::Broken)?)
+            Some(auth::client_start(&effective_password).map_err(|_| Failure::Broken)?)
         };
         let (half, requests) = match half {
             Some((half, requests)) => (Some(half), Some(requests)),
@@ -3475,10 +3716,10 @@ pub async fn connect_link(
         // proves nothing about the host, so to a host not pinned yet the
         // password must (`takes_verdict`).
         let pinned = known.is_some();
-        let keys = if peer.has(feature::KEY_LOGIN) && (password.is_empty() || pinned) {
+        let keys = if peer.has(feature::KEY_LOGIN) && (effective_password.is_empty() || pinned) {
             crate::keys::proofs(
                 ctx.access.secrets(),
-                ctx.access.saved(&device_id).key.as_deref(),
+                ctx.access.saved(&canonical_host_id).key.as_deref(),
                 &h2,
                 &host_key,
                 &ctx.identity.public_key(),
@@ -3493,15 +3734,21 @@ pub async fn connect_link(
         } else {
             None
         };
+        let kem_ct_slice = kem_encap.as_ref().map_or(&[][..], |(ct, _)| ct.as_slice());
         let (pq_device_key, pq_signature) = if peer.has(feature::PQ_IDENTITY) {
-            let ct = kem_encap.as_ref().map_or(&[][..], |(ct, _)| ct.as_slice());
             (
                 Some(STANDARD.encode(ctx.identity.pq_public_key())),
-                Some(sign_pq_static(&ctx.identity, &my_static, ct)),
+                Some(sign_pq_static(&ctx.identity, &my_static, kem_ct_slice)),
             )
         } else {
             (None, None)
         };
+        let (mygo_node_id, mygo_node_id_sig, mygo_node_id_pq_sig) = sign_node_id(
+            &ctx.identity,
+            &my_static,
+            kem_ct_slice,
+            peer.has(feature::PQ_IDENTITY),
+        );
         let hello = ClientHello {
             protocol: PROTOCOL,
             version: ctx.version.clone(),
@@ -3536,6 +3783,9 @@ pub async fn connect_link(
             moves: resume.is_some() && peer.has(feature::MOVE),
             pq_device_key,
             pq_signature,
+            mygo_node_id,
+            mygo_node_id_sig,
+            mygo_node_id_pq_sig,
         };
         let offered_keys = !hello.keys.is_empty();
         let asked = hello.want.clone();
@@ -3602,7 +3852,7 @@ pub async fn connect_link(
                 serde_json::from_value(first).map_err(|_| Failure::Broken)?;
             // 5: login. Opening the responses runs Argon2id for each slot:
             // off the network's threads.
-            let (pw, ctx_bytes) = (password.clone(), context.clone());
+            let (pw, ctx_bytes) = (effective_password.clone(), context.clone());
             let opened = tokio::task::spawn_blocking(move || {
                 half.finish(&pw, &challenge.responses, &host_key, &ctx_bytes)
             })
@@ -3633,7 +3883,7 @@ pub async fn connect_link(
         if !verdict.accepted {
             return Err(Failure::Refused(verdict.reason.unwrap_or(Refusal::Denied)));
         }
-        if !takes_verdict(password.is_empty(), host_proved, pinned) {
+        if !takes_verdict(effective_password.is_empty(), host_proved, pinned) {
             return Err(Failure::WrongDevice);
         }
         // Never more than was asked for, whatever the host says.
@@ -3644,19 +3894,23 @@ pub async fn connect_link(
             .collect();
         let peer = verdict.about.unwrap_or_default().clean();
         let mut address = String::new();
-        ctx.sessions.update(id, |e| address.clone_from(&e.address));
+        ctx.sessions.update(id, |e| {
+            address.clone_from(&e.address);
+            e.device_id = canonical_host_id.clone();
+        });
         // A status watch is no connection of the person's: it leaves when
         // the host was last connected to as it was, and notes only what the
         // host announced.
         let _ = match kind {
-            Kind::Watch => ctx.access.note_features(&device_id, &host.features),
+            Kind::Watch => ctx.access.note_features(&canonical_host_id, &host.features),
             _ => ctx.access.pin_host(
-                &device_id,
+                &canonical_host_id,
                 &host.device_key,
                 &peer,
                 &address,
                 &host.features,
                 host_pq_key.as_deref(),
+                host_legacy_opt,
             ),
         };
         // The key the host admitted is the one offered next time; a host
@@ -3667,10 +3921,10 @@ pub async fn connect_link(
                     .key
                     .as_deref()
                     .and_then(|k| crate::keys::login_id(ctx.access.secrets(), k));
-                let _ = ctx.access.remember_key(&device_id, id.as_deref());
+                let _ = ctx.access.remember_key(&canonical_host_id, id.as_deref());
             }
             Some(Via::Password | Via::Confirmation) => {
-                let _ = ctx.access.remember_key(&device_id, None);
+                let _ = ctx.access.remember_key(&canonical_host_id, None);
             }
             Some(Via::Resume | Via::Unknown) | None => {}
         }
@@ -3688,10 +3942,12 @@ pub async fn connect_link(
         let mut remember = Remember::default();
         ctx.sessions.update(id, |e| remember = e.remember);
         if remember.save
-            && !password.is_empty()
+            && !effective_password.is_empty()
             && matches!(verdict.via, None | Some(Via::Password))
         {
-            let _ = ctx.access.save_password(&device_id, &password);
+            let _ = ctx
+                .access
+                .save_password(&canonical_host_id, &effective_password);
         }
         ctx.sessions.update(id, |e| e.peer = peer);
         let media_key = verdict.media_key.as_deref().and_then(|b64| {
@@ -3840,7 +4096,7 @@ pub fn untrust(ctx: &Ctx, key: &str) -> Result<(), String> {
         .map(|t| t.device_id.clone())
         .ok_or("not a trusted device")?;
     ctx.access.untrust(key)?;
-    ctx.sessions.close_host_sessions(&device_id);
+    ctx.sessions.close_host_sessions(key, &device_id);
     Ok(())
 }
 
@@ -3876,11 +4132,14 @@ pub fn begin_as(ctx: &Ctx, device_id: &str, remember: Remember, kind: Kind) -> (
 
 /// Records the route an outgoing session's current connection took: an
 /// address (which the known host keeps for the next one), or empty for the
-/// Kyokai network, and the network it runs over (0 by address).
-pub fn dials(ctx: &Ctx, id: u64, address: &str, network: u64) {
+/// Kyokai network / Assistant overlay, the network it runs over (0 by address),
+/// and its `route_kind` label (`"kyokai"`, `"assistant-easytier"`,
+/// `"assistant-tailscale"`, `"assistant"`, or `"direct"`).
+pub fn dials(ctx: &Ctx, id: u64, address: &str, network: u64, route_kind: &str) {
     ctx.sessions.update(id, |e| {
         e.address = address.to_owned();
         e.network = network;
+        e.route_kind = route_kind.to_owned();
     });
 }
 
@@ -4006,14 +4265,50 @@ pub fn route_seen(ctx: &Ctx, id: u64) -> Option<(u32, u32)> {
     s.1.iter().find(|e| e.id == id)?.meter.take()
 }
 
+/// Cryptographically verified host identity returned by a 1-RTT `HostHello`
+/// probe (`identify`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentifyInfo {
+    /// Legacy 9-digit Device ID derived from the host's Ed25519 key.
+    pub legacy_id: String,
+    /// Verified unified 16-lowercase-hex MyGo `NodeID`, if announced and signed.
+    pub node_id: Option<String>,
+    /// Base64-encoded Ed25519 public key.
+    pub host_key: String,
+    /// Base64-encoded ML-DSA-65 public key, if announced and verified.
+    pub pq_key: Option<String>,
+    /// Optional sanitized published friendly name.
+    pub name: Option<String>,
+}
+
+impl IdentifyInfo {
+    /// Returns the host's canonical ID: its verified 16-hex `NodeID` when
+    /// present, otherwise its 9-digit legacy Device ID.
+    pub fn canonical_id(&self) -> &str {
+        self.node_id.as_deref().unwrap_or(&self.legacy_id)
+    }
+
+    /// Reports whether this host matches `target_id` (either a 16-hex `NodeID`
+    /// or a 9-digit legacy Device ID).
+    pub fn matches_id(&self, target_id: &str) -> bool {
+        if identity::is_node_id(target_id) {
+            self.node_id.as_deref() == Some(target_id)
+        } else if identity::is_legacy_id(target_id) {
+            self.legacy_id == target_id
+        } else {
+            false
+        }
+    }
+}
+
 /// Learns which device answers at an address: the first two handshake
 /// messages, then the connection is dropped (the host sees a connection
 /// that never logs in).
-/// Returns: the Device ID its device key derives, proven by its signature,
-/// and the name the host shows in its networks (cleaned), if it does.
+/// Returns: verified [`IdentifyInfo`] carrying the Ed25519-derived legacy ID,
+/// optional dual-signed unified `NodeID`, pinned public keys, and published name.
 pub async fn identify<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
-) -> Result<(String, Option<String>), Failure> {
+) -> Result<IdentifyInfo, Failure> {
     let (mut hs, _) = noise(true)?;
     let mut buf = vec![0u8; MAX_FRAME];
     let n = hs.write_message(&[], &mut buf)?;
@@ -4026,11 +4321,22 @@ pub async fn identify<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let key = verify_static(&host.device_key, &host.signature, hs.get_remote_static())?;
     let kem_ek = decode_kem_offer(host.pq_kem.as_ref())?;
-    verify_pq_static(
+    let pq = verify_pq_static(
         host.pq_device_key.as_deref(),
         host.pq_signature.as_deref(),
         hs.get_remote_static(),
         &key,
+        kem_ek.as_deref().unwrap_or(&[]),
+    )?;
+    let pq_key = pq.as_ref().map(|(b64, _)| b64.clone());
+    let pq_pk = pq.as_ref().map(|(_, pk)| pk.as_slice());
+    let node_id = verify_node_id(
+        host.mygo_node_id.as_deref(),
+        host.mygo_node_id_sig.as_deref(),
+        host.mygo_node_id_pq_sig.as_deref(),
+        hs.get_remote_static(),
+        &key,
+        pq_pk,
         kem_ek.as_deref().unwrap_or(&[]),
     )?;
     let name = host
@@ -4044,7 +4350,13 @@ pub async fn identify<S: AsyncRead + AsyncWrite + Unpin>(
             .name
         })
         .filter(|n| !n.is_empty());
-    Ok((identity::device_id(&key), name))
+    Ok(IdentifyInfo {
+        legacy_id: identity::device_id(&key),
+        node_id,
+        host_key: host.device_key,
+        pq_key,
+        name,
+    })
 }
 
 /// Ends an outgoing session that found no device to talk to.
@@ -7720,6 +8032,9 @@ mod compat_tests {
             }),
             pq_device_key: Some("pqk".into()),
             pq_signature: Some("pqs".into()),
+            mygo_node_id: Some("e4a91c087b3d2f10".into()),
+            mygo_node_id_sig: Some("nsig".into()),
+            mygo_node_id_pq_sig: Some("npqsig".into()),
         };
         let old: legacy::HostHello =
             serde_json::from_value(serde_json::to_value(&host).unwrap()).unwrap();
@@ -7754,6 +8069,9 @@ mod compat_tests {
             moves: false,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: Some("e4a91c087b3d2f10".into()),
+            mygo_node_id_sig: Some("nsig".into()),
+            mygo_node_id_pq_sig: None,
         };
         let old: legacy::ClientHello =
             serde_json::from_value(serde_json::to_value(&client).unwrap()).unwrap();
@@ -9272,6 +9590,7 @@ pub(crate) mod tests {
                 "",
                 &[],
                 None,
+                None,
             )
             .unwrap();
         let id = attempt(&host, &controller, &dialed, "x", None).await;
@@ -10612,7 +10931,8 @@ pub(crate) mod tests {
                     ip: "192.168.1.20".parse().unwrap(),
                 },
             ));
-            identify(a).await.unwrap()
+            let info = identify(a).await.unwrap();
+            (info.canonical_id().to_owned(), info.name)
         };
         assert_eq!(look(&host).await, (host.identity.device_id(), None));
         host.about.lock().unwrap().set(None, Some(true)).unwrap();
@@ -10760,8 +11080,11 @@ pub(crate) mod tests {
             on: true,
             ranges: ranges.iter().map(|r| r.to_string()).collect(),
         };
-        let identify =
-            |net: &crate::net::Network| net.handle().block_on(crate::net::identify("127.0.0.1"));
+        let identify = |net: &crate::net::Network| {
+            net.handle()
+                .block_on(crate::net::identify("127.0.0.1"))
+                .map(|info| info.canonical_id().to_owned())
+        };
         host.access.set_by_address(on(&["10.0.0.0/8"])).unwrap();
         net.accept_by_address();
         assert_eq!(identify(&net), Err("broken"), "outside the ranges");
@@ -11070,7 +11393,7 @@ mod login_tests {
             let key = STANDARD.encode(host.identity.public_key());
             controller
                 .access
-                .pin_host(&dialed, &key, &About::default(), "", &[], None)
+                .pin_host(&dialed, &key, &About::default(), "", &[], None, None)
                 .unwrap();
         }
         let (a, mut b) = tokio::io::duplex(1 << 16);
@@ -11102,6 +11425,9 @@ mod login_tests {
             pq_kem: None,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
@@ -11391,6 +11717,9 @@ mod tunnel_tests {
             pq_kem: None,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
@@ -12383,6 +12712,9 @@ mod hardening_tests {
             pq_kem: None,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
@@ -12474,6 +12806,7 @@ mod hardening_tests {
             .ask(
                 "key-B",
                 "100000002",
+                None,
                 vec![Permission::ViewScreen],
                 &About::default(),
                 false,
@@ -13033,6 +13366,9 @@ mod hardening_tests {
             pq_kem: None,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&legacy_hello).unwrap(), &mut buf)
@@ -13084,6 +13420,9 @@ mod hardening_tests {
             moves: false,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = chs
             .write_message(&serde_json::to_vec(&legacy_client).unwrap(), &mut cbuf)
@@ -13148,6 +13487,9 @@ mod hardening_tests {
             }),
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&stripped_hello).unwrap(), &mut buf)
@@ -13176,6 +13518,7 @@ mod hardening_tests {
                 "",
                 &[],
                 Some(&host_pq),
+                None,
             )
             .unwrap();
         // Downgrade attempt: same Ed25519 key, pq_device_key omitted.
@@ -13211,6 +13554,9 @@ mod hardening_tests {
             pq_kem: None,
             pq_device_key: None,
             pq_signature: None,
+            mygo_node_id: None,
+            mygo_node_id_sig: None,
+            mygo_node_id_pq_sig: None,
         };
         let n = hs
             .write_message(&serde_json::to_vec(&downgraded).unwrap(), &mut buf)
@@ -14422,5 +14768,485 @@ mod hardening_tests {
             );
         }
         server_loop.abort();
+    }
+
+    /// Dual-signed unified 16-hex `NodeID` handshake:
+    /// - Upgraded host & controller authenticate with dual Ed25519 + ML-DSA-65
+    ///   `mygo_node_id` bindings; controller dials by 16-hex `NodeID`, host
+    ///   surfaces controller's verified 16-hex `NodeID` in sessions & trusted_devices.
+    /// - Legacy `<= v1.5.4` peers without `mygo_node_id` interoperate when dialed
+    ///   by 9-digit ID, and fail with `WrongDevice` when dialed by 16-hex `NodeID`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unified_node_id_handshake_and_legacy_v10_interop() {
+        let host = device("1.6.0");
+        let controller = device("1.6.0");
+        let host_nid = "e4a91c087b3d2f10";
+        let ctrl_nid = "a1b2c3d4e5f60708";
+        host.identity.set_node_id(Some(host_nid)).unwrap();
+        controller.identity.set_node_id(Some(ctrl_nid)).unwrap();
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen])
+            .unwrap();
+        host.access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("pw-dual-id", &host.identity.public_key())
+            .unwrap();
+
+        // 1. Upgraded controller dials upgraded host by 16-hex NodeID.
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let h = host.clone();
+        let srv = tokio::spawn(async move {
+            serve(
+                h,
+                b,
+                Source {
+                    network: 0,
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            )
+            .await
+        });
+        let (cid, stop) = begin(&controller, host_nid, Remember::default());
+        let c = controller.clone();
+        let run = tokio::spawn(async move {
+            connect(
+                c,
+                cid,
+                stop.clone(),
+                a,
+                host_nid.into(),
+                zeroize::Zeroizing::new("pw-dual-id".into()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        for _ in 0..200 {
+            if session(&controller, cid)["state"] == "connected" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(session(&controller, cid)["state"], "connected");
+        assert_eq!(session(&controller, cid)["device_id"], host_nid);
+        // Host sees controller's verified 16-hex NodeID in sessions and trusted_devices.
+        let host_sessions = host.sessions.list();
+        assert_eq!(host_sessions[0]["device_id"], ctrl_nid);
+        let ctrl_key = STANDARD.encode(controller.identity.public_key());
+        let trusted = host.access.trusted();
+        assert_eq!(trusted[&ctrl_key].device_id, ctrl_nid);
+        assert_eq!(
+            trusted[&ctrl_key].legacy_id.as_deref(),
+            Some(controller.identity.device_id().as_str())
+        );
+        // Controller pinned host under 16-hex NodeID with legacy_id recorded.
+        let known = controller.access.known(host_nid).unwrap();
+        assert_eq!(
+            known.legacy_id.as_deref(),
+            Some(host.identity.device_id().as_str())
+        );
+        controller.sessions.close(cid).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+
+        // 2. Dialing a legacy host (no mygo_node_id) by 16-hex NodeID fails WrongDevice,
+        //    while dialing it by 9-digit legacy ID succeeds.
+        let legacy_host = device("1.5.4");
+        legacy_host
+            .access
+            .set_password_grants(vec![Permission::ViewScreen])
+            .unwrap();
+        legacy_host
+            .access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("pw-legacy", &legacy_host.identity.public_key())
+            .unwrap();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let lh = legacy_host.clone();
+        tokio::spawn(async move {
+            serve(
+                lh,
+                b,
+                Source {
+                    network: 0,
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            )
+            .await
+        });
+        let (cid2, stop2) = begin(&controller, "1111222233334444", Remember::default());
+        let outcome = connect(
+            controller.clone(),
+            cid2,
+            stop2,
+            a,
+            "1111222233334444".into(),
+            zeroize::Zeroizing::new("pw-legacy".into()),
+            vec![Permission::ViewScreen],
+            None,
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::WrongDevice));
+
+        let legacy_id = legacy_host.identity.device_id();
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let lh = legacy_host.clone();
+        let srv2 = tokio::spawn(async move {
+            serve(
+                lh,
+                b,
+                Source {
+                    network: 0,
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            )
+            .await
+        });
+        let (cid3, stop3) = begin(&controller, &legacy_id, Remember::default());
+        let c3 = controller.clone();
+        let lid3 = legacy_id.clone();
+        let run3 = tokio::spawn(async move {
+            connect(
+                c3,
+                cid3,
+                stop3,
+                a,
+                lid3,
+                zeroize::Zeroizing::new("pw-legacy".into()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        for _ in 0..200 {
+            if session(&controller, cid3)["state"] == "connected" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(session(&controller, cid3)["state"], "connected");
+        controller.sessions.close(cid3).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), run3).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv2).await;
+
+        // 3. Un-upgraded controller (no mygo_node_id) connects to upgraded host;
+        //    host falls back to 9-digit legacy ID cleanly.
+        let legacy_ctrl = device("1.5.4");
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let h2 = host.clone();
+        let srv3 = tokio::spawn(async move {
+            serve(
+                h2,
+                b,
+                Source {
+                    network: 0,
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            )
+            .await
+        });
+        let host_legacy = host.identity.device_id();
+        let (cid4, stop4) = begin(&legacy_ctrl, &host_legacy, Remember::default());
+        let lc = legacy_ctrl.clone();
+        let hl = host_legacy.clone();
+        let run4 = tokio::spawn(async move {
+            connect(
+                lc,
+                cid4,
+                stop4,
+                a,
+                hl,
+                zeroize::Zeroizing::new("pw-dual-id".into()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        for _ in 0..200 {
+            if session(&legacy_ctrl, cid4)["state"] == "connected" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(session(&legacy_ctrl, cid4)["state"], "connected");
+        let lc_key = STANDARD.encode(legacy_ctrl.identity.public_key());
+        assert_eq!(
+            host.access.trusted()[&lc_key].device_id,
+            legacy_ctrl.identity.device_id()
+        );
+        legacy_ctrl.sessions.close(cid4).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), run4).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv3).await;
+    }
+
+    /// Any tampering, stripping, or partial encoding of `mygo_node_id` or its
+    /// Ed25519 / ML-DSA-65 static signatures is strictly rejected as `Broken`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn node_id_signature_tampering_or_pq_stripping_is_rejected() {
+        let host = device("1.6.0");
+        let real_nid = "e4a91c087b3d2f10";
+        host.identity.set_node_id(Some(real_nid)).unwrap();
+
+        enum Tamper {
+            WrongNodeId,
+            BadEdSig,
+            MissingEdSig,
+            BadPqSig,
+            MissingPqSigWithPqKey,
+            AllZeroNodeId,
+        }
+        for case in [
+            Tamper::WrongNodeId,
+            Tamper::BadEdSig,
+            Tamper::MissingEdSig,
+            Tamper::BadPqSig,
+            Tamper::MissingPqSigWithPqKey,
+            Tamper::AllZeroNodeId,
+        ] {
+            let (a, mut b) = tokio::io::duplex(1 << 16);
+            let h = host.clone();
+            tokio::spawn(async move {
+                let (mut hs, my_static) = noise(false).unwrap();
+                let mut buf = vec![0u8; MAX_FRAME];
+                let f = read_frame(&mut b).await.unwrap();
+                hs.read_message(&f, &mut buf).unwrap();
+                let kem = crate::pq::EphemeralKem::generate();
+                let ek = kem.ek_bytes().to_vec();
+                let (mut nid, mut ed_sig, mut pq_sig) =
+                    sign_node_id(&h.identity, &my_static, &ek, true);
+                match case {
+                    Tamper::WrongNodeId => nid = Some("ffffffffffffffff".into()),
+                    Tamper::BadEdSig => {
+                        let mut raw = STANDARD.decode(ed_sig.unwrap()).unwrap();
+                        raw[0] ^= 0xff;
+                        ed_sig = Some(STANDARD.encode(raw));
+                    }
+                    Tamper::MissingEdSig => ed_sig = None,
+                    Tamper::BadPqSig => {
+                        let mut raw = STANDARD.decode(pq_sig.unwrap()).unwrap();
+                        raw[0] ^= 0xff;
+                        pq_sig = Some(STANDARD.encode(raw));
+                    }
+                    Tamper::MissingPqSigWithPqKey => pq_sig = None,
+                    Tamper::AllZeroNodeId => nid = Some("0000000000000000".into()),
+                }
+                let hello = HostHello {
+                    protocol: PROTOCOL,
+                    version: "1.6.0".into(),
+                    source: SOURCE_URL.into(),
+                    device_key: STANDARD.encode(h.identity.public_key()),
+                    signature: sign_static(&h.identity, &my_static),
+                    features: our_features(),
+                    name: None,
+                    pq_kem: Some(PqKemHello {
+                        alg: crate::pq::KEM_ALG.into(),
+                        ek: STANDARD.encode(&ek),
+                    }),
+                    pq_device_key: Some(STANDARD.encode(h.identity.pq_public_key())),
+                    pq_signature: Some(sign_pq_static(&h.identity, &my_static, &ek)),
+                    mygo_node_id: nid,
+                    mygo_node_id_sig: ed_sig,
+                    mygo_node_id_pq_sig: pq_sig,
+                };
+                let n = hs
+                    .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
+                    .unwrap();
+                write_frame(&mut b, &buf[..n]).await.unwrap();
+            });
+            assert_eq!(identify(a).await, Err(Failure::Broken));
+        }
+    }
+
+    /// Controller in-place promotion during `connect_link`: a host previously
+    /// pinned under its 9-digit legacy ID with saved password and SSH creds
+    /// upgrades to a 16-hex `NodeID`; dialing by EITHER the new 16-hex `NodeID`
+    /// (with empty password -> uses promoted saved password!) or the old 9-digit
+    /// ID promotes cleanly without splitting pins or credentials.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn controller_promotes_legacy_known_host_in_place_on_connect() {
+        let host = device("1.6.0");
+        let controller = device("1.6.0");
+        let old_id = host.identity.device_id();
+        let new_id = "e4a91c087b3d2f10";
+        host.identity.set_node_id(Some(new_id)).unwrap();
+        host.access
+            .set_password_grants(vec![Permission::ViewScreen])
+            .unwrap();
+        host.access
+            .slots
+            .lock()
+            .unwrap()
+            .set_temporary("saved-pw-999", &host.identity.public_key())
+            .unwrap();
+
+        // Seed legacy 1.5 controller state under old 9-digit ID.
+        let host_ed = STANDARD.encode(host.identity.public_key());
+        let host_pq = STANDARD.encode(host.identity.pq_public_key());
+        controller
+            .access
+            .pin_host(
+                &old_id,
+                &host_ed,
+                &About::default(),
+                "192.168.1.99",
+                &[feature::TUNNEL.into()],
+                Some(&host_pq),
+                None,
+            )
+            .unwrap();
+        controller
+            .access
+            .save_password(&old_id, "saved-pw-999")
+            .unwrap();
+        controller
+            .access
+            .save_credentials(
+                &old_id,
+                crate::tunnel::Service::Ssh,
+                crate::access::Credentials {
+                    method: "password".into(),
+                    user: "dev".into(),
+                    host_key: "ssh-ed25519 TEST".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Dial the upgraded host by its NEW 16-hex NodeID with empty password:
+        // connect_link matches the pinned Ed25519+ML-DSA-65 key, promotes old_id -> new_id
+        // in-place, and authenticates seamlessly with the promoted saved password!
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let h = host.clone();
+        let srv = tokio::spawn(async move {
+            serve(
+                h,
+                b,
+                Source {
+                    network: 0,
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            )
+            .await
+        });
+        let (cid, stop) = begin(&controller, new_id, Remember::default());
+        let c = controller.clone();
+        let run = tokio::spawn(async move {
+            connect(
+                c,
+                cid,
+                stop,
+                a,
+                new_id.into(),
+                zeroize::Zeroizing::new(String::new()),
+                vec![Permission::ViewScreen],
+                None,
+            )
+            .await
+        });
+        for _ in 0..200 {
+            if session(&controller, cid)["state"] == "connected" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(session(&controller, cid)["state"], "connected");
+        assert_eq!(controller.access.recent().len(), 1);
+        assert_eq!(controller.access.recent()[0].0, new_id);
+        assert_eq!(
+            controller.access.recent()[0].1.legacy_id.as_deref(),
+            Some(old_id.as_str())
+        );
+        assert_eq!(
+            controller.access.saved(new_id).ssh.unwrap().host_key,
+            "ssh-ed25519 TEST"
+        );
+        assert_eq!(
+            controller
+                .access
+                .promoted_ids()
+                .get(&old_id)
+                .map(String::as_str),
+            Some(new_id)
+        );
+        controller.sessions.close(cid).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+    }
+
+    /// Anti-grinding (`takes_verdict`): when dialing an unpinned 16-hex `NodeID`
+    /// with a typed password, a fake host that accepts immediately without
+    /// proving OPAQUE is refused as `WrongDevice` and never pinned.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unpinned_node_id_dial_enforces_takes_verdict() {
+        let fake = device("1.6.0");
+        let fake_nid = "deadbeefcafebabe";
+        fake.identity.set_node_id(Some(fake_nid)).unwrap();
+        let controller = device("1.6.0");
+        let (a, mut b) = tokio::io::duplex(1 << 16);
+        let f = fake.clone();
+        tokio::spawn(async move {
+            let (mut hs, my_static) = noise(false).unwrap();
+            let mut buf = vec![0u8; MAX_FRAME];
+            let frame = read_frame(&mut b).await.unwrap();
+            hs.read_message(&frame, &mut buf).unwrap();
+            let (nid, ed_sig, _) = sign_node_id(&f.identity, &my_static, &[], false);
+            let hello = HostHello {
+                protocol: PROTOCOL,
+                version: "1.6.0".into(),
+                source: SOURCE_URL.into(),
+                device_key: STANDARD.encode(f.identity.public_key()),
+                signature: sign_static(&f.identity, &my_static),
+                features: vec![feature::NODE_ID.into()],
+                name: None,
+                pq_kem: None,
+                pq_device_key: None,
+                pq_signature: None,
+                mygo_node_id: nid,
+                mygo_node_id_sig: ed_sig,
+                mygo_node_id_pq_sig: None,
+            };
+            let n = hs
+                .write_message(&serde_json::to_vec(&hello).unwrap(), &mut buf)
+                .unwrap();
+            write_frame(&mut b, &buf[..n]).await.unwrap();
+            let frame = read_frame(&mut b).await.unwrap();
+            hs.read_message(&frame, &mut buf).unwrap();
+            let mut ch = Channel {
+                stream: b,
+                noise: Transport::Classical(hs.into_transport_mode().unwrap()),
+                buf,
+            };
+            // Accept immediately without proving OPAQUE password.
+            let _ = ch
+                .send(&Verdict {
+                    accepted: true,
+                    granted: vec![Permission::ViewScreen],
+                    reason: None,
+                    resume: None,
+                    about: None,
+                    via: Some(Via::Password),
+                    key: None,
+                    media_key: None,
+                })
+                .await;
+        });
+        let (cid, stop) = begin(&controller, fake_nid, Remember::default());
+        let outcome = connect(
+            controller.clone(),
+            cid,
+            stop,
+            a,
+            fake_nid.into(),
+            zeroize::Zeroizing::new("real-password".into()),
+            vec![Permission::ViewScreen],
+            None,
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::WrongDevice));
+        assert!(controller.access.known(fake_nid).is_none());
     }
 }

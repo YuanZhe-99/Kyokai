@@ -27,7 +27,7 @@ Each tunnel runs in its own Kyokai session (`0x05` stream frames, bounded queues
 - **Local API & CLI**: The GUI opens tunnels via `tunnel.open` (90 s admission timeout, carrying stream bytes as packet `14` and VNC UDP datagrams as packet `18`; `localapi.Client.Tunnel` wraps them as a `net.Conn`). The CLI exposes tunnels either on a local loopback port (`--listen PORT`) or over stdio for OpenSSH `ProxyCommand`:
 
 ```bash
-ssh -o ProxyCommand="kyokai-svc ctl tunnel --device 482916735 --service ssh" me@kyokai
+ssh -o ProxyCommand="kyokai-svc ctl tunnel --device e4a91c087b3d2f10 --service ssh" me@kyokai
 ```
 
 ## Saved sign-ins

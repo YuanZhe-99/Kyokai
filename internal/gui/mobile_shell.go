@@ -580,7 +580,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 						ui.Icon(appMark).Style(style.FontSize(22), style.TextColor(mc.OnPrimaryContainer))
 					})
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(L.MobileThisDevice(groupDigits(st.DeviceID))).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"))
+						ui.Text(L.MobileThisDevice(formatDeviceID(st.DeviceID))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"))
 						if st.Name != "" {
 							ui.Text(st.Name).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.SingleLine(true))
 						}
@@ -612,7 +612,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 			raw := targetSig.Peek()
 			devID, addr := parseTarget(raw)
 			a.mu.Lock()
-			netOnline := a.status != nil && a.status.Network.State == "online"
+			netOnline := a.canDialByIDLocked()
 			identifying := a.connect.identifying
 			a.mu.Unlock()
 			ready := ((netOnline && devID != "") || addr != "") && !identifying
@@ -638,7 +638,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 					a.uiRev.Get()
 					devID, addr := parseTarget(raw)
 					a.mu.Lock()
-					netOnline := a.status != nil && a.status.Network.State == "online"
+					netOnline := a.canDialByIDLocked()
 					identifying := a.connect.identifying
 					a.mu.Unlock()
 					ready := ((netOnline && devID != "") || addr != "") && !identifying
@@ -725,7 +725,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 
 			if len(filtered) == 0 && len(rows) == 0 {
 				hint := L.MobileNoDevicesHint()
-				if len(st.Network.Networks) == 0 {
+				if len(st.Network.Networks) == 0 && !assistantOnline(st.Assistant) {
 					hint = L.MobileNoDevicesNoNetwork()
 				}
 				emptyState("mob-no-devs", func() {
@@ -753,7 +753,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 						ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(3)).Children(func() {
 							title := r.about.Name
 							if title == "" {
-								title = groupDigits(r.id)
+								title = formatDeviceID(r.id)
 							}
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 								ui.Text(title).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
@@ -763,13 +763,17 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 									m3StatusChip(mc, "st-"+r.id, L.MobileFilterOffline(), mc.OnSurfaceVariant, false)
 								}
 							})
-							sub := groupDigits(r.id)
+							sub := formatDeviceID(r.id)
 							if on && path.LatencyMS >= 0 {
 								pName := L.MobilePathRelay()
 								if path.Path == "direct" {
 									pName = L.MobilePathDirect()
 								}
-								sub += fmt.Sprintf(" · %s %d ms", pName, path.LatencyMS)
+								if path.Source == "assistant" {
+									sub += fmt.Sprintf(" · %s · %s %d ms", routeSourceLabel(path.Source, path.NetworkKind), pName, path.LatencyMS)
+								} else {
+									sub += fmt.Sprintf(" · %s %d ms", pName, path.LatencyMS)
+								}
 							} else if osLabel := osName(r.about.OS); osLabel != "" {
 								sub += " · " + osLabel
 							}
@@ -814,7 +818,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 
 			// Others in my networks.
 			if p.OthersInNetworks {
-				others := networkOthers(st.Network.Networks, rows, st.DeviceID)
+				others := networkOthersWithAssistant(st.Network.Networks, st.Assistant, rows, st.DeviceID)
 				if len(others) > 0 {
 					ui.Text(L.MobileOthersTitle()).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant), style.Margin(8, 0, 0, 2))
 					for _, o := range others {
@@ -827,10 +831,14 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 								name := o.path.Name
 								if name == "" {
-									name = groupDigits(o.id)
+									name = formatDeviceID(o.id)
 								}
 								ui.Text(name).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true))
-								ui.Text(groupDigits(o.id)).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
+								subLine := formatDeviceID(o.id)
+								if o.network != "" {
+									subLine += " · " + o.network
+								}
+								ui.Text(subLine).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
 							})
 							m3TonalButton(mc, "mob-other-conn-"+o.id, L.MobileConnect(), false).Style(style.Height(40)).OnClick(func() {
 								a.mobileOpenDesktop(o.id, "")
@@ -937,7 +945,7 @@ func (a *App) mobileDeviceSnapshot(device string) mobileDeviceSnap {
 	st := *a.status
 	rows := deviceRows(a.status, a.prefs)
 	var snap mobileDeviceSnap
-	snap.onNet = len(st.Network.Networks) > 0
+	snap.onNet = len(st.Network.Networks) > 0 || assistantOnline(st.Assistant)
 	for i := range rows {
 		if rows[i].id == device {
 			r := rows[i]
@@ -1009,7 +1017,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 			if snap.row != nil && snap.row.about.Name != "" {
 				return snap.row.about.Name
 			}
-			return groupDigits(device)
+			return formatDeviceID(device)
 		}
 
 		// TopAppBar only rebuilds if the device's display title changes.
@@ -1044,7 +1052,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 					r := *snap.row
 					title := r.about.Name
 					if title == "" {
-						title = groupDigits(r.id)
+						title = formatDeviceID(r.id)
 					}
 					now := time.Now()
 					var sample *localapi.SystemSample
@@ -1056,7 +1064,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 							ui.Text(title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(mc.OnSurface), style.SingleLine(true))
 							var meta []string
-							meta = append(meta, groupDigits(r.id))
+							meta = append(meta, formatDeviceID(r.id))
 							if osLabel := osName(r.about.OS); osLabel != "" {
 								meta = append(meta, osLabel)
 							}
@@ -1077,7 +1085,11 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 						if snap.netDev.Path == "direct" {
 							pName = L.MobilePathDirect()
 						}
-						subChips = append(subChips, fmt.Sprintf("%s · %d ms", pName, snap.netDev.LatencyMS))
+						if snap.netDev.Source == "assistant" {
+							subChips = append(subChips, fmt.Sprintf("%s · %s · %d ms", routeSourceLabel(snap.netDev.Source, snap.netDev.NetworkKind), pName, snap.netDev.LatencyMS))
+						} else {
+							subChips = append(subChips, fmt.Sprintf("%s · %d ms", pName, snap.netDev.LatencyMS))
+						}
 					}
 					if sample != nil && sample.UptimeS > 0 {
 						subChips = append(subChips, L.StatusUpFor(uptime(sample.UptimeS)))
@@ -1251,7 +1263,11 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 						lbl := rv.address
 						if rv.address == "" {
 							want = preferNetwork
-							lbl = L.MobileRouteNetwork()
+							if rv.source == "assistant" {
+								lbl = routeSourceLabel(rv.source, rv.networkKind)
+							} else {
+								lbl = L.MobileRouteNetwork()
+							}
 						}
 						var delFn func()
 						if rv.address != "" {
@@ -1696,7 +1712,9 @@ func (a *App) mobileSettingsCats() []mobileSettingsCat {
 
 	netWord, _ := a.networkState()
 	netSub := netWord
-	if n := len(st.Network.Networks); n > 0 {
+	if assistantOnline(st.Assistant) {
+		netSub = L.AssistantStatusConnected(assistantConnectedCount(st.Assistant))
+	} else if n := len(st.Network.Networks); n > 0 {
 		netSub = netWord + " · " + L.MobileSettingsSummaryNetworks(n)
 	}
 	profSub := L.ProfilesNone()
@@ -1725,7 +1743,7 @@ func (a *App) mobileSettingsCats() []mobileSettingsCat {
 	appSub += " · " + navSub
 
 	return []mobileSettingsCat{
-		{mobSetDevice, L.MobileSectionThisDevice(), groupDigits(st.DeviceID), rowID},
+		{mobSetDevice, L.MobileSectionThisDevice(), formatDeviceID(st.DeviceID), rowID},
 		{mobSetProfiles, L.SettingsDisplayProfiles(), profSub, barDisplay},
 		{mobSetNetworks, L.MobileNetworks(), netSub, navNetwork},
 		{mobSetKeys, L.MobileSignInKeys(), L.MobileSettingsSummaryKeys(keysCount), navSecurity},
@@ -1823,8 +1841,8 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 			a.loadNetworks()
 		}
 		ms.scroll.Track(ui.ScrollView().Key("mob-pg-net"), "mob-pg-net").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
-			a.networkSummary()
-			a.networksSection()
+			a.mobileAssistantCard(mc)
+			a.mobileNetworksSection(mc)
 			a.advancedSection()
 		})
 	case mobSetKeys:
@@ -1856,7 +1874,12 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 					}
 					a.mu.Unlock()
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(groupDigits(devID)).Style(style.FontSize(24), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.Grow(1))
+						formatted := formatDeviceID(devID)
+						sz := float32(24)
+						if len(formatted) > 12 {
+							sz = 18
+						}
+						ui.Text(formatted).Style(style.FontSize(sz), style.FontWeight(700), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"), style.Grow(1))
 						m3TonalButton(mc, "mob-set-copyid", L.MobileCopy(), false).Style(style.Height(42)).OnClick(func() {
 							a.copyText(devID)
 							a.update(func() { a.setToast(L.MobileCopied(), false) })
@@ -2320,4 +2343,248 @@ func (a *App) mobileShareLogs() {
 		return
 	}
 	_ = mygo.Share(mygo.ShareOptions{Files: []string{tmp}})
+}
+
+// mobileAssistantCard renders the Material 3 Expressive "Connect via EasyTier
+// MyGo App Network Assistant" card on Android Settings › Networks alongside
+// Kyokai's own EasyTier networks, including live shared-network status and the
+// Android non-VPN coexistence mode indicator.
+func (a *App) mobileAssistantCard(mc mobileColors) {
+	a.ensureSigs()
+	m3TonalCard(mc, "mob-assistant-card").Children(func() {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			enabled := a.assistantEnabledLocked()
+			var as *localapi.AssistantStatus
+			if a.status != nil {
+				as = a.status.Assistant
+			}
+			a.mu.Unlock()
+
+			connected := enabled && as != nil && as.Connected
+			sharedCount := assistantConnectedCount(as)
+
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				badge := ui.Box().Style(style.Width(40), style.Height(40), style.Radius(20), style.Background(mc.PrimaryContainer), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
+				badge.Children(func() {
+					ui.Icon(rowPlug).Style(style.FontSize(20), style.TextColor(mc.OnPrimaryContainer))
+				})
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(L.AssistantTitle()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface))
+				})
+				m3Switch("mob-assistant-sw", enabled, L.AssistantTitle(), func(on bool) {
+					a.setUseAppAssistant(on)
+				})
+			})
+
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+				switch {
+				case !enabled:
+					m3StatusChip(mc, "mob-as-st", L.AssistantStatusOff(), mc.OnSurfaceVariant, false)
+				case connected:
+					m3StatusChip(mc, "mob-as-st", L.AssistantStatusConnected(sharedCount), mc.Success, false)
+				default:
+					m3StatusChip(mc, "mob-as-st", L.AssistantStatusNotDetected(), mc.OnSurfaceVariant, false)
+				}
+				if connected && assistantNoVPN(as) {
+					m3StatusChip(mc, "mob-as-novpn", L.AssistantAndroidNoVPN(), mc.Primary, false)
+				}
+			})
+
+			desc := L.AssistantAbout()
+			switch {
+			case connected && assistantNoVPN(as):
+				desc = L.AssistantAndroidNoVPNHint()
+			case enabled && !connected:
+				desc = L.AssistantNotDetectedHint()
+			}
+			ui.Text(desc).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+
+			if !connected {
+				return
+			}
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(mc.OutlineVariant.Alpha(0.35)))
+			ui.Text(L.AssistantSharedNetworks()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSurfaceVariant))
+			if len(as.SharedNetworks) == 0 {
+				ui.Text(L.AssistantNoSharedNetworks()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+				return
+			}
+			for _, sn := range as.SharedNetworks {
+				title := strings.TrimSpace(sn.Name)
+				kindLabel := assistantKindLabel(sn.Kind)
+				if title == "" {
+					title = kindLabel
+				}
+				var parts []string
+				if kindLabel != "" {
+					parts = append(parts, kindLabel)
+				}
+				if sn.SelfIPv4 != "" {
+					parts = append(parts, sn.SelfIPv4)
+				} else if sn.SelfIPv6 != "" {
+					parts = append(parts, sn.SelfIPv6)
+				}
+				if sn.PeerCount > 0 {
+					parts = append(parts, L.AssistantPeerCount(sn.PeerCount))
+				}
+				stWord, stCol := L.AssistantNetworkOffline(), mc.OnSurfaceVariant
+				if sn.Connected {
+					stWord, stCol = L.NetworkOnline(), mc.Success
+				}
+				ui.Row().Key("mob-as-net-"+sn.ID).Style(
+					style.Width(style.Fill), style.Padding(10, 12), style.Radius(mobileTileRadius),
+					style.Background(mc.SurfaceLowest), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)),
+					style.Align(style.Center), style.Gap(10),
+				).Children(func() {
+					ui.Icon(rowGlobe).Style(style.FontSize(18), style.TextColor(mc.PrimaryText), style.NoShrink(true))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(title).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true))
+						if len(parts) > 0 {
+							ui.Text(strings.Join(parts, " · ")).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
+						}
+					})
+					m3StatusChip(mc, "mob-as-net-st-"+sn.ID, stWord, stCol, false)
+				})
+			}
+		})
+	})
+}
+
+// mobileNetworksSection renders Kyokai's own EasyTier networks in native
+// Material 3 Expressive cards on Android so badges ("Managed by EasyTier MyGo")
+// and switches never clip on compact phone widths.
+func (a *App) mobileNetworksSection(mc mobileColors) {
+	a.ensureSigs()
+	m3Card(mc, "mob-own-nets-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(L.NetworkOwnTitle()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.Grow(1))
+			ui.Show(func() bool {
+				a.uiRev.Get()
+				a.mu.Lock()
+				n := len(a.net.profiles)
+				a.mu.Unlock()
+				return n < maxNetworks
+			}, func() {
+				busy := a.isBusy("network") || !a.net.loaded || a.net.form != nil
+				m3OutlinedButton(mc, "mob-net-add", L.NetworkAdd(), mc.Primary, busy).Style(style.Height(36), style.Padding(0, 12)).OnClick(func() {
+					a.mu.Lock()
+					a.net.form = &netForm{}
+					a.mu.Unlock()
+					a.bumpUI()
+				})
+			})
+		})
+		ui.Dynamic(func() {
+			a.uiRev.Get()
+			a.statusRev.Get()
+			a.mu.Lock()
+			st, busy := a.net, a.busy["network"]
+			profiles := slices.Clone(st.profiles)
+			var formCopy *netForm
+			if st.form != nil {
+				fc := *st.form
+				formCopy = &fc
+			}
+			states := map[string]localapi.NetworkState{}
+			if a.status != nil {
+				for _, n := range a.status.Network.Networks {
+					states[n.ID] = n
+				}
+			}
+			a.mu.Unlock()
+
+			if !st.loaded {
+				if !st.loadErr && !busy {
+					a.loadNetworks()
+				}
+				busyMark(L.NetworkOwnTitle(), busySizeLarge)
+				return
+			}
+			if formCopy != nil && formCopy.id == "" {
+				a.networkForm(*formCopy)
+			}
+			if len(profiles) == 0 && formCopy == nil {
+				ui.Text(L.NetworkNone()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+				return
+			}
+			for _, p := range profiles {
+				p := p
+				s := states[p.ID]
+				state := s.State
+				if !p.Joined {
+					state = "off"
+				}
+				delegated := p.Joined && (p.DelegatedToAssistant || s.DelegatedToAssistant || state == "paused")
+				legacyBroadcast := p.Joined && !delegated && (p.LegacyBroadcastActive || s.LegacyBroadcastActive)
+
+				var parts []string
+				if p.Label != "" {
+					parts = append(parts, p.Name)
+				}
+				chipText, chipCol := L.NetworkNotJoined(), mc.OnSurfaceVariant
+				switch {
+				case delegated:
+					chipText, chipCol = L.NetworkDelegatedBadge(), mc.Success
+					parts = append(parts, L.NetworkDelegatedAbout())
+				case legacyBroadcast:
+					chipText, chipCol = L.NetworkLegacyBroadcastBadge(), mc.Warning
+					if s.Address != "" {
+						parts = append(parts, s.Address)
+					}
+				case state == "online":
+					chipText, chipCol = L.NetworkOnline(), mc.Success
+					parts = append(parts, L.NetworkDeviceCount(len(s.Devices)))
+					if s.Address != "" {
+						parts = append(parts, s.Address)
+					}
+				case state == "connecting":
+					chipText, chipCol = L.NetworkConnecting(), mc.Warning
+				case state == "error":
+					chipText, chipCol = L.NetworkError(), mc.Error
+					if s.Error != "" {
+						parts = append(parts, s.Error)
+					}
+				}
+
+				ui.Column().Key("mob-own-net-"+p.ID).Style(
+					style.Width(style.Fill), style.Padding(12), style.Gap(8),
+					style.Radius(mobileTileRadius), style.Background(mc.SurfaceLowest),
+					style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)),
+				).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Icon(navNetwork).Style(style.FontSize(18), style.TextColor(mc.PrimaryText), style.NoShrink(true))
+						ui.Text(networkLabel(p)).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+						m3Switch("mob-net-join-"+p.ID, p.Joined, L.NetworkJoin(), func(on bool) {
+							a.setJoined(p.ID, on)
+						})
+						iconButtonBase("mob-net-more-"+p.ID, rowMore, L.ActionMore()).Disabled(busy).Menu(func(m *ui.Menu) {
+							m.Item(L.ActionEdit()).OnClick(func() {
+								a.mu.Lock()
+								a.net.form = &netForm{id: p.ID, label: p.Label, servers: strings.Join(p.Servers, "\n"), name: p.Name,
+									hasSecret: p.HasSecret, weakSecret: p.WeakSecret, toml: p.TOML}
+								a.mu.Unlock()
+								a.bumpUI()
+							})
+							m.Item(L.ActionRemove()).OnClick(func() {
+								go a.removeNetwork(p.ID, func() bool {
+									return a.confirm(L.NetworkRemoveConfirm(networkLabel(p)), L.ActionRemove())
+								})
+							})
+						})
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+						m3StatusChip(mc, "mob-own-net-st-"+p.ID, chipText, chipCol, false)
+					})
+					if len(parts) > 0 {
+						ui.Text(strings.Join(parts, " · ")).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+					}
+					if formCopy != nil && formCopy.id == p.ID {
+						a.networkForm(*formCopy)
+					}
+				})
+			}
+		})
+	})
 }

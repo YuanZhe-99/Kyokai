@@ -35,6 +35,9 @@ func networkSummary(networks []localapi.NetworkState) localapi.NetworkNode {
 			if view.State == "off" {
 				view.State, view.Error = "error", n.Error
 			}
+		case "paused":
+			// Paused by EasyTier MyGo duplicate-network arbitration: treated as
+			// non-error idle for standalone EasyTier node summary.
 		}
 		for _, d := range n.Devices {
 			i, seen := positions[d.DeviceID]

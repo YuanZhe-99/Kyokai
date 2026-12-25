@@ -345,7 +345,7 @@ func (a *App) identitySettings() {
 				if a.status == nil {
 					return ""
 				}
-				return groupDigits(a.status.DeviceID)
+				return formatDeviceID(a.status.DeviceID)
 			}).Style(s.FontFeatures("tnum")).Selectable()
 			ui.Button(L.ActionCopy()).Key("id-copy").OnClick(func() {
 				a.mu.Lock()
@@ -356,6 +356,26 @@ func (a *App) identitySettings() {
 				a.mu.Unlock()
 				a.copyText(id)
 				a.update(func() { a.setToast(L.Copied(), false) })
+			})
+		})
+		ui.DynamicOn(func() string {
+			a.statusRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.status == nil || a.status.LegacyDeviceID == "" || a.status.LegacyDeviceID == a.status.DeviceID {
+				return ""
+			}
+			return a.status.LegacyDeviceID
+		}, func(legacy string) {
+			if legacy == "" {
+				return
+			}
+			r.row("legacy-id", tile(rowID), setting{title: L.IdentityLegacyID(), about: L.IdentityLegacyIDAbout()}, func() {
+				ui.Text(groupDigits(legacy)).Style(s.FontFeatures("tnum")).Selectable()
+				ui.Button(L.ActionCopy()).Key("legacy-id-copy").OnClick(func() {
+					a.copyText(legacy)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
 			})
 		})
 		a.nameSetting(r)

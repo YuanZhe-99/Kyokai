@@ -6,8 +6,9 @@ Product acceptance criteria and verification scenarios for Kyokai. Every criteri
 
 | Scenario | Contract | Verification |
 |---|---|---|
-| Persistent Device ID across restarts | Device ID derives from the Ed25519 key in `secrets.bin` protected by the OS credential store and remains identical across restarts. | `scripts/smoke.sh user`, `TestCoreUpgrade`, `store::tests` |
-| Persistent Device ID across network changes | Changing EasyTier networks, virtual IPs, or direct listener addresses never alters the Device ID. | `net::tests`, `session::tests` |
+| Persistent Device ID across restarts and run modes | Primary `4x4` Device ID (`16` hex characters) derives deterministically from the OS installation fingerprint (or Android `MyGoIdentityProvider` consensus) identically across restarts and user/helper run modes, while Ed25519 + ML-DSA-65 cryptographic keys persist in `secrets.bin` protected by the OS credential store. | `scripts/smoke.sh user`, `TestCoreUpgrade`, `store::tests`, `MyGo-Network/nodeid` tests |
+| Persistent Device ID across network changes | Changing EasyTier networks, App Network Assistant connections, virtual IPs, or direct listener addresses never alters the `4x4` Device ID or legacy 9-digit compatibility ID. | `net::tests`, `session::tests` |
+| Legacy 9-digit compatibility & automatic in-place promotion | Dual-signed `mygo_node_id` in `host_hello` / `client_hello` preserves full interoperability with legacy 9-digit callers and atomically promotes saved 9-digit `known_hosts`, credentials, and `gui.json` preferences to `16`-hex `NodeID` without splitting TOFU pins. | `session::tests`, `access::tests`, `internal/gui` prefs promotion tests |
 | Encrypted identity backup and restore | `identity.export` / `identity.import` restores Ed25519 + ML-DSA-65 keys, OPAQUE permanent record, trusted devices, and known hosts strictly with the correct passphrase (≥ 10 chars). | `backup::tests::a_backup_restores_the_same_identity_and_only_with_its_passphrase` |
 | Cryptographic identity mismatch refusal | A host presenting a changed Ed25519 or ML-DSA-65 key (or stripping ML-DSA-65 after pinning) is refused before login. | `session::tests::a_changed_host_key_is_refused`, `session::hardening_tests` |
 
@@ -25,8 +26,9 @@ Product acceptance criteria and verification scenarios for Kyokai. Every criteri
 
 | Scenario | Contract | Verification |
 |---|---|---|
-| Standard EasyTier networks without TUN | Devices join up to 8 standard EasyTier networks simultaneously with one Device ID, no TUN adapter, and no admin rights; connecting by Device ID resolves routes without IP addresses. | `net::tests`, `threenode` (`--ignored`) |
-| Direct address & multi-route ranking | Controllers connect by IP/domain without EasyTier, rank network + saved addresses under **Auto**, and reject wrong devices without overwriting pinned keys. | `net::route_tests` |
+| EasyTier MyGo App Network Assistant & duplicate-network arbitration | Reuses active EasyTier and Tailscale networks from EasyTier MyGo over local IPC (`mygo-netbridge/v1`, TUN or userspace/Android no-VPN SOCKS5 TCP+UDP + inbound `:47310` forwarding), pausing duplicate standalone EasyTier profiles (`KeepLegacyHostBroadcast` preserving passive desktop legacy discovery when enabled). | `internal/engine` assistant/arbitrator tests, `net::tests`, `transport::tests` |
+| Standard EasyTier networks without TUN | Devices join up to 8 standard EasyTier networks simultaneously with no TUN adapter and no admin rights; connecting by `4x4` Device ID or legacy 9-digit ID resolves routes without manual IP entry. | `net::tests`, `threenode` (`--ignored`) |
+| Direct address & multi-route ranking | Controllers connect by IP/domain (filtering proxy TUNs, Fake-IPs, cellular CGNAT, and `100.100.100.2` Fusion sentinels and resolving MagicDNS names), rank Assistant, standalone EasyTier, and saved addresses under **Auto**, and reject wrong devices without overwriting pinned keys. | `net::route_tests`, `MyGo-Network/netaddr` tests |
 | Failover and path migration | Dropped or silent connections (including video-only stream drops on QUIC/KCP and delayed TCP control replies) resume automatically within 60 s across relays or sibling networks without replaying input; healthy `move` sessions migrate when a clearly better route appears. | `session::tests::a_dropped_session_resumes_without_a_new_login`, `threenode`, `desktop_recovery_after_direct_cut` (`--ignored`) |
 
 ## Remote desktop and live viewer playback
@@ -71,7 +73,7 @@ Product acceptance criteria and verification scenarios for Kyokai. Every criteri
 
 Because input injection and screen capture on a single desktop feed injected events back to the same machine, end-to-end remote desktop acceptance requires two computers (A as controller, B as host):
 
-1. Both A and B join a standard EasyTier network (or B enables **Accept connections by address**).
+1. Both A and B share a network via **EasyTier MyGo App Network Assistant** or join a standard EasyTier network (or B enables **Accept connections by address**).
 2. B displays its persistent Device ID and temporary (or permanent) password.
 3. A connects to B using B's Device ID and password (no manual IP configuration required) and verifies hybrid post-quantum encryption.
 4. A views B's screen, operates mouse and keyboard (including shortcuts and clipboard sync), and optionally opens an SSH/RDP/VNC tunnel.

@@ -1,13 +1,23 @@
 # Networking
 
-Kyokai devices reach each other through EasyTier nodes embedded in `kyokai-core` (`net.rs`): one node per joined network, each announcing this device's persistent Device ID over standard EasyTier servers with no TUN virtual adapter, no administrator rights, and no custom coordination server. Settings also allows switching networks to an official EasyTier release core ([Official EasyTier core](#official-easytier-core)).
+Kyokai devices reach each other through three complementary channels: shared EasyTier and Tailscale networks exposed by the local **EasyTier MyGo App Network Assistant** (`mygo-netbridge/v1`), standalone EasyTier nodes embedded in `kyokai-core` (`net.rs`, or an optional [official EasyTier core](#official-easytier-core)), and proxy-clean [connections by address](#connections-by-address). None requires a custom coordination server, and standalone nodes run with no TUN virtual adapter and no administrator rights.
+
+## EasyTier MyGo App Network Assistant
+
+When **Connect via EasyTier MyGo App Network Assistant** (`UseAppAssistant`, default **on**) is enabled and **EasyTier MyGo** is running on the same desktop or Android device, the Go engine connects via `MyGo-Network/bridge.NewDefaultClient()` (`mygo-netbridge/v1` over desktop `bridge.sock` or Android `com.yuanzhe.easytiermygo.BridgeService` Binder `Os.socketpair`, strictly isolated from EasyTier MyGo's privileged `ctl.sock` with zero network secret exposure):
+
+- **Shared EasyTier & Tailscale dataplanes (`QUIC-BBR` + `KCP-Turbo` + `TCP`)**:
+  - **`tun` / `android_vpn`**: `kyokai-core` dials peer virtual IPs and scoped domains directly over OS TCP and UDP (`UdpHub` on `:47310`) and, when public/LAN **Accept connections by address** is off, binds TCP and UDP `:47310` strictly on `127.0.0.1` (for Fusion Mode userspace-to-loopback forwarding) and any OS-assigned Assistant `overlay_local_ips` (for Independent TUN adapters, never wildcard physical LAN interfaces) while admitting only loopback and Assistant `overlay_cidrs` (failing closed when empty, gated by host access being enabled).
+  - **`userspace_socks5` (desktop No privileges) / `android_userspace` (Android no-VPN coexistence alongside third-party system VPNs)**: The Go engine bridges `bridge.OpenSOCKS5` onto a loopback-only RFC 1928 SOCKS5 adapter (`socks5_addr`, supporting both TCP `CONNECT` and UDP `UDP ASSOCIATE` including portless stream-framed UDP in `socks5.rs`) and forwards inbound `bridge.ListenInbound` virtual streams to `127.0.0.1:47310`, preserving full multi-stream QUIC-BBR and KCP-Turbo performance without a system TUN or `VpnService`.
+- **Service registration, peer resolution, and wake leases**: Desktop hosts with incoming access active maintain `bridge.RegisterServiceSession` (`{AppID: "com.yuanzhe.kyokai", AppName: "Kyokai", Service: "kyokai", Port: 47310, Protos: ["tcp", "udp"], Meta: {"legacy_id": legacyID}}`). Controllers resolve `4x4` `NodeID`s and 9-digit legacy IDs via `bridge.Resolve` and shared peer tables (`Kyokai-<9-digit>` hostnames), feeding candidates into `kyokai-core` (`assistant.sync` / `assistant.routes`). Active Android controller sessions and unattended desktop hosts hold `bridge.AcquireLease` standby wake leases that auto-release on close.
+- **Duplicate-network arbitration & legacy host broadcast (`MyGo-Network/arbitrator`)**: `kyokai-core` computes each saved EasyTier profile's non-reversible `public_net_id` (`SHA-256("mygo-netkey-pub\x00" || EasyTierKey(name, secret))[:16]`, 16 bytes / 32 lowercase hex characters) inside Rust without exposing `network_secret` across FFI. When an active EasyTier MyGo network matches a saved profile, `arbitrator.Evaluate` pauses the duplicate standalone node (`paused_by_assistant`, state `paused`, resuming after a 3-second debounce if EasyTier MyGo disconnects). On desktop hosts with incoming access and **Broadcast standalone hostname to Kyokai 1.5 clients** (`KeepLegacyHostBroadcast`, default **on** on desktop, **off** on Android), Kyokai preserves passive `Kyokai-<9-digit>` hostname discovery when needed for un-upgraded controllers while still routing sessions across all shared EasyTier and Tailscale networks.
 
 ## The node
 
 | Setting | Value |
 |---|---|
-| Instance ID | UUIDv5 over the 9-digit Device ID (namespace `6b796f6b-6169-4e00-8000-000000005331`), identical across every joined network |
-| Hostname | `Kyokai-<Device ID>`, identical across every joined network |
+| Instance ID | UUIDv5 over the 9-digit legacy Device ID (namespace `6b796f6b-6169-4e00-8000-000000005331`), identical across every joined standalone network |
+| Hostname | `Kyokai-<9-digit legacy ID>` (`16` ASCII bytes), preserved so legacy controllers continue discovering upgraded hosts |
 | Instance name | `kyokai-<network id>` |
 | TUN | None (`no_tun`); traffic stays inside EasyTier's in-process data plane (`smoltcp`) |
 | Address | IPv4 assigned via EasyTier DHCP |
@@ -37,7 +47,7 @@ Users can store up to **8 networks**, each with up to 8 server URLs (`tcp`, `udp
 
 Each network requires at least one server URL and a network name; joining two networks with the same name and secret is rejected. Removing a network disconnects it and erases its configuration and secret. Reaching a device by IP address or domain name requires no EasyTier network ([Connections by address](#connections-by-address)).
 
-**Connecting by Device ID**: Every joined network routing to the target Device ID contributes up to 3 candidates (limiting squatter noise from any single network), tried direct-first and lowest-latency-first while cryptographic handshake authentication verifies identity. A dropped session resumes across whichever networks are currently joined.
+**Connecting by Device ID**: Controllers dial by either `4x4` `NodeID` or 9-digit legacy ID. Over standalone EasyTier networks, dialing a `4x4` `NodeID` matches `Kyokai-<legacy_id>` immediately when `KnownHost.legacy_id` is already cached, or probes online `Kyokai-*` peers in parallel via 1-RTT `session.identify` (`:47310`) to discover and cache the peer owning that `NodeID`. Every active Assistant route and joined standalone network routing to the target contributes up to 3 candidates (limiting squatter noise from any single network), tried direct-first and lowest-latency-first while cryptographic handshake authentication verifies identity. A dropped session resumes across whichever Assistant and standalone networks are currently active.
 
 ## Direct paths
 
@@ -47,13 +57,13 @@ When turned off in **No privileges** mode, EasyTier starts with `disable_udp_hol
 
 ## Connections by address
 
-A controller can connect directly to a host's IP address or domain name (LAN, Tailscale, or routable address; default port `47310`, or `host:port` / `[ipv6]:port`) without joining any EasyTier network. The controller first reads `host_hello` (`session.identify`, [protocol.md](protocol.md)) to learn the answering Device ID, then runs the normal authenticated session over TCP/UDP and saves the address as a route on the known host.
+A controller can connect directly to a host's IP address or domain name (LAN, Tailscale, or routable address; default port `47310`, or `host:port` / `[ipv6]:port`) without joining any EasyTier network. `MyGo-Network/netaddr` and `dialer` sanitize local interface enumeration and resolution against proxy TUN interfaces, `198.18.0.0/15` Fake-IPs, Android cellular CGNAT (`rmnet`/`ccmni`/`pdp_ip`/`clat`), and `100.100.100.2` Fusion sentinels, and resolve `.local`, `.ts.net`, `.et.net`, and `.mygo.internal` names directly via MagicDNS or Hub DNS when available. The controller first reads `host_hello` (`session.identify`, [protocol.md](protocol.md)) to learn the answering `4x4` `NodeID` (and legacy ID), then runs the normal authenticated session over TCP/UDP and saves the address as a route on the known host.
 
 Hosts accept direct address connections only when **Accept connections by address** is turned on in **Settings › Network** (off by default). When enabled, the engine binds port `47310` on IPv4 and IPv6 (with `IPV6_V6ONLY` and IPv4-mapped IPv6 classified as IPv4) and immediately closes connections outside the allowed IP/CIDR ranges before reading any bytes. Default allowed ranges cover RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), IPv4 link-local (`169.254.0.0/16`), CGNAT / Tailscale (`100.64.0.0/10`), and IPv6 ULA (`fc00::/7`) and link-local (`fe80::/10`), customizable up to 32 entries. All session authentication, encryption, and rate limits apply identically.
 
 ## Routes
 
-Each known host maintains **routes**: the joined EasyTier networks plus up to **8 addresses** (IP or hostname, port `47310` default), managed via `routes.set` (**Addresses…**). Routes are purely local dialing hints; cryptographic identity verification and resume tokens are independent of the route taken.
+Each known host maintains **routes**: active EasyTier MyGo App Network Assistant routes (EasyTier and Tailscale), joined standalone EasyTier networks, and up to **8 addresses** (IP or hostname, port `47310` default), managed via `routes.set` (**Addresses…**). Active sessions report their `route_kind` (`kyokai`, `assistant-easytier`, `assistant-tailscale`, or `direct`). Routes are purely local dialing hints; cryptographic identity verification and resume tokens are independent of the route taken.
 
 - **Auto (default)**: Re-ranks routes on every connect and resume. Network paths use EasyTier's live direct/relay and RTT metrics without dialing; saved addresses are probed in parallel (3 s timeout) by timing TCP connect and reading `host_hello` (`ok`, `unreachable`, `other-device`, `incompatible`, `broken`). Redials after a drop rank immediately from recent measurements while refreshing probes in parallel. `rank_routes` prioritizes routes answering as the expected device, then routes without two consecutive dial failures, then routes not marked slow (below 8 Mbit/s and under half the best route's throughput), ordered by lowest RTT and direct before relayed. Dialing uses happy eyeballs (300 ms stagger), advancing past wrong devices or mismatched keys (reporting `key-changed` only if no route reaches the pinned key).
 - **EasyTier failover**: On resume, when the EasyTier network route is reached in ranking order, the first candidate in each joined network starts simultaneously (additional candidates per network retain the 300 ms stagger), and `auto` transport races QUIC and TCP in parallel on the embedded data plane. Only the winning link proceeds to authentication; mismatched devices or keys leave slower candidates eligible.
@@ -83,13 +93,13 @@ If an EasyTier peer's route entry expires on one side during a transient stall w
 
 | Field | Meaning |
 |---|---|
-| `state` | `off`, `connecting`, `online`, or `error` (aggregate: `online` if any joined network is online, `connecting` if any is connecting, `error` only if all joined networks failed) |
+| `state` | `off`, `connecting`, `online`, `paused` (per-profile when delegated to EasyTier MyGo via `paused_by_assistant`), or `error` (aggregate: `online` if any joined network or Assistant network is online, `connecting` if any is connecting, `error` only if all active networks failed) |
 | `error` | Reason a node failed to start |
 | `address` | Assigned virtual IPv4 address (aggregate: first online network) |
 | `nat` | STUN-detected NAT type (`unknown`, `open`, `no-pat`, `full-cone`, `restricted`, `port-restricted`, `symmetric`, `symmetric-easy`, `symmetric-firewall`) |
 | `listen_port` | Active direct listener port (`47311–47320`) |
 | `devices` | Routable Kyokai peers: announced Device ID, `direct`/`relay`, latency (ms), optional published friendly `name`, and `lan` (true when a relayed peer's `GetIpList` interface address falls within a local private IPv4 subnet on this host, checked at most once per minute with a 3 s timeout on the embedded backend) |
-| `networks` | Per-network breakdown in profile order (`id`, `label`, `joined`, and the fields above) |
+| `networks` | Per-network breakdown in profile order (`id`, `label`, `joined`, `public_net_id`, `delegated_to_assistant`, `legacy_broadcast_active`, and the fields above), paired with `Status.assistant` for shared EasyTier MyGo networks |
 | `unreachable` | Under an official EasyTier core, indicates loopback port `47310` is occupied so inbound sessions cannot reach this host |
 
 ## Official EasyTier core

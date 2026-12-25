@@ -46,6 +46,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import com.yuanzhe.kyokai.MyGoBridgeClient
+import com.yuanzhe.kyokai.MyGoIdentityConsensus
+import com.yuanzhe.kyokai.MyGoNetworkSnapshot
 import dev.mygo.MyGoActivity
 import dev.mygo.Native
 import dev.mygo.NativeCloser
@@ -74,6 +77,7 @@ fun makeHost(): Host = AndroidHost()
 private class AndroidHost : Host {
     @Volatile private var askedNotificationPerm = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bridgeClient: MyGoBridgeClient by lazy { MyGoBridgeClient(Native.context) }
 
     override fun info(): DeviceInfo {
         val ctx = Native.context
@@ -157,6 +161,12 @@ private class AndroidHost : Host {
     }
 
     override fun openSound(): SoundPlayer = OpusSound.open() ?: throw NativeException("audio", -1, "cannot open Opus decoder")
+
+    override fun resolveNodeID(): String = MyGoIdentityConsensus.resolve(Native.context).nodeId
+
+    override fun openBridgeFD(): Long = bridgeClient.openBridgeFd().toLong()
+
+    override fun linkSnapshotsJSON(): String = MyGoNetworkSnapshot.snapshotJson(Native.context)
 }
 
 /**

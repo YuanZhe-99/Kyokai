@@ -2,7 +2,7 @@
 
 **Kyokai (鏡界)** is a native cross-platform remote desktop and encrypted service-tunnel application for **Windows, macOS, Linux, and Android (controller)**, built in Go with [MyGo](https://github.com/egoist/mygo) and a shared Rust core library.
 
-It lets you view and control remote computers over standard [EasyTier](https://github.com/EasyTier/EasyTier) peer-to-peer networks or direct IP/domain addresses without a virtual network adapter or custom coordination server, and open built-in SSH, Remote Desktop (RDP), VNC / Apple Screen Sharing, and NanoKVM USB sessions through end-to-end encrypted tunnels.
+It lets you view and control remote computers using a unified `4x4` **Device ID** (e.g. `e4a9 1c08 7b3d 2f10`) over standard [EasyTier](https://github.com/EasyTier/EasyTier) peer-to-peer networks, shared EasyTier and Tailscale networks via the optional **EasyTier MyGo App Network Assistant**, or direct IP/domain addresses without requiring a virtual network adapter or custom coordination server—and open built-in SSH, Remote Desktop (RDP), VNC / Apple Screen Sharing, and NanoKVM USB sessions through end-to-end encrypted tunnels.
 
 **[English Documentation](doc/en-us/README.md)** · **[中文文档](doc/zh-cn/README.md)** · **[User Guide](doc/en-us/user-guide.md)** · **[用户指南](doc/zh-cn/user-guide.md)** · **[Changelog](doc/en-us/version-history.md)**
 
@@ -31,8 +31,9 @@ It lets you view and control remote computers over standard [EasyTier](https://g
 - **Sipeed NanoKVM USB**: Capture HDMI video (encoded or low-overhead Raw MJPEG) and forward USB keyboard/mouse input to a separate computer wired to a host's NanoKVM USB—including BIOS/firmware setup—with zero software installed on that target computer.
 
 ### Networking & Multi-Route Transport
-- **Embedded EasyTier networking without TUN**: Join up to 8 standard, unmodified EasyTier networks simultaneously using a single persistent 9-digit **Device ID**, with no virtual network adapter, no administrator rights, and no custom Kyokai server. Optionally switch to an official EasyTier release core (`2.6`/`2.7`) with custom TOML options.
-- **Direct address & multi-route failover**: Connect directly by LAN, Tailscale, or public IP/domain name (when enabled on the host), combine EasyTier networks with up to 8 saved addresses per device, automatically pick and switch to better routes, and recover dropped desktop sessions and resumable service tunnels seamlessly.
+- **Unified `4x4` Device ID & EasyTier MyGo App Network Assistant**: Every machine presents a deterministic 16-hex `4x4` **Device ID** (e.g. `e4a9 1c08 7b3d 2f10`) unified across desktop privilege modes and Android, while keeping the legacy 9-digit ID in Settings for backward compatibility and automatically promoting known 9-digit hosts in place. When **EasyTier MyGo** is running locally, Kyokai connects to its **App Network Assistant** (`mygo-netbridge/v1`) to reuse active EasyTier and Tailscale networks—including non-TUN userspace SOCKS5 TCP+UDP and Android no-VPN coexistence modes—while automatically pausing duplicate standalone profiles.
+- **Embedded EasyTier networking without TUN**: Join up to 8 standard, unmodified EasyTier networks simultaneously with no virtual network adapter, no administrator rights, and no custom Kyokai server. Optionally switch to an official EasyTier release core (`2.6`/`2.7`) with custom TOML options.
+- **Direct address & multi-route failover**: Connect directly by LAN, Tailscale, or public IP/domain name (excluding local proxy TUNs and Fake-IP ranges while resolving `.local`, `.ts.net`, and `.et.net` names directly), combine App Network Assistant routes, standalone EasyTier networks, and up to 8 saved addresses per device, automatically pick and switch to better routes, and recover dropped desktop sessions and resumable service tunnels seamlessly.
 - **Resilient streaming transport**: Negotiates multi-stream **QUIC** (BBR + RFC 9221 unreliable datagrams for audio, cursor, and RTT probes), **KCP-Turbo** ARQ, or **TCP** (vendored `smoltcp` with CUBIC, SACK, 200 ms minimum RTO, and Tail Loss Probe) with configurable UDP Forward Error Correction (FEC).
 
 ### Security & Post-Quantum Encryption
@@ -64,15 +65,17 @@ Desktop installs (except `.deb` and AppImage) support signed in-app updates unde
 Desktop packages bundle the `kyokai` command-line client (`kyokai-svc ctl` is an alias) for interactive and scripted control over the local API (all commands support `--json` where applicable; secrets are read from environment variables or `--secret-stdin`, never command-line arguments):
 
 ```bash
-kyokai status --json                                           # Device ID, networks, sessions, and PQ status
+kyokai id                                                             # Unified 4x4 Device ID (pass --legacy for 1.5 ID)
+kyokai status --json                                                  # Device ID, networks, assistant, sessions, and PQ status
+kyokai assistant                                                      # Inspect EasyTier MyGo App Network Assistant status
 KYOKAI_NETWORK_SECRET=… kyokai network-set --server tcp://host:11010 --name mynet
-kyokai devices                                                 # List known hosts and routes
-KYOKAI_PASSWORD=… kyokai connect --device 482916735            # Open a remote desktop session
-kyokai screenshot --id 1 --out screen.png                      # Capture a single PNG frame from session 1
-ssh -o ProxyCommand="kyokai tunnel --device 482916735 --service ssh" user@kyokai
-kyokai tunnel --device 482916735 --service rdp --listen 13389  # Expose a host's RDP on 127.0.0.1:13389
-kyokai keys-generate --name laptop                             # Generate a post-quantum ML-DSA-65 sign-in key
-KYOKAI_BACKUP_PASSPHRASE=… kyokai backup --file identity.json  # Export encrypted device identity
+kyokai devices                                                        # List known hosts and routes
+KYOKAI_PASSWORD=… kyokai connect --device e4a91c087b3d2f10            # Open a remote desktop session
+kyokai screenshot --id 1 --out screen.png                             # Capture a single PNG frame from session 1
+ssh -o ProxyCommand="kyokai tunnel --device e4a91c087b3d2f10 --service ssh" user@kyokai
+kyokai tunnel --device e4a91c087b3d2f10 --service rdp --listen 13389  # Expose a host's RDP on 127.0.0.1:13389
+kyokai keys-generate --name laptop                                    # Generate a post-quantum ML-DSA-65 sign-in key
+KYOKAI_BACKUP_PASSPHRASE=… kyokai backup --file identity.json         # Export encrypted device identity
 ```
 
 ## Build from Source
@@ -105,6 +108,7 @@ Build outputs are written to `build/`. See [doc/en-us/development.md](doc/en-us/
 Kyokai contacts external hosts only when explicitly configured or requested:
 - **EasyTier servers** that you add in **Settings › Network** (plus STUN servers when **Try direct connections** is on).
 - **GitHub** (`api.github.com`, `github.com`) when checking for or downloading signed desktop app updates (daily checks can be turned off in **Settings › About & updates**) or downloading an optional official EasyTier core release.
+- **Local EasyTier MyGo App Network Assistant** (optional local IPC over `AF_UNIX` / Android Binder `Os.socketpair` when **Connect via EasyTier MyGo App Network Assistant** is enabled and EasyTier MyGo is running on the same device; no network secrets cross process boundaries).
 
 Device vendor logos are embedded offline and never fetched over the network. Secrets, passwords, private keys, and network secrets live encrypted in your OS credential store (DPAPI on Windows, Keychain on macOS, Secret Service or `systemd-creds` on Linux, Android Keystore on Android) and are never logged, cached in API snapshots, or written to disk unencrypted. A sleeping computer leaves the network; waking a powered-off or sleeping host requires Wake-on-LAN or dedicated hardware outside Kyokai.
 

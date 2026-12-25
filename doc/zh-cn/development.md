@@ -65,7 +65,7 @@ scripts/build.sh                                   # build for current desktop O
 KYOKAI_PROFILE=dev build/windows-arm64/Kyokai.exe  # isolated dev GUI instance
 KYOKAI_PROFILE=dev kyokai status
 KYOKAI_NETWORK_SECRET=… kyokai network-set --server tcp://host:11010 --name devnet
-KYOKAI_PASSWORD=… kyokai connect --device 482916735
+KYOKAI_PASSWORD=… kyokai connect --device e4a91c087b3d2f10
 KYOKAI_BACKUP_PASSPHRASE=… kyokai backup --file id.json
 scripts/smoke.sh user                              # end-to-end engine check with real core
 SCREENSHOT_DIR=$PWD/.dev/shots go test ./internal/gui/
@@ -85,7 +85,7 @@ KYOKAI_PREVIOUS_CORE="$previous" KYOKAI_CORE_LIB="$current" go test -count=1 -ru
 
 ```bash
 go run ./tools/netdelay -listen 127.0.0.1:47400 -to 127.0.0.1:47310 -rtt 230ms -rate 3mbit -jitter 20ms -stall 45s/3s
-KYOKAI_PROFILE=ctl KYOKAI_PASSWORD=… kyokai connect --device 482916735 --address 127.0.0.1:47400
+KYOKAI_PROFILE=ctl KYOKAI_PASSWORD=… kyokai connect --device e4a91c087b3d2f10 --address 127.0.0.1:47400
 KYOKAI_PROFILE=ctl kyokai watch --id 1 --seconds 600 --keys shift --keys-every 300ms
 ```
 

@@ -6,9 +6,10 @@ Kyokai 采用 **AGPL-3.0-only**（`LICENSE`）许可。本清单汇总项目复�
 
 | 组件 | 仓库与版本 | 用途 | 许可证 | 本地改动 | 分发义务 |
 |---|---|---|---|---|---|
-| **MyGo** | `egoist/mygo` v1.0.0-beta.15 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
-| **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.1.1 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
-| **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.0 | 共享 `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | 由 Kyokai 提供发布公钥、文件白名单、请求作用域、服务注册与原生桥接 | 随附版权与许可声明 |
+| **MyGo** | `egoist/mygo` v1.0.0-beta.16 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
+| **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.1.2 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
+| **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.1 | 共享 `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | 由 Kyokai 提供发布公钥、文件白名单、请求作用域、服务注册与原生桥接 | 随附版权与许可声明 |
+| **MyGo-Network** | `YuanZhe-99/MyGo-Network` v0.1.2 | 共享 `nodeid`、`netkey`、`bridge`（连接可选 EasyTier MyGo 组网助手的 `mygo-netbridge/v1` 本地 IPC）、`arbitrator`、`netaddr`、`dialer`、`endpoints`、`etcores` 与 `androidbridge` | MIT | 由 Kyokai 提供引擎生命周期集成、服务注册元数据、SOCKS5/回环桥接与界面状态绑定 | 随附版权与许可声明 |
 | **Easytier-MyGo 复用代码** | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/version` 模式、厂商标志匹配器（`internal/gui/vendorlogo.go`）与初始助手集成 | GPL-3.0（经同一作者在此重新授权为 AGPL-3.0） | 调整命名、注释及设备描述匹配规则 | 遵循 Kyokai 的 AGPL-3.0-only 许可 |
 | **厂商标志** | Simple Icons 与 Wikimedia Commons | 设备头像（`internal/gui/assets/logos/`） | CC0 1.0（19 个文件）、公有领域（1 个文件）；各自商标归其权利人所有 | 无 | 保留 `SOURCES.md`；仅作指称性设备识别，如商标权利人要求立即移除 |
 | **EasyTier** | `EasyTier/EasyTier` v2.7.2（提交 `2d5d1c9`） | 内嵌于 `kyokai-core` 的 P2P 组网引擎 | LGPL-3.0 | 以 `core/third_party/thunk-noop` 替代 `thunk-rs`；Windows 通过 `scripts/core-cargo.sh` 使用外部 `protoc` | 随附 LGPL-3.0 与 GPL-3.0 文本及源码地址；公开源码支持重新链接 |

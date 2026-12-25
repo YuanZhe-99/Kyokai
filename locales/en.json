@@ -64,6 +64,36 @@
   "AppearanceDark": "Appearance: dark",
   "AppearanceFollow": "Appearance: follow the system",
   "AppearanceLight": "Appearance: light",
+  "AssistantAbout": "Share active EasyTier and Tailscale networks from EasyTier MyGo automatically without duplicating connections.",
+  "AssistantAndroidNoVPN": "No-system-VPN coexistence mode",
+  "AssistantAndroidNoVPNHint": "Connecting through EasyTier MyGo in userspace without occupying Android's system VPN slot, so third-party VPN apps continue working alongside Kyokai.",
+  "AssistantHint": "When EasyTier MyGo is running on this device with App Network Assistant enabled, Kyokai shares its connected EasyTier and Tailscale networks automatically and pauses duplicate built-in EasyTier profiles. Turning this off uses only Kyokai's own networks and direct addresses.",
+  "AssistantKindEasyTier": "EasyTier",
+  "AssistantKindTailscale": "Tailscale",
+  "AssistantNetworkOffline": "Disconnected",
+  "AssistantNoSharedNetworks": "Connected to EasyTier MyGo, with no active shared network yet.",
+  "AssistantNotDetectedHint": "No running EasyTier MyGo detected; using Kyokai's own networks or direct addresses below.",
+  "AssistantPeerCount": "{count, plural, one {# peer} other {# peers}}",
+  "@AssistantPeerCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "AssistantSectionTitle": "EasyTier MyGo App Network Assistant",
+  "AssistantSharedNetworks": "Shared networks",
+  "AssistantStatusConnected": "{count, plural, =0 {Connected to Assistant} one {Connected to Assistant · # shared network} other {Connected to Assistant · # shared networks}}",
+  "@AssistantStatusConnected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "AssistantStatusNotDetected": "Not detected",
+  "AssistantStatusOff": "Off",
+  "AssistantTitle": "Connect via EasyTier MyGo App Network Assistant",
   "AutoInstallDaily": "Every day at",
   "AutoInstallIdle": "When the computer is idle",
   "AutoInstallOff": "Never",
@@ -111,8 +141,8 @@
   "CloseHide": "Keep running in the tray",
   "CloseQuit": "Quit",
   "ConnectIdentifying": "Looking for the device at that address…",
-  "ConnectNeedsNetwork": "To connect by Device ID, join a network on the Network page first. An IP address or domain name works without one.",
-  "ConnectPlaceholder": "Device ID or address",
+  "ConnectNeedsNetwork": "To connect by Device ID, connect via EasyTier MyGo App Network Assistant or join a network on the Network page. An IP address or domain name (.local, .ts.net, .et.net) works without one.",
+  "ConnectPlaceholder": "Device ID (4×4), legacy ID, or address",
   "ConnectRemember": "Remember password",
   "Copied": "Copied",
   "DeviceLast": "Last connected {time}",
@@ -366,6 +396,8 @@
   "IdentityFingerprint": "Fingerprint",
   "IdentityFingerprintHint": "The full identity behind the Device ID. Compare it when another computer asks you to confirm this device.",
   "IdentityIDAbout": "Others use it to reach this computer.",
+  "IdentityLegacyID": "Legacy 1.5 Device ID",
+  "IdentityLegacyIDAbout": "Retained solely so un-upgraded Kyokai 1.5 controllers can still connect to this host.",
   "IdentityPQFingerprint": "Post-quantum fingerprint",
   "IdentityPQFingerprintHint": "SHA-256 fingerprint of this device's ML-DSA-65 post-quantum identity key. Peers pin it automatically alongside your Ed25519 key.",
   "IdentityReplaced": "Identity replaced.",
@@ -500,7 +532,7 @@
   },
   "MobileConfirmingOnHost": "Someone at the host needs to accept this connection.",
   "MobileConnect": "Connect",
-  "MobileConnectHint": "Device ID, name or address",
+  "MobileConnectHint": "Device ID (4×4), legacy ID, or address",
   "MobileConnecting": "Connecting…",
   "MobileCopied": "Copied",
   "MobileCopy": "Copy",
@@ -883,6 +915,8 @@
   "NetworkAdd": "Add a network",
   "NetworkAdvanced": "Advanced",
   "NetworkConnecting": "Connecting…",
+  "NetworkDelegatedAbout": "Paused locally because EasyTier MyGo already connects this network.",
+  "NetworkDelegatedBadge": "Managed by EasyTier MyGo",
   "NetworkDeviceCount": "{count, plural, =0 {No Kyokai devices} one {# Kyokai device} other {# Kyokai devices}}",
   "@NetworkDeviceCount": {
     "placeholders": {
@@ -955,6 +989,10 @@
   "NetworkLabelHint": "Optional; the network name shows otherwise.",
   "NetworkLatencyFirst": "Latency-first routing",
   "NetworkLatencyFirstHint": "Prefer the route with the lowest delay over the one with the fewest hops, in every network.",
+  "NetworkLegacyBroadcast": "Broadcast standalone hostname to Kyokai 1.5 clients",
+  "NetworkLegacyBroadcastAbout": "Keep a passive local node on overlapping networks so un-upgraded Kyokai 1.5 controllers can still find this host.",
+  "NetworkLegacyBroadcastBadge": "Legacy 1.5 broadcast",
+  "NetworkLegacyBroadcastHint": "On by default on desktops. Once all devices connecting to this computer have upgraded past Kyokai 1.5, you can turn this off so EasyTier MyGo takes over with zero duplicate nodes.",
   "NetworkListenPort": "port {port}",
   "@NetworkListenPort": {
     "placeholders": {
@@ -964,11 +1002,12 @@
     }
   },
   "NetworkName": "Network name",
-  "NetworkNone": "No network yet. Add one to reach other devices by their Device ID.",
+  "NetworkNone": "No Kyokai network yet. Add one below, or connect via EasyTier MyGo App Network Assistant above.",
   "NetworkNotJoined": "Not joined",
   "NetworkOnline": "Connected",
   "NetworkOptions": "EasyTier options",
   "NetworkOptionsHint": "TOML for the official core, for example listeners = [\"tcp://0.0.0.0:11010\"], or under [flags] enable_kcp_proxy = true. Kyokai sets the servers, network name and secret above, and its own keys, itself.",
+  "NetworkOwnTitle": "Kyokai's own networks",
   "NetworkRemoveConfirm": "Remove {name}? Kyokai leaves this network and forgets its servers, network name and secret.",
   "@NetworkRemoveConfirm": {
     "placeholders": {
@@ -991,6 +1030,28 @@
         "type": "int"
       },
       "online": {
+        "type": "int"
+      }
+    }
+  },
+  "NetworkSummaryAssistantAndOwn": "Assistant: {shared} shared · Kyokai networks: {online} of {joined} connected.",
+  "@NetworkSummaryAssistantAndOwn": {
+    "placeholders": {
+      "shared": {
+        "type": "int"
+      },
+      "online": {
+        "type": "int"
+      },
+      "joined": {
+        "type": "int"
+      }
+    }
+  },
+  "NetworkSummaryAssistantOnly": "{shared, plural, =0 {Connected via EasyTier MyGo App Network Assistant.} one {Connected via EasyTier MyGo · # shared network.} other {Connected via EasyTier MyGo · # shared networks.}}",
+  "@NetworkSummaryAssistantOnly": {
+    "placeholders": {
+      "shared": {
         "type": "int"
       }
     }
@@ -1092,14 +1153,11 @@
       }
     }
   },
-  "PickSearch": "Name, Device ID or address",
+  "PickSearch": "Name, Device ID, legacy ID, or address",
   "PickThisComputer": "This computer",
   "PickThisComputerKvm": "The NanoKVM USB plugged in here",
   "PointerLockPressKeys": "Press shortcut…",
   "PointerLockReset": "Reset",
-  "ProtectedAbout": "Locks settings and outgoing connections until the permanent password turns it off.",
-  "ProtectedConfirm": "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password to turn protected mode off. Connection requests and devices connected here still show, so you can always deny and disconnect them.",
-  "ProtectedHint": "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and security, until the permanent password turns it off. Needs a permanent password.",
   "ProfileEditorAddMain": "Put a pane in the main window",
   "ProfileEditorAddWindow": "Add window",
   "ProfileEditorAdvanced": "Advanced",
@@ -1337,6 +1395,9 @@
     }
   },
   "ProfilesSwitch": "Switch profile",
+  "ProtectedAbout": "Locks settings and outgoing connections until the permanent password turns it off.",
+  "ProtectedConfirm": "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password to turn protected mode off. Connection requests and devices connected here still show, so you can always deny and disconnect them.",
+  "ProtectedHint": "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and security, until the permanent password turns it off. Needs a permanent password.",
   "ProtectedNeedsPermanent": "Set a permanent password in Access first.",
   "ProtectedOnHint": "Settings and outgoing connections are locked. Enter the permanent password to turn protected mode off.",
   "ProtectedTitle": "Protected mode",
@@ -1395,6 +1456,9 @@
   "ResetTitle": "Reset identity",
   "RestoreConfirm": "This device takes on the identity in the backup, including its Device ID. Every session ends and the network reconnects.",
   "RouteAddresses": "Addresses…",
+  "RouteAssistant": "EasyTier MyGo",
+  "RouteAssistantEasyTier": "EasyTier MyGo (EasyTier)",
+  "RouteAssistantTailscale": "EasyTier MyGo (Tailscale)",
   "RouteAuto": "Auto",
   "RouteChoose": "Choose the route",
   "RouteChosen": "Route: {route}",
@@ -1444,8 +1508,6 @@
   "RunModeBackgroundAbout": "The helper also lets devices in before anyone signs in.",
   "RunModeCancelled": "The administrator prompt was cancelled.",
   "RunModeChanged": "Run mode changed.",
-  "RunModeSaveFailed": "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again.",
-  "RunModeServiceFailed": "Your Device ID moved. Check the helper and the active mode in Settings before retrying.",
   "RunModeFollow": "Follow Kyokai",
   "RunModeFollowAbout": "While Kyokai runs, a helper that can also show and use sign-in and administrator prompts.",
   "RunModeInUse": "In use",
@@ -1470,6 +1532,8 @@
   },
   "RunModeReplace": "Replace it",
   "RunModeReplaceIdentity": "The other run mode holds another identity of this computer, with its own settings. Replace it with this one? Its Device ID, networks and saved passwords are then gone.",
+  "RunModeSaveFailed": "Your Device ID moved, but Kyokai could not save the choice. Check available space and write access, then try again.",
+  "RunModeServiceFailed": "Your Device ID moved. Check the helper and the active mode in Settings before retrying.",
   "RunModeSwitch": "Switch",
   "RunModeSwitching": "Switching…",
   "RunModeUnavailable": "Only No privileges is available on this system yet.",
@@ -2353,6 +2417,14 @@
   "@ViewerUnsupported": {
     "placeholders": {
       "codec": {
+        "type": "String"
+      }
+    }
+  },
+  "ViewerViaAssistant": "Routed via {via}",
+  "@ViewerViaAssistant": {
+    "placeholders": {
+      "via": {
         "type": "String"
       }
     }

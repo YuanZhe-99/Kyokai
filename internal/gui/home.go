@@ -348,7 +348,7 @@ func (a *App) thisDeviceCard() {
 				statePill(word, col)
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(groupDigits(st.DeviceID)).Style(style.FontSize(sizeDeviceID), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.NoWrap(true), style.MinWidth(0)).Selectable()
+				ui.Text(formatDeviceID(st.DeviceID)).Style(style.FontSize(deviceIDFontSize(st.DeviceID)), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.NoWrap(true), style.MinWidth(0)).Selectable()
 				iconButton("copy-id", rowCopy, L.ActionCopy(), func() {
 					a.copyText(st.DeviceID)
 					a.update(func() { a.setToast(L.Copied(), false) })
@@ -477,7 +477,7 @@ func (a *App) connectCard() {
 		a.statusRev.Get()
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		return a.status != nil && a.status.Network.State == "online"
+		return a.canDialByIDLocked()
 	}
 	isReady := func() bool {
 		device, address := parseTarget(target.Get())
@@ -486,7 +486,7 @@ func (a *App) connectCard() {
 	submit := func() {
 		a.mu.Lock()
 		f := a.connect
-		online := a.status != nil && a.status.Network.State == "online"
+		online := a.canDialByIDLocked()
 		a.mu.Unlock()
 		device, address := parseTarget(f.target)
 		if (online && device != "" || address != "") && !f.identifying {
@@ -592,14 +592,14 @@ func (a *App) connectAs(device, address, as string, placed func(key string)) {
 // devices the joined networks reach that this one never connected to.
 func (a *App) devicesSection() {
 	a.ensureSigs()
-	filteredRows := func() ([]deviceRow, []deviceRow, map[string]localapi.NetworkDevice, map[string]localapi.Watched, map[string]hostRings, bool, Prefs, []localapi.NetworkState, string) {
+	filteredRows := func() ([]deviceRow, []deviceRow, map[string]localapi.NetworkDevice, map[string]localapi.Watched, map[string]hostRings, bool, Prefs, []localapi.NetworkState, *localapi.AssistantStatus, string) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.status == nil {
-			return nil, nil, nil, nil, nil, false, a.prefs, nil, ""
+			return nil, nil, nil, nil, nil, false, a.prefs, nil, nil, ""
 		}
 		rows := deviceRows(a.status, a.prefs)
-		onNetwork := len(a.status.Network.Networks) > 0
+		onNetwork := len(a.status.Network.Networks) > 0 || assistantOnline(a.status.Assistant)
 		online := map[string]localapi.NetworkDevice{}
 		for _, d := range a.status.Network.Devices {
 			online[d.DeviceID] = d
@@ -613,7 +613,7 @@ func (a *App) devicesSection() {
 			rings[id] = *r
 		}
 		p, onlyOnline := a.prefs, a.homeOnline
-		nets, self := a.status.Network.Networks, a.status.DeviceID
+		nets, assist, self := a.status.Network.Networks, a.status.Assistant, a.status.DeviceID
 		known := rows
 		if onlyOnline {
 			rows = slices.DeleteFunc(slices.Clone(rows), func(r deviceRow) bool {
@@ -621,7 +621,7 @@ func (a *App) devicesSection() {
 				return !on && r.session == nil
 			})
 		}
-		return rows, known, online, watched, rings, onNetwork, p, nets, self
+		return rows, known, online, watched, rings, onNetwork, p, nets, assist, self
 	}
 
 	othersSig := syncedSignal(func() bool {
@@ -644,7 +644,7 @@ func (a *App) devicesSection() {
 			a.statusRev.Get()
 			a.prefsRev.Get()
 			a.uiRev.Get()
-			rows, _, _, _, _, _, _, _, _ := filteredRows()
+			rows, _, _, _, _, _, _, _, _, _ := filteredRows()
 			return strconv.Itoa(len(rows))
 		}).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 		ui.Box().Style(style.Grow(1))
@@ -702,7 +702,7 @@ func (a *App) devicesSection() {
 			a.statusRev.Get()
 			a.prefsRev.Get()
 			a.uiRev.Get()
-			rows, known, online, watched, rings, onNetwork, p, nets, self := filteredRows()
+			rows, known, online, watched, rings, onNetwork, p, nets, assist, self := filteredRows()
 			now := time.Now()
 			if len(rows) == 0 {
 				ui.Text(L.HomeDevicesNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
@@ -721,7 +721,7 @@ func (a *App) devicesSection() {
 				})
 			}
 			if p.OthersInNetworks {
-				a.othersSection(networkOthers(nets, known, self), tracksFn)
+				a.othersSection(networkOthersWithAssistant(nets, assist, known, self), tracksFn)
 			}
 		})
 	})
@@ -859,7 +859,7 @@ func (r deviceRow) name() string {
 	if r.about.Name != "" {
 		return r.about.Name
 	}
-	return groupDigits(r.id)
+	return formatDeviceID(r.id)
 }
 
 // cardHeader is a device card's top: avatar, name, Device ID and system,
@@ -871,7 +871,7 @@ func (a *App) cardHeader(r deviceRow, online, live, connected bool, services []s
 			ui.Text(r.name()).Style(style.FontWeight(style.Bold), style.SingleLine(true))
 			var sub []string
 			if r.about.Name != "" {
-				sub = append(sub, groupDigits(r.id))
+				sub = append(sub, formatDeviceID(r.id))
 			}
 			if os := osName(r.about.OS); os != "" {
 				sub = append(sub, os)
@@ -1001,6 +1001,50 @@ type networkOther struct {
 	id      string
 	network string
 	path    localapi.NetworkDevice
+}
+
+// networkOthersWithAssistant merges undiscovered peers from joined Kyokai
+// networks with Kyokai-capable peers visible through EasyTier MyGo's App
+// Network Assistant.
+func networkOthersWithAssistant(nets []localapi.NetworkState, assist *localapi.AssistantStatus, known []deviceRow, self string) []networkOther {
+	best := map[string]networkOther{}
+	for _, o := range networkOthers(nets, known, self) {
+		best[o.id] = o
+	}
+	if assist != nil && assist.Enabled && assist.Connected {
+		for _, peer := range assist.Peers {
+			if !peer.HasKyokai || peer.NodeID == "" || peer.NodeID == self {
+				continue
+			}
+			if slices.ContainsFunc(known, func(r deviceRow) bool {
+				return r.id == peer.NodeID || (peer.LegacyID != "" && (r.id == peer.LegacyID || r.legacyID == peer.LegacyID))
+			}) {
+				continue
+			}
+			kind := ""
+			if len(peer.NetworkKinds) > 0 {
+				kind = peer.NetworkKinds[0]
+			}
+			nd := localapi.NetworkDevice{
+				DeviceID:    peer.NodeID,
+				LegacyID:    peer.LegacyID,
+				Path:        "direct",
+				LatencyMS:   peer.RTTMS,
+				Source:      "assistant",
+				NetworkKind: kind,
+				Name:        peer.DisplayName,
+			}
+			netLabel := routeSourceLabel("assistant", kind)
+			o, seen := best[peer.NodeID]
+			better := !seen || o.path.Path != "direct" || (peer.RTTMS > 0 && (o.path.LatencyMS <= 0 || peer.RTTMS < o.path.LatencyMS))
+			if better {
+				best[peer.NodeID] = networkOther{id: peer.NodeID, network: netLabel, path: nd}
+			}
+		}
+	}
+	out := slices.Collect(maps.Values(best))
+	slices.SortFunc(out, func(x, y networkOther) int { return strings.Compare(x.id, y.id) })
+	return out
 }
 
 // networkOthers are the Kyokai devices the joined networks reach that are

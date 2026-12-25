@@ -311,6 +311,7 @@ func (a *App) statusPushed(st *localapi.Status) {
 func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 	var asking string
 	var reloadNets bool
+	var promotedChanged bool
 	var accepted bool
 	a.updateStatus(func() {
 		if ctx.Err() != nil {
@@ -340,6 +341,9 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 		a.permissionsChanged(st)
 		a.helperChanged(st)
 		a.storesChanged(st)
+		if a.applyPromotedIDsLocked(st.PromotedIDs) {
+			promotedChanged = true
+		}
 		a.recordSamples(st, time.Now())
 		a.status, a.connected, a.engineErr = st, true, ""
 	})
@@ -347,12 +351,15 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 		return false
 	}
 	if asking != "" {
-		go a.notify("request", L.RequestTitle(groupDigits(asking)), L.RequestNotify())
+		go a.notify("request", L.RequestTitle(formatDeviceID(asking)), L.RequestNotify())
 		go a.Focus()
 	}
 	// The connections' tabs follow the sessions (main thread), with or
 	// without the main window.
 	a.later(func() {
+		if promotedChanged {
+			a.bumpPrefs()
+		}
 		if reloadNets {
 			a.bumpUI()
 		}

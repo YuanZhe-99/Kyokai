@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/YuanZhe-99/MyGo-Helper/localipc"
+	"github.com/YuanZhe-99/MyGo-Network/nodeid"
 )
 
 // ProtocolVersion is bumped when a request or response changes meaning.
@@ -120,6 +121,8 @@ const (
 	RequestNetworkTransport     RequestType = "network.transport"          // preferred session transport: auto, quic, kcp, tcp (Request.Transport)
 	RequestNetworkUDPFEC        RequestType = "network.udp_fec"            // EasyTier UDP FEC policy: auto, on, off (Request.UDPFEC)
 	RequestNetworkBackend       RequestType = "network.backend"            // run every network on an official EasyTier core, or Kyokai Network (Request.EasyTier)
+	RequestNetworkAssistant     RequestType = "network.assistant"          // configure EasyTier MyGo App Network Assistant integration (Request.Assistant)
+	RequestAssistantStatus      RequestType = "assistant.status"           // inspect live EasyTier MyGo App Network Assistant status and shared networks
 	RequestCores                RequestType = "cores.list"                 // the official EasyTier cores downloaded and downloadable
 	RequestCoreInstall          RequestType = "cores.install"              // download an official EasyTier core (Request.Tag)
 	RequestStoreForgetMove      RequestType = "store.forget_move"          // a parked engine (its store moved out) starts over with a new identity
@@ -245,7 +248,10 @@ type Request struct {
 	// EasyTier is RequestNetworkBackend's: the official core's tag, or
 	// empty for Kyokai Network; Tag is RequestCoreInstall's.
 	EasyTier *string `json:"easytier,omitempty"`
-	Tag      string  `json:"tag,omitempty"`
+	// Assistant configures EasyTier MyGo App Network Assistant integration
+	// (RequestNetworkAssistant).
+	Assistant *AssistantSettings `json:"assistant,omitempty"`
+	Tag       string             `json:"tag,omitempty"`
 	// Replace lets RequestStoreImport replace an identity that has history.
 	Replace bool `json:"replace,omitempty"`
 	// MovedTo is where RequestStoreClear's store went ("helper" or "user").
@@ -462,6 +468,8 @@ type Response struct {
 	Network *NetworkSettings `json:"network,omitempty"`
 	// Networks answers the requests about the networks kept.
 	Networks *NetworkProfiles `json:"networks,omitempty"`
+	// Assistant answers RequestNetworkAssistant and RequestAssistantStatus.
+	Assistant *AssistantStatus `json:"assistant,omitempty"`
 	// Cores answers RequestCores and RequestCoreInstall.
 	Cores *Cores `json:"cores,omitempty"`
 	// ID answers RequestConnect: the new session's id.
@@ -564,6 +572,9 @@ type HostRequest struct {
 // RecentDevice is a host this device connected to.
 type RecentDevice struct {
 	DeviceID string `json:"device_id"`
+	// LegacyID is the retained 9-digit Kyokai 1.5 ID when this known host
+	// has been promoted in-place to a unified 16-hex NodeID.
+	LegacyID string `json:"legacy_id,omitempty"`
 	Last     int64  `json:"last"` // Unix seconds
 	// About is what the host said about itself in the last session.
 	About About `json:"about"`
@@ -621,6 +632,9 @@ type SessionInfo struct {
 	// Route is a controller session's current route: an address, or empty
 	// over the Kyokai network (nil for a host's sessions).
 	Route *string `json:"route,omitempty"`
+	// RouteKind classifies the active controller session transport source
+	// ("kyokai", "assistant-easytier", "assistant-tailscale", or "direct").
+	RouteKind string `json:"route_kind,omitempty"`
 	// RestartNetwork is, on a failed controller session, the id of the network
 	// that announces the host yet carried none of its connections (a one-way
 	// route), which its user may restart (RequestNetworkRestart).
@@ -664,6 +678,87 @@ type NetworkProfiles struct {
 	// EasyTier is the official EasyTier core every network runs on, by its
 	// tag; empty runs Kyokai Network, the embedded node.
 	EasyTier string `json:"easytier,omitempty"`
+	// UseAppAssistant enables integrating with EasyTier MyGo's App Network
+	// Assistant when available (default true).
+	UseAppAssistant bool `json:"use_app_assistant"`
+	// KeepLegacyHostBroadcast keeps Kyokai's standalone EasyTier node active
+	// for <= 1.5 legacy controller discovery on desktop hosts even when
+	// EasyTier MyGo already shares the same network (default true on desktop,
+	// false on Android controller-only).
+	KeepLegacyHostBroadcast bool `json:"keep_legacy_host_broadcast"`
+}
+
+// AssistantSettings updates the engine's EasyTier MyGo App Network Assistant
+// preferences (RequestNetworkAssistant); nil fields preserve current values.
+type AssistantSettings struct {
+	UseAppAssistant         *bool `json:"use_app_assistant,omitempty"`
+	KeepLegacyHostBroadcast *bool `json:"keep_legacy_host_broadcast,omitempty"`
+}
+
+// AssistantStatus reports live EasyTier MyGo App Network Assistant state,
+// shared EasyTier/Tailscale overlay networks, visible Kyokai peers, and
+// proxy-clean local direct endpoints. It never carries secrets.
+type AssistantStatus struct {
+	// Enabled mirrors the UseAppAssistant preference (default true).
+	Enabled bool `json:"enabled"`
+	// KeepLegacyHostBroadcast mirrors the desktop legacy 1.5 broadcast switch.
+	KeepLegacyHostBroadcast bool `json:"keep_legacy_host_broadcast"`
+	// Connected reports whether EasyTier MyGo's bridge is currently reachable.
+	Connected bool `json:"connected"`
+	// HubNodeID is the connected assistant hub's canonical 16-hex NodeID.
+	HubNodeID string `json:"hub_node_id,omitempty"`
+	// Dataplane is "tun", "userspace_socks5", "android_vpn", "android_userspace",
+	// "standby", or "" when disconnected.
+	Dataplane string `json:"dataplane,omitempty"`
+	// NetworkMode is the hub's reported network mode (e.g. "fusion", "easytier", "tailscale").
+	NetworkMode string `json:"network_mode,omitempty"`
+	// CallerRouted reports whether the hub's OS TUN/VPN routes Kyokai directly.
+	CallerRouted bool `json:"caller_routed,omitempty"`
+	// AndroidNoVPNCoexistence is true when Android is bridging over userspace
+	// Binder socketpair (coexisting with third-party VPNs) instead of VpnService.
+	AndroidNoVPNCoexistence bool `json:"android_no_vpn_coexistence,omitempty"`
+	// ServiceRegistered reports whether Kyokai's host service (port 47310) is
+	// currently registered with EasyTier MyGo.
+	ServiceRegistered bool `json:"service_registered,omitempty"`
+	// LeaseActive reports whether Kyokai currently holds a standby keep-awake lease.
+	LeaseActive bool `json:"lease_active,omitempty"`
+	// SharedNetworks lists EasyTier and Tailscale networks reported by the hub.
+	SharedNetworks []AssistantNetwork `json:"shared_networks,omitempty"`
+	// Peers lists remote peers discovered across the hub's shared networks.
+	Peers []AssistantPeer `json:"peers,omitempty"`
+	// DirectEndpoints lists proxy-clean local direct addresses (LAN, .local,
+	// overlay) filtered via MyGo-Network/netaddr.
+	DirectEndpoints []string `json:"direct_endpoints,omitempty"`
+	// Error reports a non-fatal assistant warning (empty when not installed).
+	Error string `json:"error,omitempty"`
+}
+
+// AssistantNetwork describes one EasyTier or Tailscale network provided by the
+// EasyTier MyGo App Network Assistant using only its non-reversible PublicNetID.
+type AssistantNetwork struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"` // "easytier" or "tailscale"
+	Name           string `json:"name"`
+	PublicNetID    string `json:"public_net_id,omitempty"`
+	Connected      bool   `json:"connected"`
+	SelfIPv4       string `json:"self_ipv4,omitempty"`
+	SelfIPv6       string `json:"self_ipv6,omitempty"`
+	MagicDNSDomain string `json:"magic_dns_domain,omitempty"`
+	ScopedDomain   string `json:"scoped_domain,omitempty"`
+	PeerCount      int    `json:"peer_count,omitempty"`
+}
+
+// AssistantPeer describes one remote device visible through EasyTier MyGo.
+type AssistantPeer struct {
+	NodeID       string   `json:"node_id"`
+	LegacyID     string   `json:"legacy_id,omitempty"`
+	DisplayName  string   `json:"display_name,omitempty"`
+	IPv4s        []string `json:"ipv4s,omitempty"`
+	IPv6s        []string `json:"ipv6s,omitempty"`
+	ScopedDomain string   `json:"scoped_domain,omitempty"`
+	NetworkKinds []string `json:"network_kinds,omitempty"`
+	RTTMS        int      `json:"rtt_ms,omitempty"`
+	HasKyokai    bool     `json:"has_kyokai,omitempty"`
 }
 
 // NetworkProfile is one network kept: its ID, the name shown for it (empty:
@@ -682,6 +777,19 @@ type NetworkProfile struct {
 	// switching back to Kyokai Network removes.
 	TOML    string   `json:"toml,omitempty"`
 	Options []string `json:"options,omitempty"`
+	// PublicNetID is the non-reversible 32-hex netkey.PublicID digest computed
+	// inside the core for duplicate-network arbitration against EasyTier MyGo.
+	PublicNetID string `json:"public_net_id,omitempty"`
+	// PausedByAssistant mirrors kyokai-core's paused_by_assistant state.
+	PausedByAssistant bool `json:"paused_by_assistant,omitempty"`
+	// DelegatedToAssistant is true when EasyTier MyGo already connects this
+	// network and Kyokai's standalone node is paused to avoid duplicate meshes.
+	DelegatedToAssistant bool `json:"delegated_to_assistant,omitempty"`
+	// LegacyBroadcastActive is true on desktop hosts when EasyTier MyGo shares
+	// this network while Kyokai keeps passive legacy 1.5 hostname broadcast on.
+	LegacyBroadcastActive bool `json:"legacy_broadcast_active,omitempty"`
+	// MatchedAssistantNetworkID is the matching EasyTier MyGo network ID.
+	MatchedAssistantNetworkID string `json:"matched_assistant_network_id,omitempty"`
 }
 
 // NetworkChange adds a network (no ID: Servers and Name needed, joined
@@ -750,15 +858,35 @@ type NetworkState struct {
 	// Label is the name it is shown by (its network name when it has none).
 	Label  string `json:"label"`
 	Joined bool   `json:"joined"`
+	// PublicNetID is the non-reversible 32-hex arbitration digest for this profile.
+	PublicNetID string `json:"public_net_id,omitempty"`
+	// PausedByAssistant mirrors kyokai-core's paused_by_assistant state.
+	PausedByAssistant bool `json:"paused_by_assistant,omitempty"`
+	// DelegatedToAssistant reports that EasyTier MyGo owns this network and
+	// Kyokai's standalone node is paused.
+	DelegatedToAssistant bool `json:"delegated_to_assistant,omitempty"`
+	// LegacyBroadcastActive reports that EasyTier MyGo shares this network while
+	// desktop legacy 1.5 host broadcast remains active.
+	LegacyBroadcastActive bool `json:"legacy_broadcast_active,omitempty"`
+	// MatchedAssistantNetworkID is the hub network ID matched via PublicNetID.
+	MatchedAssistantNetworkID string `json:"matched_assistant_network_id,omitempty"`
 	NetworkNode
 }
 
 // NetworkDevice is another Kyokai device the network routes to. Its
 // DeviceID is what the device announces: a hint, never proof of identity.
 type NetworkDevice struct {
-	DeviceID  string `json:"device_id"`
+	DeviceID string `json:"device_id"`
+	// LegacyID is the peer's 9-digit legacy Kyokai ID when known alongside a
+	// unified 16-hex NodeID.
+	LegacyID  string `json:"legacy_id,omitempty"`
 	Path      string `json:"path"` // "direct" or "relay"
 	LatencyMS int    `json:"latency_ms"`
+	// Source identifies discovery provenance: "" / "kyokai" (standalone mesh)
+	// or "assistant" (EasyTier MyGo App Network Assistant).
+	Source string `json:"source,omitempty"`
+	// NetworkKind is "easytier" or "tailscale" when Source == "assistant".
+	NetworkKind string `json:"network_kind,omitempty"`
 	// Tunnel is the active underlay tunnel protocol ("udp", "tcp", "quic", etc.).
 	Tunnel string `json:"tunnel,omitempty"`
 	// LossRate is the EasyTier peer-link ping loss rate in percent.
@@ -780,12 +908,22 @@ type NetworkDevice struct {
 type Status struct {
 	Version string `json:"version"`
 	// Build is the engine's build within its version (version.Build).
-	Build         string `json:"build,omitempty"`
-	ABI           int    `json:"abi"`
-	DeviceID      string `json:"device_id"`
-	Fingerprint   string `json:"fingerprint"`
-	PQFingerprint string `json:"pq_fingerprint,omitempty"`
-	StateDir      string `json:"state_dir"`
+	Build string `json:"build,omitempty"`
+	ABI   int    `json:"abi"`
+	// DeviceID is this device's canonical primary ID: the 16-lowercase-hex
+	// unified NodeID when available, falling back to LegacyDeviceID otherwise.
+	DeviceID string `json:"device_id"`
+	// NodeID is this device's deterministic 16-lowercase-hex MyGo NodeID.
+	NodeID string `json:"node_id,omitempty"`
+	// LegacyDeviceID is the 9-digit Ed25519-derived Kyokai 1.5 Device ID,
+	// retained strictly for Settings compatibility display and legacy discovery.
+	LegacyDeviceID string `json:"legacy_device_id,omitempty"`
+	// PromotedIDs maps legacy 9-digit host IDs to their verified 16-hex NodeIDs
+	// so GUIs can migrate saved per-device preferences in-place idempotently.
+	PromotedIDs   map[string]string `json:"promoted_ids,omitempty"`
+	Fingerprint   string            `json:"fingerprint"`
+	PQFingerprint string            `json:"pq_fingerprint,omitempty"`
+	StateDir      string            `json:"state_dir"`
 	// RunMode is "user" (No privileges) or "helper" (the privileged helper);
 	// Background says whether the helper serves from boot (Background
 	// service) or only while a GUI is attached (Follow GUI).
@@ -797,6 +935,8 @@ type Status struct {
 	// PasswordSerial changes whenever the temporary password does.
 	PasswordSerial uint64        `json:"password_serial"`
 	Network        NetworkStatus `json:"network"`
+	// Assistant reports live EasyTier MyGo App Network Assistant state.
+	Assistant *AssistantStatus `json:"assistant,omitempty"`
 	// PermanentPassword says whether a permanent password is set.
 	PermanentPassword bool `json:"permanent_password"`
 	// PasswordGrants are the permissions a correct password grants without
@@ -1174,9 +1314,49 @@ type RoutesChange struct {
 // earlier sessions went over it, and the latest look at it.
 type Route struct {
 	Address string `json:"address"`
-	Added   int64  `json:"added"` // Unix seconds
+	// Source optionally identifies route provenance ("manual", "assistant-easytier",
+	// "assistant-tailscale", or "direct").
+	Source string `json:"source,omitempty"`
+	Added  int64  `json:"added"` // Unix seconds
 	RouteStats
 	Probe *RouteProbe `json:"probe,omitempty"`
+}
+
+// FormatNodeID formats a canonical 16-hex MyGo NodeID as four 4-hex groups
+// ("e4a9 1c08 7b3d 2f10"), or a legacy 9-digit Kyokai ID as three 3-digit
+// groups ("482 916 735"). Unrecognized inputs are returned trimmed unchanged.
+func FormatNodeID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if id, err := nodeid.Parse(s); err == nil {
+		return id.Format()
+	}
+	if target, err := nodeid.ParseTarget(s); err == nil && target.Kind == nodeid.KindLegacyKyokaiID {
+		d := target.LegacyID
+		return d[0:3] + " " + d[3:6] + " " + d[6:9]
+	}
+	return s
+}
+
+// NormalizeDeviceID canonicalizes a user-supplied device identifier into compact
+// 16-lowercase-hex for unified NodeIDs (accepting spaces, hyphens, or "mg:") or
+// 9 ASCII digits for legacy Kyokai 1.5 IDs. Other inputs return trimmed unchanged.
+func NormalizeDeviceID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if target, err := nodeid.ParseTarget(s); err == nil {
+		switch target.Kind {
+		case nodeid.KindNodeID:
+			return target.NodeID.Hex()
+		case nodeid.KindLegacyKyokaiID:
+			return target.LegacyID
+		}
+	}
+	return s
 }
 
 // RouteStats is what earlier sessions remember of a route.

@@ -148,12 +148,12 @@ func splitCase(w string, camel bool) []string {
 }
 
 // deviceTitle is how a device is named in the interface: its friendly name
-// with the grouped Device ID, or the Device ID alone.
+// with the formatted Device ID, or the Device ID alone.
 func deviceTitle(a localapi.About, deviceID string) string {
 	if a.Name == "" {
-		return groupDigits(deviceID)
+		return formatDeviceID(deviceID)
 	}
-	return a.Name + " · " + groupDigits(deviceID)
+	return a.Name + " · " + formatDeviceID(deviceID)
 }
 
 // deviceAvatar draws a device's round avatar: its vendor's logo, else the

@@ -1067,6 +1067,113 @@ impl UdpHub {
         )
     }
 
+    /// Starts a client [`UdpHub`] over a [`crate::socks5::Socks5UdpSocket`],
+    /// enabling native QUIC-BBR and KCP-Turbo sessions across EasyTier MyGo's
+    /// userspace SOCKS5 proxy (supporting both standard RFC 1928 UDP relays and
+    /// portless stream-framed UDP).
+    /// Inputs: `sock` is an active SOCKS5 UDP association; `target` is the
+    /// remote IP or domain peer to dial.
+    /// Returns: `(hub, dial_addr)` where `dial_addr` is passed to
+    /// [`UdpHub::connect_quic`] or [`UdpHub::connect_kcp`].
+    pub fn from_socks5(
+        sock: crate::socks5::Socks5UdpSocket,
+        target: crate::socks5::Socks5Peer,
+    ) -> io::Result<(Arc<Self>, SocketAddr)> {
+        use crate::socks5::Socks5Peer;
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let local = sock.local_addr();
+        let (dial_addr, domain_target) = match target {
+            Socks5Peer::Addr(sa) => (sa, None),
+            Socks5Peer::Domain(host, port) => {
+                // Synthetic peer address for quinn/kcp when dialing a domain
+                // without local DNS resolution; mapped to/from ATYP=0x03 below.
+                let synthetic = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), port);
+                (synthetic, Some((host, port)))
+            }
+        };
+        let sock = Arc::new(sock);
+        let (udp_tx, mut udp_tx_rx) = mpsc::channel::<(SocketAddr, Bytes)>(1024);
+        let tx_space = Arc::new(Notify::new());
+        let (quic_rx_tx, quic_rx) = mpsc::channel::<(SocketAddr, Bytes)>(1024);
+        let kcp = Arc::new(KcpEndpoint::new(udp_tx.clone()));
+
+        let s_tx = sock.clone();
+        let space = tx_space.clone();
+        let tx_domain = domain_target.clone();
+        let tx_task = tokio::spawn(async move {
+            while let Some((dst, pkt)) = udp_tx_rx.recv().await {
+                space.notify_waiters();
+                let peer = match &tx_domain {
+                    Some((host, port)) if dst == dial_addr => {
+                        Socks5Peer::Domain(host.clone(), *port)
+                    }
+                    _ => Socks5Peer::Addr(dst),
+                };
+                if let Err(e) = s_tx.send_to(&pkt, &peer).await
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::UnexpectedEof
+                    )
+                {
+                    break;
+                }
+            }
+        });
+
+        let kcp_rx = kcp.clone();
+        let rx_domain = domain_target.is_some();
+        let rx_task = tokio::spawn(async move {
+            let mut buf = vec![0u8; MAX_UDP_PKT];
+            loop {
+                let (n, peer) = match sock.recv_from(&mut buf).await {
+                    Ok(v) => v,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::Interrupted
+                                | io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                if n == 0 {
+                    continue;
+                }
+                let from = if rx_domain {
+                    dial_addr
+                } else {
+                    match peer {
+                        Socks5Peer::Addr(sa) => sa,
+                        Socks5Peer::Domain(_, _) => dial_addr,
+                    }
+                };
+                let pkt = &buf[..n];
+                if kcp::is_kcp_packet(pkt) {
+                    kcp_rx.on_udp_packet(from, pkt);
+                } else {
+                    let _ = quic_rx_tx.try_send((from, Bytes::copy_from_slice(pkt)));
+                }
+            }
+        });
+
+        let hub = Self::finish(
+            local,
+            false,
+            udp_tx,
+            tx_space,
+            quic_rx,
+            kcp,
+            vec![tx_task, rx_task],
+        )?;
+        Ok((hub, dial_addr))
+    }
+
     fn finish(
         local: SocketAddr,
         server: bool,
@@ -1342,7 +1449,7 @@ mod tests {
         let mut got = [0u8; 5];
         q.control.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"hello");
-        let mut qm = q.media.unwrap().activate(false).await.unwrap();
+        let mut qm = q.media.take().unwrap().activate(false).await.unwrap();
         qm.video_tx.write_all(b"vid1").await.unwrap();
         let mut vgot = [0u8; 4];
         qm.video_rx.read_exact(&mut vgot).await.unwrap();
@@ -1363,7 +1470,7 @@ mod tests {
         k.control.write_all(b"world").await.unwrap();
         k.control.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"world");
-        let mut km = k.media.unwrap().activate(false).await.unwrap();
+        let mut km = k.media.take().unwrap().activate(false).await.unwrap();
         km.video_tx.write_all(b"vid2").await.unwrap();
         km.video_rx.read_exact(&mut vgot).await.unwrap();
         assert_eq!(&vgot, b"vid2");
@@ -1373,6 +1480,169 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&dgot[..], b"ping");
+
+        let kinds = server_task.await.unwrap();
+        assert!(kinds.contains(&TransportKind::Quic));
+        assert!(kinds.contains(&TransportKind::Kcp));
+    }
+
+    #[tokio::test]
+    async fn udp_hub_runs_quic_and_kcp_over_socks5_udp_associate_relay_and_stream() {
+        use crate::socks5::{Socks5Peer, Socks5UdpSocket, encode_udp_frame, parse_udp_frame};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, UdpSocket};
+
+        let srv_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let srv_addr = srv_sock.local_addr().unwrap();
+        let srv_hub = UdpHub::from_os(srv_sock, true).unwrap();
+
+        let srv_accept = srv_hub.clone();
+        let server_task = tokio::spawn(async move {
+            let mut kinds = Vec::new();
+            for _ in 0..2 {
+                let (mut link, _) = srv_accept.accept().await.unwrap();
+                kinds.push(link.kind);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4];
+                    link.control.read_exact(&mut buf).await.unwrap();
+                    link.control.write_all(&buf).await.unwrap();
+                    let mut media = link.media.unwrap().activate(true).await.unwrap();
+                    if let Some(d) = media.dgram_rx.recv().await {
+                        let _ = media.dgram_tx.send(d);
+                    }
+                });
+            }
+            kinds
+        });
+
+        // 1. Standard RFC 1928 UDP relay forwarding QUIC to srv_addr.
+        let ln_relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_relay = ln_relay.local_addr().unwrap();
+        let relay_task = tokio::spawn(async move {
+            let (mut ctrl, _) = ln_relay.accept().await.unwrap();
+            let mut buf = [0u8; 16];
+            ctrl.read_exact(&mut buf[..3]).await.unwrap();
+            ctrl.write_all(&[5, 0]).await.unwrap();
+            ctrl.read_exact(&mut buf[..10]).await.unwrap();
+            let relay_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let rport = relay_sock.local_addr().unwrap().port();
+            let mut rep = vec![5, 0, 0, 1, 127, 0, 0, 1];
+            rep.extend_from_slice(&rport.to_be_bytes());
+            ctrl.write_all(&rep).await.unwrap();
+            let up = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mut client_addr = None;
+            let mut rbuf = [0u8; 2048];
+            let mut ubuf = [0u8; 2048];
+            loop {
+                tokio::select! {
+                    r = ctrl.read(&mut buf) => {
+                        if matches!(r, Ok(0) | Err(_)) { break; }
+                    }
+                    Ok((n, from)) = relay_sock.recv_from(&mut rbuf) => {
+                        client_addr = Some(from);
+                        if let Ok((Socks5Peer::Addr(dst), payload)) = parse_udp_frame(&rbuf[..n]) {
+                            let _ = up.send_to(payload, dst).await;
+                        }
+                    }
+                    Ok((n, from)) = up.recv_from(&mut ubuf) => {
+                        if let Some(c) = client_addr
+                            && let Ok(frame) = encode_udp_frame(&Socks5Peer::Addr(from), &ubuf[..n])
+                        {
+                            let _ = relay_sock.send_to(&frame, c).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let assoc_q = Socks5UdpSocket::associate(proxy_relay, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let (hub_q, dial_q) = UdpHub::from_socks5(assoc_q, Socks5Peer::Addr(srv_addr)).unwrap();
+        let mut q = hub_q
+            .connect_quic(dial_q, Duration::from_secs(4))
+            .await
+            .unwrap();
+        q.control.write_all(b"quic").await.unwrap();
+        let mut got = [0u8; 4];
+        q.control.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"quic");
+        let mut qm = q.media.take().unwrap().activate(false).await.unwrap();
+        assert!(qm.dgram_tx.send(Bytes::from_static(b"qdg")));
+        let d = tokio::time::timeout(Duration::from_secs(2), qm.dgram_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&d[..], b"qdg");
+        drop((qm, q, hub_q));
+        let _ = tokio::time::timeout(Duration::from_secs(2), relay_task).await;
+
+        // 2. Portless stream-framed SOCKS5 UDP forwarding KCP via domain peer.
+        let ln_stream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_stream = ln_stream.local_addr().unwrap();
+        let stream_task = tokio::spawn(async move {
+            let (mut ctrl, _) = ln_stream.accept().await.unwrap();
+            let mut buf = [0u8; 16];
+            ctrl.read_exact(&mut buf[..3]).await.unwrap();
+            ctrl.write_all(&[5, 0]).await.unwrap();
+            ctrl.read_exact(&mut buf[..10]).await.unwrap();
+            ctrl.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            let (mut rd, mut wr) = ctrl.into_split();
+            let up = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let up_rx = up.clone();
+            let t1 = tokio::spawn(async move {
+                while let Ok(flen) = rd.read_u16().await {
+                    let mut fbuf = vec![0u8; flen as usize];
+                    if rd.read_exact(&mut fbuf).await.is_err() {
+                        break;
+                    }
+                    if let Ok((Socks5Peer::Domain(dom, port), payload)) = parse_udp_frame(&fbuf)
+                        && dom == "box.office.mygo.internal"
+                        && port == srv_addr.port()
+                    {
+                        let _ = up.send_to(payload, srv_addr).await;
+                    }
+                }
+            });
+            let mut ubuf = [0u8; 2048];
+            while let Ok((n, from)) = up_rx.recv_from(&mut ubuf).await {
+                if let Ok(frame) = encode_udp_frame(&Socks5Peer::Addr(from), &ubuf[..n])
+                    && (wr.write_u16(frame.len() as u16).await.is_err()
+                        || wr.write_all(&frame).await.is_err())
+                {
+                    break;
+                }
+            }
+            t1.abort();
+        });
+
+        let assoc_k = Socks5UdpSocket::associate(proxy_stream, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(assoc_k.is_stream_mode());
+        let (hub_k, dial_k) = UdpHub::from_socks5(
+            assoc_k,
+            Socks5Peer::Domain("box.office.mygo.internal".into(), srv_addr.port()),
+        )
+        .unwrap();
+        let mut k = hub_k
+            .connect_kcp(dial_k, Duration::from_secs(4))
+            .await
+            .unwrap();
+        k.control.write_all(b"kcp!").await.unwrap();
+        k.control.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"kcp!");
+        let mut km = k.media.take().unwrap().activate(false).await.unwrap();
+        assert!(km.dgram_tx.send(Bytes::from_static(b"kdg")));
+        let d = tokio::time::timeout(Duration::from_secs(2), km.dgram_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&d[..], b"kdg");
+        drop((km, k, hub_k));
+        stream_task.abort();
 
         let kinds = server_task.await.unwrap();
         assert!(kinds.contains(&TransportKind::Quic));

@@ -199,6 +199,15 @@ Write clear, concise, idiomatic prose aimed at users and developers rather than 
 | Scale the display's area / Keep the area, fit the picture | 按比例缩放显示器窗格 / 保持窗格大小，内容适应（Fit） |
 | Foldable Laptop Mode | 折叠屏笔记本模式 |
 | Virtual Retina display / Dynamic resize | 虚拟视网膜显示器 / 动态调整分辨率 |
+| Device ID (4×4 `NodeID`) / Legacy 1.5 Device ID | 设备 ID（4×4 `NodeID`） / 旧版兼容 ID |
+| in-place ID promotion (`promoted_ids`) | 原位自动升级（`promoted_ids`） |
+| EasyTier MyGo App Network Assistant | EasyTier MyGo 组网助手 |
+| Connect via EasyTier MyGo App Network Assistant | 通过 EasyTier MyGo 组网助手接入 |
+| Shared networks | 共享网络 |
+| No-system-VPN coexistence mode (Android) | 无系统 VPN 协同模式（Android） |
+| Managed by EasyTier MyGo (`delegated_to_assistant`) | 已由 EasyTier MyGo 接管（`delegated_to_assistant`） |
+| Broadcast standalone hostname to Kyokai 1.5 clients / Legacy 1.5 broadcast | 向旧版 1.5 客户端广播独立主机名 / 旧版兼容广播中 |
+| standby wake lease | 待机唤醒租约 |
 
 ## 6. Review checklist
 

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,17 +15,20 @@ import (
 )
 
 // netState is the Network page's networks: the ones kept (never a secret)
-// once loaded, whether every one tries direct connections, and the form open
-// for adding a network (id "") or editing one.
+// once loaded, whether every one tries direct connections, EasyTier MyGo App
+// Network Assistant settings, and the form open for adding or editing a network.
 type netState struct {
-	loaded       bool
-	loadErr      bool
-	direct       bool
-	latencyFirst bool
-	transport    string // "auto", "quic", "kcp", "tcp"
-	udpFEC       string // "auto", "on", "off"
-	profiles     []localapi.NetworkProfile
-	form         *netForm
+	loaded              bool
+	loadErr             bool
+	assistantLoaded     bool
+	useAppAssistant     bool
+	keepLegacyBroadcast bool
+	direct              bool
+	latencyFirst        bool
+	transport           string // "auto", "quic", "kcp", "tcp"
+	udpFEC              string // "auto", "on", "off"
+	profiles            []localapi.NetworkProfile
+	form                *netForm
 	// easytier is the official EasyTier core the networks run on (its
 	// tag), empty for Kyokai Network; cores are the ones downloaded and
 	// downloadable, once asked (coresAsked).
@@ -36,6 +40,9 @@ type netState struct {
 // take keeps what the engine answered of the networks.
 func (s *netState) take(n *localapi.NetworkProfiles) {
 	s.direct, s.latencyFirst, s.profiles, s.easytier = n.Direct, n.LatencyFirst, n.Profiles, n.EasyTier
+	s.useAppAssistant = n.UseAppAssistant
+	s.keepLegacyBroadcast = n.KeepLegacyHostBroadcast
+	s.assistantLoaded = true
 	if n.Transport != "" {
 		s.transport = n.Transport
 	} else {
@@ -46,6 +53,78 @@ func (s *netState) take(n *localapi.NetworkProfiles) {
 	} else {
 		s.udpFEC = "auto"
 	}
+}
+
+// assistantConnectedCount returns how many shared networks in as are currently connected.
+func assistantConnectedCount(as *localapi.AssistantStatus) int {
+	if as == nil || !as.Enabled || !as.Connected {
+		return 0
+	}
+	n := 0
+	for _, sn := range as.SharedNetworks {
+		if sn.Connected {
+			n++
+		}
+	}
+	return n
+}
+
+// assistantOnline reports whether EasyTier MyGo's App Network Assistant is
+// enabled and currently connected.
+func assistantOnline(as *localapi.AssistantStatus) bool {
+	return as != nil && as.Enabled && as.Connected
+}
+
+// assistantKindLabel translates a shared network kind ("easytier", "tailscale")
+// into its user-facing display label.
+func assistantKindLabel(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "tailscale":
+		return L.AssistantKindTailscale()
+	case "easytier":
+		return L.AssistantKindEasyTier()
+	default:
+		return strings.TrimSpace(kind)
+	}
+}
+
+// assistantNoVPN reports whether the assistant is bridging Android traffic in
+// userspace without occupying Android's system VPN slot.
+func assistantNoVPN(as *localapi.AssistantStatus) bool {
+	return as != nil && (as.AndroidNoVPNCoexistence || as.Dataplane == "android_userspace")
+}
+
+// canDialByIDLocked reports whether this device can reach peers by Device ID
+// through either Kyokai's own networks or EasyTier MyGo App Network Assistant.
+// Notes: caller holds a.mu.
+func (a *App) canDialByIDLocked() bool {
+	return a.status != nil && (a.status.Network.State == "online" || assistantOnline(a.status.Assistant))
+}
+
+// assistantEnabledLocked returns the effective UseAppAssistant preference
+// (defaulting to true until the engine reports otherwise).
+// Notes: caller holds a.mu.
+func (a *App) assistantEnabledLocked() bool {
+	if a.status != nil && a.status.Assistant != nil {
+		return a.status.Assistant.Enabled
+	}
+	if a.net.assistantLoaded {
+		return a.net.useAppAssistant
+	}
+	return true
+}
+
+// keepLegacyBroadcastLocked returns the effective KeepLegacyHostBroadcast
+// preference (defaulting to true on Desktop and false on Android).
+// Notes: caller holds a.mu.
+func (a *App) keepLegacyBroadcastLocked() bool {
+	if a.status != nil && a.status.Assistant != nil {
+		return a.status.Assistant.KeepLegacyHostBroadcast
+	}
+	if a.net.assistantLoaded {
+		return a.net.keepLegacyBroadcast
+	}
+	return runtime.GOOS != "android"
 }
 
 // netForm is one network's editable settings. The secret field is
@@ -77,9 +156,9 @@ func (a *App) networkLabel(id string) string {
 // maxNetworks is how many networks the engine keeps.
 const maxNetworks = 8
 
-// networkView is the Network page: how the networks are doing, every
-// network kept with its Join switch and the devices it reaches, other ways
-// in (by address), and the choices few people need.
+// networkView is the Network page: aggregate status, EasyTier MyGo App Network
+// Assistant integration alongside Kyokai's own EasyTier networks, direct
+// address access, and advanced transport options.
 func (a *App) networkView() {
 	settingsPage(L.NavNetwork(), L.SettingsAboutNetwork(), func() {
 		a.withEngineReady(func() {
@@ -91,6 +170,7 @@ func (a *App) networkView() {
 				a.loadNetworks()
 			}
 			a.networkSummary()
+			a.assistantSection()
 			a.engineSection()
 			a.networksSection()
 			a.section("ways-in", L.SectionOtherWays(), nil, func(r *rows) { a.byAddressRows(r) })
@@ -100,7 +180,8 @@ func (a *App) networkView() {
 }
 
 // networkSummary is how the networks are doing at a glance: online,
-// connecting, failing or offline, and in how many of those joined.
+// connecting, failing or offline, summarizing both EasyTier MyGo App Network
+// Assistant shared networks and Kyokai's own networks.
 func (a *App) networkSummary() {
 	a.ensureSigs()
 	ui.Box().Style(style.Height(18), style.NoShrink(true))
@@ -111,19 +192,29 @@ func (a *App) networkSummary() {
 			word, col := a.networkState()
 			a.mu.Lock()
 			joined, online := 0, 0
+			var as *localapi.AssistantStatus
 			if a.status != nil {
+				as = a.status.Assistant
 				for _, n := range a.status.Network.Networks {
 					if n.Joined {
 						joined++
-						if n.State == "online" {
+						if n.State == "online" || n.DelegatedToAssistant || n.State == "paused" {
 							online++
 						}
 					}
 				}
 			}
 			a.mu.Unlock()
-			about := L.NetworkSummary(joined, online)
-			if joined == 0 {
+			shared := assistantConnectedCount(as)
+			var about string
+			switch {
+			case assistantOnline(as) && joined > 0:
+				about = L.NetworkSummaryAssistantAndOwn(shared, online, joined)
+			case assistantOnline(as):
+				about = L.NetworkSummaryAssistantOnly(shared)
+			case joined > 0:
+				about = L.NetworkSummary(joined, online)
+			default:
 				about = L.NetworkSummaryNone()
 			}
 			state := func() {
@@ -134,6 +225,243 @@ func (a *App) networkSummary() {
 			r.row("net-state", state, setting{title: word, about: about}, nil)
 		})
 	})
+}
+
+// statusBadge renders a settings-row status pill wide enough for full
+// assistant status summaries ("Connected to Assistant · 2 shared networks")
+// without truncating at Home's narrow device-card width.
+func statusBadge(text string, col style.Color) {
+	ui.Text(text).Style(
+		style.FontSize(sizeSmall),
+		toneTextColor(col),
+		style.SingleLine(true), style.NoShrink(true),
+		style.MaxWidth(280), style.Padding(2, 8), style.Radius(chipRadius),
+		style.Background(col.Alpha(0.12)),
+	).Tooltip(text)
+}
+
+// assistantSection renders the "Connect via EasyTier MyGo App Network
+// Assistant" section alongside Kyokai's own networks: master enable switch,
+// live status pill, Android non-VPN coexistence indicator when active, shared
+// EasyTier & Tailscale networks list, and Desktop Kyokai 1.5 legacy broadcast
+// compatibility switch.
+func (a *App) assistantSection() {
+	a.ensureSigs()
+	useSig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.assistantEnabledLocked()
+	}, a.statusRev, a.uiRev)
+	legacySig := syncedSignal(func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.keepLegacyBroadcastLocked()
+	}, a.statusRev, a.uiRev)
+	busyFn := func() bool {
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.busy["assistant"] || a.busy["network"]
+	}
+
+	a.section("assistant", L.AssistantSectionTitle(), nil, func(r *rows) {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			enabled := a.assistantEnabledLocked()
+			var as *localapi.AssistantStatus
+			if a.status != nil {
+				as = a.status.Assistant
+			}
+			a.mu.Unlock()
+
+			connected := enabled && as != nil && as.Connected
+			sharedCount := assistantConnectedCount(as)
+
+			pillText, pillCol := L.AssistantStatusOff(), style.Palette.TextMuted
+			about := L.AssistantAbout()
+			switch {
+			case !enabled:
+				pillText, pillCol = L.AssistantStatusOff(), style.Palette.TextMuted
+			case connected:
+				pillText, pillCol = L.AssistantStatusConnected(sharedCount), style.Palette.Success
+			default:
+				pillText, pillCol = L.AssistantStatusNotDetected(), style.Palette.TextMuted
+				about = L.AssistantNotDetectedHint()
+			}
+
+			r.row("net-assistant", tile(rowPlug), setting{
+				title: L.AssistantTitle(),
+				about: about,
+				more:  L.AssistantHint(),
+			}, func() {
+				statusBadge(pillText, pillCol)
+				ui.Switch(useSig, "").Key("net-assistant-sw").Label(L.AssistantTitle()).Disabled(busyFn).OnChange(func() {
+					a.setUseAppAssistant(useSig.Peek())
+				})
+			})
+
+			if connected && assistantNoVPN(as) {
+				r.row("net-assistant-novpn", tile(navSecurity), setting{
+					title: L.AssistantAndroidNoVPN(),
+					about: L.AssistantAndroidNoVPNHint(),
+				}, func() {
+					statusBadge(L.AssistantAndroidNoVPN(), style.Palette.Accent)
+				})
+			}
+
+			if connected {
+				if len(as.SharedNetworks) == 0 {
+					r.block("net-assistant-empty", func() {
+						ui.Text(L.AssistantNoSharedNetworks()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+					})
+				}
+				for _, sn := range as.SharedNetworks {
+					title := strings.TrimSpace(sn.Name)
+					kindLabel := assistantKindLabel(sn.Kind)
+					if title == "" {
+						title = kindLabel
+					}
+					var parts []string
+					if kindLabel != "" {
+						parts = append(parts, kindLabel)
+					}
+					if sn.SelfIPv4 != "" {
+						parts = append(parts, sn.SelfIPv4)
+					} else if sn.SelfIPv6 != "" {
+						parts = append(parts, sn.SelfIPv6)
+					}
+					if sn.PeerCount > 0 {
+						parts = append(parts, L.AssistantPeerCount(sn.PeerCount))
+					}
+					stWord, stCol := L.AssistantNetworkOffline(), style.Palette.TextMuted
+					if sn.Connected {
+						stWord, stCol = L.NetworkOnline(), style.Palette.Success
+					}
+					r.row("net-as-"+sn.ID, tile(rowGlobe), setting{
+						title: title,
+						about: strings.Join(parts, " · "),
+					}, func() {
+						statePill(stWord, stCol)
+					})
+				}
+			}
+		})
+
+		if runtime.GOOS != "android" {
+			r.row("net-legacy-broadcast", tile(rowServer), setting{
+				title: L.NetworkLegacyBroadcast(),
+				about: L.NetworkLegacyBroadcastAbout(),
+				more:  L.NetworkLegacyBroadcastHint(),
+			}, func() {
+				ui.Switch(legacySig, "").Key("net-legacy-broadcast-sw").Label(L.NetworkLegacyBroadcast()).Disabled(busyFn).OnChange(func() {
+					a.setKeepLegacyBroadcast(legacySig.Peek())
+				})
+			})
+		}
+	})
+}
+
+// setUseAppAssistant toggles EasyTier MyGo App Network Assistant integration
+// in the engine and updates the live snapshot immediately.
+func (a *App) setUseAppAssistant(on bool) {
+	a.mu.Lock()
+	a.net.useAppAssistant = on
+	a.net.assistantLoaded = true
+	if a.status != nil && a.status.Assistant != nil {
+		cp := *a.status.Assistant
+		cp.Enabled = on
+		a.status.Assistant = &cp
+	}
+	client, gen := a.engineClientLocked()
+	a.busy["assistant"] = true
+	a.mu.Unlock()
+	a.bumpUI()
+	a.bumpStatus()
+	go func() {
+		resp, err := client.Do(a.ctx, localapi.Request{
+			Type:      localapi.RequestNetworkAssistant,
+			Assistant: &localapi.AssistantSettings{UseAppAssistant: &on},
+		})
+		a.updateEngine(gen, func() {
+			delete(a.busy, "assistant")
+			var refused *localapi.RequestError
+			switch {
+			case errors.As(err, &refused):
+				a.setToast(refused.Message, true)
+			case err != nil:
+				a.setToast(L.EngineDown(), true)
+			default:
+				if resp != nil {
+					if resp.Assistant != nil {
+						a.net.useAppAssistant = resp.Assistant.Enabled
+						a.net.keepLegacyBroadcast = resp.Assistant.KeepLegacyHostBroadcast
+						a.net.assistantLoaded = true
+						if a.status != nil {
+							a.status.Assistant = resp.Assistant
+						}
+					}
+					if resp.Networks != nil {
+						a.net.take(resp.Networks)
+					}
+				}
+				a.setToast(L.NetworkSaved(), false)
+			}
+		})
+		a.later(a.bumpStatus)
+	}()
+}
+
+// setKeepLegacyBroadcast toggles whether Kyokai keeps a passive standalone
+// EasyTier hostname broadcast on overlapping desktop networks for Kyokai 1.5
+// controller compatibility.
+func (a *App) setKeepLegacyBroadcast(on bool) {
+	a.mu.Lock()
+	a.net.keepLegacyBroadcast = on
+	a.net.assistantLoaded = true
+	if a.status != nil && a.status.Assistant != nil {
+		cp := *a.status.Assistant
+		cp.KeepLegacyHostBroadcast = on
+		a.status.Assistant = &cp
+	}
+	client, gen := a.engineClientLocked()
+	a.busy["assistant"] = true
+	a.mu.Unlock()
+	a.bumpUI()
+	a.bumpStatus()
+	go func() {
+		resp, err := client.Do(a.ctx, localapi.Request{
+			Type:      localapi.RequestNetworkAssistant,
+			Assistant: &localapi.AssistantSettings{KeepLegacyHostBroadcast: &on},
+		})
+		a.updateEngine(gen, func() {
+			delete(a.busy, "assistant")
+			var refused *localapi.RequestError
+			switch {
+			case errors.As(err, &refused):
+				a.setToast(refused.Message, true)
+			case err != nil:
+				a.setToast(L.EngineDown(), true)
+			default:
+				if resp != nil {
+					if resp.Assistant != nil {
+						a.net.useAppAssistant = resp.Assistant.Enabled
+						a.net.keepLegacyBroadcast = resp.Assistant.KeepLegacyHostBroadcast
+						a.net.assistantLoaded = true
+						if a.status != nil {
+							a.status.Assistant = resp.Assistant
+						}
+					}
+					if resp.Networks != nil {
+						a.net.take(resp.Networks)
+					}
+				}
+				a.setToast(L.NetworkSaved(), false)
+			}
+		})
+		a.later(a.bumpStatus)
+	}()
 }
 
 // advancedSection holds the network choices few people need: Try direct
@@ -291,7 +619,7 @@ func (a *App) networksSection() {
 			})
 		})
 	}
-	a.section("networks", L.NetworkTitle(), aside, func(r *rows) {
+	a.section("networks", L.NetworkOwnTitle(), aside, func(r *rows) {
 		ui.Dynamic(func() {
 			a.uiRev.Get()
 			a.mu.Lock()
@@ -358,13 +686,17 @@ func (a *App) networkRows(r *rows, p localapi.NetworkProfile, busy, first bool) 
 		if !p.Joined {
 			state = "off"
 		}
+		delegated := p.Joined && (p.DelegatedToAssistant || s.DelegatedToAssistant || state == "paused")
+		legacyBroadcast := p.Joined && !delegated && (p.LegacyBroadcastActive || s.LegacyBroadcastActive)
 		var parts []string
 		if p.Label != "" {
 			parts = append(parts, p.Name)
 		}
 		var col style.Color
-		switch state {
-		case "online":
+		switch {
+		case delegated:
+			parts = append(parts, L.NetworkDelegatedAbout())
+		case state == "online":
 			parts = append(parts, L.NetworkDeviceCount(len(s.Devices)))
 			if s.Address != "" {
 				parts = append(parts, s.Address)
@@ -376,9 +708,9 @@ func (a *App) networkRows(r *rows, p localapi.NetworkProfile, busy, first bool) 
 			if s.Unreachable != "" {
 				parts, col = append(parts, L.NetworkUnreachable()), style.Palette.Warning
 			}
-		case "connecting":
+		case state == "connecting":
 			parts = append(parts, L.NetworkConnecting())
-		case "error":
+		case state == "error":
 			parts, col = []string{L.NetworkErrorReason(s.Error)}, style.Palette.Danger
 		default:
 			parts = append(parts, L.NetworkNotJoined())
@@ -389,10 +721,14 @@ func (a *App) networkRows(r *rows, p localapi.NetworkProfile, busy, first bool) 
 		}
 		joinedSig := ui.NewSignal(p.Joined)
 		r.row("net-"+p.ID, tile(navNetwork), set, func() {
-			switch state {
-			case "online":
+			switch {
+			case delegated:
+				statusBadge(L.NetworkDelegatedBadge(), style.Palette.Success)
+			case legacyBroadcast:
+				statusBadge(L.NetworkLegacyBroadcastBadge(), style.Palette.Warning)
+			case state == "online":
 				ui.Text(L.NetworkOnline()).Style(style.FontSize(sizeSmall), toneTextColor(style.Palette.Success))
-			case "connecting":
+			case state == "connecting":
 				busyMark(L.NetworkConnecting(), busySize)
 			}
 			ui.Switch(joinedSig, "").Key("net-join-" + p.ID).Label(L.NetworkJoin()).Disabled(busy).OnChange(func() {
@@ -413,16 +749,12 @@ func (a *App) networkRows(r *rows, p localapi.NetworkProfile, busy, first bool) 
 				})
 			})
 		})
-		if state != "online" {
+		if state != "online" || delegated {
 			return
 		}
 		for i, d := range s.Devices {
 			about := known[d.DeviceID]
-			path := L.PathRelay()
-			if d.Path == "direct" {
-				path = L.PathDirect()
-			}
-			ds := setting{title: deviceTitle(about, d.DeviceID), about: path + " · " + L.LatencyMS(d.LatencyMS)}
+			ds := setting{title: deviceTitle(about, d.DeviceID), about: networkPathNote(d)}
 			if i == 0 {
 				ds.more = L.NetworkDevicesHint()
 			}

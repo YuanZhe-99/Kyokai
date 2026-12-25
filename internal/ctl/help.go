@@ -12,7 +12,8 @@ import (
 // commands are every command with what it does, in the order help lists
 // them; a blank name starts a new group.
 var commands = []struct{ name, summary string }{
-	{"status", "show this device: Device ID, networks, sessions, requests"},
+	{"status", "show this device: NodeID, assistant, networks, sessions, requests"},
+	{"id", "show this device's unified 4x4 NodeID (or --legacy for the Kyokai 1.5 ID)"},
 	{"password", "show the temporary password"},
 	{"regenerate", "make a new temporary password"},
 	{"permanent", "set the permanent password (KYOKAI_PERMANENT_PASSWORD), or --remove it"},
@@ -28,6 +29,7 @@ var commands = []struct{ name, summary string }{
 	{"network", "show the first network's settings"},
 	{"network-set", "set the first network (secret from KYOKAI_NETWORK_SECRET)"},
 	{"networks", "list every network kept"},
+	{"assistant", "show or configure EasyTier MyGo App Network Assistant integration"},
 	{"network-profile", "add or change a network (secret from KYOKAI_NETWORK_SECRET)"},
 	{"network-remove", "forget a network"},
 	{"network-direct", "try direct paths in every network (--on), or not"},
@@ -38,7 +40,7 @@ var commands = []struct{ name, summary string }{
 	{"cores", "list the official EasyTier cores, downloaded and available"},
 	{"core-install", "download an official EasyTier core"},
 	{"", ""},
-	{"connect", "ask a host for a session (password from KYOKAI_PASSWORD)"},
+	{"connect", "ask a host for a session by NodeID, legacy ID, or address (password from KYOKAI_PASSWORD)"},
 	{"identify", "find which device answers at an address"},
 	{"close", "end a session"},
 	{"allow", "let a connection request in"},

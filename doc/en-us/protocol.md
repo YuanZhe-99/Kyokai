@@ -1,6 +1,6 @@
 # Wire protocol
 
-A controller connects to a host over the EasyTier data plane (port `47310`, UDP or TCP; [networking.md](networking.md)) or directly by address (TCP/UDP, port `47310` by default). Neither transport is trusted: every session runs identical end-to-end authentication and encryption on top. The wire protocol version is **10**; optional capabilities beyond the base protocol 10 set are negotiated via feature tokens in `host_hello` and `client_hello` ([Compatibility](#compatibility)).
+A controller connects to a host over the EasyTier data plane (port `47310`, UDP or TCP; [networking.md](networking.md)), through the **EasyTier MyGo App Network Assistant** (TUN/VPN or local SOCKS5 TCP+UDP relay), or directly by address (TCP/UDP, port `47310` by default). None of these transports is trusted: every session runs identical end-to-end authentication and encryption on top. The wire protocol version is **10**; optional capabilities beyond the base protocol 10 set are negotiated via feature tokens in `host_hello` and `client_hello` ([Compatibility](#compatibility)).
 
 ## Framing
 
@@ -16,10 +16,12 @@ Noise `XX_25519_ChaChaPoly_BLAKE2s` with prologue `kyokai/session/v1`. Both endp
 | Frame | Direction | Noise pattern | Payload (JSON) |
 |---|---|---|---|
 | 1 | controller → host | `e` | Empty |
-| 2 | host → controller | `e, ee, s, es` | `host_hello`: `protocol`, product `version`, AGPL `source` URL, `features`, Ed25519 device key and signature, optional `pq_kem` / `pq_device_key` / `pq_signature`, and optional published friendly `name` |
-| 3 | controller → host | `s, se` | `client_hello` (wrapped in a `pq_sealed` envelope when `pq-kem` is active): `protocol`, `version`, `features`, device key and signature, optional `pq_device_key` / `pq_signature`, requested `want` permissions, two OPAQUE credential requests (or omitted to ask without a password), optional `resume` token and `move` flag, optional `keys` proofs, `tunnel` service, `nanokvm` flag, or `watch` flag, and controller `about` (name-only toward unpinned hosts) |
+| 2 | host → controller | `e, ee, s, es` | `host_hello`: `protocol`, product `version`, AGPL `source` URL, `features`, Ed25519 device key and `signature`, optional `pq_kem` / `pq_device_key` / `pq_signature`, optional dual-signed `mygo_node_id` (`mygo_node_id_sig` and `mygo_node_id_pq_sig`), and optional published friendly `name` |
+| 3 | controller → host | `s, se` | `client_hello` (wrapped in a `pq_sealed` envelope when `pq-kem` is active): `protocol`, `version`, `features`, device key and `signature`, optional `pq_device_key` / `pq_signature`, optional dual-signed `mygo_node_id` (`mygo_node_id_sig` and `mygo_node_id_pq_sig`), requested `want` permissions, two OPAQUE credential requests (or omitted to ask without a password), optional `resume` token and `move` flag, optional `keys` proofs, `tunnel` service, `nanokvm` flag, or `watch` flag, and controller `about` (name-only toward unpinned hosts) |
 
-Address identification (`session.identify`) and route probing send frame 1, verify frame 2's signature, and close immediately without creating a host session. Controllers reject any host whose device key does not derive the dialed Device ID or mismatches its pinned key ([identity-and-access.md](identity-and-access.md)). With a typed password, sign-in keys are offered only to already-pinned hosts, and acceptance requires passwordless confirmation, verified OPAQUE completion, or a previously pinned host key (otherwise failing as `wrong-device`). `host_hello` carries the host's source URL for AGPL-3.0 §13 compliance.
+When `node-id` is announced, `mygo_node_id` carries the endpoint's canonical 16-lowercase-hex `4x4` `NodeID` (8 bytes) while keeping the base protocol 10 `signature` and `pq_signature` unchanged for backward compatibility with older peers. `mygo_node_id_sig` signs `kyokai/node-id/ed25519/v1 || noise_static_pub || ed25519_pub || kem || node_id_bytes` with Ed25519, and `mygo_node_id_pq_sig` signs `kyokai/node-id/mldsa65/v1 || noise_static_pub || ed25519_pub || kem || node_id_bytes` with ML-DSA-65 (mandatory whenever `pq_device_key` is present; any missing or invalid signature closes the session as `broken`).
+
+Address identification (`session.identify`) and route probing send frame 1, verify frame 2's signatures, and close immediately without creating a host session. Target verification depends on what the controller dialed ([identity-and-access.md](identity-and-access.md)): dialing by **9-digit legacy ID** requires `identity::device_id(&host_key) == legacy_id`, whereas dialing by **16-hex `4x4` `NodeID`** requires `host.mygo_node_id == Some(dialed_node_id)` (failing as `wrong-device` if absent or mismatched); both require pinned-key consistency (`Ed25519` and `pq_key`). With a typed password, sign-in keys are offered only to already-pinned hosts, and acceptance requires passwordless confirmation, verified OPAQUE completion, or a previously pinned host key (otherwise failing as `wrong-device`). On the host side, a verified client `mygo_node_id` (falling back to the 9-digit legacy ID only for legacy controllers without `mygo_node_id`) identifies the controller in prompts, sessions, and `trusted_devices`. `host_hello` carries the host's source URL for AGPL-3.0 §13 compliance.
 
 ## Post-quantum encryption
 
@@ -111,6 +113,7 @@ Protocol version `10` remains stable; optional capabilities are declared in `fea
 | `kcp-v1` | Pure-Rust KCP-Turbo ARQ multi-stream + datagram transport sharing UDP `47310` |
 | `compact-ctrl` | Compact binary control frames (`0x08` RTT, `0x09` cursor, `0x0A` ACK) |
 | `dynamic-display` | Dynamic host resolution switching and macOS Virtual Retina display (`display-config`) |
+| `node-id` | Dual-signed 16-hex `4x4` `mygo_node_id` in `host_hello` and `client_hello` with automatic legacy 9-digit promotion ([identity-and-access.md](identity-and-access.md)) |
 
 ## Decoders
 

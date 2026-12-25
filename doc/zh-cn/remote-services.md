@@ -27,7 +27,7 @@
 - **本地 API 与命令行**：图形界面通过 `tunnel.open`（90 秒准入超时，包 `14` 传字节流、包 `18` 传 VNC UDP，`localapi.Client.Tunnel` 封装为 `net.Conn`）打开隧道。命令行支持映射到本地监听端口（`--listen PORT`）或通过标准输入输出对接 OpenSSH `ProxyCommand`：
 
 ```bash
-ssh -o ProxyCommand="kyokai-svc ctl tunnel --device 482916735 --service ssh" me@kyokai
+ssh -o ProxyCommand="kyokai-svc ctl tunnel --device e4a91c087b3d2f10 --service ssh" me@kyokai
 ```
 
 ## 保存的登录信息

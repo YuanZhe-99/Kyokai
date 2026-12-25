@@ -56,6 +56,7 @@ mod pq;
 #[cfg(windows)]
 mod privacy;
 mod session;
+mod socks5;
 #[cfg_attr(target_os = "android", path = "android/soft.rs")]
 mod soft;
 mod store;
@@ -269,6 +270,10 @@ struct StartConfig {
     /// entry so a second instance on one machine stays apart.
     #[serde(default)]
     profile: String,
+    /// Deterministic 16-lowercase-hex MyGo unified `NodeID` supplied by the
+    /// Go host (`MyGo-Network/nodeid`). Legacy callers omit it.
+    #[serde(default)]
+    node_id: Option<String>,
     /// Local hardware maker and model from the engine. Legacy callers omit them.
     #[serde(default)]
     hardware: Option<(String, String)>,
@@ -1080,12 +1085,22 @@ fn configured_store(
 
 /// `build` on a store already opened.
 fn build_on(
-    cfg: StartConfig,
+    mut cfg: StartConfig,
     secrets: store::Secrets,
     persistence: store::Persistence,
 ) -> Result<Core, String> {
     let secrets = Arc::new(secrets);
     let identity = Arc::new(identity::Identity::load_or_create(&secrets)?);
+    if let Some(raw) = cfg
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cfg.node_id = identity.set_node_id(Some(raw))?;
+    } else {
+        cfg.node_id = None;
+    }
     let ctx = Arc::new(session::Ctx {
         clipboard: Arc::new(clipboard::system),
         identity,
@@ -1193,10 +1208,16 @@ fn replace_identity(
         backup::finish_import(core.ctx.access.secrets(), dir, &expected)?;
     }
     core.ctx.access.set_serve(serve);
-    let id = core.ctx.identity.device_id();
+    let mut out = json!({
+        "device_id": core.ctx.identity.canonical_id(),
+        "legacy_device_id": core.ctx.identity.device_id(),
+    });
+    if let Some(nid) = core.ctx.identity.node_id() {
+        out["node_id"] = json!(nid);
+    }
     set_media(Some(&core));
     *guard = Some(core);
-    Ok(json!({"device_id": id}))
+    Ok(out)
 }
 
 /// Reports whether a newly opened store may replace a `Denied` one.
@@ -1306,7 +1327,7 @@ fn rebuild_on_store(
     *guard = None; // stops the network and drops the in-memory identity
     let core = build_on(cfg, secrets, persistence)?;
     core.ctx.access.set_serve(serve);
-    let id = core.ctx.identity.device_id();
+    let id = core.ctx.identity.canonical_id();
     let kept = core.persistence.as_str();
     set_media(Some(&core));
     *guard = Some(core);
@@ -1403,6 +1424,36 @@ fn call(input: &[u8]) -> Result<Value, String> {
             replace_identity(|s| backup::import(s, &document, &passphrase), None)
         }
         "identity.reset" => replace_identity(backup::reset, None),
+        "identity.set_node_id" => {
+            let node_id: Option<String> = match &req.params["node_id"] {
+                Value::Null => None,
+                Value::String(s) if s.trim().is_empty() => None,
+                Value::String(s) => Some(s.clone()),
+                _ => return Err("bad node_id".into()),
+            };
+            try_core(|c| {
+                let canonical = c.ctx.identity.set_node_id(node_id.as_deref())?;
+                c.cfg.node_id = canonical.clone();
+                let mut out = json!({
+                    "device_id": c.ctx.identity.canonical_id(),
+                    "legacy_device_id": c.ctx.identity.device_id(),
+                });
+                if let Some(nid) = canonical {
+                    out["node_id"] = json!(nid);
+                }
+                Ok(out)
+            })
+        }
+        "assistant.sync" => {
+            let sync: net::AssistantSync = serde_json::from_value(req.params)
+                .map_err(|e| format!("bad assistant sync: {e}"))?;
+            try_core(|c| c.network.sync_assistant(sync))
+        }
+        "assistant.routes" => {
+            let update: net::AssistantRoutesUpdate = serde_json::from_value(req.params)
+                .map_err(|e| format!("bad assistant routes: {e}"))?;
+            try_core(|c| c.network.update_assistant_routes(update))
+        }
         // A run-mode change moves the whole store between this device's
         // engines (doc/en-us/run-modes.md).
         "store.export" => {
@@ -1446,12 +1497,20 @@ fn call(input: &[u8]) -> Result<Value, String> {
             };
             let _rebuilding = rebuilding();
             try_core(|c| {
-                let id = c.ctx.identity.device_id();
-                if req.params.get("device_id").is_some_and(|v| v != &id)
-                    || req
-                        .params
-                        .get("fingerprint")
-                        .is_some_and(|v| v != &c.ctx.identity.fingerprint())
+                let id = c.ctx.identity.canonical_id();
+                if let Some(v) = req.params.get("device_id") {
+                    let matched = v
+                        .as_str()
+                        .and_then(identity::parse_device_id)
+                        .is_some_and(|parsed| c.ctx.identity.is_self(&parsed));
+                    if !matched {
+                        return Err("the source identity changed during the move".into());
+                    }
+                }
+                if req
+                    .params
+                    .get("fingerprint")
+                    .is_some_and(|v| v != &c.ctx.identity.fingerprint())
                 {
                     return Err("the source identity changed during the move".into());
                 }
@@ -1543,11 +1602,10 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "session.connect" => {
             let r: Connect = serde_json::from_value(req.params)
                 .map_err(|e| format!("bad connect request: {e}"))?;
-            if r.device_id.len() != 9 || !r.device_id.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("a Device ID has 9 digits".into());
-            }
+            let device_id = identity::parse_device_id(&r.device_id)
+                .ok_or("a Device ID has 16 hex digits or 9 digits")?;
             try_core(|c| {
-                if r.device_id == c.ctx.identity.device_id() {
+                if c.ctx.identity.is_self(&device_id) {
                     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     if r.nanokvm {
                         let (id, work) = session::local_kvm(&c.ctx, r.take_over)?;
@@ -1560,20 +1618,16 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 let saved = r
                     .password
                     .is_empty()
-                    .then(|| c.ctx.access.saved_password(&r.device_id))
+                    .then(|| c.ctx.access.saved_password(&device_id))
                     .flatten();
                 let remember = session::Remember {
                     save: r.remember,
                     saved: saved.is_some(),
                 };
-                let route = net::Choice::ask(
-                    &c.ctx,
-                    &r.device_id,
-                    r.address.as_deref(),
-                    r.route.as_deref(),
-                );
+                let route =
+                    net::Choice::ask(&c.ctx, &device_id, r.address.as_deref(), r.route.as_deref());
                 let id = c.network.connect(net::Ask {
-                    device_id: r.device_id,
+                    device_id,
                     route,
                     password: saved.unwrap_or(r.password),
                     want: r.want,
@@ -1601,21 +1655,19 @@ fn call(input: &[u8]) -> Result<Value, String> {
             }
             let r: Open = serde_json::from_value(req.params)
                 .map_err(|e| format!("bad tunnel request: {e}"))?;
+            let device_id = identity::parse_device_id(&r.device_id)
+                .ok_or("a Device ID has 16 hex digits or 9 digits")?;
             try_core(|c| {
-                let saved = c.ctx.access.saved_password(&r.device_id);
-                let route = net::Choice::ask(
-                    &c.ctx,
-                    &r.device_id,
-                    r.address.as_deref(),
-                    r.route.as_deref(),
-                );
+                let saved = c.ctx.access.saved_password(&device_id);
+                let route =
+                    net::Choice::ask(&c.ctx, &device_id, r.address.as_deref(), r.route.as_deref());
                 let id = c.network.connect(net::Ask {
                     remember: session::Remember {
                         save: false,
                         saved: saved.is_some(),
                     },
                     password: saved.unwrap_or_default(),
-                    device_id: r.device_id,
+                    device_id,
                     route,
                     want: vec![r.service.permission()],
                     kind: session::Kind::Tunnel(r.service),
@@ -1640,52 +1692,66 @@ fn call(input: &[u8]) -> Result<Value, String> {
             }
             let r: Set = serde_json::from_value(req.params)
                 .map_err(|e| format!("bad routes request: {e}"))?;
+            let device_id = identity::parse_device_id(&r.device_id).ok_or("bad Device ID")?;
             let add = r.add.as_deref().map(str::trim).filter(|a| !a.is_empty());
             if let Some(a) = add {
                 net::split_address(a)?;
             }
             try_core(|c| {
                 let host = c.ctx.access.set_routes(
-                    &r.device_id,
+                    &device_id,
                     add,
                     r.remove.as_deref(),
                     r.prefer.as_deref().map(str::trim),
                 )?;
+                let key = c.ctx.access.resolve_known_id(&device_id);
                 if add.is_some() {
-                    c.network.probe(vec![r.device_id.clone()]);
+                    c.network.probe(vec![key.clone()]);
                 }
                 Ok(
-                    json!({"routes": routes_json(&host, &c.network.probes(&r.device_id)), "prefer": host.prefer}),
+                    json!({"routes": routes_json(&host, &c.network.probes(&key)), "prefer": host.prefer}),
                 )
             })
         }
         // Looks at the addresses of these known hosts in the background;
         // the status shows what was found.
         "routes.probe" => {
-            let devices: Vec<String> = serde_json::from_value(req.params["devices"].take())
+            let raw_devices: Vec<String> = serde_json::from_value(req.params["devices"].take())
                 .map_err(|e| format!("bad devices: {e}"))?;
-            if devices.len() > 16 {
+            if raw_devices.len() > 16 {
                 return Err("too many devices".into());
             }
+            let devices: Vec<String> = raw_devices
+                .iter()
+                .map(|d| identity::parse_device_id(d).ok_or_else(|| "bad Device ID".to_owned()))
+                .collect::<Result<_, _>>()?;
             try_core(|c| {
                 c.network.probe(devices);
                 Ok(json!({}))
             })
         }
         "watch.set" => {
-            let devices: Vec<String> = serde_json::from_value(req.params["devices"].take())
+            let raw_devices: Vec<String> = serde_json::from_value(req.params["devices"].take())
                 .map_err(|e| format!("bad devices: {e}"))?;
-            if devices
+            let devices: Vec<String> = raw_devices
                 .iter()
-                .any(|d| d.len() != 9 || !d.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return Err("a Device ID has 9 digits".into());
-            }
+                .map(|d| {
+                    identity::parse_device_id(d)
+                        .ok_or_else(|| "a Device ID has 16 hex digits or 9 digits".to_owned())
+                })
+                .collect::<Result<_, _>>()?;
             // Those of them at the slow pace (Home hidden); none from an
             // older GUI.
-            let slow: Option<Vec<String>> = serde_json::from_value(req.params["slow"].take())
+            let raw_slow: Option<Vec<String>> = serde_json::from_value(req.params["slow"].take())
                 .map_err(|e| format!("bad slow: {e}"))?;
-            let slow = slow.unwrap_or_default();
+            let slow: Vec<String> = raw_slow
+                .unwrap_or_default()
+                .iter()
+                .map(|d| {
+                    identity::parse_device_id(d)
+                        .ok_or_else(|| "a Device ID has 16 hex digits or 9 digits".to_owned())
+                })
+                .collect::<Result<_, _>>()?;
             try_core(|c| {
                 c.ctx
                     .watching
@@ -1736,8 +1802,8 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "credentials.forget" => {
             let device = req.params["device_id"]
                 .as_str()
-                .ok_or("bad Device ID")?
-                .to_owned();
+                .and_then(identity::parse_device_id)
+                .ok_or("bad Device ID")?;
             let what = req.params["service"].as_str().unwrap_or("").to_owned();
             try_core(|c| {
                 match what.as_str() {
@@ -1754,16 +1820,36 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .to_owned();
             net::split_address(&address)?;
             // Dialing may take seconds: not under the core's lock.
-            let (handle, own) = {
+            let (handle, ctx, assistant) = {
                 let guard = CORE.lock().map_err(|_| "core state poisoned")?;
                 let c = guard.as_ref().ok_or("the core is not started")?;
-                (c.network.handle(), c.ctx.identity.device_id())
+                (
+                    c.network.handle(),
+                    c.ctx.clone(),
+                    c.network.assistant_state(),
+                )
             };
-            Ok(match handle.block_on(net::identify(&address)) {
-                Ok(id) if id == own => json!({"failure": "self"}),
-                Ok(id) => json!({"device_id": id}),
-                Err(failure) => json!({"failure": failure}),
-            })
+            Ok(
+                match handle.block_on(net::identify_with_assistant(&address, &ctx, &assistant)) {
+                    Ok(info)
+                        if ctx.identity.is_self(info.canonical_id())
+                            || ctx.identity.is_self(&info.legacy_id) =>
+                    {
+                        json!({"failure": "self"})
+                    }
+                    Ok(info) => {
+                        let mut out = json!({
+                            "device_id": info.canonical_id(),
+                            "legacy_device_id": info.legacy_id,
+                        });
+                        if let Some(nid) = info.node_id {
+                            out["node_id"] = json!(nid);
+                        }
+                        out
+                    }
+                    Err(failure) => json!({"failure": failure}),
+                },
+            )
         }
         "protect.set" => {
             let on = req.params["on"]
@@ -1785,10 +1871,21 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "device.remove" => {
             let id = req.params["device_id"]
                 .as_str()
-                .ok_or("bad Device ID")?
-                .to_owned();
+                .and_then(identity::parse_device_id)
+                .ok_or("bad Device ID")?;
             try_core(|c| {
-                c.ctx.sessions.remove_host(&id);
+                let mut ids = vec![id.clone()];
+                let resolved = c.ctx.access.resolve_known_id(&id);
+                if !ids.contains(&resolved) {
+                    ids.push(resolved);
+                }
+                if let Some(leg) = c.ctx.access.known(&id).and_then(|h| h.legacy_id)
+                    && !ids.contains(&leg)
+                {
+                    ids.push(leg);
+                }
+                let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                c.ctx.sessions.remove_host_ids(&id_refs);
                 c.ctx.access.forget_saved(&id)?;
                 // A device never connected to has no pinned key.
                 let _ = c.ctx.access.forget_host(&id);
@@ -1798,8 +1895,11 @@ fn call(input: &[u8]) -> Result<Value, String> {
         // Forgets everything kept for signing in to the host: its password,
         // the key it admitted and its services' sign-ins.
         "password.forget_saved" => {
-            let device = req.params["device_id"].as_str().ok_or("bad Device ID")?;
-            try_core(|c| c.ctx.access.forget_saved(device).map(|()| json!({})))
+            let device = req.params["device_id"]
+                .as_str()
+                .and_then(identity::parse_device_id)
+                .ok_or("bad Device ID")?;
+            try_core(|c| c.ctx.access.forget_saved(&device).map(|()| json!({})))
         }
         "keys.list" => with_core(|c| keys::list_login(c.ctx.access.secrets())),
         "keys.add" => {
@@ -2035,14 +2135,18 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .trusted()
                 .into_iter()
                 .map(|(key, t)| {
-                    json!({
+                    let mut entry = json!({
                         "key": key,
                         "device_id": t.device_id,
                         "first": t.first,
                         "last": t.last,
                         "granted": t.granted,
                         "about": t.about,
-                    })
+                    });
+                    if let Some(leg) = t.legacy_id {
+                        entry["legacy_id"] = json!(leg);
+                    }
+                    entry
                 })
                 .collect::<Value>()
         }),
@@ -2053,8 +2157,8 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "host.forget" => {
             let id = req.params["device_id"]
                 .as_str()
-                .ok_or("bad Device ID")?
-                .to_owned();
+                .and_then(identity::parse_device_id)
+                .ok_or("bad Device ID")?;
             try_core(|c| c.ctx.access.forget_host(&id).map(|()| json!({})))
         }
         "ai.legacy.clear" => try_core(|c| {
@@ -2158,10 +2262,13 @@ fn sha256_hex(hex: &str) -> Option<[u8; 32]> {
 
 /// Reads a credential request's `device_id` and `service`.
 fn device_service(params: &Value) -> Result<(String, tunnel::Service), String> {
-    let device = params["device_id"].as_str().ok_or("bad Device ID")?;
+    let device = params["device_id"]
+        .as_str()
+        .and_then(identity::parse_device_id)
+        .ok_or("bad Device ID")?;
     let service = serde_json::from_value(params["service"].clone())
         .map_err(|_| "bad service: ssh, rdp or vnc")?;
-    Ok((device.to_owned(), service))
+    Ok((device, service))
 }
 
 /// Applies a network edit and reads the resulting public profiles under one core lock.
@@ -2230,10 +2337,13 @@ fn status(separate_networks: bool) -> Value {
     let mut persistence = None;
     let mut status = with_core(|c| {
         persistence = Some(c.persistence);
-        json!({
+        let node_id = c.ctx.identity.node_id();
+        let promoted_ids = c.ctx.access.promoted_ids();
+        let mut out = json!({
             "version": c.ctx.version,
             "abi": ABI_VERSION,
-            "device_id": c.ctx.identity.device_id(),
+            "device_id": c.ctx.identity.canonical_id(),
+            "legacy_device_id": c.ctx.identity.device_id(),
             "fingerprint": c.ctx.identity.fingerprint(),
             "pq_fingerprint": c.ctx.identity.pq_fingerprint(),
             "state_dir": c.state_dir,
@@ -2267,7 +2377,7 @@ fn status(separate_networks: bool) -> Value {
                         .key
                         .as_ref()
                         .is_some_and(|k| keys::is_login(c.ctx.access.secrets(), k));
-                    json!({
+                    let mut entry = json!({
                         "device_id": id, "last": h.last, "about": h.about, "saved_password": password,
                         "routes": routes_json(&h, &c.network.probes(&id)),
                         "network_route": h.network, "prefer": h.prefer, "features": h.features,
@@ -2275,14 +2385,25 @@ fn status(separate_networks: bool) -> Value {
                             "password": password, "key": key, "ssh": saved.ssh.is_some(),
                             "rdp": saved.rdp.is_some(), "vnc": saved.vnc.is_some(),
                         },
-                    })
+                    });
+                    if let Some(leg) = h.legacy_id {
+                        entry["legacy_id"] = json!(leg);
+                    }
+                    entry
                 })
                 .collect::<Value>(),
             "name": c.ctx.about.lock().map(|l| l.chosen().to_owned()).unwrap_or_default(),
             "publish_name": c.ctx.about.lock().is_ok_and(|l| l.publish()),
             "serve": c.ctx.access.serve(),
             "about": c.ctx.about(),
-        })
+        });
+        if let Some(nid) = node_id {
+            out["node_id"] = json!(nid);
+        }
+        if !promoted_ids.is_empty() {
+            out["promoted_ids"] = json!(promoted_ids);
+        }
+        out
     })
     .unwrap_or_else(|e| json!({"error": e}));
     if let Some(p) = persistence {
@@ -2569,6 +2690,76 @@ mod tests {
             r#"{"method":"clipboard.mine","params":{"digest":"AB"}}"#,
         );
         assert_eq!(bad["ok"], false);
+
+        // Unified 4x4 NodeID runtime update, dual-ID validation, and Assistant RPCs.
+        let set_nid = roundtrip(
+            kyokai_call,
+            r#"{"method":"identity.set_node_id","params":{"node_id":"mg:0123-4567-89AB-CDEF"}}"#,
+        );
+        assert_eq!(set_nid["ok"], true, "{set_nid}");
+        assert_eq!(set_nid["result"]["device_id"], "0123456789abcdef");
+        assert_eq!(set_nid["result"]["node_id"], "0123456789abcdef");
+        assert_eq!(
+            set_nid["result"]["legacy_device_id"]
+                .as_str()
+                .unwrap()
+                .len(),
+            9
+        );
+        let st_nid = roundtrip(kyokai_call, r#"{"method":"status"}"#);
+        assert_eq!(st_nid["result"]["device_id"], "0123456789abcdef");
+        assert_eq!(st_nid["result"]["node_id"], "0123456789abcdef");
+        assert_eq!(
+            st_nid["result"]["legacy_device_id"],
+            set_nid["result"]["legacy_device_id"]
+        );
+        // Reject all-zero or malformed NodeID.
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"identity.set_node_id","params":{"node_id":"0000000000000000"}}"#,
+            )["ok"],
+            false
+        );
+        // Self-dial is rejected by BOTH 16-hex NodeID and 9-digit legacy ID.
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"session.connect","params":{"device_id":"0123 4567 89ab cdef","password":""}}"#,
+            )["ok"],
+            false
+        );
+        // watch.set accepts BOTH 16-hex NodeIDs (with hyphens/mg:) and 9-digit legacy IDs.
+        let watch_ok = roundtrip(
+            kyokai_call,
+            r#"{"method":"watch.set","params":{"devices":["mg:fedc-ba98-7654-3210","482916735"],"slow":["fedcba9876543210"]}}"#,
+        );
+        assert_eq!(watch_ok["ok"], true, "{watch_ok}");
+        assert_eq!(
+            roundtrip(
+                kyokai_call,
+                r#"{"method":"watch.set","params":{"devices":["not-an-id"]}}"#,
+            )["ok"],
+            false
+        );
+        // assistant.sync and assistant.routes roundtrip cleanly.
+        let sync_ok = roundtrip(
+            kyokai_call,
+            r#"{"method":"assistant.sync","params":{"enabled":true,"connected":true,"dataplane":"userspace_socks5","socks5_addr":"127.0.0.1:19877","peers":[{"node_id":"fedcba9876543210","endpoints":["10.0.0.2:47310"],"network_kind":"easytier","via_socks5":true}]}}"#,
+        );
+        assert_eq!(sync_ok["ok"], true, "{sync_ok}");
+        let routes_ok = roundtrip(
+            kyokai_call,
+            r#"{"method":"assistant.routes","params":{"replace":false,"peers":[{"node_id":"1122334455667788","endpoints":["100.64.0.2:47310"],"network_kind":"tailscale"}]}}"#,
+        );
+        assert_eq!(routes_ok["ok"], true, "{routes_ok}");
+        assert_eq!(routes_ok["result"]["peers"], 2);
+        let sync_off = roundtrip(
+            kyokai_call,
+            r#"{"method":"assistant.sync","params":{"enabled":false,"connected":false}}"#,
+        );
+        assert_eq!(sync_off["ok"], true, "{sync_off}");
+
         kyokai_stop();
         assert!(media().is_none(), "stopping clears the media paths");
         let _ = std::fs::remove_dir_all(dir);

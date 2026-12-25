@@ -561,7 +561,7 @@ func (a *App) tourArt() {
 				var granted [3]bool
 				device := ""
 				if a.status != nil {
-					device = groupDigits(a.status.DeviceID)
+					device = formatDeviceID(a.status.DeviceID)
 					if pm := a.status.Permissions; pm != nil {
 						granted = [3]bool{pm.Screen, pm.Accessibility, pm.Keychain}
 					}
@@ -757,10 +757,15 @@ func (a *App) tourNetworkStep() {
 							switch state {
 							case "online":
 								word, col = L.NetworkOnline(), style.Palette.Success
+							case "paused":
+								word, col = L.NetworkDelegatedBadge(), style.Palette.Success
 							case "connecting":
 								word, col = L.NetworkConnecting(), style.Palette.Warning
 							case "error":
 								word, col = L.NetworkError(), style.Palette.Danger
+							}
+							if p.DelegatedToAssistant {
+								word, col = L.NetworkDelegatedBadge(), style.Palette.Success
 							}
 							r.row("tour-net-"+p.ID, tile(rowGlobe), setting{title: networkLabel(p)}, func() { statePill(word, col) })
 						}
@@ -850,7 +855,7 @@ func (a *App) tourLetInStep() {
 		ui.Column().Key("tour-device").Style(style.Width(style.Fill), style.Margin(18, 0, 0, 0), style.Padding(12, 16), style.Gap(8), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(L.HomeDeviceID()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-				ui.Text(groupDigits(id)).Style(style.FontSize(sizeHeading+2), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.NoWrap(true)).Selectable()
+				ui.Text(formatDeviceID(id)).Style(style.FontSize(sizeHeading+2), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.NoWrap(true)).Selectable()
 				iconButton("tour-copy-id", rowCopy, L.ActionCopy(), func() {
 					a.copyText(id)
 					a.update(func() { a.setToast(L.Copied(), false) })
@@ -1081,7 +1086,7 @@ func (a *App) tourReadyStep() {
 		login := a.openAtLogin
 		id := ""
 		if a.status != nil {
-			id = groupDigits(a.status.DeviceID)
+			id = formatDeviceID(a.status.DeviceID)
 		}
 		var joined []string
 		for _, p := range a.net.profiles {

@@ -1,6 +1,12 @@
 # 身份与访问控制
 
-本文档说明 Kyokai 如何认证连接设备、分配与校验权限、固定密码学身份、执行后量子与保护模式策略，以及实施登录失败限速。线缆分帧细节见 [protocol.md](protocol.md)，加密机密存储见 [security.md](security.md)。
+本文档说明 Kyokai 如何标识设备、原位升级旧版设备记录、认证连接对端、分配与校验权限、固定密码学身份、执行后量子与保护模式策略，以及实施登录失败限速。线缆分帧细节见 [protocol.md](protocol.md)，加密机密存储见 [security.md](security.md)。
+
+## 设备标识与原位自动升级
+
+- **主 `4x4` 设备 ID（`NodeID`）与仅设置页可见的旧版 ID**：所有主界面、被控端入站确认卡片、托盘摘要及命令行统一展示本机确定性的 16 位小写十六进制 **`4x4` 设备 ID**（格式化为 `e4a9 1c08 7b3d 2f10`；[security.md](security.md#设备身份)）。由 Ed25519 公钥派生的 **9 位旧版兼容 ID**（`legacy_device_id`，例如 `482 916 735`）在 `secrets.bin` 中保持不变，仅在**设置**中只读展示，以便尚未升级的旧版控制端无需更改密码或密钥仍可按 9 位 ID 连接本机。
+- **统一目标解析**：单框目标输入（`MyGo-Network/nodeid.ParseTarget`）与核心 FFI 校验器同时接受 `4x4` `NodeID`（空格分隔、连字符、`mg:` 前缀或连续 16 位十六进制）、9 位旧版 ID 以及直接 IP/域名地址（`host`、`host:port`、`[ipv6]:port`、`.local`、`.ts.net`、`.et.net`）。
+- **原位自动升级**：当控制端与某台已知主机完成经核验的握手（`session.connect` 或 `session.identify`），确认其 Ed25519 `host_key` 匹配此前以 9 位 `old_id` 保存的 `KnownHost`，且对端出示了有效双签绑定的 `mygo_node_id = new_id` 时，`kyokai-core` 会原子地将 `known_hosts`、`saved.<id>` 与 `saved_password.<id>`（并同步更新 `trusted_devices`）从 `old_id` 重键化为 `new_id`，同时在 `KnownHost` 内保留 `legacy_id`，使后续无论按 `new_id`、`old_id` 还是直接地址拨号均命中同一条 TOFU 固定密钥与已保存 SSH/RDP/VNC 登录信息记录。状态快照通过 `promoted_ids`（`old_9d -> new_16hex`）通知图形界面，将 `gui.json` 中的设备偏好映射（`Viewers`、`ServiceViewers`、`Aliases`、`Uses`、`Terminals`、`KeyboardOS`、`DisplayProfiles`、`MobileRecentTargets`）同步原位迁移。
 
 ## 密码
 
@@ -80,7 +86,7 @@
 
 - 面对**已固定**被控端时，无密码请求或密钥登录的加密 `client_hello` 会携带完整 `About`；面对**未固定**被控端时，`client_hello` 仅发送友好名称（`About::name_only`），在认证完成前不暴露硬件型号与操作系统。
 - 纯密码登录仅在解锁密码槽位后的 `login` 帧中发送完整 `About`；被控端在同意连接的 `verdict` 中返回自身 `About`。
-- EasyTier 节点主机名始终保持 `Kyokai-<设备 ID>`。开启**在我的网络中显示**（`device.json` 中 `publish`，默认关闭）会在 `host_hello` 中仅附带友好名称（不含硬件与系统），使同网络节点在连接前于内存中读取经签名核验的名称（`net::Names`，每 5 分钟刷新）。
+- 自建 EasyTier 节点主机名保持 `Kyokai-<9 位旧版 ID>`（`16` 个 ASCII 字节），使旧版控制端继续无感发现被控端；升级后的控制端则通过组网助手服务发现、缓存的 `KnownHost.legacy_id` 映射或并行单次往返 `session.identify` 探测解析 `4x4` `NodeID`（[networking.md](networking.md)）。开启**在我的网络中显示**（`device.json` 中 `publish`，默认关闭）会在 `host_hello` 中仅附带友好名称（不含硬件与系统），使同网络节点在连接前于内存中读取经签名核验的名称（`net::Names`，每 5 分钟刷新）。
 - 接收到的元数据会过滤控制字符与双向排版控制符并截断至 64 字符，界面始终将其与设备 ID 并列展示而绝不替代设备 ID。用户也可在本机为其设置仅存于 `gui.json` 的自定义别名（**重命名…**）。
 
 ## 保护模式
@@ -93,7 +99,7 @@
 
 ## 身份备份、恢复与重置
 
-身份备份将 Ed25519 与 ML-DSA-65 设备密钥、OPAQUE 服务密钥与固定密码记录、受信任设备及已知主机序列化为 JSON，使用至少 10 位用户口令经 Argon2id（64 MiB、3 轮）派生密钥并以 XChaCha20-Poly1305 加密导出。恢复前先完整校验并解密文件；重置会丢弃上述记录并生成全新设备 ID。两者都会立即重建核心、结束活动会话并重连网络。身份备份不包含 EasyTier 网络配置。
+身份备份将 Ed25519 与 ML-DSA-65 设备密钥、OPAQUE 服务密钥与固定密码记录、受信任设备及已知主机序列化为 JSON，使用至少 10 位用户口令经 Argon2id（64 MiB、3 轮）派生密钥并以 XChaCha20-Poly1305 加密导出。恢复前先完整校验并解密文件；重置会丢弃上述记录并重新生成密码学身份密钥（轮换 9 位旧版兼容 ID，而基于系统指纹的 `4x4` 设备 ID 保持确定性不变）。两者都会立即重建核心、结束活动会话并重连网络。身份备份不包含 EasyTier 网络配置。
 
 ## 无人值守访问
 
@@ -116,4 +122,4 @@
 | 被控端并发状态查看者 | 最多 16 个（独立于桌面与隧道会话），超出返回 `busy` |
 | 待处理被控端确认 | 最多 4 条（每个控制端公钥最多 1 条），超出返回 `busy` |
 
-内嵌 EasyTier 后端按 `(网络, 源虚拟 IP)` 与认证后的控制端设备公钥分别计数（按地址连接使用独立网络作用域）。官方 EasyTier 内核将入站连接统一转发自 `127.0.0.1`，未固定对端共享回环计数，而已固定设备仍按各自设备密钥独立限速（[networking.md](networking.md)）。
+内嵌 EasyTier 后端按 `(网络, 源虚拟 IP)` 与认证后的控制端设备公钥分别计数（按地址连接及组网助手 TUN 直达路径使用独立作用域）。官方 EasyTier 内核及用户态组网助手入站转发将连接统一送至 `127.0.0.1`，未固定对端共享回环计数，而已固定设备仍按各自设备密钥独立限速（[networking.md](networking.md)）。

@@ -35,15 +35,22 @@ Desktop installs (except `.deb` and AppImage) support signed in-app updates unde
 
 Open **Home** to view **This device**:
 
-- **Device ID**: A persistent 9-digit number derived from your cryptographic device key. Others use this ID to locate and connect to your computer.
+- **Device ID**: A deterministic 16-hex `4x4` identifier (such as `e4a9 1c08 7b3d 2f10`) unified across desktop run modes and supported MyGo apps on the same device. Others use this ID to locate and connect to your computer. For un-upgraded Kyokai 1.5 controllers, **Settings › Security & privacy** also displays your read-only **Legacy 1.5 Device ID** (`482 916 735`); when you connect to an upgraded host previously saved under a 9-digit ID, Kyokai automatically upgrades its saved card, alias, display profile, and service sign-ins in place.
 - **Temporary password**: Masked until you click **Show** (use the **Copy** button to copy it safely). It rotates on every engine start and whenever you click **New password**.
 - **Friendly name**: Set in **Settings › Security & privacy › Device identity** (defaults to the computer's name). Turn on **Show in my networks** if you want peers on your joined EasyTier networks to see this friendly name before signing in.
 - **Encrypted storage**: Kyokai keeps your device identity, passwords, keys, and network secrets encrypted with your operating system's credential store (Windows DPAPI, macOS Keychain, Linux Secret Service or `systemd-creds`, Android Keystore). If the credential store is unavailable or locked, Home warns that the Device ID will not persist and offers **Unlock** (or **Start over** if an existing store cannot be decrypted).
 - **Identity backup, restore, and reset**: Under **Settings › Security & privacy › Device identity**, use **Back up…** to export your identity, permanent password record, trusted devices, and known hosts encrypted with a passphrase (10+ characters), **Restore…** to move that identity to another computer, or **Reset…** to generate a brand-new identity and Device ID.
 
-## 3. Joining EasyTier Networks and Connecting by Address
+## 3. Joining Networks and Connecting by Address
 
-### EasyTier Networks
+### EasyTier MyGo App Network Assistant
+
+Under **Settings › Network** (or **Networks** on Android), **Connect via EasyTier MyGo App Network Assistant** is enabled by default:
+- Whenever **EasyTier MyGo** is running on the same desktop or Android device with its App Network Assistant turned on, Kyokai automatically shares all connected EasyTier and Tailscale networks from EasyTier MyGo—without duplicating connections or exposing network secrets.
+- Works both when EasyTier MyGo runs with a system TUN/VPN and in non-TUN userspace modes (including Android's **No-system-VPN coexistence mode**, so third-party VPN apps continue working alongside Kyokai).
+- Overlapping standalone EasyTier networks saved in Kyokai automatically pause (**Managed by EasyTier MyGo**) and resume if EasyTier MyGo stops. On desktop hosts, **Broadcast standalone hostname to Kyokai 1.5 clients** (on by default) keeps a passive announcement (**Legacy 1.5 broadcast**) so un-upgraded Kyokai 1.5 controllers can still discover this host; once all controllers have upgraded, you can turn it off for zero duplicate nodes.
+
+### Kyokai's Own EasyTier Networks
 
 In **Settings › Network**, click **Add a network** and enter:
 1. One or more standard EasyTier **Servers** (one URL per line, such as `tcp://server.example:11010`).
@@ -64,11 +71,11 @@ Under **Settings › Network**:
 
 You can connect without joining any EasyTier network—for example over a local LAN, Tailscale, or a routable address:
 1. On the host, turn on **Accept connections by address** in **Settings › Network** (off by default) and configure the allowed IP/CIDR ranges (defaults to private LANs, link-local, and Tailscale `100.64.0.0/10` / `fc00::/7`).
-2. On the controller, enter the host's IP address or domain name (with `:port` if not `47310`) in **Connect to a device** on Home and click **Connect**.
+2. On the controller, enter the host's `4x4` Device ID, legacy 9-digit ID, IP address, or domain name (`.local`, `.ts.net`, `.et.net`, or `host:port` if not `47310`) in **Connect to a device** on Home and click **Connect**. Kyokai automatically ignores local proxy TUN adapters and Fake-IP ranges so direct LAN and overlay addresses resolve cleanly.
 
 ### Multiple Routes per Device
 
-A known host can be reached over your EasyTier networks and up to **8 saved addresses** (managed from its card's `⋯` menu › **Addresses…**). Under **Auto** (default), Kyokai probes available routes and automatically connects over the fastest healthy route, switches to another route on failover, and migrates healthy sessions (including resumable tunnels) when a clearly better route becomes available. You can also pin a device to the Kyokai network or one specific address from the route menu on its card.
+A known host can be reached over shared **EasyTier MyGo** networks (EasyTier and Tailscale), your standalone EasyTier networks, and up to **8 saved addresses** (managed from its card's `⋯` menu › **Addresses…**). Under **Auto** (default), Kyokai probes available routes and automatically connects over the fastest healthy route, switches to another route on failover, and migrates healthy sessions (including resumable tunnels) when a clearly better route becomes available. You can also pin a device to EasyTier MyGo, a Kyokai network, or one specific address from the route menu on its card.
 
 ## 4. Controlling a Remote Desktop
 
@@ -185,7 +192,8 @@ Desktop installs include `kyokai` (also callable as `kyokai-svc ctl`; see [cli.m
 
 | Task | Command |
 |---|---|
-| Show device ID, networks, sessions, and PQ status | `kyokai status` / `kyokai status --json` |
+| Show `4x4` Device ID, legacy ID, networks, sessions, and PQ status | `kyokai id` / `kyokai id --legacy` / `kyokai status --json` |
+| Inspect or toggle EasyTier MyGo App Network Assistant | `kyokai assistant` / `kyokai assistant --enabled true` |
 | Reveal or rotate temporary password | `kyokai password` / `kyokai regenerate` |
 | Set or remove permanent password | `KYOKAI_PERMANENT_PASSWORD=… kyokai permanent` |
 | Add or update an EasyTier network | `KYOKAI_NETWORK_SECRET=… kyokai network-set --server URL --name NAME` |

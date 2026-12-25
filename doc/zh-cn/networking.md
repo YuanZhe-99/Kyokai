@@ -1,13 +1,23 @@
 # 网络
 
-Kyokai 设备通过内嵌在 `kyokai-core` 中的 EasyTier 节点（`net.rs`）彼此互联：每个已加入网络对应一个节点，统一广播本机的持久化设备 ID，使用标准 EasyTier 服务器即可工作，无需 TUN 虚拟网卡、无需管理员权限、也无需自建协调服务器。设置中也支持切换至官方 EasyTier 发布版核心（[官方 EasyTier 核心](#官方-easytier-核心)）。
+Kyokai 设备通过三条互补通道彼此互联：经由本机 **EasyTier MyGo 组网助手**（`mygo-netbridge/v1`）共享的 EasyTier 与 Tailscale 网络、内嵌在 `kyokai-core` 中的自建 EasyTier 节点（`net.rs`，或可选的[官方 EasyTier 核心](#官方-easytier-核心)），以及自动剔除代理网卡干扰的[按地址连接](#按地址连接)。三者均无需自建协调服务器，自建节点亦无需 TUN 虚拟网卡或管理员权限。
+
+## EasyTier MyGo 组网助手接入
+
+开启**通过 EasyTier MyGo 组网助手接入**（`UseAppAssistant`，默认**开启**）且同机桌面或 Android 设备正在运行 **EasyTier MyGo** 时，Go 引擎通过 `MyGo-Network/bridge.NewDefaultClient()` 连接组网助手（`mygo-netbridge/v1`，桌面端经 `bridge.sock`，Android 端经 `com.yuanzhe.easytiermygo.BridgeService` Binder `Os.socketpair`；与管理套接字 `ctl.sock` 严格隔离且零网络密钥暴露）：
+
+- **共享 EasyTier 与 Tailscale 多数据面传输（`QUIC-BBR` + `KCP-Turbo` + `TCP`）**：
+  - **`tun` / `android_vpn`**：`kyokai-core` 直接通过系统 TCP 与 UDP（`:47310` 上的 `UdpHub`）拨号对端虚拟 IP 与作用域域名；在未开启面向局域网/公网的**接受地址直接连接**时，仅在 `127.0.0.1`（承载融合模式用户态回环转发）及系统已分配的组网助手 `overlay_local_ips`（独立 TUN 网卡，绝不在通配物理网卡上监听）绑定 TCP 与 UDP `:47310`，且仅放行本机回环与组网助手 `overlay_cidrs`（为空时失效关闭，并受被控访问开关门控）。
+  - **`userspace_socks5`（桌面免授权模式）/ `android_userspace`（Android 无系统 VPN 协同模式，可与第三方系统 VPN 并存）**：Go 引擎将 `bridge.OpenSOCKS5` 桥接至仅监听本机回环的 RFC 1928 SOCKS5 适配器（`socks5_addr`，在 `socks5.rs` 中同时支持 TCP `CONNECT` 与含无端口流式分帧在内的 UDP `UDP ASSOCIATE`），并将 `bridge.ListenInbound` 入站虚拟流转发至 `127.0.0.1:47310`，无需系统 TUN 或 `VpnService` 即可跑满多流 QUIC-BBR 与 KCP-Turbo。
+- **服务注册、节点解析与待机唤醒租约**：开启入站访问的桌面被控端持续维持 `bridge.RegisterServiceSession`（`{AppID: "com.yuanzhe.kyokai", AppName: "Kyokai", Service: "kyokai", Port: 47310, Protos: ["tcp", "udp"], Meta: {"legacy_id": legacyID}}`）。控制端通过 `bridge.Resolve` 及共享网络节点表（匹配 `Kyokai-<9 位旧版 ID>` 主机名）同时解析 `4x4` `NodeID` 与 9 位旧版 ID，向 `kyokai-core` 同步候选端点（`assistant.sync` / `assistant.routes`）。Android 活动控制会话及桌面无人值守被控端自动持有 `bridge.AcquireLease` 待机唤醒租约，结束时自动释放。
+- **重复组网仲裁与旧版主机名广播（`MyGo-Network/arbitrator`）**：`kyokai-core` 在 Rust 内部单向计算每个已保存网络的 `public_net_id`（`SHA-256("mygo-netkey-pub\x00" || EasyTierKey(name, secret))[:16]`，16 字节 / 32 位小写十六进制），绝不跨 FFI 传出 `network_secret`。当 EasyTier MyGo 中已有相同活动网络时，`arbitrator.Evaluate` 自动暂停重复的自建节点（`paused_by_assistant`，状态为 `paused`，组网助手断开 3 秒防抖后自动恢复）。在开启入站访问的桌面被控端，**向旧版 1.5 客户端广播独立主机名**（`KeepLegacyHostBroadcast`，桌面默认**开启**、Android 为**关闭**）可在需要时保留轻量的 `Kyokai-<9 位旧版 ID>` 主机名广播供旧版控制端发现，同时继续复用全部共享 EasyTier 与 Tailscale 路径。
 
 ## 节点配置
 
 | 配置项 | 说明 |
 |---|---|
-| 实例 ID | 基于 9 位设备 ID 计算的 UUIDv5（命名空间 `6b796f6b-6169-4e00-8000-000000005331`），所有网络一致 |
-| 主机名 | `Kyokai-<设备 ID>`，所有网络一致 |
+| 实例 ID | 基于 9 位旧版设备 ID 计算的 UUIDv5（命名空间 `6b796f6b-6169-4e00-8000-000000005331`），所有自建网络一致 |
+| 主机名 | `Kyokai-<9 位旧版 ID>`（`16` 个 ASCII 字节），保持不变以兼容旧版控制端发现 |
 | 实例名 | `kyokai-<网络 ID>` |
 | TUN | 关闭（`no_tun`）；全部流量走 EasyTier 进程内数据面（`smoltcp`） |
 | 虚拟地址 | 由 EasyTier DHCP 分配 IPv4 |
@@ -37,7 +47,7 @@ Kyokai 设备通过内嵌在 `kyokai-core` 中的 EasyTier 节点（`net.rs`）�
 
 每个网络必须同时具备服务器地址与网络名称；不允许同时加入两个名称与密钥完全相同的网络。移除网络会断开该节点并彻底删除其配置与密钥。若按 IP 或域名直连，无需加入任何 EasyTier 网络（[按地址连接](#按地址连接)）。
 
-**按设备 ID 连接**：所有路由到目标设备 ID 的已加入网络各提供最多 3 个候选地址（避免单一网络内的冒名节点挤占候选名额），按直连优先、低延迟优先排序，再由密码学握手确认真实身份。会话掉线时会在当前所有已加入网络上自动恢复。
+**按设备 ID 连接**：控制端支持按 `4x4` `NodeID` 或 9 位旧版 ID 拨号。在自建 EasyTier 网络上拨号 `4x4` `NodeID` 时，若 `KnownHost.legacy_id` 已缓存映射则立即匹配 `Kyokai-<legacy_id>`，否则对在线 `Kyokai-*` 节点并行发起单次往返 `session.identify`（`:47310`）探测并缓存该 `NodeID` 的持有者。所有路由到目标设备的组网助手网络与已加入自建网络各提供最多 3 个候选地址（避免单一网络内的冒名节点挤占候选名额），按直连优先、低延迟优先排序，再由密码学握手确认真实身份。会话掉线时会在当前所有可用的组网助手与自建网络上自动恢复。
 
 ## 直连路径
 
@@ -47,13 +57,13 @@ Kyokai 设备通过内嵌在 `kyokai-core` 中的 EasyTier 节点（`net.rs`）�
 
 ## 按地址连接
 
-无需加入 EasyTier 网络，控制端可直接输入被控端的 IP 地址或域名（局域网、Tailscale 或公网可达地址；默认端口 `47310`，支持 `host:port` / `[ipv6]:port`）。控制端先读取 `host_hello`（`session.identify`，[protocol.md](protocol.md)）获知应答方的设备 ID，再建立完整的认证加密会话，并将该地址保存为已知主机的一条路径。
+无需加入 EasyTier 网络，控制端可直接输入被控端的 IP 地址或域名（局域网、Tailscale 或公网可达地址；默认端口 `47310`，支持 `host:port` / `[ipv6]:port`）。`MyGo-Network/netaddr` 与 `dialer` 在枚举和解析地址时自动排除代理 TUN 网卡、`198.18.0.0/15` Fake-IP、Android 蜂窝 CGNAT（`rmnet`/`ccmni`/`pdp_ip`/`clat`）与 `100.100.100.2` 融合哨兵地址，并在可用时直接通过 MagicDNS 或组网助手 DNS 解析 `.local`、`.ts.net`、`.et.net` 与 `.mygo.internal` 域名。控制端先读取 `host_hello`（`session.identify`，[protocol.md](protocol.md)）获知应答方的 `4x4` `NodeID`（及旧版 ID），再建立完整的认证加密会话，并将该地址保存为已知主机的一条路径。
 
 被控端仅在开启**设置 › 网络 › 接受地址直接连接**（默认关闭）时接受此类连接：引擎在所有 IPv4 与 IPv6 地址（IPv6 套接字启用 `IPV6_V6ONLY`，IPv4 映射地址按 IPv4 处理）监听 `47310` 端口，并在读取任何字节前直接断开不在允许网段内的连接。默认允许网段涵盖 RFC 1918 私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、链路本地（`169.254.0.0/16`）、CGNAT / Tailscale（`100.64.0.0/10`）以及 IPv6 ULA（`fc00::/7`）与链路本地（`fe80::/10`），最多可自定义 32 条。连接建立后的握手、密码、确认与限流规则与网络路径完全相同。
 
 ## 路径
 
-每个已知主机维护一组**路径**：已加入的 EasyTier 网络，以及最多 **8 个已保存地址**（IP 或域名，默认端口 `47310`），通过 `routes.set`（**地址…**）管理。路径仅指明“去哪里找设备”，不影响密码学身份校验或恢复令牌的有效性。
+每个已知主机维护一组**路径**：活动的 EasyTier MyGo 组网助手路径（EasyTier 与 Tailscale）、已加入的自建 EasyTier 网络，以及最多 **8 个已保存地址**（IP 或域名，默认端口 `47310`），通过 `routes.set`（**地址…**）管理。活动会话通过 `route_kind` 报告当前路由类型（`kyokai`、`assistant-easytier`、`assistant-tailscale` 或 `direct`）。路径仅指明“去哪里找设备”，不影响密码学身份校验或恢复令牌的有效性。
 
 - **自动（默认）**：每次连接与重连时重新评估路径。EasyTier 网络直接读取节点路由表的直连/中继与延迟，无需额外拨号；已保存地址在 3 秒超时内并行测速并读取 `host_hello`（`ok`、`unreachable`、`other-device`、`incompatible`、`broken`）。掉线重拨立即依据最近测速排序并同步刷新探测。`rank_routes` 依次优先：确认为目标设备、近期未连续两次拨号失败、未被记为慢速（低于 8 Mbit/s 且低于最优路径一半），再按低延迟与直连优于中继排序。拨号采用快速回退并行连接（300 ms 错峰），自动跳过错误设备或公钥不匹配的地址（仅当全部路径均无法匹配固定密钥时才报 `key-changed`）。
 - **EasyTier 故障切换**：断线重连轮到 EasyTier 网络路径时，每个已加入网络的首个候选会同时起拨（同一网络其余候选保持 300 ms 错峰），`auto` 传输在内嵌数据面上同时竞速 QUIC 与 TCP。仅胜出链路进入会话认证，遇到错误设备或密钥变更时较慢候选仍保持有效。
@@ -83,13 +93,13 @@ NAT 映射老化、Wi-Fi 切换或拔网线常造成无声断链，TCP 与 EasyT
 
 | 字段 | 含义 |
 |---|---|
-| `state` | `off`、`connecting`、`online` 或 `error`（汇总规则：任一已加入网络在线则 `online`，任一连接中则 `connecting`，全部已加入网络失败才 `error`） |
+| `state` | `off`、`connecting`、`online`、`paused`（由 `paused_by_assistant` 交由 EasyTier MyGo 接管的单个网络）或 `error`（汇总规则：任一已加入网络或组网助手网络在线则 `online`，任一连接中则 `connecting`，全部活动网络失败才 `error`） |
 | `error` | 节点启动失败原因 |
 | `address` | 分配到的虚拟 IPv4 地址（汇总取首个在线网络） |
 | `nat` | STUN 探测的 NAT 类型（`unknown`、`open`、`no-pat`、`full-cone`、`restricted`、`port-restricted`、`symmetric`、`symmetric-easy`、`symmetric-firewall`） |
 | `listen_port` | 当前直连监听端口（`47311–47320`） |
 | `devices` | 网络可达的 Kyokai 设备：广播设备 ID、`direct`/`relay`、延迟（ms）、可选公开友好名称 `name` 及 `lan`（内嵌后端检测到中继对端的 `GetIpList` 接口地址落在本机私有 IPv4 网段内时为真，每分钟至多探测一次、超时 3 秒） |
-| `networks` | 按添加顺序排列的分网络状态（`id`、`label`、`joined` 及上述字段） |
+| `networks` | 按添加顺序排列的分网络状态（`id`、`label`、`joined`、`public_net_id`、`delegated_to_assistant`、`legacy_broadcast_active` 及上述字段），配合 `Status.assistant` 展示 EasyTier MyGo 共享网络 |
 | `unreachable` | 使用官方 EasyTier 核心时，提示本机回环 `47310` 端口被占用，导致其他设备无法连入 |
 
 ## 官方 EasyTier 核心

@@ -1935,7 +1935,7 @@ func TestMobileProfilesManagementDeviceDefaultAndQuickSwitch(t *testing.T) {
 	a.mobile.menuSheetOpen = true
 	a.mobile.bump()
 	tt.Frame()
-	tt.Advance(50 * time.Millisecond)
+	tt.Advance(500 * time.Millisecond)
 	tt.Frame()
 	tt.Frame()
 

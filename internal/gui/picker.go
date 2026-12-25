@@ -102,7 +102,7 @@ func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[str
 		for _, rt := range r.routes {
 			addrs = append(addrs, rt.Address)
 		}
-		if !match(append([]string{r.name(), r.id, r.about.Name}, addrs...)...) {
+		if !match(append([]string{r.name(), r.id, r.legacyID, r.about.Name}, addrs...)...) {
 			continue
 		}
 		row := pickRow{key: r.id, device: r.id, name: deviceTitle(r.about, r.id), dot: muted, ok: kindOffered(kind, watched[r.id], slices.Contains(r.features, "tunnel"))}
@@ -111,9 +111,9 @@ func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[str
 		case r.session != nil && r.session.State == "connected":
 			row.note, row.dot = L.CardConnected(), success
 		case on && path.Path == "direct":
-			row.note, row.dot = L.PathDirect()+" · "+L.LatencyMS(path.LatencyMS), success
+			row.note, row.dot = networkPathNote(path), success
 		case on:
-			row.note, row.dot = L.PathRelay()+" · "+L.LatencyMS(path.LatencyMS), warning
+			row.note, row.dot = networkPathNote(path), warning
 		case r.last != 0:
 			row.note = L.DeviceLast(time.Unix(r.last, 0).Local().Format("2006-01-02 15:04"))
 		default:
@@ -140,7 +140,7 @@ func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[str
 	listed := slices.ContainsFunc(found, func(r pickRow) bool { return r.device == device })
 	switch {
 	case device != "" && !listed:
-		out = append(out, pickRow{key: device, device: device, name: groupDigits(device), note: L.PickByID(), dot: muted, ok: true})
+		out = append(out, pickRow{key: device, device: device, name: formatDeviceID(device), note: L.PickByID(), dot: muted, ok: true})
 	case address != "" && !strings.ContainsAny(address, " \t") && (strings.ContainsAny(address, ".:") || len(out)+len(found) == 0):
 		out = append(out, pickRow{key: address, address: address, name: address, note: L.PickByAddress(), dot: muted, ok: true})
 	}

@@ -2,7 +2,7 @@
 
 Verified API contracts, runtime behaviors, and platform quirks Kyokai relies on from upstream projects and host operating systems. Anything not documented here is not assumed.
 
-## MyGo v1.0.0-beta.15
+## MyGo v1.0.0-beta.16
 
 - **Retained, signal-driven UI**: Views construct an element tree once, binding attributes, subtrees (`ui.Dynamic`, `ui.DynamicOn`, `ui.Show`), and side effects (`ui.Watch`, `ui.Effect`) to `*ui.Signal[T]` updates. Element constructors read ambient `ui.Current()` during view construction (outside a window—such as background goroutines or unit tests—closures must capture `*ui.Context` explicitly). `Window.Update(fn)` executes on the UI thread and schedules only affected bindings and repaints. Styling uses `github.com/egoist/mygo/style` (`style.Palette`, `style.Dynamic`, `c.SetThemes`, `ui.Themed`). `ui.Image` owns `Element.Draw`, so overlays or measurement hooks on images must use `Element.DrawOver`.
 - **GPU rendering and live bitmaps**: Native GPU backends (Direct3D 11 on Windows, Metal on macOS, OpenGL/Vulkan on Linux/Android, CPU fallback) run with `CGO_ENABLED=0` on desktop via `purego`. `(*ui.Bitmap).Update` and `UpdateYUV` swap pixel buffers in place without rebuilding views (an `*image.RGBA` with `Stride == 4*Width` uploads zero-copy and must remain immutable until the next update; half-size or smaller scaling is performed off the main thread in `kyokai-core` to avoid per-frame CPU box-filtering on the UI thread).

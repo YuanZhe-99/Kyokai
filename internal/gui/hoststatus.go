@@ -367,7 +367,7 @@ func (a *App) hostStatusView(device string) {
 				deviceAvatar(r.about)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Text(r.name()).Style(style.FontSize(sizeTitle), style.FontWeight(style.Bold), style.SingleLine(true))
-					line := groupDigits(r.id)
+					line := formatDeviceID(r.id)
 					if w != nil && w.Sample != nil && statusFreshness(w.ReceivedAt, now) != statusNone {
 						line += " · " + L.StatusUpFor(uptime(w.Sample.UptimeS)) + " · " + L.StatusEvery()
 					}

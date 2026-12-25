@@ -1,4 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <intent>
+            <action android:name="com.yuanzhe.mygo.action.IDENTITY_PROVIDER" />
+        </intent>
+        <intent>
+            <action android:name="com.yuanzhe.easytiermygo.action.MYGO_NETBRIDGE" />
+        </intent>
+        <package android:name="com.yuanzhe.easytiermygo" />
+    </queries>
     <application>
         <service
             android:name="com.github.yuanzhe_99.kyokai.internal.androidhost.SessionService"
@@ -17,5 +26,13 @@
             android:authorities="com.yuanzhe.kyokai.clip"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <provider
+            android:name="com.yuanzhe.kyokai.MyGoIdentityProvider"
+            android:authorities="${applicationId}.mygo.netid"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.yuanzhe.mygo.action.IDENTITY_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

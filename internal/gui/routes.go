@@ -30,6 +30,10 @@ const preferNetwork = "network"
 // answers as the device.
 type routeView struct {
 	address string
+	// source is "" / "kyokai" (Kyokai embedded EasyTier) or "assistant" /
+	// "assistant-easytier" / "assistant-tailscale" (EasyTier MyGo).
+	source      string
+	networkKind string
 	// rttMS is its latency now; -1 unknown.
 	rttMS int
 	// answers: the network announces the device, or the address answered
@@ -41,20 +45,67 @@ type routeView struct {
 	stats  localapi.RouteStats
 }
 
+// routeSourceLabel returns the plain-language transport label for a route's
+// source ("assistant", "assistant-easytier", "assistant-tailscale", or Kyokai).
+func routeSourceLabel(source, networkKind string) string {
+	switch source {
+	case "assistant-tailscale":
+		return L.RouteAssistantTailscale()
+	case "assistant-easytier":
+		return L.RouteAssistantEasyTier()
+	case "assistant":
+		switch strings.ToLower(networkKind) {
+		case "tailscale":
+			return L.RouteAssistantTailscale()
+		case "easytier":
+			return L.RouteAssistantEasyTier()
+		default:
+			return L.RouteAssistant()
+		}
+	default:
+		return L.RouteNetwork()
+	}
+}
+
+// networkPathNote formats a discovered network device's path, latency, and
+// EasyTier MyGo provenance (when discovered via App Network Assistant).
+func networkPathNote(d localapi.NetworkDevice) string {
+	way := L.PathRelay()
+	if d.Path == "direct" {
+		way = L.PathDirect()
+	}
+	parts := make([]string, 0, 3)
+	if d.Source == "assistant" {
+		parts = append(parts, routeSourceLabel(d.Source, d.NetworkKind))
+	}
+	parts = append(parts, way)
+	if d.LatencyMS >= 0 {
+		parts = append(parts, L.LatencyMS(d.LatencyMS))
+	}
+	return strings.Join(parts, " · ")
+}
+
 // routeViews are a device's routes: the network (when this device is on
 // one, or the device is online there), then its addresses in the order
 // they were added.
 func routeViews(r deviceRow, path localapi.NetworkDevice, online, onNetwork bool) []routeView {
 	var out []routeView
 	if online || onNetwork {
-		v := routeView{rttMS: -1, answers: online, direct: path.Path == "direct", stats: r.netRoute}
+		v := routeView{
+			source:      path.Source,
+			networkKind: path.NetworkKind,
+			rttMS:       -1,
+			answers:     online,
+			direct:      path.Path == "direct",
+			stats:       r.netRoute,
+		}
 		if online {
 			v.rttMS = path.LatencyMS
 		}
 		out = append(out, v)
 	}
 	for _, rt := range r.routes {
-		v := routeView{address: rt.Address, rttMS: -1, answers: true, direct: true, stats: rt.RouteStats}
+		v := routeView{address: rt.Address, source: rt.Source, rttMS: -1, answers: true, direct: true, stats: rt.RouteStats}
 		if p := rt.Probe; p != nil {
 			v.state, v.answers = p.State, p.State == "ok"
 			if p.RTTMS != nil && v.answers {
@@ -98,18 +149,25 @@ func bestRoute(views []routeView) (routeView, bool) {
 }
 
 // routeText words a route for the card's path line and the route menu:
-// "Direct · 12 ms", "Relayed · 231 ms", "192.168.1.20 · 2 ms", or the
-// address and why it does not answer.
+// "Direct · 12 ms", "Relayed · 231 ms", "EasyTier MyGo (Tailscale) · Direct · 8 ms",
+// "192.168.1.20 · 2 ms", or the address and why it does not answer.
 func routeText(v routeView) string {
 	name := v.address
 	if v.address == "" {
-		name = L.RouteNetwork()
+		name = routeSourceLabel(v.source, v.networkKind)
 		if v.answers {
-			name = L.PathRelay()
+			way := L.PathRelay()
 			if v.direct {
-				name = L.PathDirect()
+				way = L.PathDirect()
+			}
+			if v.source == "assistant" {
+				name += " · " + way
+			} else {
+				name = way
 			}
 		}
+	} else if strings.HasPrefix(v.source, "assistant") {
+		name = routeSourceLabel(v.source, v.networkKind) + " · " + v.address
 	}
 	switch {
 	case v.address != "" && v.state == "unreachable":
@@ -126,8 +184,8 @@ func routeText(v routeView) string {
 	return name
 }
 
-// routeMenu is the route choice of a device: Auto, the Kyokai network, each
-// address with its latency now, and Addresses….
+// routeMenu is the route choice of a device: Auto, the Kyokai network (or
+// EasyTier MyGo), each address with its latency now, and Addresses….
 func (a *App) routeMenu(m *ui.Menu, r deviceRow, views []routeView) {
 	m.Item(L.RouteAuto()).Checked(r.prefer == "").OnClick(func() {
 		go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr("")})
@@ -135,9 +193,14 @@ func (a *App) routeMenu(m *ui.Menu, r deviceRow, views []routeView) {
 	for _, v := range views {
 		label, want := routeText(v), v.address
 		if v.address == "" {
-			label, want = L.RouteNetwork(), preferNetwork
-			if v.answers {
-				label += " · " + routeText(v)
+			want = preferNetwork
+			if v.source == "assistant" {
+				label = routeText(v)
+			} else {
+				label = L.RouteNetwork()
+				if v.answers {
+					label += " · " + routeText(v)
+				}
 			}
 		}
 		m.Item(label).Checked(r.prefer == want).OnClick(func() {
@@ -198,7 +261,7 @@ func (a *App) routesCard(device string) {
 				path, online = d, true
 			}
 		}
-		views = routeViews(row, path, online, len(a.status.Network.Networks) > 0)
+		views = routeViews(row, path, online, len(a.status.Network.Networks) > 0 || assistantOnline(a.status.Assistant))
 		return
 	}
 	initialRow, _ := read()
@@ -262,7 +325,7 @@ func (a *App) routesCard(device string) {
 					ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.Radius(onlineDot/2), style.Background(dot))
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						label := routeText(v)
-						if v.address == "" && v.answers {
+						if v.address == "" && v.answers && v.source != "assistant" {
 							label = L.RouteNetwork() + " · " + label
 						}
 						ui.Text(label).Style(style.SingleLine(true), style.FontFeatures("tnum"))
@@ -350,6 +413,22 @@ func (a *App) routeOf(device string) string {
 	for _, s := range a.status.Sessions {
 		if s.Role == "controller" && s.DeviceID == device && s.Route != nil && s.State != "closed" && s.State != "failed" {
 			return *s.Route
+		}
+	}
+	return ""
+}
+
+// routeKindOf returns the transport provenance ("kyokai", "assistant-easytier",
+// "assistant-tailscale", "direct", or "") of a device's live controller session.
+func (a *App) routeKindOf(device string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status == nil {
+		return ""
+	}
+	for _, s := range a.status.Sessions {
+		if s.Role == "controller" && s.DeviceID == device && s.State != "closed" && s.State != "failed" {
+			return s.RouteKind
 		}
 	}
 	return ""

@@ -1,0 +1,538 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	"github.com/YuanZhe-99/MyGo-Helper/localipc"
+	"github.com/YuanZhe-99/MyGo-Network/arbitrator"
+	"github.com/YuanZhe-99/MyGo-Network/bridge"
+	"github.com/YuanZhe-99/MyGo-Network/netkey"
+	"github.com/YuanZhe-99/MyGo-Network/nodeid"
+)
+
+// fakeBridgeHandler backs a real bridge.Server over an ephemeral AF_UNIX socket for tests.
+type fakeBridgeHandler struct {
+	mu           sync.Mutex
+	status       bridge.Status
+	peers        []bridge.PeerRecord
+	registered   []bridge.ServiceRegistration
+	unregistered int
+	leases       []bridge.LeaseRequest
+	released     int
+	watchers     []chan bridge.WatchEvent
+}
+
+func (f *fakeBridgeHandler) Status(_ context.Context, _ bridge.Caller) (bridge.Status, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status, nil
+}
+
+func (f *fakeBridgeHandler) Peers(_ context.Context, _ bridge.Caller) ([]bridge.PeerRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]bridge.PeerRecord(nil), f.peers...), nil
+}
+
+func (f *fakeBridgeHandler) Resolve(_ context.Context, _ bridge.Caller, q bridge.ResolveQuery) ([]bridge.PeerRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []bridge.PeerRecord
+	for _, p := range f.peers {
+		if !q.NodeID.IsZero() && p.NodeID == q.NodeID {
+			out = append(out, p)
+			continue
+		}
+		if q.MetaKey != "" {
+			for _, s := range p.Services {
+				if s.Meta != nil && s.Meta[q.MetaKey] == q.MetaValue {
+					out = append(out, p)
+					break
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeBridgeHandler) Watch(ctx context.Context, _ bridge.Caller, emit func(bridge.WatchEvent) error) error {
+	ch := make(chan bridge.WatchEvent, 8)
+	f.mu.Lock()
+	st := f.status
+	peers := append([]bridge.PeerRecord(nil), f.peers...)
+	f.watchers = append(f.watchers, ch)
+	f.mu.Unlock()
+	if err := emit(bridge.WatchEvent{Kind: "snapshot", Status: &st, Peers: peers}); err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-ch:
+			if err := emit(ev); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (f *fakeBridgeHandler) RegisterService(_ context.Context, _ bridge.Caller, _ string, reg bridge.ServiceRegistration) error {
+	f.mu.Lock()
+	f.registered = append(f.registered, reg)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridgeHandler) UnregisterService(_ context.Context, _ bridge.Caller, _ string, _ bridge.ServiceRegistration) error {
+	f.mu.Lock()
+	f.unregistered++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridgeHandler) AcquireLease(_ context.Context, _ bridge.Caller, _ string, req bridge.LeaseRequest) error {
+	f.mu.Lock()
+	f.leases = append(f.leases, req)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridgeHandler) ReleaseLease(_ context.Context, _ bridge.Caller, _ string, _ string) error {
+	f.mu.Lock()
+	f.released++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBridgeHandler) HandleSOCKS5(_ context.Context, _ bridge.Caller, _ net.Conn) error {
+	return &bridge.APIError{Code: bridge.CodeUnsupported, Message: "not used"}
+}
+
+func (f *fakeBridgeHandler) HandleListenAccept(_ context.Context, _ bridge.Caller, _ string, _ bridge.ListenRequest, _ net.Conn) error {
+	return &bridge.APIError{Code: bridge.CodeUnsupported, Message: "not used"}
+}
+
+func (f *fakeBridgeHandler) HandleForward(_ context.Context, _ bridge.Caller, _ bridge.ForwardHeader, _ net.Conn) error {
+	return &bridge.APIError{Code: bridge.CodeUnsupported, Message: "not used"}
+}
+
+func (f *fakeBridgeHandler) OnDisconnect(_ string) {}
+
+// startFakeBridge runs a real mygo-netbridge/v1 server on a short-path AF_UNIX socket.
+func startFakeBridge(t *testing.T, h bridge.Handler) (*bridge.Client, func()) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "kybr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "b.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := bridge.NewServer(h, localipc.Permissions{
+		OwnerUID: uint32(os.Getuid()),
+		OwnerSID: localapi.CurrentSID(),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(ctx, ln)
+	}()
+	stop := func() {
+		cancel()
+		_ = ln.Close()
+		<-done
+	}
+	t.Cleanup(stop)
+	return bridge.NewSocketClient(sock), stop
+}
+
+// waitUntil polls cond until true or timeout expires.
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+// TestAssistantDefaultsAndPersistence verifies Desktop vs Android defaults and
+// atomic assistant.json persistence.
+func TestAssistantDefaultsAndPersistence(t *testing.T) {
+	deskDir := t.TempDir()
+	desk := newAssistantManager(assistantConfig{StateDir: deskDir, ControllerOnly: false})
+	use, keep := desk.Settings()
+	if !use || !keep {
+		t.Fatalf("desktop defaults = (%v, %v), want (true, true)", use, keep)
+	}
+
+	andDir := t.TempDir()
+	and := newAssistantManager(assistantConfig{StateDir: andDir, ControllerOnly: true})
+	use, keep = and.Settings()
+	if !use || keep {
+		t.Fatalf("android defaults = (%v, %v), want (true, false)", use, keep)
+	}
+
+	off := false
+	if _, err := desk.Configure(localapi.AssistantSettings{
+		UseAppAssistant:         &off,
+		KeepLegacyHostBroadcast: &off,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newAssistantManager(assistantConfig{StateDir: deskDir, ControllerOnly: false})
+	use, keep = reloaded.Settings()
+	if use || keep {
+		t.Fatalf("reloaded desktop settings = (%v, %v), want (false, false)", use, keep)
+	}
+
+	// Protected mode must refuse RequestNetworkAssistant.
+	h := &handler{assistant: desk}
+	h.protected.Store(true)
+	if resp := h.Handle(context.Background(), localapi.Request{
+		Type:      localapi.RequestNetworkAssistant,
+		Assistant: &localapi.AssistantSettings{UseAppAssistant: &off},
+	}); resp.OK {
+		t.Fatal("RequestNetworkAssistant succeeded in protected mode")
+	}
+}
+
+// TestAssistantFullLifecycle exercises bridge watch, service registration, wake
+// lease, arbitration with PublicNetID, peer resolution (NodeID + legacy meta +
+// standalone "Kyokai-<9d>"), Fake-IP filtering, and disconnect debounce.
+func TestAssistantFullLifecycle(t *testing.T) {
+	selfID, _ := nodeid.Parse("1111222233334444")
+	peerID, _ := nodeid.Parse("e4a91c087b3d2f10")
+	sharedPubID := netkey.EasyTierKey("office-mesh", "super-secret-passphrase").PublicID()
+
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:      bridge.Protocol,
+			NodeID:        selfID,
+			HelperEnabled: true,
+			NetworkMode:   "fusion",
+			Dataplane:     bridge.DataplaneTUN,
+			DNSAddr:       "127.0.0.153:53",
+			CallerRouted:  true,
+			Networks: []bridge.NetworkStatus{
+				{
+					ID:          "hub-et-1",
+					Kind:        "easytier",
+					Name:        "office-mesh",
+					PublicNetID: sharedPubID,
+					Connected:   true,
+					SelfIPv4:    "10.126.126.10",
+				},
+				{
+					ID:          "hub-ts-1",
+					Kind:        "tailscale",
+					Name:        "my-tailnet",
+					PublicNetID: netkey.TailscaleKey("my-tailnet").PublicID(),
+					Connected:   true,
+					SelfIPv4:    "100.64.0.10",
+				},
+			},
+		},
+		peers: []bridge.PeerRecord{
+			{
+				NodeID:       peerID,
+				DisplayName:  "Workstation",
+				IPv4s:        []string{"10.126.126.20", "198.18.0.99", "100.100.100.2"},
+				ScopedDomain: "workstation.office.mygo.internal",
+				NetworkIDs:   []string{"hub-et-1"},
+				RTTMs:        14,
+				Services: []bridge.ServiceRegistration{{
+					AppID:   "com.yuanzhe.kyokai",
+					Service: "kyokai",
+					Port:    47310,
+					Protos:  []string{"tcp", "udp"},
+					Meta:    map[string]string{"legacy_id": "482916735"},
+				}},
+			},
+			{
+				DisplayName: "Kyokai-987654321",
+				IPv4s:       []string{"10.126.126.21"},
+				NetworkIDs:  []string{"hub-et-1"},
+				RTTMs:       25,
+			},
+		},
+	}
+
+	client, stopHub := startFakeBridge(t, fb)
+
+	var coreMu sync.Mutex
+	var lastSync assistantSyncPayload
+	var syncCount int
+	var lastRoutes []assistantPeerSync
+
+	callCore := func(method string, params, out any) error {
+		switch method {
+		case "network.profiles":
+			nets := localapi.NetworkProfiles{
+				Profiles: []localapi.NetworkProfile{{
+					ID:          "prof-1",
+					Name:        "office-mesh",
+					Joined:      true,
+					PublicNetID: sharedPubID,
+				}},
+			}
+			b, _ := json.Marshal(nets)
+			return json.Unmarshal(b, out)
+		case "assistant.sync":
+			b, _ := json.Marshal(params)
+			var p assistantSyncPayload
+			_ = json.Unmarshal(b, &p)
+			coreMu.Lock()
+			lastSync = p
+			syncCount++
+			coreMu.Unlock()
+			return nil
+		case "assistant.routes":
+			b, _ := json.Marshal(params)
+			var r struct {
+				Peers []assistantPeerSync `json:"peers"`
+			}
+			_ = json.Unmarshal(b, &r)
+			coreMu.Lock()
+			lastRoutes = r.Peers
+			coreMu.Unlock()
+			return nil
+		}
+		return nil
+	}
+
+	nowMu := sync.Mutex{}
+	now := time.Unix(1000, 0)
+	mgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: false,
+		NodeID:         selfID.Hex(),
+		LegacyID:       "123456789",
+		Client:         client,
+		CallCore:       callCore,
+		ArbitratorOpts: arbitrator.Options{
+			Debounce: 3 * time.Second,
+			Now: func() time.Time {
+				nowMu.Lock()
+				defer nowMu.Unlock()
+				return now
+			},
+		},
+	})
+	mgr.SetRuntimeState(true, true, false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	// Wait for hub connection, service registration, wake lease, and initial sync.
+	waitUntil(t, 3*time.Second, func() bool {
+		st := mgr.Snapshot()
+		return st.Connected && st.ServiceRegistered && st.LeaseActive
+	}, "assistant did not register service and lease")
+
+	// Verify ServiceRegistration metadata contains legacy_id and kyokai_legacy_id.
+	fb.mu.Lock()
+	if len(fb.registered) == 0 || fb.registered[0].Port != 47310 || fb.registered[0].Meta["legacy_id"] != "123456789" {
+		t.Fatalf("unexpected service registration: %+v", fb.registered)
+	}
+	if len(fb.leases) == 0 || fb.leases[0].Reason != "active-controller-session" {
+		t.Fatalf("unexpected wake lease: %+v", fb.leases)
+	}
+	fb.mu.Unlock()
+
+	// With KeepLegacyHostBroadcast=true on Desktop, profile is NOT paused, LegacyBroadcastActive=true.
+	waitUntil(t, 2*time.Second, func() bool {
+		coreMu.Lock()
+		defer coreMu.Unlock()
+		return syncCount > 0 && lastSync.Connected && lastSync.InboundOverlay
+	}, "assistant.sync did not arrive")
+
+	coreMu.Lock()
+	if !lastSync.InboundLoopback {
+		t.Fatalf("expected InboundLoopback=true on connected Desktop TUN/Fusion hub: %+v", lastSync)
+	}
+	if len(lastSync.PausedProfiles) != 0 {
+		t.Fatalf("desktop legacy broadcast should not pause profile, got paused=%v", lastSync.PausedProfiles)
+	}
+	if !slices.Equal(lastSync.OverlayLocalIPs, []string{"10.126.126.10", "100.64.0.10"}) {
+		t.Fatalf("unexpected overlay_local_ips: %v", lastSync.OverlayLocalIPs)
+	}
+	if len(lastSync.Peers) != 2 {
+		t.Fatalf("expected 2 kyokai peers (registered + standalone Kyokai-987654321), got %+v", lastSync.Peers)
+	}
+	// Verify Fake-IP 198.18.0.99 and sentinel 100.100.100.2 were filtered out!
+	for _, p := range lastSync.Peers {
+		for _, ep := range p.Endpoints {
+			if ep == "198.18.0.99:47310" || ep == "100.100.100.2:47310" {
+				t.Fatalf("blocked IP leaked into peer endpoints: %s", ep)
+			}
+		}
+	}
+	coreMu.Unlock()
+
+	// Verify Status annotation shows LegacyBroadcastActive and merges Assistant peers.
+	st := &localapi.Status{
+		DeviceID: selfID.Hex(),
+		Network: localapi.NetworkStatus{
+			Networks: []localapi.NetworkState{{ID: "prof-1", Joined: true}},
+		},
+	}
+	mgr.AnnotateStatus(st)
+	if !st.Network.Networks[0].LegacyBroadcastActive || st.Network.Networks[0].DelegatedToAssistant {
+		t.Fatalf("unexpected desktop legacy arbitration flags: %+v", st.Network.Networks[0])
+	}
+	if len(st.Network.Devices) != 2 {
+		t.Fatalf("expected 2 merged assistant devices, got %+v", st.Network.Devices)
+	}
+
+	// Turn off KeepLegacyHostBroadcast -> profile becomes DelegatedToAssistant and paused in core!
+	off := false
+	if _, err := mgr.Configure(localapi.AssistantSettings{KeepLegacyHostBroadcast: &off}); err != nil {
+		t.Fatal(err)
+	}
+	coreMu.Lock()
+	pausedNow := append([]string(nil), lastSync.PausedProfiles...)
+	coreMu.Unlock()
+	if !slices.Equal(pausedNow, []string{"prof-1"}) {
+		t.Fatalf("expected prof-1 paused after disabling legacy broadcast, got %v", pausedNow)
+	}
+
+	// On-demand ResolveAndSync resolves both 4x4 NodeID and standalone "Kyokai-987654321".
+	mgr.ResolveAndSync(ctx, "987 654 321")
+	coreMu.Lock()
+	if len(lastRoutes) != 1 || lastRoutes[0].LegacyID != "987654321" {
+		t.Fatalf("expected standalone legacy peer route, got %+v", lastRoutes)
+	}
+	coreMu.Unlock()
+
+	// Release controller sessions -> lease closes cleanly.
+	mgr.SetRuntimeState(true, false, false)
+	waitUntil(t, 2*time.Second, func() bool {
+		return !mgr.Snapshot().LeaseActive
+	}, "wake lease did not release when controller sessions closed")
+
+	// Stop the hub -> arbitrator keeps prof-1 paused during 3s debounce, then resumes!
+	stopHub()
+	waitUntil(t, 2*time.Second, func() bool {
+		coreMu.Lock()
+		defer coreMu.Unlock()
+		return !mgr.Snapshot().Connected && !lastSync.Connected
+	}, "assistant did not detect and sync hub disconnect")
+
+	// Immediately after disconnect (within 3s debounce), prof-1 remains paused.
+	coreMu.Lock()
+	pausedDuringDebounce := append([]string(nil), lastSync.PausedProfiles...)
+	coreMu.Unlock()
+	if !slices.Equal(pausedDuringDebounce, []string{"prof-1"}) {
+		t.Fatalf("expected prof-1 paused during 3s debounce, got %v", pausedDuringDebounce)
+	}
+
+	// Advance clock past 3s debounce and reconcile -> prof-1 resumes!
+	nowMu.Lock()
+	now = now.Add(4 * time.Second)
+	nowMu.Unlock()
+	mgr.reconcileOnce(ctx)
+
+	coreMu.Lock()
+	pausedAfterDebounce := append([]string(nil), lastSync.PausedProfiles...)
+	coreMu.Unlock()
+	if len(pausedAfterDebounce) != 0 {
+		t.Fatalf("expected prof-1 resumed after 3s debounce, got %v", pausedAfterDebounce)
+	}
+}
+
+// TestAssistantInboundOverlayFailsClosedWhenUnassigned ensures InboundOverlay
+// stays false whenever a TUN hub has zero connected networks or only invalid/
+// sentinel local IPs, and populates sanitized OverlayLocalIPs once assigned.
+func TestAssistantInboundOverlayFailsClosedWhenUnassigned(t *testing.T) {
+	selfID, _ := nodeid.Parse("1111222233334444")
+
+	// 1. TUN hub connected but 0 connected networks -> InboundOverlay MUST be false.
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:  bridge.Protocol,
+			NodeID:    selfID,
+			Dataplane: bridge.DataplaneTUN,
+			Networks: []bridge.NetworkStatus{
+				{ID: "starting", Kind: "easytier", Name: "office", Connected: false, SelfIPv4: "10.126.126.10"},
+				{ID: "sentinel", Kind: "easytier", Name: "bad", Connected: true, SelfIPv4: "100.100.100.2"},
+				{ID: "fakeip", Kind: "easytier", Name: "fake", Connected: true, SelfIPv4: "198.18.0.5"},
+			},
+		},
+	}
+	client, _ := startFakeBridge(t, fb)
+
+	var mu sync.Mutex
+	var got assistantSyncPayload
+	var synced bool
+	mgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: false,
+		NodeID:         selfID.Hex(),
+		Client:         client,
+		CallCore: func(method string, params, out any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				mu.Lock()
+				got = assistantSyncPayload{}
+				_ = json.Unmarshal(b, &got)
+				synced = true
+				mu.Unlock()
+			}
+			return nil
+		},
+	})
+	mgr.SetRuntimeState(true, false, false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return synced && got.Connected
+	}, "expected assistant.sync on empty TUN hub")
+
+	mu.Lock()
+	if !got.InboundLoopback || got.InboundOverlay || len(got.OverlayLocalIPs) != 0 || len(got.OverlayCIDRs) != 0 {
+		t.Fatalf("expected InboundLoopback=true and fail-closed InboundOverlay=false when no valid overlay local IP, got %+v", got)
+	}
+	mu.Unlock()
+
+	// 2. Verify buildOverlayLocalIPs filters sentinels/Fake-IPs/loopback and keeps clean overlay IPs.
+	cleanSt := &bridge.Status{
+		Dataplane: bridge.DataplaneTUN,
+		Networks: []bridge.NetworkStatus{
+			{ID: "et", Kind: "easytier", Connected: true, SelfIPv4: "10.126.126.10", SelfIPv6: "fd4d:7947:6f00::1"},
+			{ID: "ts", Kind: "tailscale", Connected: true, SelfIPv4: "100.64.0.10", SelfIPv6: "fd7a:115c:a1e0::10"},
+			{ID: "loop", Kind: "easytier", Connected: true, SelfIPv4: "127.0.0.1"},
+		},
+	}
+	wantIPs := []string{"10.126.126.10", "100.64.0.10", "fd7a:115c:a1e0::10"}
+	if ips := buildOverlayLocalIPs(cleanSt); !slices.Equal(ips, wantIPs) {
+		t.Fatalf("buildOverlayLocalIPs = %v, want %v", ips, wantIPs)
+	}
+}

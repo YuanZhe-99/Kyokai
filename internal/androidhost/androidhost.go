@@ -67,6 +67,16 @@ type Host interface {
 	// OpenSound opens a low-latency Opus 48 kHz stereo MediaCodec +
 	// AudioTrack player for a host's sound stream.
 	OpenSound() (SoundPlayer, error)
+	// ResolveNodeID computes and persists this Android device's unified 16-hex
+	// MyGo NodeID via Earliest-Timestamp-Wins consensus across verified
+	// official sibling MyGoIdentityProvider authorities bound to ANDROID_ID.
+	ResolveNodeID() (string, error)
+	// OpenBridgeFD binds EasyTier MyGo's exported BridgeService and returns a
+	// detached AF_UNIX socketpair file descriptor owned by the caller.
+	OpenBridgeFD() (int, error)
+	// LinkSnapshotsJSON returns active ConnectivityManager link properties as a
+	// JSON array matching []androidbridge.LinkSnapshot for Android 11+ netaddr.
+	LinkSnapshotsJSON() string
 }
 
 // MaterialPalette carries Android 12+ Material You light and dark tonal color

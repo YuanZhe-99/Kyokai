@@ -13,6 +13,7 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-Network/nodeid"
 )
 
 // connectForm is Home's Connect to a device.
@@ -49,20 +50,28 @@ type accessForm struct {
 	loaded  bool
 }
 
-// parseTarget reads Connect's field: nine digits (spaces allowed) are a
-// Device ID, other digits nothing yet, anything else an address.
+// parseTarget classifies Connect's single input box using MyGo-Network's
+// nodeid.ParseTarget: a 4x4 hex NodeID (spaces, hyphens, mg: prefix, or bare
+// 16-hex) or a legacy 9-digit Kyokai 1.5 ID returns (device, ""); partial
+// numeric-only input returns ("", ""); IPs, .local / .ts.net / .et.net
+// domains, host:port, and hostnames return ("", address).
 func parseTarget(s string) (device, address string) {
-	compact := strings.Join(strings.Fields(s), "")
-	if compact == "" {
+	t, err := nodeid.ParseTarget(s)
+	if err != nil {
 		return "", ""
 	}
-	if strings.Trim(compact, "0123456789") == "" {
-		if len(compact) == 9 {
-			return compact, ""
+	switch t.Kind {
+	case nodeid.KindNodeID:
+		return t.NodeID.Hex(), ""
+	case nodeid.KindLegacyKyokaiID:
+		return t.LegacyID, ""
+	default:
+		compact := strings.Join(strings.Fields(t.Address), "")
+		if compact != "" && strings.Trim(compact, "0123456789") == "" {
+			return "", ""
 		}
-		return "", ""
+		return "", t.Address
 	}
-	return "", strings.TrimSpace(s)
 }
 
 // requestsView shows every controller waiting for this host's user, on
@@ -200,9 +209,9 @@ func askColumns(w float32, n int) int {
 // when the name took its place.
 func whoIs(about localapi.About, id string) (name string, facts []string) {
 	if about.Name == "" {
-		return groupDigits(id), nil
+		return formatDeviceID(id), nil
 	}
-	return about.Name, []string{groupDigits(id)}
+	return about.Name, []string{formatDeviceID(id)}
 }
 
 // hostBanner shows, on every page, each device connected to this one
@@ -334,7 +343,8 @@ var desktopWant = []string{localapi.PermViewScreen, localapi.PermControlInput, l
 // deviceRow is one device on Home: what it said about itself and its
 // connection from here, if any.
 type deviceRow struct {
-	id string
+	id       string
+	legacyID string
 	// about carries the name this device's user gave it, if any.
 	about localapi.About
 	last  int64
@@ -362,7 +372,7 @@ func deviceRows(st *localapi.Status, p Prefs) []deviceRow {
 		saved := r.Saved
 		// An engine of 0.4.0 says only whether a password is saved.
 		saved.Password = saved.Password || r.SavedPassword
-		rows = append(rows, deviceRow{id: r.DeviceID, about: p.named(r.DeviceID, r.About), last: r.Last, saved: saved, features: r.Features,
+		rows = append(rows, deviceRow{id: r.DeviceID, legacyID: r.LegacyID, about: p.named(r.DeviceID, r.About), last: r.Last, saved: saved, features: r.Features,
 			routes: r.Routes, netRoute: r.NetworkRoute, prefer: r.Prefer})
 	}
 	for _, s := range st.Sessions {

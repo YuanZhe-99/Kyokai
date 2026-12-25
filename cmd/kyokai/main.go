@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/YuanZhe-99/Kyokai/internal/androidhost"
 	"github.com/YuanZhe-99/Kyokai/internal/engine"
 	"github.com/YuanZhe-99/Kyokai/internal/gui"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -50,6 +51,7 @@ func main() {
 		}
 	})
 	mygo.App.WhenReady(func() {
+		androidhost.RegisterNetworkBridge()
 		// Opened at login, Kyokai starts in the tray without a window unless
 		// General says otherwise; relaunched by an automatic update, it comes
 		// back as it was. Asked first thing once ready: macOS tells a login

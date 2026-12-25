@@ -1,6 +1,6 @@
 # 线缆协议
 
-控制端经由 EasyTier 数据面（UDP 或 TCP `47310` 端口；[networking.md](networking.md)）或按地址直接连接（TCP/UDP，默认 `47310` 端口）到达被控端引擎。无论底层路径如何，会话均在传输层之上执行完全一致的端到端认证与加密。线缆协议版本为 **10**；基础能力之外的扩展特性由双方在 `host_hello` 与 `client_hello` 中通过能力标记（`features`）协商（[兼容性](#兼容性)）。
+控制端经由 EasyTier 数据面（UDP 或 TCP `47310` 端口；[networking.md](networking.md)）、**EasyTier MyGo 组网助手**（系统 TUN/VPN 或本地 SOCKS5 TCP+UDP 中继）或按地址直接连接（TCP/UDP，默认 `47310` 端口）到达被控端引擎。无论底层路径如何，传输管道本身均不被信任，会话在传输层之上执行完全一致的端到端认证与加密。线缆协议版本为 **10**；基础能力之外的扩展特性由双方在 `host_hello` 与 `client_hello` 中通过能力标记（`features`）协商（[兼容性](#兼容性)）。
 
 ## 分帧格式
 
@@ -16,10 +16,12 @@
 | 帧 | 方向 | Noise 模式 | 载荷（JSON） |
 |---|---|---|---|
 | 1 | 控制端 → 被控端 | `e` | 空 |
-| 2 | 被控端 → 控制端 | `e, ee, s, es` | `host_hello`：`protocol`、产品 `version`、AGPL `source` 地址、`features`、Ed25519 设备公钥与签名、可选 `pq_kem` / `pq_device_key` / `pq_signature` 及可选公开友好名称 `name` |
-| 3 | 控制端 → 被控端 | `s, se` | `client_hello`（启用 `pq-kem` 时封装于 `pq_sealed` 外壳中）：`protocol`、`version`、`features`、设备公钥与签名、可选 `pq_device_key` / `pq_signature`、请求的 `want` 权限、两组 OPAQUE 凭据请求（无密码请求时省略）、可选 `resume` 令牌与 `move` 标志、可选 `keys` 证明、`tunnel` 服务名、`nanokvm` 或 `watch` 标志以及控制端 `about`（面向未固定被控端仅含友好名称） |
+| 2 | 被控端 → 控制端 | `e, ee, s, es` | `host_hello`：`protocol`、产品 `version`、AGPL `source` 地址、`features`、Ed25519 设备公钥与 `signature`、可选 `pq_kem` / `pq_device_key` / `pq_signature`、可选双签绑定的 `mygo_node_id`（`mygo_node_id_sig` 与 `mygo_node_id_pq_sig`）及可选公开友好名称 `name` |
+| 3 | 控制端 → 被控端 | `s, se` | `client_hello`（启用 `pq-kem` 时封装于 `pq_sealed` 外壳中）：`protocol`、`version`、`features`、设备公钥与 `signature`、可选 `pq_device_key` / `pq_signature`、可选双签绑定的 `mygo_node_id`（`mygo_node_id_sig` 与 `mygo_node_id_pq_sig`）、请求的 `want` 权限、两组 OPAQUE 凭据请求（无密码请求时省略）、可选 `resume` 令牌与 `move` 标志、可选 `keys` 证明、`tunnel` 服务名、`nanokvm` 或 `watch` 标志以及控制端 `about`（面向未固定被控端仅含友好名称） |
 
-地址探测（`session.identify`）与路径测速仅发送第 1 帧、验证第 2 帧签名后立即关闭，不在被控端创建会话。控制端拒绝任何设备公钥无法派生目标设备 ID 或与已固定公钥不符的被控端（[identity-and-access.md](identity-and-access.md)）。用户输入密码时仅向已固定公钥的被控端出示登录密钥，且仅在无密码确认、OPAQUE 校验通过或被控端公钥此前已固定时接受连接（否则判定 `wrong-device`）。`host_hello` 携带源码地址以满足 AGPL-3.0 第 13 条义务。
+双方声明 `node-id` 时，`mygo_node_id` 携带端点的规范 16 位小写十六进制 `4x4` `NodeID`（8 字节），同时保持基础协议 10 的 `signature` 与 `pq_signature` 不变以完整兼容旧版节点。`mygo_node_id_sig` 使用 Ed25519 对 `kyokai/node-id/ed25519/v1 || noise_static_pub || ed25519_pub || kem || node_id_bytes` 签名，`mygo_node_id_pq_sig` 使用 ML-DSA-65 对 `kyokai/node-id/mldsa65/v1 || noise_static_pub || ed25519_pub || kem || node_id_bytes` 签名（只要附带 `pq_device_key` 即强制要求；任何缺失或验签失败均按 `broken` 立即断开）。
+
+地址探测（`session.identify`）与路径测速仅发送第 1 帧、验证第 2 帧签名后立即关闭，不在被控端创建会话。目标身份校验取决于控制端所拨标识（[identity-and-access.md](identity-and-access.md)）：按 **9 位旧版 ID** 拨号时核验 `identity::device_id(&host_key) == legacy_id`；按 **16 位十六进制 `4x4` `NodeID`** 拨号时核验 `host.mygo_node_id == Some(dialed_node_id)`（缺失或不匹配均判定 `wrong-device`），且两者均严格校验已固定的 `Ed25519` 与 `pq_key`。用户输入密码时仅向已固定公钥的被控端出示登录密钥，且仅在无密码确认、OPAQUE 校验通过或被控端公钥此前已固定时接受连接（否则判定 `wrong-device`）。被控端在入站确认卡片、会话列表与 `trusted_devices` 中优先展示经核验的控制端 `mygo_node_id`（仅对未携带 `mygo_node_id` 的旧版控制端回退显示 9 位旧版 ID）。`host_hello` 携带源码地址以满足 AGPL-3.0 第 13 条义务。
 
 ## 后量子加密
 
@@ -111,6 +113,7 @@ OPAQUE（`opaque-ke` 4：Ristretto255、TripleDH + SHA-512、Argon2id）在加�
 | `kcp-v1` | 纯 Rust KCP-Turbo ARQ 多流与数据报传输，复用 UDP `47310` |
 | `compact-ctrl` | 紧凑二进制控制帧（`0x08` RTT、`0x09` 光标、`0x0A` 确认） |
 | `dynamic-display` | 动态分辨率调整与 macOS 虚拟视网膜显示器（`display-config`） |
+| `node-id` | `host_hello` 与 `client_hello` 中双签绑定的 16 位十六进制 `4x4` `mygo_node_id` 及旧版 9 位记录原位升级（[identity-and-access.md](identity-and-access.md)） |
 
 ## 解析安全
 

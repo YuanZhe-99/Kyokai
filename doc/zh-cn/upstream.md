@@ -2,7 +2,7 @@
 
 本文档记录 Kyokai 依赖的各上游项目与宿主操作系统的已验证 API 契约、运行特性与已知 quirks。未列于此处的能力一律不作隐含假设。
 
-## MyGo v1.0.0-beta.15
+## MyGo v1.0.0-beta.16
 
 - **保留式、信号驱动界面**：视图仅构建一次元素树，将属性、子树（`ui.Dynamic`、`ui.DynamicOn`、`ui.Show`）与副作用（`ui.Watch`、`ui.Effect`）细粒度绑定到 `*ui.Signal[T]`。视图构建期间通过 `ui.Current()` 获取上下文（在窗口之外如后台协程或单元测试中求值时必须显式捕获 `*ui.Context`）。`Window.Update(fn)` 在主线程执行并仅调度受影响绑定的重绘。样式由 `github.com/egoist/mygo/style` 管理（`style.Palette`、`style.Dynamic`、`c.SetThemes`、`ui.Themed`）。`ui.Image` 内部占用 `Element.Draw`，在其上叠加测量或绘制必须使用 `Element.DrawOver`。
 - **GPU 渲染与实时位图**：桌面端通过零 cgo 的 `purego` 驱动原生 GPU 后端（Windows Direct3D 11、macOS Metal、Linux/Android OpenGL/Vulkan 及 CPU 回退）。`(*ui.Bitmap).Update` 与 `UpdateYUV` 原地更新纹理而不重建视图（步幅为 `4*Width` 的 `*image.RGBA` 零拷贝上传且在下一次更新前须保持不变；半尺寸及更小缩放卸载到 `kyokai-core` 在后台完成，避免主线程逐帧 CPU 盒式滤波）。

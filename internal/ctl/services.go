@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
@@ -18,6 +19,8 @@ import (
 // ctlServices are the `ctl` commands for sign-in keys, tunnels and saved
 // service sign-ins, each parsing its own flags (doc/en-us/development.md).
 var ctlServices = map[string]func(args []string) error{
+	"id":                 ctlID,
+	"assistant":          ctlAssistant,
 	"keys":               ctlKeys,
 	"keys-generate":      ctlKeys,
 	"keys-remove":        ctlKeys,
@@ -48,6 +51,9 @@ func ctlWatchStatus(args []string) error {
 		return err
 	}
 	ids := list(*devices)
+	for i := range ids {
+		ids[i] = localapi.NormalizeDeviceID(ids[i])
+	}
 	if err := lease(ids); err != nil {
 		return err
 	}
@@ -68,7 +74,7 @@ func ctlWatchStatus(args []string) error {
 		for _, w := range resp.Status.Watching {
 			if w.Sample == nil || seen[w.DeviceID] == w.ReceivedAt {
 				if w.Sample == nil {
-					fmt.Printf("%s %s\n", w.DeviceID, w.State)
+					fmt.Printf("%s %s\n", localapi.FormatNodeID(w.DeviceID), w.State)
 				}
 				continue
 			}
@@ -79,7 +85,7 @@ func ctlWatchStatus(args []string) error {
 				gpu = fmt.Sprintf("%.0f%%", s.GPU.Usage)
 			}
 			fmt.Printf("%s %s  cpu %.0f%% of %d  memory %d/%d MiB  gpu %s  disk %d/%d GiB  net ↓%d ↑%d B/s  battery %v  up %ds  services %v\n",
-				w.DeviceID, w.State, s.CPU.Usage, s.CPU.Cores, s.Memory.Used>>20, s.Memory.Total>>20, gpu,
+				localapi.FormatNodeID(w.DeviceID), w.State, s.CPU.Usage, s.CPU.Cores, s.Memory.Used>>20, s.Memory.Total>>20, gpu,
 				s.Disk.Used>>30, s.Disk.Total>>30, s.Net.RxBps, s.Net.TxBps, s.Battery, s.UptimeS, s.Services)
 		}
 		time.Sleep(time.Second)
@@ -94,24 +100,171 @@ const stdinGrace = 2 * time.Second
 // servicePasswordEnv carries a service's password to `ctl credentials-set`.
 const servicePasswordEnv = "KYOKAI_SERVICE_PASSWORD"
 
+// ctlID prints this device's formatted 4x4 MyGo NodeID (or the legacy 9-digit
+// Kyokai 1.5 ID when --legacy is passed).
+func ctlID(args []string) error {
+	fs, socket := newFlags(args[0])
+	legacy := fs.Bool("legacy", false, "print the 9-digit Kyokai 1.5 compatibility ID instead of the 4x4 NodeID")
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	resp, err := localapi.NewClient(*socket).Do(context.Background(), localapi.Request{Type: localapi.RequestStatus})
+	if err != nil {
+		return err
+	}
+	st := resp.Status
+	if st == nil {
+		return errors.New("empty status")
+	}
+	if jsonOut {
+		return printJSON(map[string]string{
+			"device_id":         st.DeviceID,
+			"node_id":           st.NodeID,
+			"node_id_formatted": localapi.FormatNodeID(st.DeviceID),
+			"legacy_device_id":  st.LegacyDeviceID,
+		})
+	}
+	if *legacy {
+		if st.LegacyDeviceID == "" {
+			return errors.New("legacy device ID unavailable")
+		}
+		fmt.Println(localapi.FormatNodeID(st.LegacyDeviceID))
+		return nil
+	}
+	fmt.Println(localapi.FormatNodeID(st.DeviceID))
+	return nil
+}
+
+// ctlAssistant inspects or updates EasyTier MyGo App Network Assistant settings.
+func ctlAssistant(args []string) error {
+	fs, socket := newFlags(args[0])
+	enabled := fs.String("enabled", "", "connect via EasyTier MyGo App Network Assistant (true, false)")
+	keepLegacy := fs.String("keep-legacy-broadcast", "", "keep standalone desktop 1.5 hostname broadcast active when EasyTier MyGo shares the network (true, false)")
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	req := localapi.Request{Type: localapi.RequestAssistantStatus}
+	if *enabled != "" || *keepLegacy != "" {
+		settings := &localapi.AssistantSettings{}
+		if *enabled != "" {
+			v, err := parseBoolFlag("--enabled", *enabled)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", fs.Name(), err)
+				return errUsage
+			}
+			settings.UseAppAssistant = &v
+		}
+		if *keepLegacy != "" {
+			v, err := parseBoolFlag("--keep-legacy-broadcast", *keepLegacy)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", fs.Name(), err)
+				return errUsage
+			}
+			settings.KeepLegacyHostBroadcast = &v
+		}
+		req.Type = localapi.RequestNetworkAssistant
+		req.Assistant = settings
+	}
+	resp, err := localapi.NewClient(*socket).Do(context.Background(), req)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return printJSON(resp)
+	}
+	printAssistant(resp.Assistant)
+	return nil
+}
+
+// parseBoolFlag parses strict "true" or "false" CLI flag values.
+func parseBoolFlag(flagName, raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s wants true or false, got %q", flagName, raw)
+	}
+}
+
+// printAssistant prints a concise human-readable summary of AssistantStatus.
+func printAssistant(a *localapi.AssistantStatus) {
+	if a == nil {
+		fmt.Println("assistant unavailable")
+		return
+	}
+	fmt.Printf("enabled: %v\nkeep legacy host broadcast: %v\n", a.Enabled, a.KeepLegacyHostBroadcast)
+	switch {
+	case !a.Enabled:
+		fmt.Println("status: disabled")
+	case a.Connected:
+		fmt.Printf("status: connected\nhub node ID: %s\ndataplane: %s\n", localapi.FormatNodeID(a.HubNodeID), a.Dataplane)
+		if a.NetworkMode != "" {
+			fmt.Printf("network mode: %s\n", a.NetworkMode)
+		}
+		if a.AndroidNoVPNCoexistence {
+			fmt.Println("android no-vpn coexistence: true")
+		}
+		fmt.Printf("service registered: %v, wake lease active: %v\n", a.ServiceRegistered, a.LeaseActive)
+		for _, n := range a.SharedNetworks {
+			fmt.Printf("  network %s %q (%s): connected %v", n.Kind, n.Name, n.ID, n.Connected)
+			if n.SelfIPv4 != "" {
+				fmt.Printf(", ipv4 %s", n.SelfIPv4)
+			}
+			if n.ScopedDomain != "" {
+				fmt.Printf(", domain %s", n.ScopedDomain)
+			}
+			fmt.Println()
+		}
+		for _, p := range a.Peers {
+			if p.NodeID != "" {
+				fmt.Printf("  peer %s %q: kyokai %v", localapi.FormatNodeID(p.NodeID), p.DisplayName, p.HasKyokai)
+			} else {
+				fmt.Printf("  peer %q: kyokai %v", p.DisplayName, p.HasKyokai)
+			}
+			if len(p.NetworkKinds) > 0 {
+				fmt.Printf(", via %s", strings.Join(p.NetworkKinds, ","))
+			}
+			if p.RTTMS > 0 {
+				fmt.Printf(", %d ms", p.RTTMS)
+			}
+			fmt.Println()
+		}
+	default:
+		fmt.Println("status: not detected")
+	}
+	if len(a.DirectEndpoints) > 0 {
+		fmt.Printf("direct endpoints: %s\n", strings.Join(a.DirectEndpoints, ", "))
+	}
+	if a.Error != "" {
+		fmt.Printf("warning: %s\n", a.Error)
+	}
+}
+
 // ctlTunnel opens a tunnel to a device's own service and pipes it to
 // standard input and output, as OpenSSH's ProxyCommand expects:
 //
-//	ssh -o ProxyCommand="kyokai-svc ctl tunnel --device 482916735 --service ssh" user@host
+//	ssh -o ProxyCommand="kyokai tunnel --device 'e4a9 1c08 7b3d 2f10' --service ssh" user@host
 func ctlTunnel(args []string) error {
 	fs, socket := newFlags(args[0])
-	device := fs.String("device", "", "the Device ID")
+	device := fs.String("device", "", "the 4x4 NodeID, 9-digit legacy ID, or direct address")
 	address := fs.String("address", "", "the device's IP address or domain name, instead of the network")
 	service := fs.String("service", "ssh", "ssh, rdp or vnc")
 	listen := fs.String("listen", "", "serve the tunnel on this port of this computer's loopback (PORT or 127.0.0.1:PORT), one tunnel per connection, instead of standard input and output")
 	if err := parse(fs, args[1:]); err != nil {
 		return err
 	}
-	want := localapi.TunnelRequest{DeviceID: *device, Address: *address, Service: *service}
+	client := localapi.NewClient(*socket)
+	targetID, targetAddr, err := resolveConnectTarget(context.Background(), client, *device, *address)
+	if err != nil {
+		return err
+	}
+	want := localapi.TunnelRequest{DeviceID: targetID, Address: targetAddr, Service: *service}
 	if *listen != "" {
 		return serveTunnel(*socket, *listen, want)
 	}
-	conn, err := localapi.NewClient(*socket).Tunnel(context.Background(), want)
+	conn, err := client.Tunnel(context.Background(), want)
 	if err != nil {
 		return fmt.Errorf("no tunnel: %w", err)
 	}
@@ -143,7 +296,7 @@ func ctlCredentials(args []string) error {
 	if err := parse(fs, args[1:]); err != nil {
 		return err
 	}
-	req := localapi.Request{DeviceID: *device, Service: *service}
+	req := localapi.Request{DeviceID: localapi.NormalizeDeviceID(*device), Service: *service}
 	switch cmd {
 	case "credentials-set":
 		req.Type = localapi.RequestCredentialsSet

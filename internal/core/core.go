@@ -89,6 +89,8 @@ type Config struct {
 	StateDir string `json:"state_dir"`
 	// Profile keys the OS credential store entry of a development instance.
 	Profile string `json:"profile,omitempty"`
+	// NodeID supplies this device's deterministic 16-lowercase-hex MyGo NodeID.
+	NodeID string `json:"node_id,omitempty"`
 	// Hardware supplies the local maker and model. Omission keeps the ABI 11 probe.
 	Hardware *[2]string `json:"hardware,omitempty"`
 	// Agent, set when the engine is the privileged helper, is the kyokai-svc
@@ -106,13 +108,16 @@ type Config struct {
 
 // Status is the core's state as hosts show it; it never holds a secret.
 type Status struct {
-	Version       string `json:"version"`
-	ABI           int    `json:"abi"`
-	DeviceID      string `json:"device_id"`
-	Fingerprint   string `json:"fingerprint"`
-	PQFingerprint string `json:"pq_fingerprint,omitempty"`
-	RequirePQ     bool   `json:"require_pq,omitempty"`
-	StateDir      string `json:"state_dir"`
+	Version        string            `json:"version"`
+	ABI            int               `json:"abi"`
+	DeviceID       string            `json:"device_id"`
+	NodeID         string            `json:"node_id,omitempty"`
+	LegacyDeviceID string            `json:"legacy_device_id,omitempty"`
+	PromotedIDs    map[string]string `json:"promoted_ids,omitempty"`
+	Fingerprint    string            `json:"fingerprint"`
+	PQFingerprint  string            `json:"pq_fingerprint,omitempty"`
+	RequirePQ      bool              `json:"require_pq,omitempty"`
+	StateDir       string            `json:"state_dir"`
 	// Persistence is "os-store", "memory-only", "unreadable" or "denied"
 	// (macOS: the Keychain refused the key).
 	Persistence    string `json:"persistence"`

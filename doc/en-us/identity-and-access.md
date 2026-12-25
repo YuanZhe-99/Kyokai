@@ -1,6 +1,12 @@
 # Identity and access
 
-This document describes how Kyokai authenticates connecting devices, authorizes permissions, pins cryptographic identities, enforces post-quantum and Protected mode policies, and rate-limits failed logins. See [protocol.md](protocol.md) for wire framing and [security.md](security.md) for the encrypted secrets store.
+This document describes how Kyokai identifies devices, promotes legacy device records in place, authenticates connecting peers, authorizes permissions, pins cryptographic identities, enforces post-quantum and Protected mode policies, and rate-limits failed logins. See [protocol.md](protocol.md) for wire framing and [security.md](security.md) for the encrypted secrets store.
+
+## Device identifiers and automatic promotion
+
+- **Primary `4x4` Device ID (`NodeID`) and Settings-only legacy ID**: Main views, incoming host prompts, tray summaries, and CLI commands present the machine's deterministic 16-lowercase-hex **`4x4` Device ID** (formatted as `e4a9 1c08 7b3d 2f10`; [security.md](security.md#device-identity)). The Ed25519-derived **9-digit legacy Device ID** (`legacy_device_id`, e.g. `482 916 735`) remains stable in `secrets.bin` and appears read-only in **Settings** so un-upgraded controllers can still dial upgraded hosts without changing passwords or keys.
+- **Unified target parsing**: Single-box target inputs (`MyGo-Network/nodeid.ParseTarget`) and FFI validators accept `4x4` `NodeID`s (with spaces, hyphens, `mg:` prefix, or bare 16-hex), 9-digit legacy IDs, and direct IP/domain addresses (`host`, `host:port`, `[ipv6]:port`, `.local`, `.ts.net`, `.et.net`).
+- **Automatic in-place promotion**: Whenever a controller verifies a handshake (`session.connect` or `session.identify`) with a host whose Ed25519 `host_key` matches an existing `KnownHost` stored under a 9-digit `old_id` and proves a valid dual-signed `mygo_node_id = new_id`, `kyokai-core` atomically re-keys `known_hosts`, `saved.<id>`, and `saved_password.<id>` (and updates `trusted_devices`) from `old_id` to `new_id`, preserving `legacy_id` inside `KnownHost` so dialing by `new_id`, `old_id`, or direct address always hits one unified TOFU pin and saved SSH/RDP/VNC credential record. Status snapshots emit `promoted_ids` (`old_9d -> new_16hex`) so the GUI atomically migrates `gui.json` device preferences (`Viewers`, `ServiceViewers`, `Aliases`, `Uses`, `Terminals`, `KeyboardOS`, `DisplayProfiles`, `MobileRecentTargets`) in place.
 
 ## Passwords
 
@@ -80,7 +86,7 @@ Each device has a friendly name (up to 64 characters, defaulting to the computer
 
 - Toward **pinned** hosts, a controller asking without a password or offering a sign-in key sends full `About` in encrypted `client_hello`; toward **unpinned** hosts, `client_hello` sends only the friendly name (`About::name_only`), withholding hardware/OS metadata until authentication succeeds.
 - For password-only logins, full `About` travels in `login` once a slot unlocks; hosts return `About` in an accepting `verdict`.
-- EasyTier hostnames remain `Kyokai-<Device ID>`. Enabling **Show in my networks** (`publish` in `device.json`, off by default) includes the friendly name alone (no hardware or OS fields) in `host_hello`, allowing joined peers to read verified names in memory (`net::Names`, refreshed every 5 minutes) before connecting.
+- EasyTier hostnames on standalone nodes remain `Kyokai-<9-digit legacy ID>` (`16` ASCII bytes) so legacy controllers continue discovering hosts without breakage, while upgraded controllers resolve `4x4` `NodeID`s via App Network Assistant discovery, cached `KnownHost.legacy_id` mappings, or parallel 1-RTT `session.identify` probes ([networking.md](networking.md)). Enabling **Show in my networks** (`publish` in `device.json`, off by default) includes the friendly name alone (no hardware or OS fields) in `host_hello`, allowing joined peers to read verified names in memory (`net::Names`, refreshed every 5 minutes) before connecting.
 - Received metadata is sanitized (control characters and bidi overrides stripped, fields truncated to 64 characters) and always displayed beside—never instead of—the Device ID. Users can also set local-only display aliases in `gui.json` (**Rename…**).
 
 ## Protected mode
@@ -93,7 +99,7 @@ Each device has a friendly name (up to 64 characters, defaulting to the computer
 
 ## Identity backup, restore and reset
 
-An identity backup exports the Ed25519 and ML-DSA-65 device keys, OPAQUE server key and permanent password record, trusted devices, and known hosts as JSON encrypted with XChaCha20-Poly1305 under an Argon2id key (64 MiB, 3 passes) derived from a user passphrase of at least 10 characters. Restoring validates and decrypts the entire document before writing; resetting discards those records and generates a fresh Device ID. Both immediately rebuild the core, ending live sessions and reconnecting networks. EasyTier network settings are not included in identity backups.
+An identity backup exports the Ed25519 and ML-DSA-65 device keys, OPAQUE server key and permanent password record, trusted devices, and known hosts as JSON encrypted with XChaCha20-Poly1305 under an Argon2id key (64 MiB, 3 passes) derived from a user passphrase of at least 10 characters. Restoring validates and decrypts the entire document before writing; resetting discards those records and generates fresh cryptographic identity keys (rotating the 9-digit legacy compatibility ID while the OS-derived `4x4` Device ID remains deterministic). Both immediately rebuild the core, ending live sessions and reconnecting networks. EasyTier network settings are not included in identity backups.
 
 ## Unattended access
 
@@ -116,4 +122,4 @@ Host serving posture follows the active run mode ([run-modes.md](run-modes.md)):
 | Active status watchers on a host | 16 maximum (separate from desktop and tunnel sessions); excess requests receive `busy` |
 | Pending host confirmations | 4 maximum (1 per controller key); excess requests receive `busy` |
 
-The embedded EasyTier backend tracks source counters per `(network, source virtual IP)` as well as by authenticated controller device key (connections by address use their own scope). Official EasyTier cores forward inbound sessions over `127.0.0.1`, sharing one loopback source counter for unpinned peers while enforcing independent per-key limits for pinned devices ([networking.md](networking.md)).
+The embedded EasyTier backend tracks source counters per `(network, source virtual IP)` as well as by authenticated controller device key (connections by address and direct App Network Assistant TUN routes use their own scope). Official EasyTier cores and userspace App Network Assistant inbound relays forward sessions over `127.0.0.1`, sharing one loopback source counter for unpinned peers while enforcing independent per-key limits for pinned devices ([networking.md](networking.md)).

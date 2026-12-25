@@ -31,11 +31,11 @@ Kyokai 将无特权的用户界面与网络及会话管理清晰分离：原生 
 |---|---|
 | `cmd/kyokai`、`cmd/kyokai-svc`、`cmd/kyokai-cli` | 图形界面、后台引擎/特权助手/会话代理以及命令行客户端的入口。 |
 | `internal/gui`、`internal/gui/winpartial` | 响应式 MyGo 桌面与 Android 界面、窗口与分屏外壳、托盘快捷面板、查看器、SSH 终端与 SFTP/SCP 文件面板、多显示器 Profile 及 Windows ARM64 D3D11 局部重绘防护。 |
-| `internal/engine`、`internal/localapi`、`internal/ctl` | 引擎宿主、基于 `AF_UNIX` 的版本化 NDJSON 本地 API、对端凭据鉴权、存储迁移及命令行实现。 |
-| `internal/core`、`internal/androidhost` | 桌面端零 cgo 的 `purego` `kyokai-core` 绑定；Android 原生 Kotlin + Cgo 模块（Keystore、前台服务、NDK `AMediaCodec`、Opus 音频、剪贴板图片、Material You、触控路由与折叠屏铰链姿态）。 |
+| `internal/engine`、`internal/localapi`、`internal/ctl` | 引擎宿主（`MyGo-Network` 统一 `4x4` `NodeID`、EasyTier MyGo 组网助手 `mygo-netbridge/v1` 客户端、SOCKS5/回环桥接、`arbitrator` 重复组网仲裁、`netaddr` 过滤代理网卡的地址解析）、基于 `AF_UNIX` 的版本化 NDJSON 本地 API、对端凭据鉴权、存储迁移及命令行实现。 |
+| `internal/core`、`internal/androidhost` | 桌面端零 cgo 的 `purego` `kyokai-core` 绑定；Android 原生 Kotlin + Cgo 模块（Keystore、`MyGoIdentityProvider` `NodeID` 共识、`MyGoBridgeClient` Binder `Os.socketpair` 桥接、前台服务、NDK `AMediaCodec`、Opus 音频、剪贴板图片、Material You、触控路由与折叠屏铰链姿态）。 |
 | `internal/helper`、`internal/bundlesig`、`internal/fsutil`、`internal/cores`、`internal/version` | 跨平台特权助手注册（Windows SCM、macOS `launchd`、Linux `systemd`）、签名组件包校验、原子文件工具、官方 EasyTier 内核下载及统一版本号。 |
 | `internal/remotedesk`、`internal/rdp/...`、`internal/rfb/...`、`internal/bgra`、`internal/outbox`、`internal/exceptions` | 统一远程桌面会话层，以及引入的 RDP、VNC 与 Apple 高性能屏幕共享客户端。 |
-| `core/kyokai-core` | 共享 Rust 核心库（`cdylib` + `rlib`）：C ABI、机密存储、Ed25519 + ML-DSA-65 身份、OPAQUE 与密钥认证、Noise XX + ML-KEM-1024 会话、QUIC-BBR / KCP-Turbo / TCP 传输、EasyTier 节点、采集与编解码（`mf`、`vt`、`va`、`ff`、`soft`、`convert`）、音频（`audio`、`opus`、`aac_eld`）、输入与键盘抓取、NanoKVM USB（`kvm`）、服务隧道（`tunnel`）、主机状态（`system`、`watch`）、会话代理 IPC（`agent`）、显示模式（`display_mode`）与诊断（`diag`）。 |
+| `core/kyokai-core` | 共享 Rust 核心库（`cdylib` + `rlib`）：C ABI、机密存储、带双签 `4x4` `mygo_node_id` 与旧版 9 位原位升级的 Ed25519 + ML-DSA-65 身份、OPAQUE 与密钥认证、Noise XX + ML-KEM-1024 会话、QUIC-BBR / KCP-Turbo / TCP + SOCKS5 TCP/UDP（`socks5`）传输、EasyTier 节点、采集与编解码（`mf`、`vt`、`va`、`ff`、`soft`、`convert`）、音频（`audio`、`opus`、`aac_eld`）、输入与键盘抓取、NanoKVM USB（`kvm`）、服务隧道（`tunnel`）、主机状态（`system`、`watch`）、会话代理 IPC（`agent`）、显示模式（`display_mode`）与诊断（`diag`）。 |
 | `core/third_party/*` | 引入的 `rustdesk-codec`（静态 `libvpx`/`libaom`）、`rustdesk-dxgi`（Windows DXGI/GDI 采集与 GPU 缩放）、`rustdesk-qos`（视频 QoS）、`smoltcp`（针对弱网修改的 TCP/IP 栈）及 `thunk-noop`（保持 Windows 静态 CRT 链接的空替代）。 |
 
 ## FFI
@@ -48,7 +48,7 @@ Windows 上通过 `LoadLibraryEx(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY
 |---|---|
 | `kyokai_abi_version() -> u32` | 返回 ABI 版本号 `11`；宿主拒绝版本不匹配的核心库。 |
 | `kyokai_decoder_available(codec, len) -> i32` | 查询当前平台是否具备 `"h264"`、`"hevc"`、`"opus"`、`"aac-eld"` 等解码器（`1` / `0`）。 |
-| `kyokai_start(json, len, *out, *out_len) -> i32` | 使用 `{version, state_dir, profile?, hardware?, agent?, helper_key?, master_key?, cache_dir?}` 启动核心。桌面端传入 `hardware`（`[厂商, 型号]`）；Linux root 助手传入 `helper_key`；Android 传入 `master_key` 与 `cache_dir`。 |
+| `kyokai_start(json, len, *out, *out_len) -> i32` | 使用 `{version, state_dir, profile?, node_id?, hardware?, agent?, helper_key?, master_key?, cache_dir?}` 启动核心。引擎传入 `node_id`（`16` 位小写十六进制）；桌面端传入 `hardware`（`[厂商, 型号]`）；Linux root 助手传入 `helper_key`；Android 传入 `master_key` 与 `cache_dir`。 |
 | `kyokai_call(json, len, *out, *out_len) -> i32` | 并发分发 `{method, params}`，慢速操作（每 2 秒刷新一次的网络快照、密钥派生、OPAQUE 密码设置、签名、权限检查、钥匙串弹窗）不持有核心全局锁；`kyokai_stop` 会等待在途调用结束。 |
 | `kyokai_free(ptr, len)` | 释放核心返回的响应缓冲区。 |
 | `kyokai_stop()` | 有序结束所有活动会话（发送 `bye` 并最多等待 1 秒），随后释放并清零所有内存状态与机密。 |
@@ -68,14 +68,14 @@ Windows 上通过 `LoadLibraryEx(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY
 | `kyokai_pointer_read(dx, dy) -> i32` | 读取并清零锁定期间累计的像素级相对位移 `(dx, dy)`。 |
 | `kyokai_privacy_request(name, len) -> i32` | 在当前图形界面进程中向 macOS 请求 `screen` 或 `accessibility` 隐私权限（`1` 已授予、`0` 未完成、`-1` 不支持）。 |
 
-`kyokai_call` 暴露的核心 RPC 方法涵盖状态查询（支持 `separate_networks` 选项的 `status`）、密码管理（`password.reveal`、`password.regenerate`、`password.set_permanent`、`password.forget_saved`）、网络与传输（`network.get`、`network.set`、`network.profiles`、`network.profile.set`、`network.profile.remove`、`network.direct`、`network.latency_first`、`network.transport`、`network.udp_fec`、`network.restart`、`network.backend`）、会话与访问控制（`session.connect`、`session.identify`、`session.close`、`sessions.close_controllers`、`request.decide`、`trusted.list`、`trusted.remove`、`host.forget`、`device.remove`、`device.set_name`、`access.settings`、`access.password_grants`、`access.history`、`protect.set`、`host.serve`）、密钥与凭据（`keys.list`、`keys.add`、`keys.remove`、`keys.sign`、`authorized.list`、`authorized.add`、`authorized.set`、`authorized.remove`、`credentials.get`、`credentials.set`、`credentials.forget`）、隧道与路径（`tunnel.open`、`tunnel.wait`、`routes.set`、`routes.probe`、`watch.set`）、身份与存储迁移（`identity.export`、`identity.import`、`identity.reset`、`store.export`、`store.import`、`store.clear`、`store.start_over`）、宿主采集/音频/NanoKVM/权限（`capture.show`、`input.kyokai`、`kyokai.shown`、`sound.source`、`sound.devices`、`nanokvm.devices`、`permission.request`、`agent.restart`）以及旧版清理（`ai.legacy.clear`）。
+`kyokai_call` 暴露的核心 RPC 方法涵盖状态查询（支持 `separate_networks` 选项的 `status`，返回 `device_id`、`node_id`、`legacy_device_id` 与 `promoted_ids`）、密码管理（`password.reveal`、`password.regenerate`、`password.set_permanent`、`password.forget_saved`）、网络、组网助手与传输（`network.get`、`network.set`、`network.profiles`、`network.profile.set`、`network.profile.remove`、`network.direct`、`network.latency_first`、`network.transport`、`network.udp_fec`、`network.restart`、`network.backend`、`assistant.sync`、`assistant.routes`）、会话与访问控制（`session.connect`、`session.identify`、`session.close`、`sessions.close_controllers`、`request.decide`、`trusted.list`、`trusted.remove`、`host.forget`、`device.remove`、`device.set_name`、`access.settings`、`access.password_grants`、`access.history`、`protect.set`、`host.serve`）、密钥与凭据（`keys.list`、`keys.add`、`keys.remove`、`keys.sign`、`authorized.list`、`authorized.add`、`authorized.set`、`authorized.remove`、`credentials.get`、`credentials.set`、`credentials.forget`）、隧道与路径（`tunnel.open`、`tunnel.wait`、`routes.set`、`routes.probe`、`watch.set`）、身份与存储迁移（`identity.set_node_id`、`identity.export`、`identity.import`、`identity.reset`、`store.export`、`store.import`、`store.clear`、`store.start_over`）、宿主采集/音频/NanoKVM/权限（`capture.show`、`input.kyokai`、`kyokai.shown`、`sound.source`、`sound.devices`、`nanokvm.devices`、`permission.request`、`agent.restart`）以及旧版清理（`ai.legacy.clear`）。
 
 ## 本地 API
 
 - **传输层**：基于 `AF_UNIX` 套接字（含 Windows）的按行分隔 JSON。路径位于 `%TEMP%\kyokai\engine.sock`（Windows）、`$TMPDIR/kyokai-<uid>/engine.sock`（macOS）或 `$XDG_RUNTIME_DIR/kyokai/engine.sock`（Linux，未设置时回退用户缓存目录，绝不使用共享 `/tmp`）。具名配置使用 `engine-<profile>.sock`，可通过 `KYOKAI_SOCKET` 覆盖。
 - **协议版本（`ProtocolVersion = 2`）**：每个请求携带 `"version": 2`，枚举以可读字符串传输。新增可选字段或请求类型保持版本 2 向后兼容；变更既有字段语义时递增 `ProtocolVersion`。
 - **对端凭据鉴权与作用域**：`MyGo-Helper/localipc` 校验套接字路径与内核对端凭据（Windows 为 `SIO_AF_UNIX_GETPEERPID` 与进程令牌 SID/提权/完整性级别，macOS 为 `LOCAL_PEERCRED`，Linux 为 `SO_PEERCRED` 与 `SO_PEERGROUPS`，Android 为应用 UID），绝不轻信请求体。Kyokai 在分发前将每个请求（含流式请求）映射到最小权限作用域，默认拒绝未知请求。高敏感的所有者/操作者专属请求（`keys.sign`、`credentials.get`、`logs.read`、身份或存储导入/导出/重置/清空、`secrets.start_over`、`helper.remove`、`shutdown`）绝不向 `kyokai` 用户组开放（`localapi.IsOwner`）。
-- **状态投影与推送**：刷新状态时，Go 引擎启用 `separate_networks` 向核心请求原始分网络快照并在 Go 层按配置顺序汇总公开视图（完全平局时保留首个设备，仅用于展示，路由选择仍由核心负责），将 `pq_fingerprint` 与 `require_pq` 一致透传给 `status` 与 `session.attach`，并在启动时提供本机硬件厂商与型号。每个引擎由单个生产者合并推送（变更防抖 100 ms、附着期间 500 ms 节拍），向 `session.attach` 交付最新快照而不被慢客户端阻塞。
+- **状态投影与推送**：刷新状态时，Go 引擎启用 `separate_networks` 向核心请求原始分网络快照，融合组网助手实时状态（`network.assistant`、`assistant.status`、`Status.Assistant`）与逐配置仲裁标记（`delegated_to_assistant`、`legacy_broadcast_active`），在 Go 层按配置顺序汇总公开视图（完全平局时保留首个设备，仅用于展示，路由选择仍由核心负责），将 `node_id`、`legacy_device_id`、`promoted_ids`、`pq_fingerprint` 与 `require_pq` 一致透传给 `status` 与 `session.attach`，并在启动时提供本机硬件厂商与型号。每个引擎由单个生产者合并推送（变更防抖 100 ms、附着期间 500 ms 节拍），向 `session.attach` 交付最新快照而不被慢客户端阻塞。
 - **流式端点**：
   - `session.attach`：持久连接，在状态变化时推送最新快照。
   - `session.media`（`{id}`）：用于实时桌面与 NanoKVM 会话的双向长度前缀二进制流（视频帧、统计、编码清单、包 13 剪贴板历史、包 15 输入暂停状态、包 17 多显示器帧 `[17, stream, flags, time u64, data]` 以及包括仅限本地的 `clipboard-use` 在内的控制消息）。严格执行 `localapi.MaxPacket`（含头部 32 MiB，与线缆重组上限 `MAX_FRAME_BYTES` 32 MiB − 64 B 对齐），同时核心对多流并发重组设 48 MiB 上限、控制端队列设 64 MiB 上限。
@@ -92,6 +92,7 @@ Windows 上通过 `LoadLibraryEx(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY
 | `%APPDATA%\Kyokai\`（Windows）/ `~/Library/Application Support/Kyokai/`（macOS）/ `$XDG_DATA_HOME/kyokai/` 或 `~/.local/share/kyokai/`（Linux）/ 应用数据目录（Android） | 用户状态目录（具名配置为 `Kyokai-<profile>`；特权助手使用系统级数据目录，见 [run-modes.md](run-modes.md)） |
 | `secrets.bin` | 加密机密存储（[security.md](security.md)） |
 | `device.json` | 友好名称与 `publish` 网络可见性开关 |
+| `assistant.json` | 不含密钥的组网助手设置（`use_app_assistant`、`keep_legacy_host_broadcast`） |
 | `moved.json` | 运行方式迁移标记；存在时引擎保持驻留且不新建身份（[run-modes.md](run-modes.md)） |
 | `master.key`（Windows）/ `master.cred`（Linux 助手） | 受保护的主密钥密文（Windows DPAPI、Linux 助手 `systemd-creds`；macOS 存钥匙串、Linux 用户态存密钥环、Android 存 Keystore） |
 | `gui.json` | 非敏感界面偏好、本机设备别名、按设备记忆的查看器配置、终端外观与多显示器 Profile |

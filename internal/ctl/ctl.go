@@ -26,6 +26,7 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/helper"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
+	"github.com/YuanZhe-99/MyGo-Network/nodeid"
 )
 
 // networkSecretEnv carries the network secret to `ctl network-set` and
@@ -206,7 +207,7 @@ func run(args []string) error {
 	tomlFile := fs.String("toml-file", "", "network-profile: a file with the official core's own options for the network (EasyTier chosen)")
 	easytier := fs.String("easytier", "", "network-backend: the official EasyTier core's tag (empty: Kyokai Network)")
 	tag := fs.String("tag", "", "core-install: the EasyTier release to download")
-	device := fs.String("device", "", "connect, forget, remove, route-add, route-remove, route-prefer: the Device ID")
+	device := fs.String("device", "", "connect, forget, remove, route-add, route-remove, route-prefer: the 4x4 NodeID, 9-digit legacy ID, or (connect) direct address")
 	want := fs.String("want", localapi.PermViewScreen+","+localapi.PermControlInput, "connect: the permissions to ask for")
 	grant := fs.String("grant", "", "allow: the permissions to grant (default: all asked for); password-grants: what a correct password grants without asking (empty: none)")
 	id := fs.Uint64("id", 0, "close, allow, deny, screenshot, watch: the session or request id")
@@ -256,7 +257,7 @@ func run(args []string) error {
 	case "watch":
 		return watch(*socket, *id, time.Duration(*seconds)*time.Second, *snapshot, *quality, *fpsCap, *codec, *click, *typed, *keys, *keysEvery, *actions, *display)
 	}
-	req := localapi.Request{Type: requests[cmd], ID: *id, Key: *key, DeviceID: *device, Address: *address}
+	req := localapi.Request{Type: requests[cmd], ID: *id, Key: *key, DeviceID: localapi.NormalizeDeviceID(*device), Address: *address}
 	client := localapi.NewClient(*socket)
 	// The secrets come from the environment, never from the command line,
 	// where other processes could read them.
@@ -362,7 +363,11 @@ func run(args []string) error {
 		if !ok {
 			return fmt.Errorf("set %s to the host's password (empty asks without one)", passwordEnv)
 		}
-		req.Connect = &localapi.ConnectRequest{DeviceID: *device, Password: p, Want: list(*want), Address: *address}
+		targetID, targetAddr, err := resolveConnectTarget(context.Background(), client, *device, *address)
+		if err != nil {
+			return err
+		}
+		req.Connect = &localapi.ConnectRequest{DeviceID: targetID, Password: p, Want: list(*want), Address: targetAddr}
 	case "backup", "restore":
 		p, ok := secret(passphraseEnv)
 		if !ok || *file == "" {
@@ -377,7 +382,7 @@ func run(args []string) error {
 			req.Backup.Document = string(doc)
 		}
 	case "route-add", "route-remove", "route-prefer":
-		req.Routes = &localapi.RoutesChange{DeviceID: *device}
+		req.Routes = &localapi.RoutesChange{DeviceID: localapi.NormalizeDeviceID(*device)}
 		switch cmd {
 		case "route-add":
 			req.Routes.Add = *address
@@ -435,10 +440,17 @@ func run(args []string) error {
 		if resp.Networks.EasyTier != "" {
 			backend = "EasyTier " + resp.Networks.EasyTier
 		}
-		fmt.Printf("direct paths: %v\nrunning on: %s\n", resp.Networks.Direct, backend)
+		fmt.Printf("direct paths: %v\nrunning on: %s\napp network assistant: %v (keep legacy host broadcast: %v)\n",
+			resp.Networks.Direct, backend, resp.Networks.UseAppAssistant, resp.Networks.KeepLegacyHostBroadcast)
 		for _, p := range resp.Networks.Profiles {
-			fmt.Printf("network %s %q: name %q, servers %s, secret set: %v (weak: %v), joined: %v\n",
-				p.ID, p.Label, p.Name, strings.Join(p.Servers, ", "), p.HasSecret, p.WeakSecret, p.Joined)
+			extra := ""
+			if p.DelegatedToAssistant {
+				extra = " [delegated to EasyTier MyGo]"
+			} else if p.LegacyBroadcastActive {
+				extra = " [legacy broadcast active]"
+			}
+			fmt.Printf("network %s %q: name %q, servers %s, secret set: %v (weak: %v), joined: %v%s\n",
+				p.ID, p.Label, p.Name, strings.Join(p.Servers, ", "), p.HasSecret, p.WeakSecret, p.Joined, extra)
 			if len(p.Options) > 0 {
 				fmt.Printf("  EasyTier options: %s\n", strings.Join(p.Options, ", "))
 			}
@@ -452,7 +464,7 @@ func run(args []string) error {
 			fmt.Println("releases not listed:", resp.Cores.Error)
 		}
 	case resp.DeviceID != "":
-		fmt.Println("device", resp.DeviceID)
+		fmt.Println("device", localapi.FormatNodeID(resp.DeviceID))
 	case resp.Failure != "":
 		return fmt.Errorf("no device there: %s", resp.Failure)
 	case resp.Password != "":
@@ -467,7 +479,7 @@ func run(args []string) error {
 		fmt.Println("session", resp.ID)
 	case req.Type == localapi.RequestTrustedList:
 		for _, t := range resp.Trusted {
-			fmt.Printf("%s %q  %s  %s\n", t.DeviceID, t.About.Name, strings.Join(t.Granted, ","), t.Key)
+			fmt.Printf("%s %q  %s  %s\n", localapi.FormatNodeID(t.DeviceID), t.About.Name, strings.Join(t.Granted, ","), t.Key)
 		}
 	default:
 		fmt.Println("ok")
@@ -486,10 +498,53 @@ func list(s string) []string {
 	return out
 }
 
+// resolveConnectTarget classifies a CLI --device / --address pair via
+// MyGo-Network/nodeid.ParseTarget. When the target is a direct address without
+// a known Device ID, it runs session.identify first to obtain the answering ID.
+func resolveConnectTarget(ctx context.Context, client *localapi.Client, rawDevice, rawAddress string) (deviceID, address string, err error) {
+	address = strings.TrimSpace(rawAddress)
+	rawDevice = strings.TrimSpace(rawDevice)
+	if rawDevice != "" {
+		target, perr := nodeid.ParseTarget(rawDevice)
+		if perr != nil {
+			return "", "", perr
+		}
+		switch target.Kind {
+		case nodeid.KindNodeID:
+			deviceID = target.NodeID.Hex()
+		case nodeid.KindLegacyKyokaiID:
+			deviceID = target.LegacyID
+		case nodeid.KindAddress:
+			if address == "" {
+				address = target.Address
+			}
+		}
+	}
+	if deviceID == "" && address != "" {
+		resp, ierr := client.Do(ctx, localapi.Request{Type: localapi.RequestIdentify, Address: address})
+		if ierr != nil {
+			return "", "", ierr
+		}
+		if resp.DeviceID == "" {
+			if resp.Failure != "" {
+				return "", "", fmt.Errorf("no device at %s: %s", address, resp.Failure)
+			}
+			return "", "", fmt.Errorf("no device at %s", address)
+		}
+		deviceID = resp.DeviceID
+	}
+	return deviceID, address, nil
+}
+
 // printStatus writes the engine's status for people and scripts.
 func printStatus(s *localapi.Status) {
-	fmt.Printf("version %s (ABI %d), run mode %s\ndevice ID %s\nfingerprint %s\nstate %s (secrets: %s)\npermanent password %v\npassword grants %s\n",
-		s.Version, s.ABI, s.RunMode, s.DeviceID, s.Fingerprint, s.StateDir, s.Persistence, s.PermanentPassword, strings.Join(s.PasswordGrants, ","))
+	fmt.Printf("version %s (ABI %d), run mode %s\ndevice ID %s\n",
+		s.Version, s.ABI, s.RunMode, localapi.FormatNodeID(s.DeviceID))
+	if s.LegacyDeviceID != "" && s.LegacyDeviceID != s.DeviceID {
+		fmt.Printf("legacy ID %s\n", localapi.FormatNodeID(s.LegacyDeviceID))
+	}
+	fmt.Printf("fingerprint %s\nstate %s (secrets: %s)\npermanent password %v\npassword grants %s\n",
+		s.Fingerprint, s.StateDir, s.Persistence, s.PermanentPassword, strings.Join(s.PasswordGrants, ","))
 	if s.PQFingerprint != "" {
 		fmt.Printf("post-quantum fingerprint %s\n", s.PQFingerprint)
 	}
@@ -499,6 +554,28 @@ func printStatus(s *localapi.Status) {
 	fmt.Printf("name %q (chosen %q), %s %s, %s\n", s.About.Name, s.Name, s.About.Maker, s.About.Model, s.About.OS)
 	if p := s.Permissions; p != nil {
 		fmt.Printf("permissions screen %v, accessibility %v, keychain %v\n", p.Screen, p.Accessibility, p.Keychain)
+	}
+	if a := s.Assistant; a != nil {
+		switch {
+		case !a.Enabled:
+			fmt.Println("assistant disabled")
+		case a.Connected:
+			extra := ""
+			if a.AndroidNoVPNCoexistence {
+				extra = ", android no-vpn coexistence"
+			}
+			fmt.Printf("assistant connected (hub %s, dataplane %s, %d shared networks%s)\n",
+				localapi.FormatNodeID(a.HubNodeID), a.Dataplane, len(a.SharedNetworks), extra)
+			for _, sn := range a.SharedNetworks {
+				fmt.Printf("  shared %s %q (%s): connected %v", sn.Kind, sn.Name, sn.ID, sn.Connected)
+				if sn.SelfIPv4 != "" {
+					fmt.Printf(", ip %s", sn.SelfIPv4)
+				}
+				fmt.Println()
+			}
+		default:
+			fmt.Println("assistant enabled (not detected)")
+		}
 	}
 	n := s.Network
 	fmt.Printf("network %s", n.State)
@@ -513,12 +590,25 @@ func printStatus(s *localapi.Status) {
 	}
 	fmt.Println()
 	for _, d := range n.Devices {
-		fmt.Printf("  device %s  %s  %d ms\n", d.DeviceID, d.Path, d.LatencyMS)
+		src := ""
+		if d.Source == "assistant" {
+			if d.NetworkKind != "" {
+				src = "  [assistant/" + d.NetworkKind + "]"
+			} else {
+				src = "  [assistant]"
+			}
+		}
+		fmt.Printf("  device %s  %s  %d ms%s\n", localapi.FormatNodeID(d.DeviceID), d.Path, d.LatencyMS, src)
 	}
 	for _, each := range n.Networks {
 		fmt.Printf("  network %s %q: %s", each.ID, each.Label, each.State)
 		if each.Error != "" {
 			fmt.Printf(": %s", each.Error)
+		}
+		if each.DelegatedToAssistant {
+			fmt.Printf(" (delegated to EasyTier MyGo)")
+		} else if each.LegacyBroadcastActive {
+			fmt.Printf(" (legacy broadcast active)")
 		}
 		if each.Address != "" {
 			fmt.Printf(", address %s", each.Address)
@@ -552,10 +642,10 @@ func printStatus(s *localapi.Status) {
 	}
 	for _, r := range s.Requests {
 		fmt.Printf("request %d  from %s %q  wants %s  known %v  new key %v  password %v  key %q  service %q\n",
-			r.ID, r.DeviceID, r.About.Name, strings.Join(r.Want, ","), r.Known, r.NewKey, r.Password, r.Key, r.Service)
+			r.ID, localapi.FormatNodeID(r.DeviceID), r.About.Name, strings.Join(r.Want, ","), r.Known, r.NewKey, r.Password, r.Key, r.Service)
 	}
 	for _, r := range s.Recent {
-		fmt.Printf("recent %s %q  %s %s  saved %+v  features %s\n", r.DeviceID, r.About.Name, r.About.Maker, r.About.Model, r.Saved, strings.Join(r.Features, ","))
+		fmt.Printf("recent %s %q  %s %s  saved %+v  features %s\n", localapi.FormatNodeID(r.DeviceID), r.About.Name, r.About.Maker, r.About.Model, r.Saved, strings.Join(r.Features, ","))
 		if r.Prefer != "" {
 			fmt.Printf("  route chosen: %s\n", r.Prefer)
 		}
@@ -571,15 +661,18 @@ func printStatus(s *localapi.Status) {
 		}
 	}
 	for _, w := range s.Watchers {
-		fmt.Printf("watcher %s %q  since %d\n", w.DeviceID, w.About.Name, w.Since)
+		fmt.Printf("watcher %s %q  since %d\n", localapi.FormatNodeID(w.DeviceID), w.About.Name, w.Since)
 	}
 	for _, x := range s.Sessions {
-		fmt.Printf("session %d  %s  %s %q  %s", x.ID, x.Role, x.DeviceID, x.Peer.Name, x.State)
+		fmt.Printf("session %d  %s  %s %q  %s", x.ID, x.Role, localapi.FormatNodeID(x.DeviceID), x.Peer.Name, x.State)
 		if len(x.Failure) > 0 && string(x.Failure) != "null" {
 			fmt.Printf("  %s", x.Failure)
 		}
 		if len(x.Granted) > 0 {
 			fmt.Printf("  granted %s", strings.Join(x.Granted, ","))
+		}
+		if x.RouteKind != "" {
+			fmt.Printf("  via %s", x.RouteKind)
 		}
 		if x.State == "connected" {
 			if x.PQ {
@@ -983,7 +1076,7 @@ func devices(socket string) error {
 		return printJSON(recent)
 	}
 	for _, r := range recent {
-		fmt.Printf("%s %q  %s  last %s\n", r.DeviceID, r.About.Name, r.About.OS, time.Unix(r.Last, 0).Format(time.DateTime))
+		fmt.Printf("%s %q  %s  last %s\n", localapi.FormatNodeID(r.DeviceID), r.About.Name, r.About.OS, time.Unix(r.Last, 0).Format(time.DateTime))
 		prefer := r.Prefer
 		if prefer == "" {
 			prefer = "auto"

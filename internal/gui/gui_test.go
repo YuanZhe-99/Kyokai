@@ -98,9 +98,13 @@ func demoApp(t *testing.T) *App {
 	a.prefs.StoresUnified = version.Version // skip storesChanged background setPrefs racing t.TempDir() on macOS
 	a.connected = true
 	a.status = &localapi.Status{
-		Version: "0.1.0", ABI: 1, DeviceID: "482916735",
-		Fingerprint: "59c68587466e421ef9a0ec25d8136406b3f5b36882c243f989c273b41cb82b99",
-		StateDir:    `C:\Users\demo\AppData\Roaming\Kyokai`, RunMode: "user", Persistence: "os-store",
+		Version: "0.1.0", ABI: 1,
+		DeviceID:       "e4a91c087b3d2f10",
+		NodeID:         "e4a91c087b3d2f10",
+		LegacyDeviceID: "482916735",
+		Assistant:      &localapi.AssistantStatus{Enabled: true, KeepLegacyHostBroadcast: true},
+		Fingerprint:    "59c68587466e421ef9a0ec25d8136406b3f5b36882c243f989c273b41cb82b99",
+		StateDir:       `C:\Users\demo\AppData\Roaming\Kyokai`, RunMode: "user", Persistence: "os-store",
 		PasswordSerial: 7, Started: time.Date(2026, 10, 16, 9, 30, 0, 0, time.Local),
 	}
 	return a
@@ -1873,16 +1877,29 @@ func TestRemoveNetworkReturns(t *testing.T) {
 	}
 }
 
-// TestConnectTarget reads Connect's field as a Device ID or an address.
+// TestConnectTarget reads Connect's field as a unified 4x4 NodeID, a legacy
+// 9-digit Kyokai ID, or an IP / domain address.
 func TestConnectTarget(t *testing.T) {
 	for _, c := range []struct{ in, device, address string }{
+		{"e4a9 1c08 7b3d 2f10", "e4a91c087b3d2f10", ""},
+		{"e4a9-1c08-7b3d-2f10", "e4a91c087b3d2f10", ""},
+		{"mg:e4a91c087b3d2f10", "e4a91c087b3d2f10", ""},
+		{"MG:E4A9 1C08 7B3D 2F10", "e4a91c087b3d2f10", ""},
+		{"e4a91c087b3d2f10", "e4a91c087b3d2f10", ""},
+		{"0000 0000 0000 0000", "", ""},
+		{"mg:nothex", "", ""},
 		{"482 916 735", "482916735", ""},
+		{"482-916-735", "482916735", ""},
 		{"482916735", "482916735", ""},
 		{"48291673", "", ""},
 		{"", "", ""},
 		{" 192.168.1.20 ", "", "192.168.1.20"},
 		{"office.example.org:47312", "", "office.example.org:47312"},
+		{"macstudio.local", "", "macstudio.local"},
+		{"host.tail123.ts.net", "", "host.tail123.ts.net"},
+		{"node.home.et.net", "", "node.home.et.net"},
 		{"fe80::1", "", "fe80::1"},
+		{"[fe80::1]:47310", "", "[fe80::1]:47310"},
 		{"100.101.102.103", "", "100.101.102.103"},
 	} {
 		device, address := parseTarget(c.in)

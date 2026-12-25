@@ -564,7 +564,8 @@ func settingsHits() []settingsHit {
 		{pageAccess, L.WatchersTitle(), L.PermSeeStatus()},
 		{pageAccess, L.TrustedTitle(), L.TrustedHint()},
 		{pageAccess, L.SettingsSoundSource(), L.SoundSourceAbout()},
-		{pageNetwork, L.NetworkTitle(), join(L.NetworkAdd(), L.NetworkJoin())},
+		{pageNetwork, L.AssistantTitle(), join(L.AssistantSectionTitle(), L.AssistantAbout(), L.AssistantSharedNetworks())},
+		{pageNetwork, L.NetworkOwnTitle(), join(L.NetworkTitle(), L.NetworkAdd(), L.NetworkJoin())},
 		{pageNetwork, L.ByAddressTitle(), L.ByAddressAbout()},
 		{pageNetwork, L.NetworkDirect(), L.NetworkDirectAbout()},
 		{pageNetwork, L.NetworkLatencyFirst(), L.NetworkLatencyFirstHint()},
@@ -588,6 +589,12 @@ func settingsHits() []settingsHit {
 		{pageRunMode, L.RunModeBackground(), L.RunModeBackgroundAbout()},
 		{pageAbout, L.SettingsLicenses(), L.AboutLicense()},
 		{pageAbout, L.SettingsDiagnostics(), join(L.DiagLogs(), L.ActionSaveLogs(), L.StorageLocation())},
+	}
+	if runtime.GOOS != "android" {
+		hits = append(hits,
+			settingsHit{pageNetwork, L.NetworkLegacyBroadcast(), L.NetworkLegacyBroadcastAbout()},
+			settingsHit{pageSecurity, L.IdentityLegacyID(), L.IdentityLegacyIDAbout()},
+		)
 	}
 	if mygo.Updater.Enabled() {
 		hits = append(hits, settingsHit{pageAbout, L.SettingsCheckAppUpdates(), join(L.ActionCheckAppUpdate(), L.SectionUpdates())},

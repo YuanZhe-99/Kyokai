@@ -549,7 +549,8 @@ mod tests {
         }
     }
 
-    /// A lapsed lease lists nothing; a new one lists its hosts again.
+    /// A lapsed lease lists nothing; a new one lists its hosts again (both
+    /// legacy 9-digit IDs and canonical 16-hex `NodeID`s).
     #[test]
     fn a_lapsed_lease_lists_nothing() {
         let w = Watching::default();
@@ -557,16 +558,25 @@ mod tests {
             let mut inner = w.inner.lock().unwrap();
             inner.0 = Some(Instant::now() + LEASE);
             inner.1.insert("100000002".into(), Watched::new());
+            inner.1.insert("0123456789abcdef".into(), Watched::new());
         }
         w.sampled("100000002", Sample::default());
+        w.sampled("0123456789abcdef", Sample::default());
         let listed = w.list();
+        assert_eq!(listed.as_array().map(Vec::len), Some(2));
+        assert_eq!(listed[0]["device_id"], "0123456789abcdef");
         assert_eq!(listed[0]["state"], "watching");
         assert!(listed[0]["received_at"].as_u64().unwrap() > 0);
+        assert_eq!(listed[1]["device_id"], "100000002");
+        assert_eq!(listed[1]["state"], "watching");
         assert!(w.wanted("100000002"));
+        assert!(w.wanted("0123456789abcdef"));
         w.inner.lock().unwrap().0 = Some(Instant::now() - Duration::from_secs(1));
         assert_eq!(w.list(), json!([]));
         assert!(!w.wanted("100000002"), "its task stops");
+        assert!(!w.wanted("0123456789abcdef"), "its task stops");
         w.ended("100000002", Phase::Offline);
+        w.ended("0123456789abcdef", Phase::Offline);
         assert!(w.inner.lock().unwrap().1.is_empty(), "forgotten");
     }
 }

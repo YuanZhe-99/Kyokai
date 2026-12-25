@@ -74,7 +74,7 @@ func (a *App) paletteItems() []paletteItem {
 				}})
 		}
 		id := st.DeviceID
-		out = append(out, paletteItem{group: this, title: L.HomeDeviceID(), sub: groupDigits(id), hint: L.ActionCopy(), icon: rowID, do: func() {
+		out = append(out, paletteItem{group: this, title: L.HomeDeviceID(), sub: formatDeviceID(id), hint: L.ActionCopy(), icon: rowID, do: func() {
 			a.copyText(id)
 			a.update(func() { a.setToast(L.Copied(), false) })
 		}})
@@ -90,7 +90,7 @@ func (a *App) paletteItems() []paletteItem {
 		}})
 	}
 	for _, r := range rows {
-		sub := []string{groupDigits(r.id)}
+		sub := []string{formatDeviceID(r.id)}
 		if r.session != nil && r.session.State == "connected" {
 			sub = append(sub, L.CardConnected())
 		}

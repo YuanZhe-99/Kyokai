@@ -81,7 +81,7 @@ func (h *handler) services(req localapi.Request) (localapi.Response, bool) {
 		return h.command("authorized.remove", map[string]string{"id": req.Authorized.ID}), true
 	case localapi.RequestCredentialsGet:
 		var creds localapi.Credentials
-		params := map[string]string{"device_id": req.DeviceID, "service": req.Service}
+		params := map[string]string{"device_id": localapi.NormalizeDeviceID(req.DeviceID), "service": req.Service}
 		if err := h.lib.Call("credentials.get", params, &creds); err != nil {
 			return localapi.Fail(localapi.CodeInvalid, "%v", err), true
 		}
@@ -90,28 +90,43 @@ func (h *handler) services(req localapi.Request) (localapi.Response, bool) {
 		if req.Credentials == nil {
 			return localapi.Fail(localapi.CodeInvalid, "credentials missing"), true
 		}
-		params := map[string]any{"device_id": req.DeviceID, "service": req.Service, "credentials": req.Credentials}
+		params := map[string]any{"device_id": localapi.NormalizeDeviceID(req.DeviceID), "service": req.Service, "credentials": req.Credentials}
 		return h.command("credentials.set", params), true
 	case localapi.RequestCredentialsForget:
-		return h.command("credentials.forget", map[string]string{"device_id": req.DeviceID, "service": req.Service}), true
+		return h.command("credentials.forget", map[string]string{"device_id": localapi.NormalizeDeviceID(req.DeviceID), "service": req.Service}), true
 	case localapi.RequestWatchSet:
 		devices, slow := []string{}, []string{}
 		if req.Watch != nil {
-			devices = append(devices, *req.Watch...)
+			for _, id := range *req.Watch {
+				devices = append(devices, localapi.NormalizeDeviceID(id))
+			}
 		}
 		if req.WatchSlow != nil {
-			slow = append(slow, *req.WatchSlow...)
+			for _, id := range *req.WatchSlow {
+				slow = append(slow, localapi.NormalizeDeviceID(id))
+			}
 		}
 		return h.command("watch.set", map[string][]string{"devices": devices, "slow": slow}), true
 	case localapi.RequestRoutesSet:
 		if req.Routes == nil {
 			return localapi.Fail(localapi.CodeInvalid, "routes missing"), true
 		}
-		return h.command("routes.set", req.Routes), true
+		routesReq := *req.Routes
+		routesReq.DeviceID = localapi.NormalizeDeviceID(routesReq.DeviceID)
+		if routesReq.Add != "" {
+			cleanAddr, err := sanitizeDirectAddress(context.Background(), routesReq.Add, "", false)
+			if err != nil {
+				return localapi.Fail(localapi.CodeInvalid, "%v", err), true
+			}
+			routesReq.Add = cleanAddr
+		}
+		return h.command("routes.set", &routesReq), true
 	case localapi.RequestRoutesProbe:
 		devices := []string{}
 		if req.Probe != nil {
-			devices = append(devices, *req.Probe...)
+			for _, id := range *req.Probe {
+				devices = append(devices, localapi.NormalizeDeviceID(id))
+			}
 		}
 		return h.command("routes.probe", map[string][]string{"devices": devices}), true
 	}
@@ -129,8 +144,20 @@ func (h *handler) tunnel(ctx context.Context, req localapi.Request, open func() 
 	if t == nil || t.DeviceID == "" || t.Service == "" {
 		return localapi.Fail(localapi.CodeInvalid, "tunnel request missing")
 	}
+	tunReq := *t
+	tunReq.DeviceID = localapi.NormalizeDeviceID(tunReq.DeviceID)
+	if tunReq.Address != "" {
+		cleanAddr, err := sanitizeDirectAddress(ctx, tunReq.Address, h.assistant.HubDNSAddr(), true)
+		if err != nil {
+			return localapi.Fail(localapi.CodeInvalid, "%v", err)
+		}
+		tunReq.Address = cleanAddr
+	}
+	if tunReq.DeviceID != "" {
+		h.assistant.ResolveAndSync(ctx, tunReq.DeviceID)
+	}
 	var opened struct{ ID uint64 }
-	if err := h.lib.Call("tunnel.open", t, &opened); err != nil {
+	if err := h.lib.Call("tunnel.open", &tunReq, &opened); err != nil {
 		return localapi.Fail(localapi.CodeInvalid, "%v", err)
 	}
 	h.changed()

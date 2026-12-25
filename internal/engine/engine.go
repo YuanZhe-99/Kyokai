@@ -20,11 +20,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/YuanZhe-99/Kyokai/internal/androidhost"
 	"github.com/YuanZhe-99/Kyokai/internal/core"
 	"github.com/YuanZhe-99/Kyokai/internal/cores"
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
 	"github.com/YuanZhe-99/Kyokai/internal/version"
 	"github.com/YuanZhe-99/MyGo-Helper/fsutil"
+	"github.com/YuanZhe-99/MyGo-Network/nodeid"
 )
 
 // Options configure Run.
@@ -136,8 +138,15 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 		ln.Close()
 		return err
 	}
+	androidhost.RegisterNetworkBridge()
+	var localNodeIDHex string
+	if nid, nerr := nodeid.LocalNodeID(); nerr == nil {
+		localNodeIDHex = nid.Hex()
+	} else {
+		logf("local MyGo NodeID unavailable (falling back to legacy ID): %v", nerr)
+	}
 	cfg := core.Config{
-		Version: opts.Version, StateDir: opts.StateDir, Profile: opts.Profile,
+		Version: opts.Version, StateDir: opts.StateDir, Profile: opts.Profile, NodeID: localNodeIDHex,
 		MasterKey: opts.MasterKey, CacheDir: opts.CacheDir, Hardware: hardware(),
 	}
 	if opts.Helper != nil {
@@ -156,7 +165,11 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var started atomic.Bool
+	var activeAssistant *assistantManager
 	defer func() {
+		if activeAssistant != nil {
+			activeAssistant.Close()
+		}
 		if started.Load() {
 			lib.Stop()
 		}
@@ -176,7 +189,23 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 			_ = lib.Call("device.set_name", map[string]any{"name": opts.DefaultName}, nil)
 		}
 		h := &handler{lib: lib, stop: cancel, started: time.Now(), sessions: map[chan localapi.Response]bool{}, poke: make(chan struct{}, 1),
-			runMode: runMode, stateDir: opts.StateDir, update: opts.Update, remove: opts.Remove, controllerOnly: opts.ControllerOnly}
+			runMode: runMode, stateDir: opts.StateDir, update: opts.Update, remove: opts.Remove, controllerOnly: opts.ControllerOnly,
+			nodeID: localNodeIDHex}
+		legacyID := st.LegacyDeviceID
+		if legacyID == "" && len(st.DeviceID) == 9 {
+			legacyID = st.DeviceID
+		}
+		h.legacyID = legacyID
+		h.assistant = newAssistantManager(assistantConfig{
+			StateDir:       opts.StateDir,
+			RunMode:        runMode,
+			ControllerOnly: opts.ControllerOnly,
+			NodeID:         localNodeIDHex,
+			LegacyID:       legacyID,
+			CallCore:       lib.Call,
+			OnChange:       h.changed,
+			Logf:           logf,
+		})
 		if runMode == "helper" {
 			var m struct {
 				Background bool `json:"background"`
@@ -188,8 +217,10 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 		return h, nil
 	}
 	activate := func(h *handler) {
+		activeAssistant = h.assistant
 		_, _ = h.status() // refresh protected mode after importing a store
 		h.updateServe()
+		h.assistant.Start(ctx)
 		go h.publish(ctx)
 	}
 	switch {
@@ -264,6 +295,12 @@ type handler struct {
 	background bool
 	// controllerOnly keeps host.serve at "none" (Android).
 	controllerOnly bool
+	// nodeID is this device's deterministic 16-hex MyGo NodeID.
+	nodeID string
+	// legacyID is this device's 9-digit Ed25519 legacy Kyokai 1.5 ID.
+	legacyID string
+	// assistant manages EasyTier MyGo App Network Assistant IPC, arbitration, and proxying.
+	assistant *assistantManager
 	// served is what the core was last told to serve.
 	served string
 	// update is Options.Update.
@@ -285,6 +322,8 @@ type handler struct {
 	// newest status frame it has not sent yet; true while the session still
 	// waits for its first frame.
 	sessions map[chan localapi.Response]bool
+	// liveControllers tracks whether any controller session is currently active.
+	liveControllers bool
 	// last is the status frame sent last, encoded.
 	last []byte
 }
@@ -337,6 +376,7 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if err := h.lib.Call("network.set", req.Network, &ns); err != nil {
 			return localapi.Fail(localapi.CodeInvalid, "%v", err)
 		}
+		h.assistant.NotifyProfilesChanged()
 		h.changed()
 		return localapi.Response{OK: true, Network: &ns}
 	case localapi.RequestNetworkGet, localapi.RequestNetworkProfiles:
@@ -344,10 +384,28 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if err := h.lib.Call("network.profiles", nil, &nets); err != nil {
 			return localapi.Fail(localapi.CodeInternal, "%v", err)
 		}
+		h.assistant.AnnotateProfiles(&nets)
 		if req.Type == localapi.RequestNetworkGet {
 			return localapi.Response{OK: true, Network: firstNetwork(nets)}
 		}
 		return localapi.Response{OK: true, Networks: &nets}
+	case localapi.RequestNetworkAssistant:
+		if req.Assistant == nil {
+			return localapi.Fail(localapi.CodeInvalid, "assistant settings missing")
+		}
+		if h.assistant == nil {
+			return localapi.Fail(localapi.CodeInternal, "assistant manager unavailable")
+		}
+		st, err := h.assistant.Configure(*req.Assistant)
+		if err != nil {
+			return localapi.Fail(localapi.CodeInvalid, "%v", err)
+		}
+		return localapi.Response{OK: true, Assistant: st}
+	case localapi.RequestAssistantStatus:
+		if h.assistant == nil {
+			return localapi.Response{OK: true, Assistant: &localapi.AssistantStatus{}}
+		}
+		return localapi.Response{OK: true, Assistant: h.assistant.Snapshot()}
 	case localapi.RequestNetworkProfileSet:
 		if req.Profile == nil {
 			return localapi.Fail(localapi.CodeInvalid, "network missing")
@@ -553,8 +611,20 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if req.Connect == nil {
 			return localapi.Fail(localapi.CodeInvalid, "connect request missing")
 		}
+		connReq := *req.Connect
+		connReq.DeviceID = localapi.NormalizeDeviceID(connReq.DeviceID)
+		if connReq.Address != "" {
+			cleanAddr, err := sanitizeDirectAddress(ctx, connReq.Address, h.assistant.HubDNSAddr(), true)
+			if err != nil {
+				return localapi.Fail(localapi.CodeInvalid, "%v", err)
+			}
+			connReq.Address = cleanAddr
+		}
+		if connReq.DeviceID != "" {
+			h.assistant.ResolveAndSync(ctx, connReq.DeviceID)
+		}
 		var out struct{ ID uint64 }
-		if err := h.lib.Call("session.connect", req.Connect, &out); err != nil {
+		if err := h.lib.Call("session.connect", &connReq, &out); err != nil {
 			return localapi.Fail(localapi.CodeInvalid, "%v", err)
 		}
 		h.changed()
@@ -563,11 +633,15 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if req.Address == "" {
 			return localapi.Fail(localapi.CodeInvalid, "address missing")
 		}
+		cleanAddr, err := sanitizeDirectAddress(ctx, req.Address, h.assistant.HubDNSAddr(), true)
+		if err != nil {
+			return localapi.Fail(localapi.CodeInvalid, "%v", err)
+		}
 		var out struct {
 			DeviceID string `json:"device_id"`
 			Failure  string `json:"failure"`
 		}
-		if err := h.lib.Call("session.identify", map[string]string{"address": req.Address}, &out); err != nil {
+		if err := h.lib.Call("session.identify", map[string]string{"address": cleanAddr}, &out); err != nil {
 			return localapi.Fail(localapi.CodeInvalid, "%v", err)
 		}
 		return localapi.Response{OK: true, DeviceID: out.DeviceID, Failure: out.Failure}
@@ -575,7 +649,7 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if req.DeviceID == "" {
 			return localapi.Fail(localapi.CodeInvalid, "device ID missing")
 		}
-		resp := h.command("device.remove", map[string]string{"device_id": req.DeviceID})
+		resp := h.command("device.remove", map[string]string{"device_id": localapi.NormalizeDeviceID(req.DeviceID)})
 		h.changed()
 		return resp
 	case localapi.RequestClose:
@@ -584,7 +658,7 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		if req.DeviceID == "" {
 			return localapi.Fail(localapi.CodeInvalid, "device ID missing")
 		}
-		return h.command("password.forget_saved", map[string]string{"device_id": req.DeviceID})
+		return h.command("password.forget_saved", map[string]string{"device_id": localapi.NormalizeDeviceID(req.DeviceID)})
 	case localapi.RequestDecide:
 		if req.Decide == nil {
 			return localapi.Fail(localapi.CodeInvalid, "decision missing")
@@ -666,7 +740,7 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 		h.stop()
 		return localapi.Response{OK: true}
 	case localapi.RequestHostForget:
-		return h.command("host.forget", map[string]string{"device_id": req.DeviceID})
+		return h.command("host.forget", map[string]string{"device_id": localapi.NormalizeDeviceID(req.DeviceID)})
 	case localapi.RequestLegacyAIClear:
 		return h.command("ai.legacy.clear", nil)
 	case localapi.RequestClipboardMine:
@@ -803,6 +877,8 @@ func (h *handler) networks(method string, params any) localapi.Response {
 	if err := h.lib.Call(method, params, &nets); err != nil {
 		return localapi.Fail(localapi.CodeInvalid, "%v", err)
 	}
+	h.assistant.NotifyProfilesChanged()
+	h.assistant.AnnotateProfiles(&nets)
 	h.changed()
 	return localapi.Response{OK: true, Networks: &nets}
 }
@@ -964,10 +1040,22 @@ func (h *handler) updateServe() {
 	}
 	same := serve == h.served
 	h.served = serve
+	unattended := h.runMode == "helper" && h.background && serve != "none"
 	h.mu.Unlock()
 	if !same {
 		_ = h.lib.Call("host.serve", map[string]string{"serve": serve}, nil)
 	}
+	if h.assistant != nil {
+		h.assistant.SetRuntimeState(serve != "none", h.hasLiveControllers(), unattended)
+	}
+}
+
+// hasLiveControllers reports whether any controller session or tunnel stream is active.
+func (h *handler) hasLiveControllers() bool {
+	h.mu.Lock()
+	live := h.liveControllers
+	h.mu.Unlock()
+	return live || h.streams.Load() > 0
 }
 
 // changed asks the producer (publish) for a new status: the attached
@@ -1015,15 +1103,46 @@ func (h *handler) localStatus(st coreStatus) *localapi.Status {
 	if st.Network.State == "" && st.Network.Networks != nil {
 		st.Network.NetworkNode = networkSummary(st.Network.Networks)
 	}
-	return &localapi.Status{
-		Version: st.Version, Build: version.Build(), ABI: st.ABI, DeviceID: st.DeviceID, Fingerprint: st.Fingerprint,
-		PQFingerprint: st.PQFingerprint, RequirePQ: st.RequirePQ,
+	nid := st.NodeID
+	if nid == "" {
+		nid = h.nodeID
+	}
+	legacyID := st.LegacyDeviceID
+	if legacyID == "" {
+		if len(st.DeviceID) == 9 {
+			legacyID = st.DeviceID
+		} else if h.legacyID != "" {
+			legacyID = h.legacyID
+		}
+	}
+	deviceID := nid
+	if deviceID == "" {
+		deviceID = st.DeviceID
+	}
+	hasControllers := slices.ContainsFunc(st.Sessions, func(s localapi.SessionInfo) bool {
+		return s.Role == "controller" && (s.State == "connecting" || s.State == "confirming" || s.State == "connected" || s.State == "reconnecting")
+	})
+	h.mu.Lock()
+	h.liveControllers = hasControllers
+	serving := h.served != "none" && !h.controllerOnly
+	unattended := h.runMode == "helper" && h.background && serving
+	h.mu.Unlock()
+	if h.assistant != nil {
+		h.assistant.SetLegacyID(legacyID)
+		h.assistant.SetRuntimeState(serving, hasControllers || h.streams.Load() > 0, unattended)
+	}
+	out := &localapi.Status{
+		Version: st.Version, Build: version.Build(), ABI: st.ABI,
+		DeviceID: deviceID, NodeID: nid, LegacyDeviceID: legacyID, PromotedIDs: st.PromotedIDs,
+		Fingerprint: st.Fingerprint, PQFingerprint: st.PQFingerprint, RequirePQ: st.RequirePQ,
 		StateDir: st.StateDir, RunMode: h.runMode, Background: h.isBackground(), Persistence: st.Persistence,
 		PasswordSerial: st.PasswordSerial, Network: st.Network, PermanentPassword: st.PermanentPassword,
 		PasswordGrants: st.PasswordGrants, PasswordMode: st.PasswordMode, WithoutAsking: st.WithoutAsking, ByAddress: st.ByAddress, ServicePorts: localapi.ServicePorts(st.ServicePorts), Nanokvm: (*localapi.Nanokvm)(st.Nanokvm), LogsOff: LogsOff(h.stateDir) || !st.KeepsHistory, Protected: st.Protected, LegacyAI: st.LegacyAI, Permissions: st.Permissions,
 		Requests: st.Requests, Sessions: st.Sessions, Recent: st.Recent, Started: h.started,
 		Name: st.Name, PublishName: st.PublishName, About: st.About, Watching: st.Watching, Watchers: st.Watchers,
 	}
+	h.assistant.AnnotateStatus(out)
+	return out
 }
 
 // isDigest reports whether s is a SHA-256 in lowercase hex.
