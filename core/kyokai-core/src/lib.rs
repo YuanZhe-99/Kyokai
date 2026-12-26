@@ -2439,45 +2439,46 @@ fn status(separate_networks: bool) -> Value {
             "by_address": c.network.by_address_status(),
             "keeps_history": c.ctx.access.keeps_history(),
             "protected": c.ctx.access.protected(),
-            "core_generation": c.generation,
             "legacy_ai": c.legacy_ai.load(Ordering::Relaxed),
             "requests": c.ctx.access.pending(),
             "sessions": c.ctx.sessions.list(),
             "watching": c.ctx.watching.list(),
             "watchers": c.ctx.sessions.watchers(),
-            "recent": c
-                .ctx
-                .access
-                .recent()
-                .into_iter()
-                .map(|(id, h)| {
-                    let password = c.ctx.access.saved_password(&id).is_some();
-                    let saved = c.ctx.access.saved(&id);
-                    let key = saved
-                        .key
-                        .as_ref()
-                        .is_some_and(|k| keys::is_login(c.ctx.access.secrets(), k));
-                    let mut entry = json!({
-                        "device_id": id, "last": h.last, "about": h.about, "saved_password": password,
-                        "routes": routes_json(&h, &c.network.probes(&id)),
-                        "network_route": h.network, "prefer": h.prefer, "features": h.features,
-                        "saved": {
-                            "password": password, "key": key, "ssh": saved.ssh.is_some(),
-                            "rdp": saved.rdp.is_some(), "vnc": saved.vnc.is_some(),
-                        },
-                    });
-                    entry["assistant_route"] = json!(h.assistant);
-                    if let Some(leg) = h.legacy_id {
-                        entry["legacy_id"] = json!(leg);
-                    }
-                    entry
-                })
-                .collect::<Value>(),
             "name": c.ctx.about.lock().map(|l| l.chosen().to_owned()).unwrap_or_default(),
             "publish_name": c.ctx.about.lock().is_ok_and(|l| l.publish()),
             "serve": c.ctx.access.serve(),
             "about": c.ctx.about(),
         });
+        out["core_generation"] = json!(c.generation);
+        // Build each recent entry outside the outer JSON macro's recursion budget.
+        out["recent"] = c
+            .ctx
+            .access
+            .recent()
+            .into_iter()
+            .map(|(id, h)| {
+                let password = c.ctx.access.saved_password(&id).is_some();
+                let saved = c.ctx.access.saved(&id);
+                let key = saved
+                    .key
+                    .as_ref()
+                    .is_some_and(|k| keys::is_login(c.ctx.access.secrets(), k));
+                let mut entry = json!({
+                    "device_id": id, "last": h.last, "about": h.about, "saved_password": password,
+                    "routes": routes_json(&h, &c.network.probes(&id)),
+                    "network_route": h.network, "prefer": h.prefer, "features": h.features,
+                    "saved": {
+                        "password": password, "key": key, "ssh": saved.ssh.is_some(),
+                        "rdp": saved.rdp.is_some(), "vnc": saved.vnc.is_some(),
+                    },
+                });
+                entry["assistant_route"] = json!(h.assistant);
+                if let Some(leg) = h.legacy_id {
+                    entry["legacy_id"] = json!(leg);
+                }
+                entry
+            })
+            .collect::<Value>();
         if let Some(nid) = node_id {
             out["node_id"] = json!(nid);
         }
