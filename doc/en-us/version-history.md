@@ -1,5 +1,12 @@
 # Version history
 
+## 1.6.4 (2026-12-26)
+
+- Keep peer addresses, proxies and service ports on the selected network. A required proxy must be available before dialing. Overlay names use a dedicated resolver. UDP associations validate both the relay and the peer.
+- Advertise only confirmed listener ports and withdraw stale addresses. Queued connections recheck their route before handoff. Older probe results cannot override newer route decisions. The legacy host broadcast option remains available.
+- Preserve background access preferences when windows hide. Discard stale suspend and restart results. Android checks foreground service and wake lock receipts, retries unconfirmed requests and releases expired leases.
+- Updated MyGo-Network to `v0.3.0`, MyGo-UI to `v0.2.0`, MyGo-Helper to `v0.1.2` and Rust to `1.101.0`. Checked Go `1.27.5`, MyGo `v1.0.0-beta.16`, EasyTier `v2.7.2`, RustDesk `1.5.5`, vcpkg `2026.10.16` and smoltcp `0.14.0`, unchanged.
+
 ## 1.6.3 (2026-12-25)
 
 - **Unified Channel 1 (`EasyTier MyGo`) & Channel 3 (`_mygo._tcp.local.` LAN mDNS) `NodeID` discovery and UI parity (`internal/engine`, `internal/localapi`, `internal/gui`, `kyokai-core`, `locales`)**:

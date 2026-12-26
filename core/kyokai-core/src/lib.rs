@@ -2869,10 +2869,13 @@ mod tests {
             false
         );
         // assistant.sync and assistant.routes roundtrip cleanly, including direct_endpoints.
-        let sync_ok = roundtrip(
-            kyokai_call,
-            r#"{"method":"assistant.sync","params":{"enabled":true,"connected":true,"dataplane":"userspace_socks5","socks5_addr":"127.0.0.1:19877","direct_endpoints":["192.168.1.20:47310","workstation.local:47310","127.0.0.1:47310","et.net"],"peers":[{"node_id":"fedcba9876543210","endpoints":["10.0.0.2:47310"],"network_kind":"easytier","via_socks5":true}]}}"#,
-        );
+        let mut sync = json!({"method":"assistant.sync","params":{
+            "enabled":true,"connected":true,"dataplane":"userspace_socks5",
+            "socks5_addr":"127.0.0.1:19877",
+            "direct_endpoints":["192.168.1.20:47310","workstation.local:47310","127.0.0.1:47310","et.net"],
+            "peers":[{"node_id":"fedcba9876543210","endpoints":["10.0.0.2:47310"],"network_kind":"easytier","via_socks5":true}]
+        }});
+        let sync_ok = roundtrip(kyokai_call, &sync.to_string());
         assert_eq!(sync_ok["ok"], true, "{sync_ok}");
         // While host.serve == "none", advertised direct endpoints stay empty.
         let st_none = roundtrip(kyokai_call, r#"{"method":"status"}"#);
@@ -2895,11 +2898,29 @@ mod tests {
             st_ba["result"]["by_address"]["announced"],
             "home.example.com:54321"
         );
+        // Detection before a successful bind must not survive a listener change.
+        let bound = &st_ba["result"]["by_address"];
+        assert_eq!(bound["endpoints"], json!(["home.example.com:54321"]));
+        let port = u16::try_from(bound["port"].as_u64().unwrap()).unwrap();
+        assert_ne!(port, 0);
+        sync["params"]["direct_endpoints"] = json!([
+            format!("192.168.1.20:{port}"),
+            format!("workstation.local:{port}"),
+            format!("127.0.0.1:{port}"),
+            "et.net"
+        ]);
+        assert_eq!(roundtrip(kyokai_call, &sync.to_string())["ok"], true);
+        let refreshed = roundtrip(kyokai_call, r#"{"method":"status"}"#);
+        let suffix = if port == net::KYOKAI_PORT {
+            String::new()
+        } else {
+            format!(":{port}")
+        };
         assert_eq!(
-            st_ba["result"]["by_address"]["endpoints"],
+            refreshed["result"]["by_address"]["endpoints"],
             json!([
-                "192.168.1.20",
-                "workstation.local",
+                format!("192.168.1.20{suffix}"),
+                format!("workstation.local{suffix}"),
                 "home.example.com:54321"
             ])
         );
