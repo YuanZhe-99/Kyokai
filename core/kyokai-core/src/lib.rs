@@ -1818,6 +1818,10 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .as_str()
                 .ok_or("bad address")?
                 .to_owned();
+            let timeout = req.params["timeout_ms"]
+                .as_u64()
+                .map(std::time::Duration::from_millis);
+            let via_socks5 = req.params["via_socks5"].as_bool();
             let address = net::normalize_address(&raw_address)?;
             // Dialing may take seconds: not under the core's lock.
             let (handle, ctx, assistant) = {
@@ -1830,7 +1834,9 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 )
             };
             Ok(
-                match handle.block_on(net::identify_with_assistant(&address, &ctx, &assistant)) {
+                match handle.block_on(net::identify_with_assistant_opts(
+                    &address, &ctx, &assistant, timeout, via_socks5,
+                )) {
                     Ok(info)
                         if ctx.identity.is_self(info.canonical_id())
                             || ctx.identity.is_self(&info.legacy_id) =>
@@ -1844,6 +1850,11 @@ fn call(input: &[u8]) -> Result<Value, String> {
                         });
                         if let Some(nid) = info.node_id {
                             out["node_id"] = json!(nid);
+                        }
+                        if let Some(name) = info.name
+                            && !name.is_empty()
+                        {
+                            out["name"] = json!(name);
                         }
                         out
                     }

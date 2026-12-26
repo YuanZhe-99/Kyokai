@@ -1008,41 +1008,63 @@ type networkOther struct {
 
 // networkOthersWithAssistant merges undiscovered peers from joined Kyokai
 // networks with Kyokai-capable peers visible through EasyTier MyGo's App
-// Network Assistant.
+// Network Assistant (shared networks + peers) and Channel 3 LAN mDNS.
 func networkOthersWithAssistant(nets []localapi.NetworkState, assist *localapi.AssistantStatus, known []deviceRow, self string) []networkOther {
 	best := map[string]networkOther{}
 	for _, o := range networkOthers(nets, known, self) {
 		best[o.id] = o
 	}
-	if assist != nil && assist.Enabled && assist.Connected {
-		for _, peer := range assist.Peers {
-			if !peer.HasKyokai || peer.NodeID == "" || peer.NodeID == self {
-				continue
+	isKnown := func(id, legacy string) bool {
+		return slices.ContainsFunc(known, func(r deviceRow) bool {
+			return r.id == id || (legacy != "" && (r.id == legacy || r.legacyID == legacy))
+		})
+	}
+	addCand := func(nd localapi.NetworkDevice, netLabel string) {
+		if nd.DeviceID == "" || nd.DeviceID == self || isKnown(nd.DeviceID, nd.LegacyID) {
+			return
+		}
+		o, seen := best[nd.DeviceID]
+		better := !seen || o.path.Path != "direct" || (nd.LatencyMS > 0 && (o.path.LatencyMS <= 0 || nd.LatencyMS < o.path.LatencyMS))
+		if better {
+			best[nd.DeviceID] = networkOther{id: nd.DeviceID, network: netLabel, path: nd}
+		}
+	}
+	if assist != nil {
+		if assist.Enabled && assist.Connected {
+			for _, sn := range assist.SharedNetworks {
+				if !sn.Connected {
+					continue
+				}
+				netLabel := strings.TrimSpace(sn.Name)
+				if netLabel == "" {
+					netLabel = routeSourceLabel("assistant", sn.Kind)
+				}
+				for _, dev := range sn.Devices {
+					addCand(dev, netLabel)
+				}
 			}
-			if slices.ContainsFunc(known, func(r deviceRow) bool {
-				return r.id == peer.NodeID || (peer.LegacyID != "" && (r.id == peer.LegacyID || r.legacyID == peer.LegacyID))
-			}) {
-				continue
+			for _, peer := range assist.Peers {
+				if !peer.HasKyokai || peer.NodeID == "" {
+					continue
+				}
+				kind := ""
+				if len(peer.NetworkKinds) > 0 {
+					kind = peer.NetworkKinds[0]
+				}
+				nd := localapi.NetworkDevice{
+					DeviceID:    peer.NodeID,
+					LegacyID:    peer.LegacyID,
+					Path:        "direct",
+					LatencyMS:   peer.RTTMS,
+					Source:      "assistant",
+					NetworkKind: kind,
+					Name:        peer.DisplayName,
+				}
+				addCand(nd, routeSourceLabel("assistant", kind))
 			}
-			kind := ""
-			if len(peer.NetworkKinds) > 0 {
-				kind = peer.NetworkKinds[0]
-			}
-			nd := localapi.NetworkDevice{
-				DeviceID:    peer.NodeID,
-				LegacyID:    peer.LegacyID,
-				Path:        "direct",
-				LatencyMS:   peer.RTTMS,
-				Source:      "assistant",
-				NetworkKind: kind,
-				Name:        peer.DisplayName,
-			}
-			netLabel := routeSourceLabel("assistant", kind)
-			o, seen := best[peer.NodeID]
-			better := !seen || o.path.Path != "direct" || (peer.RTTMS > 0 && (o.path.LatencyMS <= 0 || peer.RTTMS < o.path.LatencyMS))
-			if better {
-				best[peer.NodeID] = networkOther{id: peer.NodeID, network: netLabel, path: nd}
-			}
+		}
+		for _, dev := range assist.LANDevices {
+			addCand(dev, L.RouteLAN())
 		}
 	}
 	out := slices.Collect(maps.Values(best))

@@ -20,6 +20,7 @@ import (
 type netState struct {
 	loaded              bool
 	loadErr             bool
+	refreshAsked        bool
 	assistantLoaded     bool
 	useAppAssistant     bool
 	keepLegacyBroadcast bool
@@ -95,10 +96,16 @@ func assistantNoVPN(as *localapi.AssistantStatus) bool {
 }
 
 // canDialByIDLocked reports whether this device can reach peers by Device ID
-// through either Kyokai's own networks or EasyTier MyGo App Network Assistant.
+// through Kyokai's own networks, EasyTier MyGo App Network Assistant, or
+// Channel 3 LAN mDNS discovery.
 // Notes: caller holds a.mu.
 func (a *App) canDialByIDLocked() bool {
-	return a.status != nil && (a.status.Network.State == "online" || assistantOnline(a.status.Assistant))
+	if a.status == nil {
+		return false
+	}
+	return a.status.Network.State == "online" ||
+		assistantOnline(a.status.Assistant) ||
+		(a.status.Assistant != nil && len(a.status.Assistant.LANDevices) > 0)
 }
 
 // assistantEnabledLocked returns the effective UseAppAssistant preference
@@ -165,18 +172,108 @@ func (a *App) networkView() {
 			a.ensureSigs()
 			a.mu.Lock()
 			needLoad := !a.net.loaded && !a.net.loadErr && !a.busy["network"]
+			needRefresh := !a.net.refreshAsked && !a.busy["assistant-refresh"] && !a.syncLater
+			if needRefresh {
+				a.net.refreshAsked = true
+			}
 			a.mu.Unlock()
 			if needLoad {
 				a.loadNetworks()
+			}
+			if needRefresh {
+				a.refreshAssistantDiscovery()
 			}
 			a.networkSummary()
 			a.assistantSection()
 			a.engineSection()
 			a.networksSection()
-			a.section("ways-in", L.SectionOtherWays(), nil, func(r *rows) { a.byAddressRows(r) })
+			a.section("ways-in", L.SectionOtherWays(), nil, func(r *rows) {
+				a.byAddressRows(r)
+				a.lanDevicesRows(r)
+			})
 			a.advancedSection()
 		})
 	})
+}
+
+// refreshAssistantDiscovery triggers a non-blocking on-demand Channel 1 overlay
+// probe + Channel 3 LAN mDNS refresh in the engine (zero background polling).
+func (a *App) refreshAssistantDiscovery() {
+	a.mu.Lock()
+	if a.busy["assistant-refresh"] || a.socket == "" {
+		a.mu.Unlock()
+		return
+	}
+	client, gen := a.engineClientLocked()
+	a.busy["assistant-refresh"] = true
+	a.mu.Unlock()
+	a.later(a.bumpUI)
+	go func() {
+		resp, err := client.Do(a.ctx, localapi.Request{Type: localapi.RequestAssistantRefresh})
+		updated := false
+		a.updateEngine(gen, func() {
+			delete(a.busy, "assistant-refresh")
+			if err == nil && resp != nil && resp.Assistant != nil && a.status != nil {
+				a.status.Assistant = resp.Assistant
+				updated = true
+			}
+		})
+		if updated {
+			a.later(a.bumpStatus)
+		}
+	}()
+}
+
+// assistantDevicePathNote formats a discovered shared-network or LAN device's
+// direct/RTT line matching Kyokai's own networks rows.
+func assistantDevicePathNote(d localapi.NetworkDevice) string {
+	way := L.PathDirect()
+	if d.Path == "relay" {
+		way = L.PathRelay()
+	}
+	if d.Source == "lan" {
+		if d.LatencyMS > 0 {
+			return L.RouteLAN() + " · " + way + " · " + L.LatencyMS(d.LatencyMS)
+		}
+		return L.RouteLAN() + " · " + way
+	}
+	if d.LatencyMS > 0 {
+		return way + " · " + L.LatencyMS(d.LatencyMS)
+	}
+	return way
+}
+
+// knownAboutMapLocked maps known Device IDs to their resolved display About
+// (preferring user aliases; caller holds a.mu).
+func (a *App) knownAboutMapLocked() map[string]localapi.About {
+	known := map[string]localapi.About{}
+	if a.status == nil {
+		return known
+	}
+	for _, rec := range a.status.Recent {
+		known[rec.DeviceID] = a.prefs.named(rec.DeviceID, rec.About)
+	}
+	return known
+}
+
+// resolvedPeerAbout returns the display About for a discovered network device,
+// preferring known/aliased host info and falling back to the discovered name.
+func resolvedPeerAbout(known map[string]localapi.About, d localapi.NetworkDevice) localapi.About {
+	if ab, ok := known[d.DeviceID]; ok {
+		if ab.Name == "" && d.Name != "" {
+			ab.Name = d.Name
+		}
+		return ab
+	}
+	if d.LegacyID != "" {
+		if ab, ok := known[d.LegacyID]; ok {
+			if ab.Name == "" && d.Name != "" {
+				ab.Name = d.Name
+			}
+			return ab
+		}
+	}
+	return localapi.About{Name: d.Name}
 }
 
 // networkSummary is how the networks are doing at a glance: online,
@@ -264,9 +361,21 @@ func (a *App) assistantSection() {
 		return a.busy["assistant"] || a.busy["network"]
 	}
 
-	a.section("assistant", L.AssistantSectionTitle(), nil, func(r *rows) {
+	refreshAside := func() {
+		ui.Button(L.FilesRefresh()).Key("net-assistant-refresh").Disabled(func() bool {
+			a.uiRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.busy["assistant-refresh"]
+		}).OnClick(func() {
+			a.refreshAssistantDiscovery()
+		})
+	}
+
+	a.section("assistant", L.AssistantSectionTitle(), refreshAside, func(r *rows) {
 		ui.Dynamic(func() {
 			a.statusRev.Get()
+			a.prefsRev.Get()
 			a.uiRev.Get()
 			a.mu.Lock()
 			enabled := a.assistantEnabledLocked()
@@ -274,6 +383,7 @@ func (a *App) assistantSection() {
 			if a.status != nil {
 				as = a.status.Assistant
 			}
+			known := a.knownAboutMapLocked()
 			a.mu.Unlock()
 
 			connected := enabled && as != nil && as.Connected
@@ -318,6 +428,7 @@ func (a *App) assistantSection() {
 					})
 				}
 				for _, sn := range as.SharedNetworks {
+					sn := sn
 					title := strings.TrimSpace(sn.Name)
 					kindLabel := assistantKindLabel(sn.Kind)
 					if title == "" {
@@ -327,13 +438,16 @@ func (a *App) assistantSection() {
 					if kindLabel != "" {
 						parts = append(parts, kindLabel)
 					}
+					if sn.Connected {
+						parts = append(parts, L.NetworkDeviceCount(len(sn.Devices)))
+					}
+					if sn.PeerCount > 0 {
+						parts = append(parts, L.AssistantPeerCount(sn.PeerCount))
+					}
 					if sn.SelfIPv4 != "" {
 						parts = append(parts, sn.SelfIPv4)
 					} else if sn.SelfIPv6 != "" {
 						parts = append(parts, sn.SelfIPv6)
-					}
-					if sn.PeerCount > 0 {
-						parts = append(parts, L.AssistantPeerCount(sn.PeerCount))
 					}
 					stWord, stCol := L.AssistantNetworkOffline(), style.Palette.TextMuted
 					if sn.Connected {
@@ -345,6 +459,29 @@ func (a *App) assistantSection() {
 					}, func() {
 						statePill(stWord, stCol)
 					})
+					if !sn.Connected {
+						continue
+					}
+					for i, d := range sn.Devices {
+						d := d
+						devAbout := resolvedPeerAbout(known, d)
+						ds := setting{
+							title: deviceTitle(devAbout, d.DeviceID),
+							about: assistantDevicePathNote(d),
+						}
+						if i == 0 {
+							ds.more = L.NetworkDevicesHint()
+						}
+						r.row("as-dev-"+sn.ID+"-"+d.DeviceID, avatarLead(devAbout), ds, func() {
+							ui.Button(L.ActionCopy()).Key("as-dev-copy-" + sn.ID + "-" + d.DeviceID).OnClick(func() {
+								a.copyText(d.DeviceID)
+								a.update(func() { a.setToast(L.Copied(), false) })
+							})
+							ui.Button(L.ActionConnect()).Key("as-dev-connect-" + sn.ID + "-" + d.DeviceID).OnClick(func() {
+								a.connectDevice(d.DeviceID, "", devAbout)
+							})
+						})
+					}
 				}
 			}
 		})
@@ -357,6 +494,58 @@ func (a *App) assistantSection() {
 			}, func() {
 				ui.Switch(legacySig, "").Key("net-legacy-broadcast-sw").Label(L.NetworkLegacyBroadcast()).Disabled(busyFn).OnChange(func() {
 					a.setKeepLegacyBroadcast(legacySig.Peek())
+				})
+			})
+		}
+	})
+}
+
+// lanDevicesRows renders Channel 3 (_mygo._tcp.local. LAN mDNS) discovered
+// Kyokai hosts under Settings › Network › Other ways in with Copy & Connect.
+func (a *App) lanDevicesRows(r *rows) {
+	a.ensureSigs()
+	ui.Dynamic(func() {
+		a.statusRev.Get()
+		a.prefsRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		var lanDevices []localapi.NetworkDevice
+		if a.status != nil && a.status.Assistant != nil {
+			lanDevices = slices.Clone(a.status.Assistant.LANDevices)
+		}
+		known := a.knownAboutMapLocked()
+		refreshing := a.busy["assistant-refresh"]
+		a.mu.Unlock()
+
+		r.row("lan-devices", tile(rowGlobe), setting{
+			title: L.NetworkLANDevices(),
+			about: L.NetworkLANDevicesAbout(),
+			more:  L.NetworkDevicesHint(),
+		}, func() {
+			ui.Button(L.FilesRefresh()).Key("lan-devices-refresh").Disabled(refreshing).OnClick(func() {
+				a.refreshAssistantDiscovery()
+			})
+		})
+		if len(lanDevices) == 0 {
+			r.block("lan-devices-empty", func() {
+				ui.Text(L.NetworkLANDevicesNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			})
+			return
+		}
+		for _, d := range lanDevices {
+			d := d
+			devAbout := resolvedPeerAbout(known, d)
+			ds := setting{
+				title: deviceTitle(devAbout, d.DeviceID),
+				about: assistantDevicePathNote(d),
+			}
+			r.row("lan-dev-"+d.DeviceID, avatarLead(devAbout), ds, func() {
+				ui.Button(L.ActionCopy()).Key("lan-dev-copy-" + d.DeviceID).OnClick(func() {
+					a.copyText(d.DeviceID)
+					a.update(func() { a.setToast(L.Copied(), false) })
+				})
+				ui.Button(L.ActionConnect()).Key("lan-dev-connect-" + d.DeviceID).OnClick(func() {
+					a.connectDevice(d.DeviceID, "", devAbout)
 				})
 			})
 		}

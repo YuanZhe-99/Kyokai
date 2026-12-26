@@ -261,18 +261,21 @@ func routeSourceLabel(source, networkKind string) string {
 }
 
 // networkPathNote formats a discovered network device's path, latency, and
-// EasyTier MyGo provenance (when discovered via App Network Assistant).
+// EasyTier MyGo / LAN provenance.
 func networkPathNote(d localapi.NetworkDevice) string {
 	way := L.PathRelay()
 	if d.Path == "direct" {
 		way = L.PathDirect()
 	}
 	parts := make([]string, 0, 3)
-	if d.Source == "assistant" {
+	switch d.Source {
+	case "assistant":
 		parts = append(parts, routeSourceLabel(d.Source, d.NetworkKind))
+	case "lan":
+		parts = append(parts, L.RouteLAN())
 	}
 	parts = append(parts, way)
-	if d.LatencyMS >= 0 {
+	if d.LatencyMS > 0 || (d.LatencyMS == 0 && d.Source != "assistant" && d.Source != "lan") {
 		parts = append(parts, L.LatencyMS(d.LatencyMS))
 	}
 	return strings.Join(parts, " · ")

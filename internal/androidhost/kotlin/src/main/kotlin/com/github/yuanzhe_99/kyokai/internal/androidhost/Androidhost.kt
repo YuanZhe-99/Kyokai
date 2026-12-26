@@ -77,7 +77,6 @@ fun makeHost(): Host = AndroidHost()
 private class AndroidHost : Host {
     @Volatile private var askedNotificationPerm = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val bridgeClient: MyGoBridgeClient by lazy { MyGoBridgeClient(Native.context) }
 
     init {
         NodeIDWatcher.install()
@@ -170,9 +169,95 @@ private class AndroidHost : Host {
 
     override fun watchNodeID(onChange: (String) -> Unit): AutoCloseable = NodeIDWatcher.watch(Native.context, onChange)
 
-    override fun openBridgeFD(): Long = bridgeClient.openBridgeFd().toLong()
+    override fun openBridgeFD(): Long = BridgeHolder.openBridgeFD(Native.context)
+
+    override fun closeBridge() {
+        BridgeHolder.close()
+    }
+
+    override fun watchForeground(onChange: (Boolean) -> Unit): AutoCloseable =
+        BridgeHolder.watchForeground(Native.context, onChange)
 
     override fun linkSnapshotsJSON(): String = MyGoNetworkSnapshot.snapshotJson(Native.context)
+}
+
+/**
+ * Process-wide singleton owner of MyGoBridgeClient so every AndroidHost
+ * instance (GUI and engine bridge) shares one ServiceConnection and one
+ * ActivityLifecycleCallbacks observer wired to Go's bridge.Manager.SetForeground
+ * (with autoIdleUnbind = false so Go owns IdleGrace and ActiveLeases).
+ */
+private object BridgeHolder {
+    private val lock = Any()
+    private var client: MyGoBridgeClient? = null
+    private var lifecycleAttached = false
+    private var lastForeground: Boolean = true
+    private var callback: ((Boolean) -> Unit)? = null
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "kyokai-fg").apply { isDaemon = true }
+    }
+
+    private fun getClient(context: Context): MyGoBridgeClient {
+        synchronized(lock) {
+            client?.let { return it }
+            val created = MyGoBridgeClient(context.applicationContext ?: context)
+            client = created
+            return created
+        }
+    }
+
+    fun openBridgeFD(context: Context): Long {
+        val c = getClient(context)
+        c.wake()
+        return c.openBridgeFd().toLong()
+    }
+
+    fun close() {
+        val c = synchronized(lock) { client }
+        c?.close()
+    }
+
+    fun watchForeground(context: Context, onChange: (Boolean) -> Unit): AutoCloseable {
+        val c = getClient(context)
+        val initialFg = Native.activity != null
+        synchronized(lock) {
+            callback = onChange
+            if (!lifecycleAttached) {
+                val app = context.applicationContext as? Application
+                if (app != null) {
+                    lastForeground = initialFg
+                    c.attachLifecycle(
+                        app = app,
+                        onForegroundChanged = { fg -> dispatch(fg) },
+                        initiallyForeground = initialFg,
+                        autoIdleUnbind = false,
+                    )
+                    lifecycleAttached = true
+                }
+            }
+        }
+        val current = synchronized(lock) { lastForeground }
+        executor.execute {
+            runCatching { onChange(current) }
+        }
+        return NativeCloser {
+            synchronized(lock) {
+                if (callback === onChange) {
+                    callback = null
+                }
+            }
+        }
+    }
+
+    private fun dispatch(foreground: Boolean) {
+        val cb = synchronized(lock) {
+            lastForeground = foreground
+            callback
+        } ?: return
+        executor.execute {
+            runCatching { cb(foreground) }
+        }
+    }
 }
 
 /**
@@ -755,6 +840,7 @@ private object TaskExit {
 
     fun onTaskRemoved(context: Context) {
         if (!exiting.compareAndSet(false, true)) return
+        BridgeHolder.close()
         SessionService.update(context, null)
         try {
             context.stopService(Intent(context, TaskGuardService::class.java))

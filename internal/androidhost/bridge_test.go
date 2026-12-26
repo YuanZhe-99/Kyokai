@@ -18,10 +18,12 @@ import (
 // mockNetworkHost embeds Host to test RegisterHostBridge without Android JNI.
 type mockNetworkHost struct {
 	Host
-	mu      sync.Mutex
-	nodeID  string
-	links   string
-	onWatch func(string)
+	mu           sync.Mutex
+	nodeID       string
+	links        string
+	onWatch      func(string)
+	onForeground func(bool)
+	closeCalls   int
 }
 
 func (m *mockNetworkHost) ResolveNodeID() (string, error) {
@@ -30,12 +32,31 @@ func (m *mockNetworkHost) ResolveNodeID() (string, error) {
 	return m.nodeID, nil
 }
 func (m *mockNetworkHost) OpenBridgeFD() (int, error) { return -1, os.ErrNotExist }
-func (m *mockNetworkHost) LinkSnapshotsJSON() string  { return m.links }
+func (m *mockNetworkHost) CloseBridge() {
+	m.mu.Lock()
+	m.closeCalls++
+	m.mu.Unlock()
+}
+func (m *mockNetworkHost) LinkSnapshotsJSON() string { return m.links }
 func (m *mockNetworkHost) WatchNodeID(onChange func(string)) io.Closer {
 	m.mu.Lock()
 	m.onWatch = onChange
 	m.mu.Unlock()
 	return io.NopCloser(strings.NewReader(""))
+}
+func (m *mockNetworkHost) WatchForeground(onChange func(bool)) io.Closer {
+	m.mu.Lock()
+	m.onForeground = onChange
+	m.mu.Unlock()
+	return io.NopCloser(strings.NewReader(""))
+}
+func (m *mockNetworkHost) pushForeground(fg bool) {
+	m.mu.Lock()
+	cb := m.onForeground
+	m.mu.Unlock()
+	if cb != nil {
+		cb(fg)
+	}
 }
 func (m *mockNetworkHost) pushConverged(id string) {
 	m.mu.Lock()
@@ -182,6 +203,43 @@ func TestRegisterHostBridgeNetaddr(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("OnNodeIDConverged did not replay buffered NodeID")
 	}
+
+	// Verify CloseBridge forwards to Host.CloseBridge and WatchForeground fans
+	// out foreground/background transitions cleanly.
+	CloseBridge()
+	mock.mu.Lock()
+	closes := mock.closeCalls
+	mock.mu.Unlock()
+	if closes != 1 {
+		t.Fatalf("CloseBridge calls = %d, want 1", closes)
+	}
+
+	fgCh := make(chan bool, 2)
+	unsubFg := OnForegroundChanged(func(fg bool) {
+		fgCh <- fg
+	})
+	defer unsubFg()
+	mock.pushForeground(false)
+	select {
+	case fg := <-fgCh:
+		if fg {
+			t.Fatal("expected foreground=false")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("OnForegroundChanged did not receive false")
+	}
+	if IsForeground() {
+		t.Fatal("IsForeground() = true after background transition, want false")
+	}
+	mock.pushForeground(true)
+	select {
+	case fg := <-fgCh:
+		if !fg {
+			t.Fatal("expected foreground=true")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("OnForegroundChanged did not receive true")
+	}
 }
 
 // TestAndroidAllowlistAndBidirectionalConsensus verifies that Kyokai's Kotlin
@@ -225,9 +283,29 @@ func TestAndroidAllowlistAndBidirectionalConsensus(t *testing.T) {
 		"handleGetNodeIdCall",
 		"selfAndroidId = aid",
 		"onConverged",
+		"MIN_RECONCILE_INTERVAL_MS",
+		"cachedRecord",
+		"invalidateCache",
 	} {
 		if !strings.Contains(prov, needle) {
 			t.Errorf("MyGoIdentityProvider.kt missing required consensus symbol %q", needle)
+		}
+	}
+
+	clientRaw, err := os.ReadFile("kotlin/src/main/kotlin/com/yuanzhe/kyokai/MyGoBridgeClient.kt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKt := string(clientRaw)
+	for _, needle := range []string{
+		"fun attachLifecycle(",
+		"fun wake()",
+		"fun close()",
+		"isHubInstalled(",
+		"DEFAULT_IDLE_UNBIND_DELAY_MS",
+	} {
+		if !strings.Contains(clientKt, needle) {
+			t.Errorf("MyGoBridgeClient.kt missing required v0.2.1 lifecycle symbol %q", needle)
 		}
 	}
 
@@ -239,10 +317,14 @@ func TestAndroidAllowlistAndBidirectionalConsensus(t *testing.T) {
 	for _, needle := range []string{
 		"MyGoIdentityConsensus.onConverged",
 		"override fun watchNodeID(",
+		"override fun closeBridge()",
+		"override fun watchForeground(",
+		"BridgeHolder.close()",
+		"autoIdleUnbind = false",
 		"onActivityResumed",
 	} {
 		if !strings.Contains(hostKt, needle) {
-			t.Errorf("Androidhost.kt missing live NodeID push wiring %q", needle)
+			t.Errorf("Androidhost.kt missing live NodeID/Bridge lifecycle wiring %q", needle)
 		}
 	}
 }

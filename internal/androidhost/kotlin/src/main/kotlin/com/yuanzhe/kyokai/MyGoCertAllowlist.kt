@@ -10,14 +10,21 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Multi-keystore SHA-256 signing certificate allowlist verifying official sibling
- * MyGo Android APKs via PackageManager.GET_SIGNING_CERTIFICATES (inspecting only
- * active apkContentsSigners and requiring every active signer to match, plus
- * same-signer allowance for debug and unified-keystore builds).
+ * MyGo Android APKs via PackageManager.GET_SIGNING_CERTIFICATES (validating only
+ * active apkContentsSigners, requiring ALL active signers to match, plus optional
+ * same-signer allowance for debug or unified-keystore builds).
  */
 object MyGoCertAllowlist {
+    val officialPackages: List<String> = listOf(
+        "com.yuanzhe.easytiermygo",
+        "com.yuanzhe.androfuse",
+        "com.yuanzhe.kyokai",
+        "com.yuanzhe.nextcloudmygo",
+    )
+
     /**
-     * Verified official release APK active signing certificate SHA-256 hex
-     * fingerprints (64-hex lowercase, matching PackageInfo.signingInfo.apkContentsSigners).
+     * Built-in SHA-256 X.509 DER signing certificate digests for official MyGo
+     * Android release APKs (64-hex lowercase, matching active apkContentsSigners).
      */
     val DEFAULT_OFFICIAL_SHA256: Array<String> = arrayOf(
         "07101327f1d5b87c639513dd024c6366be66c2a04b0c5a6355ef1b09de141b5c",
@@ -32,7 +39,7 @@ object MyGoCertAllowlist {
         registerOfficialFingerprints(*DEFAULT_OFFICIAL_SHA256)
     }
 
-    /** Registers official release signing certificate SHA-256 hex fingerprints. */
+    /** Registers one or more official release APK signing certificate SHA-256 hex fingerprints. */
     fun registerOfficialFingerprints(vararg sha256Hex: String) {
         for (raw in sha256Hex) {
             normalizeSha256(raw)?.let { pinnedSha256.add(it) }
@@ -60,7 +67,7 @@ object MyGoCertAllowlist {
 
         val pm = context.packageManager
         val pkgs = pm.getPackagesForUid(callingUid) ?: return null
-        val selfCerts = readActiveCertSha256Set(pm, context.packageName)
+        val selfCerts = readCertSha256Set(pm, context.packageName)
         val allowSameSigner = isDebuggable(context) || selfCerts.isNotEmpty()
 
         for (pkg in pkgs) {
@@ -71,10 +78,10 @@ object MyGoCertAllowlist {
         return null
     }
 
-    /** Verifies whether targetPkg is signed exclusively by allowlisted official certificates (or same signer). */
+    /** Verifies whether targetPkg's active signers are ALL allowlisted official certificates (or same signer). */
     fun verifyPackage(context: Context, targetPkg: String): Boolean {
         val pm = context.packageManager
-        val selfCerts = readActiveCertSha256Set(pm, context.packageName)
+        val selfCerts = readCertSha256Set(pm, context.packageName)
         val allowSameSigner = isDebuggable(context) || selfCerts.isNotEmpty()
         return verifyPackage(pm, targetPkg, selfCerts, allowSameSigner)
     }
@@ -85,7 +92,7 @@ object MyGoCertAllowlist {
         selfCerts: Set<String>,
         allowSameSigner: Boolean,
     ): Boolean {
-        val callerCerts = readActiveCertSha256Set(pm, pkg)
+        val callerCerts = readCertSha256Set(pm, pkg)
         if (callerCerts.isEmpty()) return false
         return callerCerts.all { fp ->
             pinnedSha256.contains(fp) || (allowSameSigner && selfCerts.contains(fp))
@@ -97,12 +104,12 @@ object MyGoCertAllowlist {
     }
 
     @Suppress("DEPRECATION")
-    fun readActiveCertSha256Set(pm: PackageManager, packageName: String): Set<String> {
+    fun readCertSha256Set(pm: PackageManager, packageName: String): Set<String> {
         return try {
             val rawCerts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
                 val si = info.signingInfo ?: return emptySet()
-                // Always inspect active apkContentsSigners; never accept rotated-away signingCertificateHistory.
+                // Always validate active apkContentsSigners; never trust rotated-away signingCertificateHistory.
                 si.apkContentsSigners?.map { it.toByteArray() }.orEmpty()
             } else {
                 val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)

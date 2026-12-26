@@ -128,13 +128,23 @@ pub struct AssistantSync {
     #[serde(default, deserialize_with = "null_default")]
     pub overlay_cidrs: Vec<String>,
     /// Specific local overlay interface IPs (`SelfIPv4` / `SelfIPv6`) to bind
-    /// on port `47310` when **Accept connections by address** is off, so
+    /// on the host port when **Accept connections by address** is off, so
     /// physical LAN/WAN interfaces are never exposed.
     #[serde(default, deserialize_with = "null_default")]
     pub overlay_local_ips: Vec<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub paused_profiles: Vec<String>,
-    /// Full Assistant peer route table for this snapshot (omitted/null clears).
+    /// When true (Android `BackgroundSuspend`), pauses all running standalone
+    /// EasyTier nodes in memory without modifying saved `secrets.bin` profiles;
+    /// resumes them automatically when false (`OnWake`).
+    #[serde(default, deserialize_with = "null_default")]
+    pub suspended: bool,
+    /// Optional built-in EasyTier hostname (`Kyokai-<legacy9>` when legacy
+    /// broadcast is enabled, or canonical `kyokai-<16hex>-<4hexport>`).
+    #[serde(default)]
+    pub mesh_hostname: Option<String>,
+    /// Full Assistant & Channel 3 LAN peer route table for this snapshot
+    /// (omitted/null clears).
     #[serde(default)]
     pub peers: Option<Vec<AssistantPeerInput>>,
     /// Proxy-clean locally detected direct endpoints for this host (`LAN IP`,
@@ -189,7 +199,14 @@ pub(crate) struct AssistantSnapshot {
     overlay_cidrs: Vec<(IpAddr, u8)>,
     overlay_local_ips: Vec<IpAddr>,
     paused_profiles: HashSet<String>,
+    suspended: bool,
     peers: Vec<AssistantPeer>,
+}
+
+/// Reports whether `peer` was discovered via Channel 3 (`_mygo._tcp.local.` LAN
+/// mDNS), which works directly on LAN even when EasyTier MyGo is disconnected.
+fn is_lan_peer(peer: &AssistantPeer) -> bool {
+    peer.network_kind == "lan"
 }
 
 impl AssistantSnapshot {
@@ -277,30 +294,40 @@ impl AssistantSnapshot {
         self.active() && self.inbound_loopback
     }
 
-    /// Returns all Assistant-resolved endpoints matching `target_id` or optional
-    /// `legacy_hint`, ordered direct-first and lowest-RTT-first.
+    /// Returns all Assistant-resolved and Channel 3 LAN endpoints matching
+    /// `target_id` or optional `legacy_hint`, ordered direct-first and
+    /// lowest-RTT-first. Channel 3 (`"lan"`) peers remain available even when
+    /// EasyTier MyGo Assistant is disconnected or disabled.
     fn endpoints_for(&self, target_id: &str, legacy_hint: Option<&str>) -> Vec<AssistantEndpoint> {
-        if !self.active() {
-            return Vec::new();
-        }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for p in &self.peers {
+            let lan = is_lan_peer(p);
+            if !lan && !self.active() {
+                continue;
+            }
             let matches = p.node_id.as_deref() == Some(target_id)
                 || p.legacy_id.as_deref() == Some(target_id)
                 || legacy_hint.is_some_and(|leg| p.legacy_id.as_deref() == Some(leg));
             if !matches {
                 continue;
             }
-            let socks5 = self.socks5_for_peer(p.via_socks5);
-            let route_kind = assistant_route_kind(&p.network_kind).to_owned();
+            let (socks5, route_kind, direct) = if lan {
+                (None, "direct".to_owned(), true)
+            } else {
+                (
+                    self.socks5_for_peer(p.via_socks5),
+                    assistant_route_kind(&p.network_kind).to_owned(),
+                    p.direct,
+                )
+            };
             for ep in &p.endpoints {
                 if seen.insert((ep.clone(), socks5)) {
                     out.push(AssistantEndpoint {
                         address: ep.clone(),
                         socks5,
                         rtt_ms: p.rtt_ms,
-                        direct: p.direct,
+                        direct,
                         route_kind: route_kind.clone(),
                     });
                 }
@@ -910,39 +937,43 @@ impl Core {
         }
     }
 
-    /// Opens a TCP connection to Kyokai's port at `ip` in the network (used for
-    /// lightweight `look_name` probes and TCP fallback).
-    async fn connect(&self, ip: Ipv4Addr) -> Option<Box<dyn Io>> {
+    /// Opens a TCP connection to `port` (default `KYOKAI_PORT`) at `ip` in the
+    /// network (used for lightweight `look_name` probes and TCP fallback).
+    async fn connect_port(&self, ip: Ipv4Addr, port: u16) -> Option<Box<dyn Io>> {
+        let port = if port == 0 { KYOKAI_PORT } else { port };
         match self {
             Core::Native(n) => {
-                let addr = SocketAddr::new(ip.into(), KYOKAI_PORT);
+                let addr = SocketAddr::new(ip.into(), port);
                 let stream = n.data_plane_tcp_connect(addr, DIAL_TIMEOUT).await.ok()?;
                 Some(Box::new(stream))
             }
             Core::External(slot) => {
-                let stream = slot.get()?.connect(ip, KYOKAI_PORT, DIAL_TIMEOUT).await?;
+                let stream = slot.get()?.connect(ip, port, DIAL_TIMEOUT).await?;
                 Some(Box::new(stream))
             }
         }
     }
 
-    /// Opens a session link to `ip` using `mode` (`auto` tries QUIC BBR over
-    /// EasyTier's UDP data plane with TCP alongside it on resume, 350 ms later on first dial;
-    /// `quic` / `kcp` try UDP first with 1 s TCP fallback; `tcp` dials TCP).
-    async fn connect_link(
+    /// Opens a session link to `(ip, port)` using `mode` (`auto` tries QUIC
+    /// BBR over EasyTier's UDP data plane with TCP alongside it on resume,
+    /// 350 ms later on first dial; `quic` / `kcp` try UDP first with 1 s TCP
+    /// fallback; `tcp` dials TCP).
+    async fn connect_link_port(
         &self,
         ip: Ipv4Addr,
+        port: u16,
         mode: crate::transport::TransportMode,
         resuming: bool,
     ) -> Option<crate::transport::SessionLink> {
         use crate::transport::{SessionLink, TransportMode, UdpHub};
+        let port = if port == 0 { KYOKAI_PORT } else { port };
         match self {
-            Core::External(_) => self.connect(ip).await.map(SessionLink::tcp),
+            Core::External(_) => self.connect_port(ip, port).await.map(SessionLink::tcp),
             Core::Native(n) => {
                 if mode == TransportMode::Tcp {
-                    return self.connect(ip).await.map(SessionLink::tcp);
+                    return self.connect_port(ip, port).await.map(SessionLink::tcp);
                 }
-                let addr = SocketAddr::new(ip.into(), KYOKAI_PORT);
+                let addr = SocketAddr::new(ip.into(), port);
                 let stagger = match mode {
                     TransportMode::Auto if resuming => Duration::ZERO,
                     TransportMode::Auto => Duration::from_millis(350),
@@ -1025,6 +1056,8 @@ pub struct Network {
     always_direct: bool,
     /// Accepts sessions by address while the host's user allows it.
     by_address: Option<JoinHandle<()>>,
+    /// Actual bound TCP/UDP port of `by_address` (`47310` when free, else OS fallback).
+    by_address_port: Option<u16>,
     /// Why accepting by address could not listen, safe to show.
     by_address_error: Option<String>,
     /// The latest looks at known hosts' addresses (memory only).
@@ -1036,9 +1069,11 @@ pub struct Network {
     names: Arc<Names>,
     /// Where the official cores and their runtime files are.
     state_dir: PathBuf,
-    /// Accepts the official cores' connections on loopback while one runs
-    /// and accepting by address (which takes them then) is off.
+    /// Accepts the official cores' or Assistant's connections on loopback while
+    /// one runs and accepting by address (which takes them then) is off.
     local: Option<JoinHandle<()>>,
+    /// Actual bound loopback port (`47310` when free, else OS fallback).
+    local_port: Option<u16>,
     /// Why the cores' connections cannot be accepted (the port taken, by
     /// another program or another Kyokai): other devices cannot reach this
     /// one, while it still reaches them. Safe to show.
@@ -1051,11 +1086,19 @@ pub struct Network {
     /// Live EasyTier MyGo App Network Assistant runtime state & peer routes.
     assistant: AssistantState,
     /// Per-overlay-IP TCP + UDP listeners bound strictly on each local
-    /// Assistant TUN/VPN IP (`overlay_local_ips`) on port `47310` while
-    /// **Accept connections by address** (`by_address`) is off.
-    assistant_overlay: Vec<(IpAddr, JoinHandle<()>)>,
-    /// Why an Assistant-only inbound listener could not bind port `47310`.
+    /// Assistant TUN/VPN IP (`overlay_local_ips`) while **Accept connections
+    /// by address** (`by_address`) is off.
+    assistant_overlay: Vec<(IpAddr, u16, JoinHandle<()>)>,
+    /// Actual bound port for `assistant_overlay` listeners.
+    assistant_overlay_port: Option<u16>,
+    /// Why an Assistant-only inbound listener could not bind.
     assistant_inbound_error: Option<String>,
+    /// Effective built-in EasyTier hostname (`Kyokai-<legacy9>` when legacy
+    /// host broadcast is active, or canonical `kyokai-<16hex>-<4hexport>`).
+    node_hostname: String,
+    /// Effective host TCP/UDP port advertised & whitelisted by built-in
+    /// EasyTier nodes (`47310` or dynamic fallback port).
+    node_host_port: u16,
     /// In-memory cache of `node_id <-> legacy_9d_id` discovered on standalone
     /// EasyTier meshes via 1-RTT `session::identify`.
     node_ids: Arc<NodeIdCache>,
@@ -1088,31 +1131,40 @@ impl Network {
         }
         let stored = load(secrets);
         let transport = Arc::new(Mutex::new(stored.transport));
+        let device_id = ctx.identity.device_id();
+        let node_hostname = format!("Kyokai-{device_id}");
         let mut net = Network {
             rt,
-            device_id: ctx.identity.device_id(),
             ctx,
+            device_id,
             stored,
             nodes: Arc::default(),
             always_direct,
             by_address: None,
+            by_address_port: None,
             by_address_error: None,
             probes: Arc::default(),
             stale: Arc::default(),
             names: Arc::default(),
             state_dir: state_dir.to_owned(),
             local: None,
+            local_port: None,
             local_error: None,
             refresher: None,
             transport,
             assistant: Arc::default(),
             assistant_overlay: Vec::new(),
+            assistant_overlay_port: None,
             assistant_inbound_error: None,
+            node_hostname,
+            node_host_port: KYOKAI_PORT,
             node_ids: Arc::default(),
         };
         if let Some(nid) = net.ctx.identity.node_id() {
             net.node_ids.record(&nid, &net.device_id);
         }
+        net.accept_by_address();
+        net.node_host_port = net.active_host_port().unwrap_or(KYOKAI_PORT);
         let joined: Vec<Profile> = net
             .stored
             .profiles
@@ -1123,9 +1175,23 @@ impl Network {
         for p in &joined {
             net.start_node(p);
         }
-        net.accept_by_address();
         net.refresher = Some(net.rt.spawn(refresh_seen(net.nodes.clone())));
         Ok(net)
+    }
+
+    /// Returns the actual bound TCP/UDP host port (`by_address`, loopback, or
+    /// Assistant overlay), preferring `47310` and seamlessly falling back to an
+    /// OS-allocated free port when `47310` is occupied.
+    fn active_host_port(&self) -> Option<u16> {
+        self.by_address_port
+            .or(self.local_port)
+            .or(self.assistant_overlay_port)
+    }
+
+    /// Reports whether standalone EasyTier nodes are currently suspended
+    /// (Android `BackgroundSuspend`).
+    fn is_suspended(&self) -> bool {
+        self.assistant.lock().is_ok_and(|a| a.suspended)
     }
 
     /// Reports whether profile `id` is currently paused because EasyTier MyGo
@@ -1195,6 +1261,13 @@ impl Network {
         if !active {
             self.probes.clear_assistant();
         }
+        let suspended = sync.suspended;
+        let mesh_hostname = sync
+            .mesh_hostname
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 32 && !s.chars().any(char::is_control))
+            .map(str::to_owned);
         let new_peers = sync.peers.map(sanitize_assistant_peers);
         if let Some(direct_endpoints) = sync.direct_endpoints {
             self.ctx.access.set_local_direct_endpoints(direct_endpoints);
@@ -1219,15 +1292,34 @@ impl Network {
             a.overlay_cidrs = overlay_cidrs;
             a.overlay_local_ips = overlay_local_ips;
             a.paused_profiles = paused_profiles.clone();
+            a.suspended = suspended;
+            let sanitized = new_peers.unwrap_or_default();
             a.peers = if active {
-                new_peers.unwrap_or_default()
+                sanitized
             } else {
-                Vec::new()
+                // Keep Channel 3 LAN mDNS peers even when EasyTier MyGo
+                // Assistant is disconnected or disabled so direct LAN NodeID
+                // dialing works 100% standalone.
+                sanitized.into_iter().filter(is_lan_peer).collect()
             };
         }
 
-        // Stop standalone nodes for newly paused profiles, and resume any
-        // joined profiles that are no longer paused.
+        // Reconcile loopback and per-overlay-IP inbound listeners first so the
+        // actual bound host port (`47310` or OS fallback) is known before any
+        // standalone EasyTier node starts or restarts.
+        self.accept_local();
+        self.accept_assistant_overlay();
+
+        let desired_host_port = self.active_host_port().unwrap_or(KYOKAI_PORT);
+        let desired_hostname = mesh_hostname.unwrap_or_else(|| self.node_hostname.clone());
+        let node_config_changed =
+            desired_hostname != self.node_hostname || desired_host_port != self.node_host_port;
+        self.node_hostname = desired_hostname;
+        self.node_host_port = desired_host_port;
+
+        // Stop standalone nodes when suspended, newly paused, or when their
+        // advertised hostname / host port changed; resume any joined profiles
+        // that are neither suspended nor paused.
         let running_ids: Vec<String> = self
             .nodes
             .lock()
@@ -1235,33 +1327,27 @@ impl Network {
             .unwrap_or_default();
         let to_stop: Vec<String> = running_ids
             .into_iter()
-            .filter(|id| paused_profiles.contains(id))
+            .filter(|id| suspended || paused_profiles.contains(id) || node_config_changed)
             .collect();
         if !to_stop.is_empty() {
             self.stop_nodes(&to_stop);
         }
-        let to_start: Vec<Profile> = self
-            .stored
-            .profiles
-            .iter()
-            .filter(|p| p.joined && !paused_profiles.contains(&p.id) && !self.has_node(&p.id))
-            .cloned()
-            .collect();
-        for p in &to_start {
-            self.start_node(p);
+        if !suspended {
+            let to_start: Vec<Profile> = self
+                .stored
+                .profiles
+                .iter()
+                .filter(|p| p.joined && !paused_profiles.contains(&p.id) && !self.has_node(&p.id))
+                .cloned()
+                .collect();
+            for p in &to_start {
+                self.start_node(p);
+            }
         }
-
-        // Reconcile loopback and per-overlay-IP inbound listeners without
-        // ever binding a wildcard socket while `by_address.on` is off.
-        self.accept_local();
-        self.accept_assistant_overlay();
 
         let mut paused_list: Vec<String> = paused_profiles.into_iter().collect();
         paused_list.sort();
-        let inbound_port = (self.by_address.is_some()
-            || self.local.is_some()
-            || !self.assistant_overlay.is_empty())
-        .then_some(KYOKAI_PORT);
+        let inbound_port = self.active_host_port();
         let inbound_error = self
             .assistant_inbound_error
             .clone()
@@ -1516,15 +1602,19 @@ impl Network {
             })
             .collect();
         self.stop_nodes(&stop);
-        let start: Vec<Profile> = self
-            .stored
-            .profiles
-            .iter()
-            .filter(|p| p.joined && !self.is_paused_by_assistant(&p.id) && !self.has_node(&p.id))
-            .cloned()
-            .collect();
-        for p in &start {
-            self.start_node(p);
+        if !self.is_suspended() {
+            let start: Vec<Profile> = self
+                .stored
+                .profiles
+                .iter()
+                .filter(|p| {
+                    p.joined && !self.is_paused_by_assistant(&p.id) && !self.has_node(&p.id)
+                })
+                .cloned()
+                .collect();
+            for p in &start {
+                self.start_node(p);
+            }
         }
         self.accept_local();
         Ok(())
@@ -1607,21 +1697,38 @@ impl Network {
                                 .peers
                                 .iter()
                                 .filter_map(|r| {
-                                    let legacy_id = r.hostname.strip_prefix("Kyokai-")?;
-                                    let known_node =
-                                        self.node_ids.node_for(legacy_id).or_else(|| {
-                                            let resolved =
-                                                self.ctx.access.resolve_known_id(legacy_id);
-                                            identity::is_node_id(&resolved).then_some(resolved)
-                                        });
-                                    let display_id = known_node.as_deref().unwrap_or(legacy_id);
+                                    let parsed = parse_mesh_hostname(&r.hostname)?;
+                                    let (display_id, legacy_id, name_key) = match parsed {
+                                        MeshPeerName::Node { node_id, .. } => {
+                                            let legacy = self.node_ids.legacy_for(&node_id);
+                                            let nk = node_id.clone();
+                                            (node_id, legacy, nk)
+                                        }
+                                        MeshPeerName::Legacy { legacy_id, .. } => {
+                                            let known_node =
+                                                self.node_ids.node_for(&legacy_id).or_else(|| {
+                                                    let resolved = self
+                                                        .ctx
+                                                        .access
+                                                        .resolve_known_id(&legacy_id);
+                                                    identity::is_node_id(&resolved)
+                                                        .then_some(resolved)
+                                                });
+                                            match known_node {
+                                                Some(nid) => {
+                                                    (nid, Some(legacy_id.clone()), legacy_id)
+                                                }
+                                                None => (legacy_id.clone(), None, legacy_id),
+                                            }
+                                        }
+                                    };
                                     let mut d = json!({
                                         "device_id": display_id,
                                         "path": if r.direct { "direct" } else { "relay" },
                                         "latency_ms": r.latency.max(0),
                                     });
-                                    if known_node.is_some() {
-                                        d["legacy_id"] = json!(legacy_id);
+                                    if let Some(leg) = &legacy_id {
+                                        d["legacy_id"] = json!(leg);
                                     }
                                     if !r.tunnel.is_empty() {
                                         d["tunnel"] = json!(r.tunnel);
@@ -1635,7 +1742,14 @@ impl Network {
                                     if r.fec_recovered > 0 {
                                         d["fec_recovered"] = json!(r.fec_recovered);
                                     }
-                                    if let Some(name) = self.names.of(legacy_id) {
+                                    if let Some(name) = self
+                                        .names
+                                        .of(&display_id)
+                                        .or_else(|| self.names.of(&name_key))
+                                        .or_else(|| {
+                                            legacy_id.as_deref().and_then(|l| self.names.of(l))
+                                        })
+                                    {
                                         d["name"] = json!(name);
                                     }
                                     if r.lan && !r.direct {
@@ -1676,9 +1790,15 @@ impl Network {
             .iter()
             .filter_map(|n| n.seen.as_ref())
             .flat_map(|s| &s.peers)
-            .filter_map(|r| r.hostname.strip_prefix("Kyokai-"))
-            .filter(|id| *id != self.device_id)
-            .map(str::to_owned)
+            .filter_map(|r| match parse_mesh_hostname(&r.hostname)? {
+                MeshPeerName::Node { node_id, .. } if !self.ctx.identity.is_self(&node_id) => {
+                    Some(node_id)
+                }
+                MeshPeerName::Legacy { legacy_id, .. } if legacy_id != self.device_id => {
+                    Some(legacy_id)
+                }
+                _ => None,
+            })
             .collect();
         for id in self.names.due(&ids, Instant::now()) {
             let (names, ctx, node_ids, (_, nodes)) = (
@@ -1730,6 +1850,8 @@ impl Network {
             let base = zeroize::Zeroizing::new(config_text(
                 p,
                 &self.device_id,
+                &self.node_hostname,
+                self.node_host_port,
                 direct,
                 self.stored.latency_first,
                 listen,
@@ -1755,6 +1877,8 @@ impl Network {
         match config(
             p,
             &self.device_id,
+            &self.node_hostname,
+            self.node_host_port,
             direct,
             self.stored.latency_first,
             udp_fec,
@@ -1767,6 +1891,7 @@ impl Network {
                     instance.clone(),
                     self.ctx.clone(),
                     p.network(),
+                    self.node_host_port,
                     failed,
                 )));
                 node.node = Some(Core::Native(instance));
@@ -1882,6 +2007,7 @@ impl Network {
             // the port taken by the old listener).
             let _ = self.rt.block_on(task);
         }
+        self.by_address_port = None;
         self.by_address_error = None;
         let by_on = self.ctx.access.by_address().on;
         if !by_on {
@@ -1890,36 +2016,39 @@ impl Network {
             return;
         }
         // Release any loopback-only and per-overlay-IP listeners first so
-        // binding 0.0.0.0:47310 / [::]:47310 never collides with them.
+        // binding wildcard never collides with them.
         if let Some(task) = self.local.take() {
             task.abort();
             let _ = self.rt.block_on(task);
+            self.local_port = None;
             self.local_error = None;
         }
-        for (_, task) in self.assistant_overlay.drain(..) {
+        for (_, _, task) in self.assistant_overlay.drain(..) {
             task.abort();
             let _ = self.rt.block_on(task);
         }
+        self.assistant_overlay_port = None;
         self.assistant_inbound_error = None;
         let _rt = self.rt.enter();
-        let v4 = listen_tcp(IpAddr::V4(Ipv4Addr::UNSPECIFIED), KYOKAI_PORT);
+        let (v4, actual_port) =
+            match listen_dynamic_tcp(IpAddr::V4(Ipv4Addr::UNSPECIFIED), KYOKAI_PORT) {
+                Ok(bound) => bound,
+                Err(e) => {
+                    self.by_address_error = Some(format!("port {KYOKAI_PORT}: {e}"));
+                    return;
+                }
+            };
         // Without IPv6 on this computer, IPv4 alone.
-        let v6 = listen_tcp(IpAddr::V6(Ipv6Addr::UNSPECIFIED), KYOKAI_PORT).ok();
-        let v4 = match v4 {
-            Ok(l) => l,
-            Err(e) => {
-                self.by_address_error = Some(format!("port {KYOKAI_PORT}: {e}"));
-                return;
-            }
-        };
-        // Also bind UDP on KYOKAI_PORT for direct & Assistant TUN QUIC +
+        let v6 = listen_tcp(IpAddr::V6(Ipv6Addr::UNSPECIFIED), actual_port).ok();
+        // Also bind UDP on actual_port for direct & Assistant TUN QUIC +
         // KCP-Turbo sessions (best effort: if UDP cannot bind, TCP still serves).
-        let udp_v4 = listen_udp(IpAddr::V4(Ipv4Addr::UNSPECIFIED), KYOKAI_PORT)
+        let udp_v4 = listen_udp(IpAddr::V4(Ipv4Addr::UNSPECIFIED), actual_port)
             .ok()
             .and_then(|s| crate::transport::UdpHub::from_os(s, true).ok());
-        let udp_v6 = listen_udp(IpAddr::V6(Ipv6Addr::UNSPECIFIED), KYOKAI_PORT)
+        let udp_v6 = listen_udp(IpAddr::V6(Ipv6Addr::UNSPECIFIED), actual_port)
             .ok()
             .and_then(|s| crate::transport::UdpHub::from_os(s, true).ok());
+        self.by_address_port = Some(actual_port);
         let ctx = self.ctx.clone();
         let assistant = self.assistant.clone();
         let external = self.stored.easytier.is_some();
@@ -2033,12 +2162,15 @@ impl Network {
                 .unwrap_or_default()
         };
 
-        // Stop listeners whose local overlay IP is no longer active.
+        let preferred_port = self.local_port.unwrap_or(KYOKAI_PORT);
+        // Stop listeners whose local overlay IP is no longer active or whose
+        // bound port differs from the loopback listener's active port.
         let mut kept = Vec::with_capacity(self.assistant_overlay.len());
         let mut removed = Vec::new();
-        for (ip, task) in self.assistant_overlay.drain(..) {
-            if desired.contains(&ip) {
-                kept.push((ip, task));
+        for (ip, port, task) in self.assistant_overlay.drain(..) {
+            let port_matches = self.local_port.is_none_or(|lp| lp == port);
+            if desired.contains(&ip) && port_matches {
+                kept.push((ip, port, task));
             } else {
                 removed.push(task);
             }
@@ -2050,32 +2182,44 @@ impl Network {
         }
 
         if desired.is_empty() {
+            self.assistant_overlay_port = None;
             self.assistant_inbound_error = None;
             return;
         }
 
         let _rt = self.rt.enter();
         let loopback_active = self.local.is_some();
+        let mut target_port = self
+            .local_port
+            .or_else(|| self.assistant_overlay.first().map(|(_, p, _)| *p))
+            .unwrap_or(preferred_port);
         let mut last_err: Option<String> = None;
         for ip in desired {
-            if self.assistant_overlay.iter().any(|(bound, _)| *bound == ip) {
+            if self
+                .assistant_overlay
+                .iter()
+                .any(|(bound, _, _)| *bound == ip)
+            {
                 continue;
             }
-            let tcp = match listen_tcp(ip, KYOKAI_PORT) {
-                Ok(l) => l,
+            let (tcp, bound_port) = match listen_dynamic_tcp(ip, target_port) {
+                Ok(bound) => bound,
                 Err(e) => {
                     // In Easytier-MyGo Desktop Privileged Fusion Mode, virtual
                     // `SelfIPv4` lives inside the userspace stack and forwards
-                    // incoming `:47310` traffic to `127.0.0.1:47310`, so
-                    // `AddrNotAvailable` on `(SelfIPv4, 47310)` is expected when
-                    // the loopback listener is already serving.
+                    // incoming traffic to loopback, so `AddrNotAvailable` on
+                    // `SelfIPv4` is expected when the loopback listener is
+                    // already serving.
                     if !(loopback_active && e.kind() == std::io::ErrorKind::AddrNotAvailable) {
-                        last_err = Some(format!("{ip}:{KYOKAI_PORT}: {e}"));
+                        last_err = Some(format!("{ip}:{target_port}: {e}"));
                     }
                     continue;
                 }
             };
-            let udp = listen_udp(ip, KYOKAI_PORT)
+            if self.local_port.is_none() {
+                target_port = bound_port;
+            }
+            let udp = listen_udp(ip, bound_port)
                 .ok()
                 .and_then(|s| crate::transport::UdpHub::from_os(s, true).ok());
             let ctx = self.ctx.clone();
@@ -2124,16 +2268,18 @@ impl Network {
                     }
                 }
             });
-            self.assistant_overlay.push((ip, task));
+            self.assistant_overlay.push((ip, bound_port, task));
         }
+        self.assistant_overlay_port = self.assistant_overlay.first().map(|(_, p, _)| *p);
         self.assistant_inbound_error = last_err;
     }
 
-    /// Starts or stops accepting loopback connections on `127.0.0.1:47310`
-    /// (both TCP and UDP `UdpHub` QUIC-BBR + KCP-Turbo): active while an
-    /// official EasyTier core or EasyTier MyGo Assistant loopback forwarding
+    /// Starts or stops accepting loopback connections on `127.0.0.1` (preferring
+    /// `47310`, falling back to an OS-allocated free port when occupied, both
+    /// TCP and UDP `UdpHub` QUIC-BBR + KCP-Turbo): active while an official
+    /// EasyTier core or EasyTier MyGo Assistant loopback forwarding
     /// (`inbound_loopback`) is enabled and the wildcard listener is off.
-    /// Side effects: binds or closes `127.0.0.1:KYOKAI_PORT`.
+    /// Side effects: binds or closes `127.0.0.1:<actual_port>`.
     fn accept_local(&mut self) {
         let assistant_lo = self
             .assistant
@@ -2149,24 +2295,24 @@ impl Network {
         if let Some(task) = self.local.take() {
             task.abort();
             let _ = self.rt.block_on(task);
+            self.local_port = None;
             return;
         }
         let _rt = self.rt.enter();
-        let listener = match std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, KYOKAI_PORT))
-            .and_then(|l| l.set_nonblocking(true).map(|()| l))
-            .and_then(tokio::net::TcpListener::from_std)
-        {
-            Ok(l) => l,
-            Err(e) => {
-                self.local_error = Some(format!("port {KYOKAI_PORT}: {e}"));
-                return;
-            }
-        };
-        // Also bind loopback UDP on KYOKAI_PORT so Assistant userspace/loopback
+        let (listener, actual_port) =
+            match listen_dynamic_tcp(IpAddr::V4(Ipv4Addr::LOCALHOST), KYOKAI_PORT) {
+                Ok(bound) => bound,
+                Err(e) => {
+                    self.local_error = Some(format!("port {KYOKAI_PORT}: {e}"));
+                    return;
+                }
+            };
+        // Also bind loopback UDP on actual_port so Assistant userspace/loopback
         // forwarding carries full QUIC-BBR and KCP-Turbo sessions.
-        let udp_lo = listen_udp(IpAddr::V4(Ipv4Addr::LOCALHOST), KYOKAI_PORT)
+        let udp_lo = listen_udp(IpAddr::V4(Ipv4Addr::LOCALHOST), actual_port)
             .ok()
             .and_then(|s| crate::transport::UdpHub::from_os(s, true).ok());
+        self.local_port = Some(actual_port);
         self.local_error = None;
         let ctx = self.ctx.clone();
         let assistant = self.assistant.clone();
@@ -2226,7 +2372,11 @@ impl Network {
             "ranges": by.ranges,
             "announced": by.announced,
             "endpoints": endpoints,
-            "port": (by.on && self.by_address.is_some()).then_some(KYOKAI_PORT),
+            "port": if by.on && self.by_address.is_some() {
+                self.by_address_port
+            } else {
+                None
+            },
             "error": self.by_address_error,
         })
     }
@@ -2250,7 +2400,7 @@ impl Drop for Network {
         {
             task.abort();
         }
-        for (_, task) in self.assistant_overlay.drain(..) {
+        for (_, _, task) in self.assistant_overlay.drain(..) {
             task.abort();
         }
         let all: Vec<String> = self
@@ -2651,6 +2801,7 @@ async fn serve_node(
     node: Arc<NativeCoreInstance>,
     ctx: Arc<Ctx>,
     network: u64,
+    host_port: u16,
     failed: Arc<Mutex<Option<String>>>,
 ) {
     if let Ok(mut s) = SERVING.lock() {
@@ -2663,6 +2814,7 @@ async fn serve_node(
         }
         return;
     }
+    let alt_port = (host_port != 0 && host_port != KYOKAI_PORT).then_some(host_port);
     // The data plane binds only once the node has its virtual address, and
     // a listener stays on the address it bound: when DHCP gives the node
     // another one, bind again.
@@ -2678,11 +2830,24 @@ async fn serve_node(
                 continue;
             }
         };
-        // Also bind the data-plane UDP port 47310 for native QUIC (BBR +
-        // multi-stream + datagrams) and KCP-Turbo sessions over EasyTier.
+        let mut alt_listener = match alt_port {
+            Some(p) => node.data_plane_tcp_bind(p, DIAL_TIMEOUT).await.ok(),
+            None => None,
+        };
+        // Also bind the data-plane UDP port 47310 (and dynamic host_port if
+        // different) for native QUIC (BBR + multi-stream + datagrams) and
+        // KCP-Turbo sessions over EasyTier.
         let udp_hub = match node.data_plane_udp_bind(KYOKAI_PORT, DIAL_TIMEOUT).await {
             Ok(sock) => crate::transport::UdpHub::from_dataplane(sock, true).ok(),
             Err(_) => None,
+        };
+        let alt_udp_hub = match alt_port {
+            Some(p) => node
+                .data_plane_udp_bind(p, DIAL_TIMEOUT)
+                .await
+                .ok()
+                .and_then(|sock| crate::transport::UdpHub::from_dataplane(sock, true).ok()),
+            None => None,
         };
         let mut check = tokio::time::interval(BIND_RETRY);
         loop {
@@ -2693,8 +2858,27 @@ async fn serve_node(
                     }
                     Err(_) => break,
                 },
+                accepted = async {
+                    match alt_listener.as_mut() {
+                        Some(l) => l.accept().await,
+                        None => std::future::pending().await,
+                    }
+                } => match accepted {
+                    Ok((stream, from)) => {
+                        tokio::spawn(session::serve(ctx.clone(), stream, Source { network, ip: from.ip() }));
+                    }
+                    Err(_) => break,
+                },
                 Some((link, from)) = async {
                     match &udp_hub {
+                        Some(hub) => hub.accept().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    tokio::spawn(session::serve_link(ctx.clone(), link, Source { network, ip: from.ip() }));
+                }
+                Some((link, from)) = async {
+                    match &alt_udp_hub {
                         Some(hub) => hub.accept().await,
                         None => std::future::pending().await,
                     }
@@ -3448,7 +3632,7 @@ async fn look_name(
 ) -> Option<Option<String>> {
     for c in candidates(&nodes, device_id, ctx, node_ids).await {
         let look = async {
-            let stream = nodes.get(c.node)?.connect(c.ip).await?;
+            let stream = nodes.get(c.node)?.connect_port(c.ip, c.port).await?;
             session::identify(stream).await.ok()
         };
         if let Ok(Some(info)) = tokio::time::timeout(PROBE_WAIT, look).await
@@ -3595,7 +3779,12 @@ async fn open_link(
     resuming: bool,
 ) -> Option<crate::transport::SessionLink> {
     match target {
-        Target::Net(c) => nodes.get(c.node)?.connect_link(c.ip, mode, resuming).await,
+        Target::Net(c) => {
+            nodes
+                .get(c.node)?
+                .connect_link_port(c.ip, c.port, mode, resuming)
+                .await
+        }
         Target::Addr {
             address,
             socks5: Some(proxy),
@@ -3871,7 +4060,31 @@ async fn connect_address_link(
     }
 }
 
-/// A TCP listener on `port` (KYOKAI_PORT) of every address of one family
+/// Binds a TCP listener on `preferred_port` (`KYOKAI_PORT = 47310`) when free,
+/// falling back seamlessly to an OS-allocated dynamic free port (`:0`) when
+/// `preferred_port` is occupied by another process.
+fn listen_dynamic_tcp(
+    any: IpAddr,
+    preferred_port: u16,
+) -> std::io::Result<(tokio::net::TcpListener, u16)> {
+    if preferred_port != 0 {
+        match listen_tcp(any, preferred_port) {
+            Ok(listener) => {
+                let port = listener.local_addr()?.port();
+                return Ok((listener, port));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+    }
+    let listener = listen_tcp(any, 0)?;
+    let port = listener.local_addr()?.port();
+    Ok((listener, port))
+}
+
+/// A TCP listener on `port` (or `:0`) of every address of one family
 /// (IPv6 only for IPv6, so both families can listen side by side).
 fn listen_tcp(any: IpAddr, port: u16) -> std::io::Result<tokio::net::TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
@@ -4133,28 +4346,39 @@ async fn connect_tcp_maybe_socks5(
     connect_address(address, wait).await
 }
 
-/// Learns which device answers at an address (the GUI then connects to
-/// that Device ID there), transparently routing through Assistant SOCKS5 when
-/// dialing an overlay domain/IP in userspace mode and promoting any matching
-/// pinned legacy host in place.
-/// Returns: verified [`session::IdentifyInfo`], or why there is none:
-/// `unreachable`, `incompatible` (another protocol version) or `broken`.
-pub(crate) async fn identify_with_assistant(
+/// Configurable variant of `identify_with_assistant` supporting custom probe
+/// timeout and explicit `via_socks5` override (used by `session.identify` and
+/// on-demand overlay peer discovery in `MyGo-Network/peerdisc`).
+pub(crate) async fn identify_with_assistant_opts(
     address: &str,
     ctx: &Ctx,
     assistant: &AssistantState,
+    timeout: Option<Duration>,
+    via_socks5: Option<bool>,
 ) -> Result<session::IdentifyInfo, &'static str> {
-    let socks5 = assistant
-        .lock()
-        .ok()
-        .and_then(|a| a.socks5_for_address(address));
-    let (stream, _) = connect_tcp_maybe_socks5(address, socks5, DIAL_TIMEOUT)
+    let wait = timeout
+        .unwrap_or(DIAL_TIMEOUT)
+        .clamp(Duration::from_millis(200), DIAL_TIMEOUT);
+    let socks5 = match via_socks5 {
+        Some(true) => assistant.lock().ok().and_then(|a| a.socks5_addr),
+        Some(false) => None,
+        None => assistant
+            .lock()
+            .ok()
+            .and_then(|a| a.socks5_for_address(address)),
+    };
+    let look = async {
+        let (stream, _) = connect_tcp_maybe_socks5(address, socks5, wait)
+            .await
+            .map_err(|_| "unreachable")?;
+        session::identify(stream).await.map_err(|f| match f {
+            session::Failure::Incompatible => "incompatible",
+            _ => "broken",
+        })
+    };
+    let info = tokio::time::timeout(wait, look)
         .await
-        .map_err(|_| "unreachable")?;
-    let info = session::identify(stream).await.map_err(|f| match f {
-        session::Failure::Incompatible => "incompatible",
-        _ => "broken",
-    })?;
+        .map_err(|_| "unreachable")??;
     if let Some(nid) = &info.node_id {
         let _ =
             ctx.access
@@ -4343,6 +4567,7 @@ impl Dialer {
             .map(|a| (a.active(), a.has_paused_profiles()))
             .unwrap_or((false, false));
         let has_builtin_nodes = !running(&self.nodes).1.is_empty();
+        let has_resolved_endpoints = !self.assistant_endpoints(&device_id).is_empty();
         match &route {
             Choice::Address(address) => {
                 split_address(address)?;
@@ -4353,12 +4578,15 @@ impl Dialer {
             Choice::KyokaiNetwork if !has_builtin_nodes && !has_paused_profiles => {
                 return Err("not connected to a Kyokai network".into());
             }
-            Choice::Network if !has_builtin_nodes && !assistant_active => {
+            Choice::Network
+                if !has_builtin_nodes && !assistant_active && !has_resolved_endpoints =>
+            {
                 return Err("not connected to a network".into());
             }
             Choice::Auto
                 if !has_builtin_nodes
                     && !assistant_active
+                    && !has_resolved_endpoints
                     && self
                         .ctx
                         .access
@@ -4696,7 +4924,11 @@ impl Dialer {
         let probe_key = self.ctx.access.resolve_known_id(device_id);
         match route {
             Choice::Assistant => {
-                self.rank_assistant_targets(device_id, &assistant_eps, host.as_ref(), again, true)
+                let only_assistant: Vec<AssistantEndpoint> = assistant_eps
+                    .into_iter()
+                    .filter(|e| e.route_kind.starts_with("assistant"))
+                    .collect();
+                self.rank_assistant_targets(device_id, &only_assistant, host.as_ref(), again, true)
                     .await
             }
             Choice::KyokaiNetwork => {
@@ -4965,6 +5197,7 @@ async fn dial(
         let target = rest[i].clone();
         let network = match &target {
             Target::Net(c) => ids.get(c.node).map_or(0, |n| network_number(n)),
+            Target::Assistant { route_kind, .. } if route_kind == "direct" => 0,
             Target::Assistant { .. }
             | Target::Addr {
                 socks5: Some(_), ..
@@ -5076,13 +5309,63 @@ fn passed_by(outcome: &session::Outcome, so_far: &session::Failure) -> Option<se
     }
 }
 
+/// Parsed Kyokai EasyTier mesh hostname (`MyGo-Network/peerdisc` compatible):
+/// canonical `kyokai-<16hex>-<4hexport>`, canonical `kyokai-<16hex>`, or
+/// legacy `Kyokai-<9digits>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MeshPeerName {
+    Node { node_id: String, port: u16 },
+    Legacy { legacy_id: String, port: u16 },
+}
+
+/// Parses a Kyokai EasyTier mesh peer hostname in either canonical
+/// `kyokai-<16hex>[-<4hexport>]` or legacy `Kyokai-<9digits>` format.
+fn parse_mesh_hostname(raw: &str) -> Option<MeshPeerName> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix("kyokai-")?;
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some((id_part, port_part)) = rest.split_once('-') {
+        if id_part.len() == 16
+            && id_part.bytes().all(|b| b.is_ascii_hexdigit())
+            && port_part.len() == 4
+            && port_part.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            let port = u16::from_str_radix(port_part, 16).ok()?;
+            if port != 0 {
+                return Some(MeshPeerName::Node {
+                    node_id: id_part.to_owned(),
+                    port,
+                });
+            }
+        }
+        return None;
+    }
+    if rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(MeshPeerName::Node {
+            node_id: rest.to_owned(),
+            port: KYOKAI_PORT,
+        });
+    }
+    if identity::is_legacy_id(rest) {
+        return Some(MeshPeerName::Legacy {
+            legacy_id: rest.to_owned(),
+            port: KYOKAI_PORT,
+        });
+    }
+    None
+}
+
 /// A route to a device in one of the joined networks: the node it goes
-/// through (an index into the nodes dialed), its virtual address, whether
-/// the path is direct, and its latency.
+/// through (an index into the nodes dialed), its virtual address and port,
+/// whether the path is direct, and its latency.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Candidate {
     node: usize,
     ip: Ipv4Addr,
+    port: u16,
     direct: bool,
     latency: i32,
 }
@@ -5095,11 +5378,10 @@ fn order(candidates: &mut [Candidate]) {
 
 /// The routes that announce `device_id` in every joined standalone EasyTier
 /// network (at most MAX_CANDIDATES in each), in `order`.
-/// Notes: for a 16-hex unified `NodeID`, resolves via `ctx.access.legacy_id_for`
-/// or `node_ids` cache first, falling back to parallel 1-RTT `session::identify`
-/// probes across online `"Kyokai-*"` peers to discover & cache which peer owns
-/// `device_id` (while keeping `hostname = "Kyokai-{legacy_9d_id}"` untouched
-/// for `<= v1.5.4` compatibility).
+/// Notes: matches both canonical `kyokai-<16hex>-<4hexport>` hostnames and
+/// legacy `Kyokai-<9digits>` hostnames directly, falling back to parallel
+/// 1-RTT `session::identify` probes across online legacy peers when a 16-hex
+/// `NodeID` is not yet mapped.
 async fn candidates(
     nodes: &[Core],
     device_id: &str,
@@ -5116,32 +5398,34 @@ async fn candidates(
         }
     }
     if identity::is_legacy_id(device_id) {
-        return match_hostname_candidates(&snapshots, device_id);
+        let known_node = node_ids.node_for(device_id);
+        return match_hostname_candidates(&snapshots, known_node.as_deref(), Some(device_id));
     }
     if !identity::is_node_id(device_id) {
         return Vec::new();
     }
-    // Fast path: known host or recent discovery already maps node_id -> legacy 9-digit ID.
-    if let Some(legacy_id) = ctx
+    // Fast path: direct canonical `kyokai-<16hex>[-<4hexport>]` match or known
+    // legacy 9-digit alias match.
+    let legacy_hint = ctx
         .access
         .legacy_id_for(device_id)
-        .or_else(|| node_ids.legacy_for(device_id))
-    {
-        let fast = match_hostname_candidates(&snapshots, &legacy_id);
-        if !fast.is_empty() {
-            return fast;
-        }
+        .or_else(|| node_ids.legacy_for(device_id));
+    let fast = match_hostname_candidates(&snapshots, Some(device_id), legacy_hint.as_deref());
+    if !fast.is_empty() {
+        return fast;
     }
-    // Slow path: probe online "Kyokai-*" peers in parallel via 1-RTT session::identify.
+    // Slow path: probe online legacy "Kyokai-<9digits>" peers in parallel via
+    // 1-RTT session::identify.
     let self_legacy = ctx.identity.device_id();
     let mut to_probe: Vec<Candidate> = Vec::new();
     let mut seen_ips: HashSet<(usize, Ipv4Addr)> = HashSet::new();
     for (n, seen) in &snapshots {
         for r in &seen.peers {
-            let Some(leg) = r.hostname.strip_prefix("Kyokai-") else {
+            let Some(MeshPeerName::Legacy { legacy_id, port }) = parse_mesh_hostname(&r.hostname)
+            else {
                 continue;
             };
-            if leg == self_legacy {
+            if legacy_id == self_legacy {
                 continue;
             }
             let Some(ip) = r.ip else {
@@ -5151,6 +5435,7 @@ async fn candidates(
                 to_probe.push(Candidate {
                     node: *n,
                     ip,
+                    port,
                     direct: r.direct,
                     latency: r.latency,
                 });
@@ -5171,7 +5456,7 @@ async fn candidates(
         };
         set.spawn(async move {
             let look = async {
-                let stream = core.connect(c.ip).await?;
+                let stream = core.connect_port(c.ip, c.port).await?;
                 session::identify(stream).await.ok()
             };
             let info = tokio::time::timeout(PROBE_WAIT, look).await.ok().flatten();
@@ -5196,20 +5481,38 @@ async fn candidates(
     matched
 }
 
-/// Extracts candidates matching `hostname == "Kyokai-{legacy_id}"` from
-/// already-fetched node snapshots, at most `MAX_CANDIDATES` per node.
-fn match_hostname_candidates(snapshots: &[(usize, Seen)], legacy_id: &str) -> Vec<Candidate> {
-    let hostname = format!("Kyokai-{legacy_id}");
+/// Extracts candidates matching canonical `kyokai-<node_id>[-<porthex>]` or
+/// legacy `Kyokai-<legacy_id>` from already-fetched node snapshots, at most
+/// `MAX_CANDIDATES` per node.
+fn match_hostname_candidates(
+    snapshots: &[(usize, Seen)],
+    target_node_id: Option<&str>,
+    target_legacy_id: Option<&str>,
+) -> Vec<Candidate> {
     let mut out = Vec::new();
     for (n, seen) in snapshots {
         out.extend(
             seen.peers
                 .iter()
-                .filter(|r| r.hostname == hostname)
                 .filter_map(|r| {
+                    let parsed = parse_mesh_hostname(&r.hostname)?;
+                    let port = match parsed {
+                        MeshPeerName::Node { node_id, port }
+                            if target_node_id.is_some_and(|want| want == node_id) =>
+                        {
+                            port
+                        }
+                        MeshPeerName::Legacy { legacy_id, port }
+                            if target_legacy_id.is_some_and(|want| want == legacy_id) =>
+                        {
+                            port
+                        }
+                        _ => return None,
+                    };
                     Some(Candidate {
                         node: *n,
                         ip: r.ip?,
+                        port,
                         direct: r.direct,
                         latency: r.latency,
                     })
@@ -5258,16 +5561,27 @@ fn free_port(taken: &[u16]) -> Option<u16> {
 /// Notes: an official core runs this configuration's text (`config_text`)
 /// with the network's own options over it (`external::merged`), without the
 /// forward error correction, which an older core may not know.
+#[allow(clippy::too_many_arguments)]
 fn config(
     s: &Profile,
     device_id: &str,
+    hostname: &str,
+    host_port: u16,
     direct: bool,
     latency_first: bool,
     udp_fec: bool,
     listen: Option<u16>,
 ) -> anyhow::Result<TomlConfig> {
     use easytier_core::config::toml::{ConfigLoader, FlagsPatch};
-    let cfg = TomlConfig::new_from_str(&config_text(s, device_id, direct, latency_first, listen))?;
+    let cfg = TomlConfig::new_from_str(&config_text(
+        s,
+        device_id,
+        hostname,
+        host_port,
+        direct,
+        latency_first,
+        listen,
+    ))?;
     cfg.patch_flags(FlagsPatch {
         enable_udp_fec: Some(udp_fec),
         ..Default::default()
@@ -5279,6 +5593,8 @@ fn config(
 fn config_text(
     s: &Profile,
     device_id: &str,
+    hostname: &str,
+    host_port: u16,
     direct: bool,
     latency_first: bool,
     listen: Option<u16>,
@@ -5291,15 +5607,25 @@ fn config_text(
         .iter()
         .map(|p| format!("[[peer]]\nuri = {}\n", q(p)))
         .collect();
+    let effective_hostname = if hostname.trim().is_empty() {
+        format!("Kyokai-{device_id}")
+    } else {
+        hostname.trim().to_owned()
+    };
+    let whitelist = if host_port != 0 && host_port != KYOKAI_PORT {
+        format!(r#""{KYOKAI_PORT}", "{host_port}""#)
+    } else {
+        format!(r#""{KYOKAI_PORT}""#)
+    };
     let toml = format!(
         r#"
 instance_name = "kyokai-{profile}"
 instance_id = "{id}"
-hostname = "Kyokai-{device_id}"
+hostname = {hostname}
 dhcp = true
 listeners = [{listeners}]
-tcp_whitelist = ["{KYOKAI_PORT}"]
-udp_whitelist = ["{KYOKAI_PORT}"]
+tcp_whitelist = [{whitelist}]
+udp_whitelist = [{whitelist}]
 {stun}
 [network_identity]
 network_name = {name}
@@ -5318,6 +5644,7 @@ disable_quic_input = true
 disable_kcp_input = true
 private_mode = true
 "#,
+        hostname = q(&effective_hostname),
         off = !direct,
         protocol = if direct { "udp" } else { "tcp" },
         listeners = match listen.filter(|_| direct) {
@@ -5449,6 +5776,7 @@ mod tests {
                 a.clone(),
                 host.clone(),
                 1,
+                KYOKAI_PORT,
                 Arc::default(),
             ))];
             let proxy = crate::testproxy::Proxy::start(SocketAddr::new(ip, port)).await;
@@ -5535,6 +5863,7 @@ mod tests {
                     peer.clone(),
                     host.clone(),
                     2,
+                    KYOKAI_PORT,
                     Arc::default(),
                 )));
                 let local = node(&second, 3, None, &[uri], true, "").await;
@@ -6044,8 +6373,8 @@ mod tests {
             ..profile(&["tcp://b:1"], "office", "t")
         };
         let (ca, cb) = (
-            config(&a, "100000002", false, false, false, None).unwrap(),
-            config(&b, "100000002", false, false, false, None).unwrap(),
+            config(&a, "100000002", "", KYOKAI_PORT, false, false, false, None).unwrap(),
+            config(&b, "100000002", "", KYOKAI_PORT, false, false, false, None).unwrap(),
         );
         assert_eq!(ca.get_id(), cb.get_id());
         assert_eq!(ca.get_id(), instance_id("100000002"));
@@ -6163,6 +6492,7 @@ mod tests {
             Target::Net(Candidate {
                 node,
                 ip: Ipv4Addr::new(10, 1, 0, last),
+                port: KYOKAI_PORT,
                 direct: true,
                 latency: 20,
             })
@@ -6190,6 +6520,7 @@ mod tests {
         let c = |node, last, direct, latency| Candidate {
             node,
             ip: Ipv4Addr::new(10, 126, 126, last),
+            port: KYOKAI_PORT,
             direct,
             latency,
         };
@@ -6318,7 +6649,7 @@ mod tests {
         use easytier_core::config::toml::ConfigLoader;
         let name = "n\"\nnetwork_secret = \"x";
         let s = profile(&["tcp://a:1"], name, "p\"w\\");
-        let cfg = config(&s, "100000002", false, false, false, None).unwrap();
+        let cfg = config(&s, "100000002", "", KYOKAI_PORT, false, false, false, None).unwrap();
         let identity = cfg.get_network_identity();
         assert_eq!(identity.network_name, name);
         assert_eq!(identity.network_secret.as_deref(), Some("p\"w\\"));
@@ -6346,6 +6677,8 @@ mod tests {
             let f = config(
                 &s,
                 "100000002",
+                "",
+                KYOKAI_PORT,
                 direct,
                 latency_first,
                 udp_fec,
@@ -6380,7 +6713,17 @@ mod tests {
         use easytier_core::config::toml::ConfigLoader;
         let s = profile(&["tcp://a:1"], "n", "p");
         for direct in [false, true] {
-            let cfg = config(&s, "100000002", direct, false, false, Some(47_311)).unwrap();
+            let cfg = config(
+                &s,
+                "100000002",
+                "",
+                KYOKAI_PORT,
+                direct,
+                false,
+                false,
+                Some(47_311),
+            )
+            .unwrap();
             let f = cfg.get_flags();
             // Off: nothing waits for unsolicited packets, so no firewall
             // prompt; the node still dials a device that listens (regression:
@@ -6415,7 +6758,7 @@ mod tests {
             assert!(f.no_tun);
         }
         // No free port: direct paths without a listener.
-        let cfg = config(&s, "100000002", true, false, false, None).unwrap();
+        let cfg = config(&s, "100000002", "", KYOKAI_PORT, true, false, false, None).unwrap();
         assert!(cfg.get_listeners().unwrap_or_default().is_empty());
     }
 
@@ -6428,7 +6771,17 @@ mod tests {
             return eprintln!("skipped: no port of the range is free");
         };
         let p = profile(&[], "kyokai-direct-bind-test", "bind-test-secret");
-        let cfg = config(&p, "100000002", true, false, false, Some(port)).unwrap();
+        let cfg = config(
+            &p,
+            "100000002",
+            "",
+            KYOKAI_PORT,
+            true,
+            false,
+            false,
+            Some(port),
+        )
+        .unwrap();
         let node = create_native_instance(cfg).unwrap();
         let run = tokio::time::timeout(Duration::from_secs(5), node.start()).await;
         match run {
@@ -6588,6 +6941,7 @@ mod tests {
             overlay_cidrs: Vec::new(),
             overlay_local_ips: vec!["10.126.126.2".parse().unwrap()],
             paused_profiles: HashSet::new(),
+            suspended: false,
             peers: sanitize_assistant_peers(vec![AssistantPeerInput {
                 node_id: "0123456789abcdef".into(),
                 legacy_id: "482916735".into(),
@@ -7036,7 +7390,7 @@ mod tests {
                 ],
             },
         )];
-        let cands = match_hostname_candidates(&snapshots, leg);
+        let cands = match_hostname_candidates(&snapshots, None, Some(leg));
         assert_eq!(cands.len(), 1);
         assert_eq!(cands[0].ip, Ipv4Addr::new(10, 126, 126, 9));
     }
@@ -7347,6 +7701,7 @@ mod tests {
         let kyokai_cand = Candidate {
             node: 0,
             ip: Ipv4Addr::new(10, 126, 126, 9),
+            port: KYOKAI_PORT,
             direct: false,
             latency: 60,
         };
@@ -7645,6 +8000,190 @@ mod tests {
 
             host_task.abort();
         });
+
+        drop(net);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `listen_dynamic_tcp` binds the preferred port when free and seamlessly
+    /// falls back to an OS-allocated dynamic free port (`:0`) when occupied.
+    #[tokio::test]
+    async fn listen_dynamic_tcp_falls_back_when_preferred_port_occupied() {
+        let blocker = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let occupied_port = blocker.local_addr().unwrap().port();
+
+        let (fallback_ln, fallback_port) =
+            listen_dynamic_tcp(IpAddr::V4(Ipv4Addr::LOCALHOST), occupied_port).unwrap();
+        assert_ne!(fallback_port, 0);
+        assert_ne!(fallback_port, occupied_port);
+        assert_eq!(fallback_ln.local_addr().unwrap().port(), fallback_port);
+        drop(fallback_ln);
+        drop(blocker);
+
+        // Once the preferred port is free again, it is bound directly.
+        let (rebound_ln, rebound_port) =
+            listen_dynamic_tcp(IpAddr::V4(Ipv4Addr::LOCALHOST), occupied_port).unwrap();
+        assert_eq!(rebound_port, occupied_port);
+        drop(rebound_ln);
+    }
+
+    /// `parse_mesh_hostname` parses canonical `kyokai-<16hex>-<4hexport>`,
+    /// `kyokai-<16hex>`, and legacy `Kyokai-<9digits>` hostnames.
+    #[test]
+    fn parse_mesh_hostname_supports_canonical_and_legacy_formats() {
+        assert_eq!(
+            parse_mesh_hostname("kyokai-0123456789abcdef-b8ce"),
+            Some(MeshPeerName::Node {
+                node_id: "0123456789abcdef".into(),
+                port: 0xb8ce, // 47310
+            })
+        );
+        assert_eq!(
+            parse_mesh_hostname("Kyokai-ABCDEF0123456789-C350"),
+            Some(MeshPeerName::Node {
+                node_id: "abcdef0123456789".into(),
+                port: 0xc350, // 50000
+            })
+        );
+        assert_eq!(
+            parse_mesh_hostname("kyokai-0123456789abcdef"),
+            Some(MeshPeerName::Node {
+                node_id: "0123456789abcdef".into(),
+                port: KYOKAI_PORT,
+            })
+        );
+        assert_eq!(
+            parse_mesh_hostname("Kyokai-123456789"),
+            Some(MeshPeerName::Legacy {
+                legacy_id: "123456789".into(),
+                port: KYOKAI_PORT,
+            })
+        );
+        assert_eq!(parse_mesh_hostname("kyokai-0123456789abcdef-0000"), None);
+        assert_eq!(parse_mesh_hostname("other-0123456789abcdef-b8ce"), None);
+        assert_eq!(parse_mesh_hostname("Kyokai-notanid"), None);
+    }
+
+    /// Channel 3 (`"lan"`) peers stay available for standalone NodeID dialing
+    /// even when EasyTier MyGo Assistant is disabled/disconnected and no
+    /// built-in Kyokai networks are joined.
+    #[test]
+    fn channel3_lan_peers_work_standalone_without_assistant_or_builtin_nodes() {
+        let dir = std::env::temp_dir().join(format!("kyokai-net-lan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(Secrets::memory());
+        let controller = session::tests::device("1.6.3");
+        controller
+            .access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
+        let mut net = Network::start(&secrets, controller.clone(), false, &dir).unwrap();
+        let target_nid = "aabbccddeeff0011";
+        let res = net
+            .sync_assistant(AssistantSync {
+                enabled: false,
+                connected: false,
+                peers: Some(vec![
+                    AssistantPeerInput {
+                        node_id: target_nid.into(),
+                        endpoints: vec!["192.168.1.42:51234".into()],
+                        network_kind: "lan".into(),
+                        direct: true,
+                        via_socks5: true, // ignored for LAN
+                        ..Default::default()
+                    },
+                    AssistantPeerInput {
+                        node_id: "1122334455667788".into(),
+                        endpoints: vec!["10.126.126.5:47310".into()],
+                        network_kind: "easytier".into(),
+                        direct: true,
+                        ..Default::default()
+                    },
+                ]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(res["paused_profiles"].as_array().unwrap().is_empty());
+
+        let dialer = net.dialer();
+        // Assistant peer dropped because Assistant is disconnected; LAN peer retained!
+        assert!(dialer.assistant_endpoints("1122334455667788").is_empty());
+        let eps = dialer.assistant_endpoints(target_nid);
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0].address, "192.168.1.42:51234");
+        assert_eq!(eps[0].socks5, None);
+        assert_eq!(eps[0].route_kind, "direct");
+        assert!(eps[0].direct);
+
+        // Choice::Auto starts without requiring EasyTier MyGo or built-in networks.
+        let started = dialer.start(Ask {
+            device_id: target_nid.into(),
+            route: Choice::Auto,
+            password: zeroize::Zeroizing::new(String::new()),
+            want: vec![Permission::ViewScreen],
+            remember: session::Remember::default(),
+            kind: session::Kind::Desktop,
+        });
+        assert!(
+            started.is_ok(),
+            "Choice::Auto must allow Channel 3 LAN peers standalone"
+        );
+
+        drop(net);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `AssistantSync.suspended = true` (Android BackgroundSuspend) pauses
+    /// running standalone nodes cleanly without altering saved profiles and
+    /// `suspended = false` resumes them.
+    #[test]
+    fn assistant_sync_suspended_pauses_and_resumes_and_reports_dynamic_port() {
+        let dir = std::env::temp_dir().join(format!("kyokai-net-susp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(Secrets::memory());
+        let host = session::tests::device("1.6.3");
+        host.access
+            .set_by_address(crate::access::ByAddress {
+                on: false,
+                ..crate::access::ByAddress::default()
+            })
+            .unwrap();
+        let mut net = Network::start(&secrets, host.clone(), false, &dir).unwrap();
+        let synced = net
+            .sync_assistant(AssistantSync {
+                enabled: true,
+                connected: true,
+                dataplane: "userspace_socks5".into(),
+                inbound_loopback: true,
+                suspended: true,
+                mesh_hostname: Some("kyokai-0123456789abcdef-b8ce".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let port = synced["inbound_port"]
+            .as_u64()
+            .expect("loopback listener must bind a port");
+        assert!(port > 0 && port <= 65535);
+        assert!(net.is_suspended());
+        assert_eq!(net.node_hostname, "kyokai-0123456789abcdef-b8ce");
+
+        // Resume from suspend
+        let _ = net
+            .sync_assistant(AssistantSync {
+                enabled: true,
+                connected: true,
+                dataplane: "userspace_socks5".into(),
+                inbound_loopback: true,
+                suspended: false,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!net.is_suspended());
 
         drop(net);
         let _ = std::fs::remove_dir_all(&dir);

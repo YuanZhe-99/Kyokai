@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/YuanZhe-99/MyGo-Network/dialer"
+	"github.com/YuanZhe-99/MyGo-Network/endpoints"
 	"github.com/YuanZhe-99/MyGo-Network/netaddr"
 )
 
@@ -39,7 +40,7 @@ func startAssistantProxy(parent context.Context, open dialer.ProxyConnOpener) (*
 	if open == nil {
 		return nil, dialer.ErrNoProxy
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, _, err := endpoints.ListenDynamicTCP("127.0.0.1", 0)
 	if err != nil {
 		return nil, err
 	}

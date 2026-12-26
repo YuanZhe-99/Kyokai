@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import org.json.JSONObject
 import java.io.File
@@ -71,12 +72,13 @@ class MyGoIdentityProvider : ContentProvider() {
  * so cross-phone backup restores automatically invalidate stale local cache files.
  */
 object MyGoIdentityConsensus {
-    const val ACTION_IDENTITY_PROVIDER = "com.yuanzhe.mygo.action.IDENTITY_PROVIDER"
     const val AUTHORITY_SUFFIX = ".mygo.netid"
+    const val ACTION_IDENTITY_PROVIDER = "com.yuanzhe.mygo.action.IDENTITY_PROVIDER"
     const val METHOD_GET_NODE_ID = "get_node_id"
     const val EXTRA_CALLER_NODE_ID = "caller_node_id"
     const val EXTRA_CALLER_CREATED_AT_MS = "caller_created_at_ms"
     const val MAX_FUTURE_SKEW_MS = 5L * 60L * 1000L
+    const val MIN_RECONCILE_INTERVAL_MS = 10L * 60L * 1000L
     const val FILE_NAME = "mygo_node_id.json"
     private const val DOMAIN_SEPARATOR = "mygo/node-id/v1"
 
@@ -88,6 +90,9 @@ object MyGoIdentityConsensus {
     )
 
     private val lock = Any()
+    private var cachedRecord: Record? = null
+    private var hasReconciled: Boolean = false
+    private var lastReconcileElapsedMs: Long = 0L
 
     /**
      * Optional listener invoked outside internal locks whenever this app's local
@@ -95,6 +100,15 @@ object MyGoIdentityConsensus {
      */
     @Volatile
     var onConverged: ((newNodeId: String) -> Unit)? = null
+
+    /** Clears the in-memory consensus cache and reconciliation cooldown. */
+    fun invalidateCache() {
+        synchronized(lock) {
+            cachedRecord = null
+            hasReconciled = false
+            lastReconcileElapsedMs = 0L
+        }
+    }
 
     /** Reads this device's Settings.Secure.ANDROID_ID normalized to lowercase. */
     fun selfAndroidId(context: Context): String {
@@ -109,7 +123,11 @@ object MyGoIdentityConsensus {
         val aid = selfAndroidId(context)
         if (aid.isEmpty()) return null
         return synchronized(lock) {
-            readLocalValidLocked(context, aid)
+            val cached = cachedRecord
+            if (cached != null && cached.selfAndroidId == aid) {
+                return@synchronized cached
+            }
+            readLocalValidLocked(context, aid)?.also { cachedRecord = it }
         }
     }
 
@@ -161,6 +179,7 @@ object MyGoIdentityConsensus {
             if (existing == null || existing != local) {
                 persistAtomicLocked(context, local)
             }
+            cachedRecord = local
             local
         }
 
@@ -172,24 +191,36 @@ object MyGoIdentityConsensus {
      * Resolves and persists this phone's canonical 16-hex NodeID via bidirectional
      * Earliest-Timestamp-Wins consensus across local state and dynamically
      * discovered, certificate-verified official MyGo sibling providers.
+     *
+     * To avoid repeated PackageManager and ContentResolver work on Binder calls or
+     * rapid Activity transitions, successful reconciliations are cached in memory
+     * for MIN_RECONCILE_INTERVAL_MS (10 minutes) unless force is true or ANDROID_ID changes.
      */
-    fun resolve(context: Context): Record {
+    @JvmOverloads
+    fun resolve(context: Context, force: Boolean = false): Record {
         val aid = selfAndroidId(context)
         require(aid.isNotEmpty()) { "ANDROID_ID unavailable" }
 
-        // Read initial local state under lock, then release before cross-process IPC
-        // to avoid AB-BA Binder deadlocks when two sibling apps resolve concurrently.
-        val initial = synchronized(lock) {
+        // Fast path: reuse in-memory consensus record within MIN_RECONCILE_INTERVAL_MS
+        // unless force=true or ANDROID_ID changed (e.g. backup restore).
+        val initial: Record? = synchronized(lock) {
+            val cached = cachedRecord
+            if (!force && hasReconciled && cached != null && cached.selfAndroidId == aid) {
+                val elapsed = SystemClock.elapsedRealtime() - lastReconcileElapsedMs
+                if (elapsed in 0L until MIN_RECONCILE_INTERVAL_MS) {
+                    return cached
+                }
+            }
             readLocalValidLocked(context, aid)
         }
 
         var best: Record? = initial
-        val respondedPeers = ArrayList<Triple<String, String, Record>>()
-        for ((pkg, authority) in discoverSiblingProviders(context)) {
+        val respondedPeers = ArrayList<Pair<String, Record>>()
+        for (pkg in discoverCandidatePackages(context)) {
             if (pkg == context.packageName) continue
             if (!MyGoCertAllowlist.verifyPackage(context, pkg)) continue
-            val peer = querySibling(context, pkg, authority, aid, best) ?: continue
-            respondedPeers.add(Triple(pkg, authority, peer))
+            val peer = querySibling(context, pkg, aid, best) ?: continue
+            respondedPeers.add(pkg to peer)
             if (isEarlier(peer, best)) {
                 best = peer
             }
@@ -216,6 +247,9 @@ object MyGoIdentityConsensus {
             if (current != null && current.nodeId != resolved.nodeId) {
                 notifyNodeId = resolved.nodeId
             }
+            cachedRecord = resolved
+            hasReconciled = true
+            lastReconcileElapsedMs = SystemClock.elapsedRealtime()
             resolved
         }
 
@@ -223,9 +257,9 @@ object MyGoIdentityConsensus {
 
         // Push the winning earlier record back to any sibling queried earlier in this
         // pass that still held a newer timestamp so all siblings converge immediately.
-        for ((pkg, authority, peerRec) in respondedPeers) {
+        for ((pkg, peerRec) in respondedPeers) {
             if (isEarlier(finalBest, peerRec)) {
-                querySibling(context, pkg, authority, aid, finalBest)
+                querySibling(context, pkg, aid, finalBest)
             }
         }
 
@@ -233,44 +267,33 @@ object MyGoIdentityConsensus {
     }
 
     @Suppress("DEPRECATION")
-    private fun discoverSiblingProviders(context: Context): List<Pair<String, String>> {
+    private fun discoverCandidatePackages(context: Context): Set<String> {
+        val pkgs = LinkedHashSet<String>(MyGoCertAllowlist.officialPackages)
         val pm = context.packageManager
-        val seen = HashSet<String>()
-        val out = ArrayList<Pair<String, String>>()
 
-        fun addCandidate(pkg: String?, rawAuthority: String?) {
-            val p = pkg?.trim().orEmpty()
-            if (p.isEmpty()) return
-            val auths = rawAuthority?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-            val picked = auths.firstOrNull { it.endsWith(AUTHORITY_SUFFIX) && it.length > AUTHORITY_SUFFIX.length }
-                ?: auths.firstOrNull()
-                ?: (p + AUTHORITY_SUFFIX)
-            if (picked.isNotEmpty() && seen.add("$p|$picked")) {
-                out.add(p to picked)
-            }
-        }
-
-        // Seed the well-known public EasyTier MyGo package declared in <queries>.
-        addCandidate(MyGoBridgeProtocol.HUB_PACKAGE, MyGoBridgeProtocol.HUB_PACKAGE + AUTHORITY_SUFFIX)
-
-        // 1. Standard intent-filter ContentProvider discovery.
+        // 1. Standard intent-filter provider discovery.
         try {
             val intent = Intent(ACTION_IDENTITY_PROVIDER)
             val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentContentProviders(intent, PackageManager.ResolveInfoFlags.of(0L))
+                pm.queryIntentContentProviders(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(0L),
+                )
             } else {
                 pm.queryIntentContentProviders(intent, 0)
             }
             for (ri in resolved) {
-                val pi = ri.providerInfo ?: continue
-                addCandidate(pi.packageName, pi.authority)
+                val pkg = ri.providerInfo?.packageName?.trim().orEmpty()
+                if (pkg.isNotEmpty()) {
+                    pkgs.add(pkg)
+                }
             }
         } catch (_: Throwable) {
         }
 
-        // 2. Fallback scan of visible packages' exported providers whose authority
-        // ends with ".mygo.netid", covering OEM Android ROMs that do not index
-        // <intent-filter> entries on <provider> components.
+        // 2. Fallback scan of visible packages' providers whose authority ends with
+        // ".mygo.netid", covering OEM Android ROMs that do not index <intent-filter>
+        // entries on <provider> components.
         try {
             val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getInstalledPackages(
@@ -284,12 +307,14 @@ object MyGoIdentityConsensus {
                 for (provider in providers) {
                     if (!provider.exported) continue
                     val authorities = provider.authority?.split(';') ?: continue
-                    val pkg = (provider.packageName ?: pkgInfo.packageName).trim()
-                    if (pkg.isEmpty()) continue
-                    for (raw in authorities) {
+                    val hasNetIdAuthority = authorities.any { raw ->
                         val auth = raw.trim()
-                        if (auth.endsWith(AUTHORITY_SUFFIX) && auth.length > AUTHORITY_SUFFIX.length && seen.add("$pkg|$auth")) {
-                            out.add(pkg to auth)
+                        auth.endsWith(AUTHORITY_SUFFIX) && auth.length > AUTHORITY_SUFFIX.length
+                    }
+                    if (hasNetIdAuthority) {
+                        val pkg = (provider.packageName ?: pkgInfo.packageName).trim()
+                        if (pkg.isNotEmpty()) {
+                            pkgs.add(pkg)
                         }
                     }
                 }
@@ -297,17 +322,17 @@ object MyGoIdentityConsensus {
         } catch (_: Throwable) {
         }
 
-        return out
+        return pkgs
     }
 
     private fun querySibling(
         context: Context,
         pkg: String,
-        authority: String,
         selfAid: String,
         localRec: Record?,
     ): Record? {
         return try {
+            val authority = pkg + AUTHORITY_SUFFIX
             val uri = Uri.parse("content://$authority")
             val extras = if (localRec != null && isValidNodeIdHex(localRec.nodeId) && localRec.createdAtMs > 0L) {
                 Bundle().apply {

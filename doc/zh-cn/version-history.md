@@ -1,5 +1,22 @@
 # 版本历史
 
+## 1.6.3（2026-12-25）
+
+- **通道 1（`EasyTier MyGo`）与通道 3（`_mygo._tcp.local.` 局域网 mDNS）统一 `NodeID` 设备发现及界面对齐（`internal/engine`、`internal/localapi`、`internal/gui`、`kyokai-core`、`locales`）**：
+  - 将 `internal/engine/assistant.go` 重构为基于 `MyGo-Network v0.2.1` 的零轮询 `bridge.Manager`、`peerdisc.Engine`（`EnableLAN: true`）与 `arbitrator.Arbitrator.ManagerHook`，彻底消除后台周期定时器。
+  - 在每个已连接的 EasyTier / Tailscale 共享网络下完整发现 Kyokai 主机：综合已验证的 `service == "kyokai"` 注册信息、规范主机名 `peerdisc.ParseMeshHostname`（`kyokai-<16hex>-<4hexport>` 与旧版 `Kyokai-<9 位 ID>`）以及严格按需缓存的 `ProbeEndpoint` 探测（经 TUN 或回环 SOCKS5 调用 `session.identify`，零后台定时即可发现运行官方独立 Tailscale/EasyTier 客户端的对端），填充 `SharedNetwork.Devices` 并将全部候选端点同步给 `kyokai-core`，即使关闭所有 Kyokai 自建组网也能仅凭 `NodeID` 独立连通。
+  - 新增通道 3 `_mygo._tcp.local.` 局域网 mDNS 广播（仅在桌面端开启被控服务与**接受地址直接连接**时启用，Android 控制端永不广播）与独立局域网发现（`AssistantStatus.LANDevices`，`assistant.sync` 中 `network_kind: "lan"` 对端在 EasyTier MyGo 未运行时仍保持可用）。
+  - 实现桌面端（`network.go`）与 Android 端（`mobile_shell.go`）**设置 › 网络**完全对齐：在每个已连接共享 EasyTier/Tailscale 网络下方直接展示发现的 Kyokai 设备行（头像 + 名称 · `4x4 NodeID`、直连/延迟、**复制**、**连接**），新增局域网设备区与非阻塞按需**刷新**（`assistant.refresh`；[networking.md](networking.md)、[gui.md](gui.md)）。
+- **兼容旧版的动态端口回退（`kyokai-core`、`internal/engine`）**：
+  - 被控端 TCP/UDP 监听优先绑定 `47310`（确保未升级的 Kyokai 1.5 与裸 IP 控制端在端口空闲时无缝直达 `:47310`）；若 `47310` 被其他进程占用，通过 `listen_dynamic_tcp` / `endpoints.ListenDynamicTCP` 自动回退至系统分配的动态空闲端口（`:0`）而非绑定失败。
+  - 将实际绑定的宿主端口同步传播至通道 1 `ServiceRegistration.Port`、通道 2 `peerdisc.FormatMeshHostname("kyokai", nodeHex, actualPort)`（桌面开启 `KeepLegacyHostBroadcast` 时继续保留 `Kyokai-<legacy9>`，且内嵌数据面同时白名单放行并监听 `47310` 与动态回退端口）、通道 3 局域网 mDNS 广播、本机检测直连地址气泡以及认证后 `direct_endpoints` 自动同步。
+- **Android `BackgroundSuspend` 极致省电与设置行换行修复（`internal/androidhost`、`internal/engine`、`internal/gui`）**：
+  - 将 Android Kotlin 辅助类（`MyGoIdentityProvider.kt` 10 分钟共识冷却、`MyGoBridgeClient.kt` `attachLifecycle` / `wake()` / `close()` / 中心安装状态缓存、`MyGoCertAllowlist.kt`）同步至 `MyGo-Network v0.2.1`，并经进程级单例 `BridgeHolder`（`autoIdleUnbind = false`）统一管理生命周期。
+  - 为 Android 控制端配置 `bridge.BackgroundSuspend`，仅在存在活动远程控制会话时持有 `AcquireActivity` 租约：切入后台且无活动会话满 15 秒后自动关闭 `OpWatch`、暂停局域网 mDNS 与自建 EasyTier 节点（`assistant.sync` `suspended: true`）并解绑 `BridgeService`（`CloseBridge()` -> `unbindService`），实现后台 0% CPU / 0 mAh 耗电。
+  - 升级至 `MyGo-UI v0.1.3` 并优化 `rows.row`，确保窄/中等窗口宽度（`640px–820px`）下分栏设置页中的**通过 EasyTier MyGo 组网助手接入**绝不折成单字竖排，并补充 `ui.NewTester` 回归测试。
+- 核心 ABI 11、本地 API 2、会话协议 10 与既有身份存储保持向后兼容。Android 使用 `versionCode = 10603`。
+- 上游于 2026-12-25 检查：更新 MyGo-Network v0.1.4 → v0.2.1、MyGo-UI v0.1.2 → v0.1.3；检查未变更：Go 1.27.5、MyGo v1.0.0-beta.16、MyGo-Helper v0.1.1、EasyTier v2.7.2（`2d5d1c9`）、RustDesk 1.5.5（`c8fcee5`）、Rust 1.100.1、vcpkg 2026.10.16（`5d4a3dc`）、smoltcp 0.14.0。
+
 ## 1.6.2（2026-12-25）
 
 - **桌面端默认开启按地址直连、URL 归一化与认证后对端直连地址自动同步（`kyokai-core`、`internal/engine`、`internal/localapi`）**：

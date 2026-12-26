@@ -1,5 +1,22 @@
 # Version history
 
+## 1.6.3 (2026-12-25)
+
+- **Unified Channel 1 (`EasyTier MyGo`) & Channel 3 (`_mygo._tcp.local.` LAN mDNS) `NodeID` discovery and UI parity (`internal/engine`, `internal/localapi`, `internal/gui`, `kyokai-core`, `locales`)**:
+  - Refactored `internal/engine/assistant.go` onto `MyGo-Network v0.2.1`'s zero-polling `bridge.Manager`, `peerdisc.Engine` (`EnableLAN: true`), and `arbitrator.Arbitrator.ManagerHook` with zero periodic timers.
+  - Added full Channel 1 Kyokai host discovery per shared EasyTier/Tailscale network from verified `service == "kyokai"` registrations, canonical `peerdisc.ParseMeshHostname` (`kyokai-<16hex>-<4hexport>` and legacy `Kyokai-<9-digit>`), and strictly on-demand cached `ProbeEndpoint` verification (`session.identify` over TUN or loopback SOCKS5, discovering standalone official Tailscale/EasyTier peers without background polling), populating `SharedNetwork.Devices` and feeding all endpoints into `kyokai-core` so Channel 1 connects by `NodeID` standalone even with all built-in Kyokai networks off.
+  - Added Channel 3 `_mygo._tcp.local.` LAN mDNS host advertisement (strictly while desktop host serving and **Accept connections by address** are active; never on Android controller-only) and standalone LAN discovery (`AssistantStatus.LANDevices`, `assistant.sync` `network_kind: "lan"` retained even when EasyTier MyGo is offline).
+  - Achieved full **Settings › Network** UI parity on Desktop (`network.go`) and Android (`mobile_shell.go`): discovered Kyokai hosts (`Avatar + Name · 4x4 NodeID`, `Direct / RTT`, **Copy**, **Connect**) render directly beneath each connected EasyTier/Tailscale shared network alongside a dedicated LAN devices section and non-blocking on-demand **Refresh** (`assistant.refresh`) ([networking.md](networking.md), [gui.md](gui.md)).
+- **Legacy-compatible dynamic port fallback (`kyokai-core`, `internal/engine`)**:
+  - Host TCP/UDP listeners prefer port `47310` so un-upgraded Kyokai 1.5 and bare-IP clients continue reaching `:47310` whenever free, and seamlessly fall back to an OS-allocated dynamic free port (`:0`) via `listen_dynamic_tcp` / `endpoints.ListenDynamicTCP` when `47310` is occupied instead of failing to bind.
+  - Propagated the actual bound host port across Channel 1 `ServiceRegistration.Port`, Channel 2 `peerdisc.FormatMeshHostname("kyokai", nodeHex, actualPort)` (preserving Desktop `KeepLegacyHostBroadcast` `Kyokai-<legacy9>` when enabled, while whitelisting and binding both `47310` and the dynamic fallback port on the embedded data plane), Channel 3 LAN mDNS advertisement, detected local direct address chips, and post-auth `direct_endpoints` auto-sync.
+- **Android `BackgroundSuspend` extreme power saving & Settings row wrap fix (`internal/androidhost`, `internal/engine`, `internal/gui`)**:
+  - Synced Android Kotlin helpers (`MyGoIdentityProvider.kt` 10-minute reconciliation cooldown, `MyGoBridgeClient.kt` `attachLifecycle` / `wake()` / `close()` / cached hub install check, `MyGoCertAllowlist.kt`) with `MyGo-Network v0.2.1` via a process-wide singleton `BridgeHolder` with `autoIdleUnbind = false`.
+  - Configured Android controller-only `bridge.Manager` with `bridge.BackgroundSuspend`, holding `AcquireActivity` strictly while active controller sessions exist: 15 s after leaving foreground with zero sessions, Kyokai closes `OpWatch`, suspends LAN mDNS and standalone EasyTier nodes (`assistant.sync` `suspended: true`), and unbinds `BridgeService` (`CloseBridge()` -> `unbindService`) for 0% background CPU / 0 mAh drain.
+  - Upgraded to `MyGo-UI v0.1.3` and refined `rows.row` so **Connect via EasyTier MyGo App Network Assistant** never wraps into a single-character-per-line vertical stack at narrow/medium `SettingsSheet` widths (`640px–820px`), backed by a `ui.NewTester` regression test.
+- Core ABI 11, local API 2, session protocol 10, and stored identities remain backward-compatible. Android uses `versionCode = 10603`.
+- Upstreams checked on 2026-12-25: updated MyGo-Network v0.1.4 → v0.2.1 and MyGo-UI v0.1.2 → v0.1.3; checked, unchanged: Go 1.27.5, MyGo v1.0.0-beta.16, MyGo-Helper v0.1.1, EasyTier v2.7.2 (`2d5d1c9`), RustDesk 1.5.5 (`c8fcee5`), Rust 1.100.1, vcpkg 2026.10.16 (`5d4a3dc`), and smoltcp 0.14.0.
+
 ## 1.6.2 (2026-12-25)
 
 - **Desktop direct-address default, URL normalization, and authenticated peer direct-endpoint auto-sync (`kyokai-core`, `internal/engine`, `internal/localapi`)**:

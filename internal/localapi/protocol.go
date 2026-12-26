@@ -123,6 +123,7 @@ const (
 	RequestNetworkBackend       RequestType = "network.backend"            // run every network on an official EasyTier core, or Kyokai Network (Request.EasyTier)
 	RequestNetworkAssistant     RequestType = "network.assistant"          // configure EasyTier MyGo App Network Assistant integration (Request.Assistant)
 	RequestAssistantStatus      RequestType = "assistant.status"           // inspect live EasyTier MyGo App Network Assistant status and shared networks
+	RequestAssistantRefresh     RequestType = "assistant.refresh"          // on-demand refresh of Channel 1 overlay probes + Channel 3 LAN mDNS discovery
 	RequestCores                RequestType = "cores.list"                 // the official EasyTier cores downloaded and downloadable
 	RequestCoreInstall          RequestType = "cores.install"              // download an official EasyTier core (Request.Tag)
 	RequestStoreForgetMove      RequestType = "store.forget_move"          // a parked engine (its store moved out) starts over with a new identity
@@ -726,13 +727,19 @@ type AssistantStatus struct {
 	// AndroidNoVPNCoexistence is true when Android is bridging over userspace
 	// Binder socketpair (coexisting with third-party VPNs) instead of VpnService.
 	AndroidNoVPNCoexistence bool `json:"android_no_vpn_coexistence,omitempty"`
-	// ServiceRegistered reports whether Kyokai's host service (port 47310) is
-	// currently registered with EasyTier MyGo.
+	// ServiceRegistered reports whether Kyokai's host service (dynamic port,
+	// preferring 47310) is currently registered with EasyTier MyGo.
 	ServiceRegistered bool `json:"service_registered,omitempty"`
 	// LeaseActive reports whether Kyokai currently holds a standby keep-awake lease.
 	LeaseActive bool `json:"lease_active,omitempty"`
+	// HostPort is the actual bound host TCP/UDP port (47310 when free, or OS
+	// fallback port when 47310 is occupied by another process).
+	HostPort int `json:"host_port,omitempty"`
 	// SharedNetworks lists EasyTier and Tailscale networks reported by the hub.
 	SharedNetworks []AssistantNetwork `json:"shared_networks,omitempty"`
+	// LANDevices lists remote Kyokai hosts discovered on the local network via
+	// Channel 3 (_mygo._tcp.local. LAN mDNS).
+	LANDevices []NetworkDevice `json:"lan_devices,omitempty"`
 	// Peers lists remote peers discovered across the hub's shared networks.
 	Peers []AssistantPeer `json:"peers,omitempty"`
 	// DirectEndpoints lists proxy-clean local direct addresses (LAN, .local,
@@ -745,16 +752,17 @@ type AssistantStatus struct {
 // AssistantNetwork describes one EasyTier or Tailscale network provided by the
 // EasyTier MyGo App Network Assistant using only its non-reversible PublicNetID.
 type AssistantNetwork struct {
-	ID             string `json:"id"`
-	Kind           string `json:"kind"` // "easytier" or "tailscale"
-	Name           string `json:"name"`
-	PublicNetID    string `json:"public_net_id,omitempty"`
-	Connected      bool   `json:"connected"`
-	SelfIPv4       string `json:"self_ipv4,omitempty"`
-	SelfIPv6       string `json:"self_ipv6,omitempty"`
-	MagicDNSDomain string `json:"magic_dns_domain,omitempty"`
-	ScopedDomain   string `json:"scoped_domain,omitempty"`
-	PeerCount      int    `json:"peer_count,omitempty"`
+	ID             string          `json:"id"`
+	Kind           string          `json:"kind"` // "easytier" or "tailscale"
+	Name           string          `json:"name"`
+	PublicNetID    string          `json:"public_net_id,omitempty"`
+	Connected      bool            `json:"connected"`
+	SelfIPv4       string          `json:"self_ipv4,omitempty"`
+	SelfIPv6       string          `json:"self_ipv6,omitempty"`
+	MagicDNSDomain string          `json:"magic_dns_domain,omitempty"`
+	ScopedDomain   string          `json:"scoped_domain,omitempty"`
+	PeerCount      int             `json:"peer_count,omitempty"`
+	Devices        []NetworkDevice `json:"devices,omitempty"`
 }
 
 // AssistantPeer describes one remote device visible through EasyTier MyGo.

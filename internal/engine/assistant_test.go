@@ -15,9 +15,11 @@ import (
 	"github.com/YuanZhe-99/MyGo-Helper/localipc"
 	"github.com/YuanZhe-99/MyGo-Network/arbitrator"
 	"github.com/YuanZhe-99/MyGo-Network/bridge"
+	"github.com/YuanZhe-99/MyGo-Network/landisc"
 	"github.com/YuanZhe-99/MyGo-Network/netaddr"
 	"github.com/YuanZhe-99/MyGo-Network/netkey"
 	"github.com/YuanZhe-99/MyGo-Network/nodeid"
+	"github.com/YuanZhe-99/MyGo-Network/peerdisc"
 )
 
 // fakeBridgeHandler backs a real bridge.Server over an ephemeral AF_UNIX socket for tests.
@@ -920,4 +922,373 @@ func TestAssistantSyncIncludesOverlayCIDRsInUserspaceAndControllerOnly(t *testin
 			slices.Contains(lastSync.OverlayCIDRs, "100.64.0.0/10") &&
 			slices.Contains(lastSync.OverlayCIDRs, "fd7a:115c:a1e0::/48")
 	}, "assistant.sync did not populate overlay_cidrs in userspace/controller-only mode")
+}
+
+// TestAndroidBackgroundSuspendPowerSaving verifies that on Android
+// (ControllerOnly=true), bridge.Manager runs with BackgroundSuspend, holds an
+// activity lease strictly while controller sessions are active, and after
+// IdleGrace in the background with 0 sessions closes OpWatch, suspends peerdisc,
+// pushes suspended=true to kyokai-core, and calls CloseBridge (unbindService),
+// then resumes cleanly on SetForeground(true).
+func TestAndroidBackgroundSuspendPowerSaving(t *testing.T) {
+	selfID, _ := nodeid.Parse("1111222233334444")
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:  bridge.Protocol,
+			NodeID:    selfID,
+			Dataplane: bridge.DataplaneAndroidUserspace,
+			Networks: []bridge.NetworkStatus{
+				{ID: "et-1", Kind: "easytier", Name: "home", Connected: true, SelfIPv4: "10.126.126.5"},
+			},
+		},
+	}
+	client, _ := startFakeBridge(t, fb)
+
+	var mu sync.Mutex
+	var lastSync assistantSyncPayload
+	var closeCalls int
+	initFG := true
+
+	mgr := newAssistantManager(assistantConfig{
+		StateDir:          t.TempDir(),
+		RunMode:           "user",
+		ControllerOnly:    true,
+		NodeID:            selfID.Hex(),
+		Client:            client,
+		IdleGrace:         60 * time.Millisecond,
+		InitialForeground: &initFG,
+		DisableLAN:        true,
+		CloseBridge: func() {
+			mu.Lock()
+			closeCalls++
+			mu.Unlock()
+		},
+		CallCore: func(method string, params, _ any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				var p assistantSyncPayload
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				lastSync = p
+				mu.Unlock()
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	// Connected in foreground with 0 sessions -> NO wake lease held!
+	waitUntil(t, 2*time.Second, func() bool {
+		return mgr.Snapshot().Connected
+	}, "android controller did not connect in foreground")
+	if mgr.Snapshot().LeaseActive {
+		t.Fatal("android controller held hub wake lease with 0 active sessions")
+	}
+
+	// Open an active controller session -> acquires wake lease, backgrounding MUST NOT suspend!
+	mgr.SetRuntimeState(false, true, false)
+	waitUntil(t, 2*time.Second, func() bool {
+		return mgr.Snapshot().LeaseActive
+	}, "android controller did not acquire wake lease while session open")
+	mgr.SetForeground(false)
+	time.Sleep(120 * time.Millisecond)
+	mu.Lock()
+	closedWhileBusy := closeCalls
+	mu.Unlock()
+	if closedWhileBusy != 0 || !mgr.Snapshot().Connected {
+		t.Fatalf("android controller suspended while active session was open (closeCalls=%d, connected=%v)", closedWhileBusy, mgr.Snapshot().Connected)
+	}
+
+	// End controller session while backgrounded -> releases lease immediately,
+	// enters BackgroundSuspend after IdleGrace, calls CloseBridge(), pushes suspended=true.
+	mgr.SetRuntimeState(false, false, false)
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return closeCalls > 0 && lastSync.Suspended && mgr.disc.IsSuspended()
+	}, "android controller did not enter BackgroundSuspend after IdleGrace")
+
+	// Return to foreground -> wakes OpWatch, clears suspended=false.
+	mgr.SetForeground(true)
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return mgr.Snapshot().Connected && !lastSync.Suspended && !mgr.disc.IsSuspended()
+	}, "android controller did not wake cleanly on SetForeground(true)")
+}
+
+// TestChannel1SharedNetworkDevicesAndOnDemandProbe verifies that Channel 1
+// SharedNetworks[i].Devices exposes verified bridge service peers (with dynamic
+// ports), canonical kyokai-<16hex>-<4hexport> hostname peers, and unverified
+// standalone Tailscale peers discovered strictly on-demand via RefreshDiscovery,
+// and feeds all discovered endpoints into kyokai-core.
+func TestChannel1SharedNetworkDevicesAndOnDemandProbe(t *testing.T) {
+	selfID, _ := nodeid.Parse("1111222233334444")
+	svcPeerID, _ := nodeid.Parse("2222333344445555")
+	hostPeerID, _ := nodeid.Parse("3333444455556666")
+	probedPeerID, _ := nodeid.Parse("4444555566667777")
+
+	fb := &fakeBridgeHandler{
+		status: bridge.Status{
+			Protocol:     bridge.Protocol,
+			NodeID:       selfID,
+			Dataplane:    bridge.DataplaneTUN,
+			CallerRouted: true,
+			Networks: []bridge.NetworkStatus{
+				{ID: "et-1", Kind: "easytier", Name: "Home Mesh", Connected: true, SelfIPv4: "10.126.126.10", PeerCount: 3},
+				{ID: "ts-1", Kind: "tailscale", Name: "Office Tailnet", Connected: true, SelfIPv4: "100.64.0.10", PeerCount: 2},
+			},
+		},
+		peers: []bridge.PeerRecord{
+			{
+				NodeID:      svcPeerID,
+				DisplayName: "Studio PC",
+				IPv4s:       []string{"10.126.126.20"},
+				NetworkIDs:  []string{"et-1"},
+				RTTMs:       11,
+				Services: []bridge.ServiceRegistration{{
+					AppID:   kyokaiAppID,
+					Service: kyokaiServiceName,
+					Port:    51234,
+					Protos:  []string{"tcp", "udp"},
+					Meta:    map[string]string{"legacy_id": "111222333"},
+				}},
+			},
+			{
+				// Canonical v0.2.0 mesh hostname encoding dynamic port 0xcb49 (52041)
+				Hostname:   peerdisc.FormatMeshHostname("kyokai", hostPeerID.Hex(), 52041),
+				IPv4s:      []string{"10.126.126.21"},
+				NetworkIDs: []string{"et-1"},
+				RTTMs:      19,
+			},
+			{
+				// Official standalone Tailscale peer with NO bridge service and NO kyokai hostname!
+				DisplayName: "Remote Mac",
+				Hostname:    "remote-mac",
+				IPv4s:       []string{"100.64.0.42"},
+				NetworkIDs:  []string{"ts-1"},
+				RTTMs:       8,
+			},
+		},
+	}
+	client, _ := startFakeBridge(t, fb)
+
+	var mu sync.Mutex
+	var probeAddrs []string
+	var lastSync assistantSyncPayload
+	mgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: false,
+		NodeID:         selfID.Hex(),
+		LegacyID:       "123456789",
+		Client:         client,
+		DisableLAN:     true,
+		ProbeEndpoint: func(_ context.Context, _ func(context.Context, string, string) (net.Conn, error), addr string) (peerdisc.ProbedIdentity, error) {
+			mu.Lock()
+			probeAddrs = append(probeAddrs, addr)
+			mu.Unlock()
+			if addr == "100.64.0.42:47310" {
+				return peerdisc.ProbedIdentity{
+					NodeID:      probedPeerID,
+					DisplayName: "Remote Mac (Probed)",
+					Service:     kyokaiServiceName,
+					Port:        47310,
+				}, nil
+			}
+			return peerdisc.ProbedIdentity{}, context.DeadlineExceeded
+		},
+		CallCore: func(method string, params, out any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				var p assistantSyncPayload
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				lastSync = p
+				mu.Unlock()
+				if out != nil {
+					_ = json.Unmarshal([]byte(`{"inbound_port":51999}`), out)
+				}
+			}
+			return nil
+		},
+	})
+	mgr.SetRuntimeState(true, false, false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	// Before RefreshDiscovery: zero probes executed (no background timers!),
+	// verified service peer and canonical mesh-hostname peer already appear in et-1.
+	waitUntil(t, 3*time.Second, func() bool {
+		st := mgr.Snapshot()
+		return st.Connected && len(st.SharedNetworks) == 2 && len(st.SharedNetworks[0].Devices) == 2
+	}, "SharedNetworks[0].Devices did not populate verified + canonical hostname peers")
+
+	mu.Lock()
+	if len(probeAddrs) != 0 {
+		t.Fatalf("unexpected background probes before RefreshDiscovery: %v", probeAddrs)
+	}
+	mu.Unlock()
+
+	// Trigger on-demand RefreshDiscovery -> probes 100.64.0.42:47310 and adds
+	// Remote Mac into ts-1 SharedNetworks[1].Devices AND kyokai-core peers!
+	refreshed := mgr.RefreshDiscovery(ctx)
+	if len(refreshed.SharedNetworks) != 2 || len(refreshed.SharedNetworks[1].Devices) != 1 {
+		t.Fatalf("expected probed Tailscale Kyokai peer in SharedNetworks[1].Devices, got %+v", refreshed.SharedNetworks)
+	}
+	tsDev := refreshed.SharedNetworks[1].Devices[0]
+	if tsDev.DeviceID != probedPeerID.Hex() || tsDev.Name != "Remote Mac (Probed)" {
+		t.Fatalf("unexpected probed Tailscale device: %+v", tsDev)
+	}
+
+	// Verify dynamic port fallback (51999 returned from kyokai-core) propagated to
+	// Channel 1 ServiceRegistration AND Channel 2 MeshHostname!
+	waitUntil(t, 2*time.Second, func() bool {
+		fb.mu.Lock()
+		defer fb.mu.Unlock()
+		return len(fb.registered) > 0 && fb.registered[len(fb.registered)-1].Port == 51999
+	}, "dynamic fallback port 51999 did not propagate to Channel 1 ServiceRegistration")
+
+	// Disable desktop legacy broadcast -> Channel 2 MeshHostname switches to canonical dynamic-port format!
+	off := false
+	if _, err := mgr.Configure(localapi.AssistantSettings{KeepLegacyHostBroadcast: &off}); err != nil {
+		t.Fatal(err)
+	}
+	wantMeshHost := peerdisc.FormatMeshHostname("kyokai", selfID.Hex(), 51999)
+	waitUntil(t, 2*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return lastSync.MeshHostname == wantMeshHost
+	}, "Channel 2 MeshHostname did not switch to canonical dynamic-port hostname")
+
+	// Verify dynamic peer ports (51234 and 52041) reached kyokai-core assistant.sync.
+	mu.Lock()
+	var gotEPs []string
+	for _, p := range lastSync.Peers {
+		gotEPs = append(gotEPs, p.Endpoints...)
+	}
+	mu.Unlock()
+	for _, wantEP := range []string{"10.126.126.20:51234", "10.126.126.21:52041", "100.64.0.42:47310"} {
+		if !slices.Contains(gotEPs, wantEP) {
+			t.Fatalf("kyokai-core assistant.sync missing expected dynamic endpoint %q (got %v)", wantEP, gotEPs)
+		}
+	}
+}
+
+// TestChannel3LANStandaloneDiscovery verifies real RFC 6762 _mygo._tcp.local.
+// LAN mDNS advertising (Desktop host with dynamic port) and on-demand discovery
+// (Android controller with EasyTier MyGo OFF), surfacing AssistantStatus.LANDevices
+// and syncing network_kind="lan", via_socks5=false peers into kyokai-core.
+func TestChannel3LANStandaloneDiscovery(t *testing.T) {
+	hostID, _ := nodeid.Parse("9988776655443322")
+	ctrlID, _ := nodeid.Parse("1111222233334444")
+
+	// Reserve a free ephemeral loopback UDP port for the real mDNS exchange.
+	probeSock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdnsAddr := probeSock.LocalAddr().String()
+	_ = probeSock.Close()
+
+	loIfaces := func() ([]netaddr.InterfaceSnapshot, error) {
+		return []netaddr.InterfaceSnapshot{{
+			Name:      "lo0",
+			Flags:     net.FlagUp | net.FlagLoopback,
+			HasHWAddr: true,
+			Addrs:     []net.IPNet{{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)}},
+		}}, nil
+	}
+
+	// 1. Desktop host advertising _mygo._tcp.local. on dynamic fallback port 51234.
+	hostMgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: false,
+		NodeID:         hostID.Hex(),
+		LegacyID:       "555666777",
+		DisplayName:    "Living Room PC",
+		LANConfig: &landisc.Config{
+			MulticastAddr:      mdnsAddr,
+			BindAddr:           mdnsAddr,
+			AllowLoopback:      true,
+			InterfaceSnapshots: loIfaces,
+			QueryWindow:        180 * time.Millisecond,
+		},
+	})
+	off := false
+	if _, err := hostMgr.Configure(localapi.AssistantSettings{UseAppAssistant: &off}); err != nil {
+		t.Fatal(err)
+	}
+	hostMgr.SetHostEndpointState(51234, true)
+	hostMgr.SetRuntimeState(true, false, false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hostMgr.Start(ctx)
+	defer hostMgr.Close()
+
+	// 2. Android controller with EasyTier MyGo Assistant OFF: never advertises,
+	// discovers Living Room PC over Channel 3 LAN mDNS on-demand!
+	var mu sync.Mutex
+	var lastSync assistantSyncPayload
+	ctrlMgr := newAssistantManager(assistantConfig{
+		StateDir:       t.TempDir(),
+		RunMode:        "user",
+		ControllerOnly: true,
+		NodeID:         ctrlID.Hex(),
+		LANConfig: &landisc.Config{
+			MulticastAddr:      mdnsAddr,
+			AllowLoopback:      true,
+			InterfaceSnapshots: loIfaces,
+			QueryWindow:        250 * time.Millisecond,
+		},
+		CallCore: func(method string, params, _ any) error {
+			if method == "assistant.sync" {
+				b, _ := json.Marshal(params)
+				var p assistantSyncPayload
+				_ = json.Unmarshal(b, &p)
+				mu.Lock()
+				lastSync = p
+				mu.Unlock()
+			}
+			return nil
+		},
+	})
+	if _, err := ctrlMgr.Configure(localapi.AssistantSettings{UseAppAssistant: &off}); err != nil {
+		t.Fatal(err)
+	}
+	ctrlMgr.Start(ctx)
+	defer ctrlMgr.Close()
+
+	// Allow responder socket to bind, then trigger on-demand RefreshDiscovery.
+	time.Sleep(50 * time.Millisecond)
+	refreshed := ctrlMgr.RefreshDiscovery(ctx)
+	if refreshed.Connected {
+		t.Fatal("expected Assistant disconnected when disabled")
+	}
+	if len(refreshed.LANDevices) != 1 || refreshed.LANDevices[0].DeviceID != hostID.Hex() || refreshed.LANDevices[0].Name != "Living Room PC" {
+		t.Fatalf("unexpected LANDevices: %+v", refreshed.LANDevices)
+	}
+
+	mu.Lock()
+	peers := append([]assistantPeerSync(nil), lastSync.Peers...)
+	mu.Unlock()
+	if len(peers) != 1 || peers[0].NetworkKind != "lan" || peers[0].ViaSOCKS5 || !slices.Contains(peers[0].Endpoints, "127.0.0.1:51234") {
+		t.Fatalf("expected standalone Channel 3 LAN peer synced to kyokai-core, got %+v", peers)
+	}
+
+	// Verify AnnotateStatus merges Channel 3 LAN device into Network.Devices even when Assistant is offline.
+	st := &localapi.Status{DeviceID: ctrlID.Hex()}
+	ctrlMgr.AnnotateStatus(st)
+	if len(st.Network.Devices) != 1 || st.Network.Devices[0].DeviceID != hostID.Hex() || !st.Network.Devices[0].LAN {
+		t.Fatalf("AnnotateStatus did not merge standalone LAN device: %+v", st.Network.Devices)
+	}
 }

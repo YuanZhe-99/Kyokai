@@ -7561,6 +7561,42 @@ func (msgs Messages) NetworkJoin() string {
 	return Catalog.Format(msgs.locale, "NetworkJoin", nil)
 }
 
+// NetworkLANDevices says "Devices on this local network"
+// in the language the app shows.
+func NetworkLANDevices() string {
+	return Catalog.Say("NetworkLANDevices", nil)
+}
+
+// NetworkLANDevices says "Devices on this local network"
+// in the language of msgs.
+func (msgs Messages) NetworkLANDevices() string {
+	return Catalog.Format(msgs.locale, "NetworkLANDevices", nil)
+}
+
+// NetworkLANDevicesAbout says "Automatically discovered on your LAN without any external server or custom port."
+// in the language the app shows.
+func NetworkLANDevicesAbout() string {
+	return Catalog.Say("NetworkLANDevicesAbout", nil)
+}
+
+// NetworkLANDevicesAbout says "Automatically discovered on your LAN without any external server or custom port."
+// in the language of msgs.
+func (msgs Messages) NetworkLANDevicesAbout() string {
+	return Catalog.Format(msgs.locale, "NetworkLANDevicesAbout", nil)
+}
+
+// NetworkLANDevicesNone says "No Kyokai hosts detected on this LAN yet."
+// in the language the app shows.
+func NetworkLANDevicesNone() string {
+	return Catalog.Say("NetworkLANDevicesNone", nil)
+}
+
+// NetworkLANDevicesNone says "No Kyokai hosts detected on this LAN yet."
+// in the language of msgs.
+func (msgs Messages) NetworkLANDevicesNone() string {
+	return Catalog.Format(msgs.locale, "NetworkLANDevicesNone", nil)
+}
+
 // NetworkLabel says "Name shown here"
 // in the language the app shows.
 func NetworkLabel() string {
@@ -10403,6 +10439,18 @@ func RouteLastUsed(time_ string) string {
 // in the language of msgs.
 func (msgs Messages) RouteLastUsed(time_ string) string {
 	return Catalog.Format(msgs.locale, "RouteLastUsed", map[string]any{"time": time_})
+}
+
+// RouteLAN says "Local network (LAN)"
+// in the language the app shows.
+func RouteLAN() string {
+	return Catalog.Say("RouteLAN", nil)
+}
+
+// RouteLAN says "Local network (LAN)"
+// in the language of msgs.
+func (msgs Messages) RouteLAN() string {
+	return Catalog.Format(msgs.locale, "RouteLAN", nil)
 }
 
 // RouteNetwork says "Kyokai network"

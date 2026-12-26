@@ -144,7 +144,7 @@ func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testin
 			{ID: "et-1", Kind: "easytier", Connected: true, SelfIPv4: "10.126.126.10"},
 		},
 	}
-	got := detectCleanDirectEndpoints(context.Background(), hubSt)
+	got := detectCleanDirectEndpoints(context.Background(), hubSt, 47310)
 	want := []string{
 		"192.168.1.20",
 		"workstation.local",
@@ -155,6 +155,19 @@ func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testin
 		"workstation.home.mygo.internal",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("detectCleanDirectEndpoints = %v, want %v", got, want)
+		t.Fatalf("detectCleanDirectEndpoints(47310) = %v, want %v", got, want)
+	}
+
+	// Non-default OS fallback port must be preserved on every endpoint.
+	detectLocalEndpoints = func(_ context.Context, port string, _ *bridge.Status) []netaddr.AdvertisedEndpoint {
+		return []netaddr.AdvertisedEndpoint{
+			{Addr: "192.168.1.20:" + port, Kind: "lan"},
+			{Addr: "100.64.22.10:" + port, Kind: "tailscale"},
+		}
+	}
+	gotDyn := detectCleanDirectEndpoints(context.Background(), hubSt, 51234)
+	wantDyn := []string{"192.168.1.20:51234", "100.64.22.10:51234"}
+	if !slices.Equal(gotDyn, wantDyn) {
+		t.Fatalf("detectCleanDirectEndpoints(51234) = %v, want %v", gotDyn, wantDyn)
 	}
 }

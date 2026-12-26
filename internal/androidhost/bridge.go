@@ -18,13 +18,22 @@ type nodeIDListener struct {
 	fn func(string)
 }
 
+type fgListener struct {
+	id uint64
+	fn func(bool)
+}
+
 var (
 	bridgeMu         sync.Mutex
 	registeredHost   Host
 	nodeIDWatchClose io.Closer
+	fgWatchClose     io.Closer
 	nextListenerID   uint64
 	nodeIDListeners  []nodeIDListener
+	fgListeners      []fgListener
 	lastConvergedID  string
+	lastForeground   = true
+	hasForeground    bool
 )
 
 func registerAndroidNodeIDProvider(h Host) {
@@ -103,14 +112,21 @@ func toInterfaceSnapshots(links []androidLinkSnapshot) []netaddr.InterfaceSnapsh
 func RegisterHostBridge(h Host) {
 	bridgeMu.Lock()
 	prevClose := nodeIDWatchClose
+	prevFgClose := fgWatchClose
 	nodeIDWatchClose = nil
+	fgWatchClose = nil
 	registeredHost = h
 	if h == nil {
 		lastConvergedID = ""
+		lastForeground = true
+		hasForeground = false
 	}
 	bridgeMu.Unlock()
 	if prevClose != nil {
 		_ = prevClose.Close()
+	}
+	if prevFgClose != nil {
+		_ = prevFgClose.Close()
 	}
 
 	if h == nil {
@@ -122,12 +138,19 @@ func RegisterHostBridge(h Host) {
 
 	registerAndroidNodeIDProvider(h)
 	closer := h.WatchNodeID(dispatchConvergedNodeID)
+	fgCloser := h.WatchForeground(dispatchForegroundChanged)
 	bridgeMu.Lock()
 	if registeredHost == h {
 		nodeIDWatchClose = closer
-	} else if closer != nil {
+		fgWatchClose = fgCloser
+	} else {
 		bridgeMu.Unlock()
-		_ = closer.Close()
+		if closer != nil {
+			_ = closer.Close()
+		}
+		if fgCloser != nil {
+			_ = fgCloser.Close()
+		}
 		return
 	}
 	bridgeMu.Unlock()
@@ -205,6 +228,69 @@ func OnNodeIDConverged(fn func(nodeID string)) func() {
 		}
 		bridgeMu.Unlock()
 	}
+}
+
+// CloseBridge immediately unbinds any active Android ServiceConnection to
+// EasyTier MyGo's BridgeService (invoked from bridge.Manager OnIdleSuspend).
+// No-op on non-Android platforms or when no Android Host bridge is registered.
+func CloseBridge() {
+	bridgeMu.Lock()
+	h := registeredHost
+	bridgeMu.Unlock()
+	if h != nil {
+		h.CloseBridge()
+	}
+}
+
+func dispatchForegroundChanged(foreground bool) {
+	bridgeMu.Lock()
+	lastForeground = foreground
+	hasForeground = true
+	listeners := make([]func(bool), 0, len(fgListeners))
+	for _, l := range fgListeners {
+		listeners = append(listeners, l.fn)
+	}
+	bridgeMu.Unlock()
+	for _, fn := range listeners {
+		fn(foreground)
+	}
+}
+
+// OnForegroundChanged registers fn to be invoked whenever Android Activity
+// foreground visibility changes (replaying the current state immediately if
+// already observed). Returns an unsubscribe function.
+func OnForegroundChanged(fn func(foreground bool)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	bridgeMu.Lock()
+	nextListenerID++
+	id := nextListenerID
+	fgListeners = append(fgListeners, fgListener{id: id, fn: fn})
+	replay := hasForeground
+	fg := lastForeground
+	bridgeMu.Unlock()
+	if replay {
+		go fn(fg)
+	}
+	return func() {
+		bridgeMu.Lock()
+		for i, l := range fgListeners {
+			if l.id == id {
+				fgListeners = append(fgListeners[:i], fgListeners[i+1:]...)
+				break
+			}
+		}
+		bridgeMu.Unlock()
+	}
+}
+
+// IsForeground reports the latest known Android Activity foreground state
+// (defaults to true before lifecycle callbacks attach or outside Android).
+func IsForeground() bool {
+	bridgeMu.Lock()
+	defer bridgeMu.Unlock()
+	return lastForeground
 }
 
 // RefreshLocalNodeID re-runs Android sibling NodeID consensus when an Android

@@ -79,6 +79,12 @@ type Host interface {
 	// OpenBridgeFD binds EasyTier MyGo's exported BridgeService and returns a
 	// detached AF_UNIX socketpair file descriptor owned by the caller.
 	OpenBridgeFD() (int, error)
+	// CloseBridge unbinds any active ServiceConnection to EasyTier MyGo so
+	// idle backgrounded Kyokai holds zero Binder references (0% CPU / 0 mAh).
+	CloseBridge()
+	// WatchForeground attaches Android Activity lifecycle callbacks and invokes
+	// onChange whenever Kyokai transitions between foreground and background.
+	WatchForeground(onChange func(foreground bool)) io.Closer
 	// LinkSnapshotsJSON returns active ConnectivityManager link properties as a
 	// JSON array matching []androidbridge.LinkSnapshot for Android 11+ netaddr.
 	LinkSnapshotsJSON() string

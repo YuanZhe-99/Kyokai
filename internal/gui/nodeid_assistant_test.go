@@ -125,6 +125,7 @@ func demoUnifiedApp(t *testing.T) *App {
 	}
 	a.net = netState{
 		loaded:              true,
+		refreshAsked:        true,
 		assistantLoaded:     true,
 		useAppAssistant:     true,
 		keepLegacyBroadcast: true,
@@ -879,5 +880,183 @@ func TestDirectAddressesAndAutoRoutesUI(t *testing.T) {
 			}
 		}
 		tt3.Close()
+	}
+}
+
+// TestSettingsNetworkRowNoVerticalWrap is a regression test verifying that with
+// MyGo-UI v0.1.3, "Connect via EasyTier MyGo App Network Assistant" inside the
+// split SettingsSheet NEVER collapses into a 1-character-per-line vertical stack
+// at narrow/medium desktop window widths (640px–820px) in English or Chinese.
+func TestSettingsNetworkRowNoVerticalWrap(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+
+	for _, lang := range []string{"en", "zh-Hans"} {
+		i18n.SetLocaleFunc(func() string { return lang })
+		a := demoUnifiedApp(t)
+		a.status.Requests = nil
+		a.openSettings(pageNetwork)
+
+		tt := ui.NewTester(a.MainView, 820, 900)
+		for _, winW := range []float32{640, 720, 780, 820} {
+			tt.Resize(winW, 900)
+			settleFrames(tt)
+
+			titleRect, ok := tt.Find(L.AssistantTitle())
+			if !ok {
+				t.Fatalf("lang=%s width=%.0f: missing %q in Settings › Network", lang, winW, L.AssistantTitle())
+			}
+			if titleRect.W < 150 {
+				t.Errorf("lang=%s width=%.0f: AssistantTitle crushed horizontally to W=%.1f (H=%.1f), want W>=150",
+					lang, winW, titleRect.W, titleRect.H)
+			}
+			if titleRect.H > 72 {
+				t.Errorf("lang=%s width=%.0f: AssistantTitle wrapped vertically to H=%.1f (W=%.1f), want H<=72",
+					lang, winW, titleRect.H, titleRect.W)
+			}
+		}
+		tt.Close()
+	}
+}
+
+// TestChannel1AndChannel3NetworkDevicesUIParity verifies Desktop Settings › Network
+// and Android Settings › Networks render discovered Kyokai devices (with Copy
+// and Connect) directly underneath each connected shared EasyTier/Tailscale
+// network, render Channel 3 LAN mDNS devices under Other ways in / Android LAN
+// card, enable standalone LAN NodeID dialing on Home, and trigger non-blocking
+// RequestAssistantRefresh when opening Network settings.
+func TestChannel1AndChannel3NetworkDevicesUIParity(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+
+	etDev := localapi.NetworkDevice{
+		DeviceID:    "2222333344445555",
+		Name:        "Studio PC",
+		Path:        "direct",
+		LatencyMS:   11,
+		Source:      "assistant",
+		NetworkKind: "easytier",
+	}
+	tsDev := localapi.NetworkDevice{
+		DeviceID:    "99aabbccddeeff11",
+		Name:        "Build Server",
+		Path:        "direct",
+		LatencyMS:   7,
+		Source:      "assistant",
+		NetworkKind: "tailscale",
+	}
+	lanDev := localapi.NetworkDevice{
+		DeviceID:    "5566778899aabbcc",
+		Name:        "Living Room Box",
+		Path:        "direct",
+		LAN:         true,
+		Source:      "lan",
+		NetworkKind: "lan",
+	}
+
+	for _, lang := range []string{"en", "zh-Hans"} {
+		i18n.SetLocaleFunc(func() string { return lang })
+
+		// 1. Desktop Settings › Network parity.
+		a := demoUnifiedApp(t)
+		a.status.Requests = nil
+		a.status.Assistant.SharedNetworks[0].Devices = []localapi.NetworkDevice{etDev}
+		a.status.Assistant.SharedNetworks[1].Devices = []localapi.NetworkDevice{tsDev}
+		a.status.Assistant.LANDevices = []localapi.NetworkDevice{lanDev}
+		a.openSettings(pageNetwork)
+
+		tt := ui.NewTester(a.MainView, 1280, 1400)
+		settleFrames(tt)
+		for _, want := range []string{
+			"Studio PC · 2222 3333 4444 5555",
+			"Build Server · 99aa bbcc ddee ff11",
+			L.NetworkLANDevices(),
+			"Living Room Box · 5566 7788 99aa bbcc",
+			L.ActionCopy(),
+			L.ActionConnect(),
+			L.FilesRefresh(),
+		} {
+			if !tt.HasText(want) {
+				t.Errorf("Desktop Network parity (%s) missing %q (texts: %q)", lang, want, tt.Texts())
+			}
+		}
+		tt.Close()
+
+		// 2. Android Settings › Networks parity (shared devices + LAN devices card).
+		am := demoUnifiedApp(t)
+		am.initMobile()
+		am.status.Assistant.SharedNetworks[0].Devices = []localapi.NetworkDevice{etDev}
+		am.status.Assistant.SharedNetworks[1].Devices = []localapi.NetworkDevice{tsDev}
+		am.status.Assistant.LANDevices = []localapi.NetworkDevice{lanDev}
+		am.mobile.navTab = 2
+		am.mobile.settingsPage = mobSetNetworks
+		am.mobile.settingsOpen = true
+		am.mobile.bump()
+
+		ttm := ui.NewTester(am.MobileView, 390, 1400)
+		settleFrames(ttm)
+		for _, want := range []string{
+			"Studio PC · 2222 3333 4444 5555",
+			"Build Server · 99aa bbcc ddee ff11",
+			L.NetworkLANDevices(),
+			"Living Room Box · 5566 7788 99aa bbcc",
+			L.ActionCopy(),
+			L.ActionConnect(),
+		} {
+			if !ttm.HasText(want) {
+				t.Errorf("Android Network parity (%s) missing %q (texts: %q)", lang, want, ttm.Texts())
+			}
+		}
+		ttm.Close()
+	}
+
+	// 3. Standalone Channel 3 LAN device enables Home NodeID dialing and
+	// appears in networkOthersWithAssistant even when Assistant & own networks are OFF.
+	i18n.SetLocaleFunc(func() string { return "en" })
+	aLanOnly := demoUnifiedApp(t)
+	aLanOnly.status.Network = localapi.NetworkStatus{}
+	aLanOnly.status.Assistant = &localapi.AssistantStatus{
+		Enabled:    false,
+		Connected:  false,
+		LANDevices: []localapi.NetworkDevice{lanDev},
+	}
+	aLanOnly.mu.Lock()
+	canDial := aLanOnly.canDialByIDLocked()
+	aLanOnly.mu.Unlock()
+	if !canDial {
+		t.Fatal("expected canDialByIDLocked()=true when Channel 3 LAN devices are discovered standalone")
+	}
+	others := networkOthersWithAssistant(nil, aLanOnly.status.Assistant, nil, aLanOnly.status.DeviceID)
+	if len(others) != 1 || others[0].id != lanDev.DeviceID || others[0].network != L.RouteLAN() {
+		t.Fatalf("unexpected standalone LAN others: %+v", others)
+	}
+
+	// 4. Opening Network settings sends non-blocking RequestAssistantRefresh to engine.
+	sockDir, err := os.MkdirTemp("", "ky-rf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sock := filepath.Join(sockDir, "e.sock")
+	ln, err := localapi.ListenWith(localapi.ListenOptions{Path: sock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &recordEngine{}
+	go localapi.ServeWith(ctx, ln, eng, localapi.Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: localapi.CurrentSID()})
+
+	aRef := demoUnifiedApp(t)
+	aRef.sigsOnce.Do(func() {})
+	aRef.socket = sock
+	aRef.refreshAssistantDiscovery()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := eng.last(localapi.RequestAssistantRefresh); ok && !aRef.isBusy("assistant-refresh") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, ok := eng.last(localapi.RequestAssistantRefresh); !ok {
+		t.Fatal("refreshAssistantDiscovery did not send RequestAssistantRefresh")
 	}
 }

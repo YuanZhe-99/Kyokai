@@ -1839,17 +1839,31 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 	pInit := a.prefs
 	a.mu.Unlock()
 
+	if pg != mobSetNetworks {
+		a.mu.Lock()
+		a.net.refreshAsked = false
+		a.mu.Unlock()
+	}
+
 	switch pg {
 	case mobSetNetworks:
 		a.mu.Lock()
 		loaded, busy := a.net.loaded, a.busy["network"]
+		needRefresh := !a.net.refreshAsked && !a.busy["assistant-refresh"] && !a.syncLater
+		if needRefresh {
+			a.net.refreshAsked = true
+		}
 		a.mu.Unlock()
 		if !loaded && !busy {
 			a.loadNetworks()
 		}
+		if needRefresh {
+			a.refreshAssistantDiscovery()
+		}
 		ms.scroll.Track(ui.ScrollView().Key("mob-pg-net"), "mob-pg-net").Style(style.Grow(1), style.Width(style.Fill), style.Padding(scrollPad), style.Gap(12)).Children(func() {
 			a.mobileAssistantCard(mc)
 			a.mobileNetworksSection(mc)
+			a.mobileLANDevicesCard(mc)
 			a.advancedSection()
 		})
 	case mobSetKeys:
@@ -2365,13 +2379,14 @@ func (a *App) mobileShareLogs() {
 
 // mobileAssistantCard renders the Material 3 Expressive "Connect via EasyTier
 // MyGo App Network Assistant" card on Android Settings › Networks alongside
-// Kyokai's own EasyTier networks, including live shared-network status and the
-// Android non-VPN coexistence mode indicator.
+// Kyokai's own EasyTier networks, including live shared-network status,
+// discovered Kyokai devices (with Copy and Connect), and Android non-VPN mode.
 func (a *App) mobileAssistantCard(mc mobileColors) {
 	a.ensureSigs()
 	m3TonalCard(mc, "mob-assistant-card").Children(func() {
 		ui.Dynamic(func() {
 			a.statusRev.Get()
+			a.prefsRev.Get()
 			a.uiRev.Get()
 			a.mu.Lock()
 			enabled := a.assistantEnabledLocked()
@@ -2379,6 +2394,8 @@ func (a *App) mobileAssistantCard(mc mobileColors) {
 			if a.status != nil {
 				as = a.status.Assistant
 			}
+			known := a.knownAboutMapLocked()
+			refreshing := a.busy["assistant-refresh"]
 			a.mu.Unlock()
 
 			connected := enabled && as != nil && as.Connected
@@ -2397,7 +2414,7 @@ func (a *App) mobileAssistantCard(mc mobileColors) {
 				})
 			})
 
-			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				switch {
 				case !enabled:
 					m3StatusChip(mc, "mob-as-st", L.AssistantStatusOff(), mc.OnSurfaceVariant, false)
@@ -2409,6 +2426,10 @@ func (a *App) mobileAssistantCard(mc mobileColors) {
 				if connected && assistantNoVPN(as) {
 					m3StatusChip(mc, "mob-as-novpn", L.AssistantAndroidNoVPN(), mc.Primary, false)
 				}
+				ui.Box().Style(style.Grow(1))
+				m3OutlinedButton(mc, "mob-as-refresh", L.FilesRefresh(), mc.Primary, refreshing).Style(style.Height(32), style.Padding(0, 10)).OnClick(func() {
+					a.refreshAssistantDiscovery()
+				})
 			})
 
 			desc := L.AssistantAbout()
@@ -2430,6 +2451,7 @@ func (a *App) mobileAssistantCard(mc mobileColors) {
 				return
 			}
 			for _, sn := range as.SharedNetworks {
+				sn := sn
 				title := strings.TrimSpace(sn.Name)
 				kindLabel := assistantKindLabel(sn.Kind)
 				if title == "" {
@@ -2439,32 +2461,106 @@ func (a *App) mobileAssistantCard(mc mobileColors) {
 				if kindLabel != "" {
 					parts = append(parts, kindLabel)
 				}
+				if sn.Connected {
+					parts = append(parts, L.NetworkDeviceCount(len(sn.Devices)))
+				}
+				if sn.PeerCount > 0 {
+					parts = append(parts, L.AssistantPeerCount(sn.PeerCount))
+				}
 				if sn.SelfIPv4 != "" {
 					parts = append(parts, sn.SelfIPv4)
 				} else if sn.SelfIPv6 != "" {
 					parts = append(parts, sn.SelfIPv6)
 				}
-				if sn.PeerCount > 0 {
-					parts = append(parts, L.AssistantPeerCount(sn.PeerCount))
-				}
 				stWord, stCol := L.AssistantNetworkOffline(), mc.OnSurfaceVariant
 				if sn.Connected {
 					stWord, stCol = L.NetworkOnline(), mc.Success
 				}
-				ui.Row().Key("mob-as-net-"+sn.ID).Style(
-					style.Width(style.Fill), style.Padding(10, 12), style.Radius(mobileTileRadius),
+				ui.Column().Key("mob-as-net-"+sn.ID).Style(
+					style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(mobileTileRadius),
 					style.Background(mc.SurfaceLowest), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.45)),
-					style.Align(style.Center), style.Gap(10),
 				).Children(func() {
-					ui.Icon(rowGlobe).Style(style.FontSize(18), style.TextColor(mc.PrimaryText), style.NoShrink(true))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(title).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true))
-						if len(parts) > 0 {
-							ui.Text(strings.Join(parts, " · ")).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
-						}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Icon(rowGlobe).Style(style.FontSize(18), style.TextColor(mc.PrimaryText), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(title).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true))
+							if len(parts) > 0 {
+								ui.Text(strings.Join(parts, " · ")).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
+							}
+						})
+						m3StatusChip(mc, "mob-as-net-st-"+sn.ID, stWord, stCol, false)
 					})
-					m3StatusChip(mc, "mob-as-net-st-"+sn.ID, stWord, stCol, false)
+					if sn.Connected && len(sn.Devices) > 0 {
+						for _, d := range sn.Devices {
+							d := d
+							a.mobileDiscoveredDeviceRow(mc, "mob-as-dev-"+sn.ID+"-"+d.DeviceID, resolvedPeerAbout(known, d), d)
+						}
+					}
 				})
+			}
+		})
+	})
+}
+
+// mobileDiscoveredDeviceRow renders one discovered Kyokai device row inside
+// Android Settings › Networks (shared EasyTier/Tailscale networks and LAN mDNS)
+// with Avatar, Name · formatted NodeID, Direct/RTT subtitle, Copy, and Connect.
+func (a *App) mobileDiscoveredDeviceRow(mc mobileColors, key string, devAbout localapi.About, d localapi.NetworkDevice) {
+	ui.Row().Key(key).Style(
+		style.Width(style.Fill), style.Padding(8, 10), style.Radius(10),
+		style.Background(mc.SurfaceLow), style.Align(style.Center), style.Gap(8), style.Wrap(true),
+	).Children(func() {
+		deviceAvatar(devAbout)
+		ui.Column().Style(style.Grow(1), style.MinWidth(140), style.Gap(2)).Children(func() {
+			ui.Text(deviceTitle(devAbout, d.DeviceID)).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(mc.OnSurface), style.FontFeatures("tnum"))
+			ui.Text(assistantDevicePathNote(d)).Style(style.FontSize(11), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"))
+		})
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MarginLeft(style.AutoMargin)).Children(func() {
+			m3OutlinedButton(mc, key+"-copy", L.ActionCopy(), mc.OnSurfaceVariant, false).Style(style.Height(32), style.Padding(0, 10)).OnClick(func() {
+				a.copyText(d.DeviceID)
+				a.update(func() { a.setToast(L.Copied(), false) })
+			})
+			m3TonalButton(mc, key+"-connect", L.ActionConnect(), false).Style(style.Height(32), style.Padding(0, 12)).OnClick(func() {
+				a.connectDevice(d.DeviceID, "", devAbout)
+			})
+		})
+	})
+}
+
+// mobileLANDevicesCard renders Channel 3 (_mygo._tcp.local. LAN mDNS) discovered
+// Kyokai hosts on Android Settings › Networks with Refresh, Copy, and Connect.
+func (a *App) mobileLANDevicesCard(mc mobileColors) {
+	a.ensureSigs()
+	m3Card(mc, "mob-lan-card").Children(func() {
+		ui.Dynamic(func() {
+			a.statusRev.Get()
+			a.prefsRev.Get()
+			a.uiRev.Get()
+			a.mu.Lock()
+			var lanDevices []localapi.NetworkDevice
+			if a.status != nil && a.status.Assistant != nil {
+				lanDevices = slices.Clone(a.status.Assistant.LANDevices)
+			}
+			known := a.knownAboutMapLocked()
+			refreshing := a.busy["assistant-refresh"]
+			a.mu.Unlock()
+
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(L.NetworkLANDevices()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface))
+					ui.Text(L.NetworkLANDevicesAbout()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+				})
+				m3OutlinedButton(mc, "mob-lan-refresh", L.FilesRefresh(), mc.Primary, refreshing).Style(style.Height(34), style.Padding(0, 12)).OnClick(func() {
+					a.refreshAssistantDiscovery()
+				})
+			})
+			if len(lanDevices) == 0 {
+				ui.Text(L.NetworkLANDevicesNone()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
+				return
+			}
+			for _, d := range lanDevices {
+				d := d
+				a.mobileDiscoveredDeviceRow(mc, "mob-lan-dev-"+d.DeviceID, resolvedPeerAbout(known, d), d)
 			}
 		})
 	})

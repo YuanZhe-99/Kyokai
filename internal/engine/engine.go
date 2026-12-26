@@ -214,6 +214,7 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 			ControllerOnly: opts.ControllerOnly,
 			NodeID:         localNodeIDHex,
 			LegacyID:       legacyID,
+			DisplayName:    st.Name,
 			CallCore:       lib.Call,
 			OnConnect:      h.reconcileNodeID,
 			OnChange:       h.changed,
@@ -235,6 +236,7 @@ func run(ctx context.Context, opts Options, startCore func(context.Context, *cor
 		h.updateServe()
 		h.assistant.Start(ctx)
 		h.watchAndroidNodeID(ctx)
+		h.watchAndroidForeground(ctx)
 		h.scheduleNodeIDReconcile(ctx, nodeIDReconcileDelay)
 		go h.publish(ctx)
 	}
@@ -432,6 +434,11 @@ func (h *handler) Handle(ctx context.Context, req localapi.Request) localapi.Res
 			return localapi.Response{OK: true, Assistant: &localapi.AssistantStatus{}}
 		}
 		return localapi.Response{OK: true, Assistant: h.assistant.Snapshot()}
+	case localapi.RequestAssistantRefresh:
+		if h.assistant == nil {
+			return localapi.Response{OK: true, Assistant: &localapi.AssistantStatus{}}
+		}
+		return localapi.Response{OK: true, Assistant: h.assistant.RefreshDiscovery(ctx)}
 	case localapi.RequestNetworkProfileSet:
 		if req.Profile == nil {
 			return localapi.Fail(localapi.CodeInvalid, "network missing")
@@ -1083,11 +1090,15 @@ func (h *handler) updateServe() {
 	same := serve == h.served
 	h.served = serve
 	unattended := h.runMode == "helper" && h.background && serve != "none"
+	attached := len(h.sessions) > 0
 	h.mu.Unlock()
 	if !same {
 		_ = h.lib.Call("host.serve", map[string]string{"serve": serve}, nil)
 	}
 	if h.assistant != nil {
+		if !h.controllerOnly && h.runMode == "helper" {
+			h.assistant.SetForeground(attached)
+		}
 		h.assistant.SetRuntimeState(serve != "none", h.hasLiveControllers(), unattended)
 	}
 }
@@ -1172,6 +1183,23 @@ func (h *handler) watchAndroidNodeID(ctx context.Context) {
 	}
 	unsub := androidhost.OnNodeIDConverged(func(newID string) {
 		go h.applyConvergedNodeID(newID)
+	})
+	go func() {
+		<-ctx.Done()
+		unsub()
+	}()
+}
+
+// watchAndroidForeground wires Android Activity foreground/background lifecycle
+// transitions into bridge.Manager.SetForeground so Android Kyokai enters
+// BackgroundSuspend (unbindService -> 0% CPU / 0 mAh) 15s after backgrounding
+// when zero controller sessions are open.
+func (h *handler) watchAndroidForeground(ctx context.Context) {
+	if h == nil || !h.controllerOnly || h.assistant == nil {
+		return
+	}
+	unsub := androidhost.OnForegroundChanged(func(fg bool) {
+		h.assistant.SetForeground(fg)
 	})
 	go func() {
 		<-ctx.Done()
@@ -1280,6 +1308,16 @@ func (h *handler) localStatus(st coreStatus) *localapi.Status {
 	h.mu.Unlock()
 	if h.assistant != nil {
 		h.assistant.SetLegacyID(legacyID)
+		if name := strings.TrimSpace(st.Name); name != "" {
+			h.assistant.SetDisplayName(name)
+		} else if name := strings.TrimSpace(st.About.Name); name != "" {
+			h.assistant.SetDisplayName(name)
+		}
+		if st.ByAddress.Port > 0 && st.ByAddress.Port <= 65535 {
+			h.assistant.SetHostEndpointState(uint16(st.ByAddress.Port), st.ByAddress.On)
+		} else {
+			h.assistant.SetHostEndpointState(0, st.ByAddress.On)
+		}
 		h.assistant.SetRuntimeState(serving, hasControllers || h.streams.Load() > 0, unattended)
 	}
 	out := &localapi.Status{

@@ -991,6 +991,9 @@
   "NetworkFECOff": "Off",
   "NetworkFECOn": "On",
   "NetworkJoin": "Join",
+  "NetworkLANDevices": "Devices on this local network",
+  "NetworkLANDevicesAbout": "Automatically discovered on your LAN without any external server or custom port.",
+  "NetworkLANDevicesNone": "No Kyokai hosts detected on this LAN yet.",
   "NetworkLabel": "Name shown here",
   "NetworkLabelHint": "Optional; the network name shows otherwise.",
   "NetworkLatencyFirst": "Latency-first routing",
@@ -1493,6 +1496,7 @@
       }
     }
   },
+  "RouteLAN": "Local network (LAN)",
   "RouteNetwork": "Kyokai network",
   "RouteNeverUsed": "not used yet",
   "RouteNotAnswering": "not answering",

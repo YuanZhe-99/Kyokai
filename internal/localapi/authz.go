@@ -63,7 +63,7 @@ var requestScopes = localipc.ScopeTable[RequestType]{
 	RequestRoutesSet: localipc.Write, RequestRoutesProbe: localipc.Write, RequestTunnelOpen: localipc.Write,
 	RequestNetworkLatencyFirst: localipc.Write, RequestNetworkTransport: localipc.Write, RequestNetworkUDPFEC: localipc.Write,
 	RequestNetworkBackend: localipc.Write, RequestNetworkAssistant: localipc.Write, RequestAssistantStatus: localipc.Write,
-	RequestCores: localipc.Write, RequestCoreInstall: localipc.Write,
+	RequestAssistantRefresh: localipc.Write, RequestCores: localipc.Write, RequestCoreInstall: localipc.Write,
 	RequestCloseControllers: localipc.Write, RequestClipboardMine: localipc.Write, RequestAndroidClipboard: localipc.Write,
 
 	RequestKeysSign: localipc.Owner, RequestCredentialsGet: localipc.Owner, RequestLogsRead: localipc.Owner,

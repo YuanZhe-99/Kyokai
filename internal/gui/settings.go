@@ -137,6 +137,7 @@ func (a *App) settingsSheet(win *mygo.Window) {
 		a.mu.Lock()
 		was := a.settingsOpen
 		a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
+		a.net.refreshAsked = false
 		a.mu.Unlock()
 		if was {
 			a.bumpUI()
@@ -413,8 +414,8 @@ func tileBackground(t *ui.Theme) style.Color {
 // it into view and tints it for a moment.
 func (r *rows) row(key string, ld lead, s setting, control func()) {
 	r.layout.Content(key, s.title, ld, func() {
-		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-			ui.Text(s.title).Style(style.FontWeight(500), style.MinWidth(0))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+			ui.Text(s.title).Style(style.FontWeight(500), style.MinWidth(0), style.Shrink(1))
 			if s.more != "" {
 				r.a.howItWorks(key+"-more", s.more)
 			}
@@ -565,6 +566,7 @@ func settingsHits() []settingsHit {
 		{pageAccess, L.TrustedTitle(), L.TrustedHint()},
 		{pageAccess, L.SettingsSoundSource(), L.SoundSourceAbout()},
 		{pageNetwork, L.AssistantTitle(), join(L.AssistantSectionTitle(), L.AssistantAbout(), L.AssistantSharedNetworks())},
+		{pageNetwork, L.NetworkLANDevices(), join(L.NetworkLANDevicesAbout(), L.RouteLAN())},
 		{pageNetwork, L.NetworkOwnTitle(), join(L.NetworkTitle(), L.NetworkAdd(), L.NetworkJoin())},
 		{pageNetwork, L.ByAddressTitle(), join(L.ByAddressAbout(), L.ByAddressDetected(), L.ByAddressAnnounced())},
 		{pageNetwork, L.NetworkDirect(), L.NetworkDirectAbout()},

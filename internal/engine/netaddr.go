@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -246,12 +247,13 @@ func resolveOverlayHost(ctx context.Context, lh, hubDNS string) net.IP {
 
 // detectCleanDirectEndpoints enumerates proxy-clean local LAN, verified .local,
 // and EasyTier/Tailscale overlay IPs and domains via MyGo-Network/netaddr
-// (filtering proxy TUNs, 198.18.0.0/15 Fake-IPs, cellular CGNAT, Hyper-V host
-// switches, EasyTier Fusion sentinels, and bare zone suffixes, while ALWAYS
-// preserving EasyTier/Tailscale IPs and *.ts.net/*.et.net FQDNs even when
-// EasyTier MyGo Assistant is active).
-func detectCleanDirectEndpoints(ctx context.Context, hubStatus *bridge.Status) []string {
-	eps := detectLocalEndpoints(ctx, kyokaiDefaultPort, hubStatus)
+// using the actual bound host TCP port (preferring 47310 or OS fallback).
+func detectCleanDirectEndpoints(ctx context.Context, hubStatus *bridge.Status, hostPort uint16) []string {
+	portStr := kyokaiDefaultPort
+	if hostPort > 0 {
+		portStr = strconv.Itoa(int(hostPort))
+	}
+	eps := detectLocalEndpoints(ctx, portStr, hubStatus)
 	if len(eps) == 0 {
 		return nil
 	}
