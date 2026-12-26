@@ -227,10 +227,15 @@ func TestCancelEndsATransfer(t *testing.T) {
 	_, _ = f.Write(bytes.Repeat([]byte("x"), 1<<20))
 	_ = f.Close()
 	down := t.TempDir()
-	r.download([]string{"/big"}, down)
-	x := r.list()[0]
+	x := &fileXfer{name: "big", src: "/big", dst: down, finished: make(chan struct{})}
+	r.send([]*fileXfer{x})
 	x.cancel()
 	settle(t, r, nil)
+	select {
+	case <-x.finished:
+	case <-time.After(time.Second):
+		t.Fatal("canceled download did not release its staging directory")
+	}
 	r.mu.Lock()
 	state := x.state
 	r.mu.Unlock()
@@ -239,6 +244,28 @@ func TestCancelEndsATransfer(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(down); len(files) != 0 {
 		t.Fatalf("left %v", files)
+	}
+}
+
+// TestShareLogStaging checks replacement and cleanup after a failed rename.
+func TestShareLogStaging(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.txt")
+	for _, value := range []string{"first", "next"} {
+		if err := stageShareLogs(path, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		wantFile(t, path, value)
+	}
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if stageShareLogs(blocked, []byte("test")) == nil {
+		t.Fatal("unexpected rename over a directory")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("unexpected files: %v, %v", entries, err)
 	}
 }
 

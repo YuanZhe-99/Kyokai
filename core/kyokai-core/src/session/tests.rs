@@ -170,7 +170,6 @@ fn only_a_version_from_an_incompatible_host_is_kept() {
     }
 }
 use crate::store::Secrets;
-use std::sync::atomic::Ordering;
 
 /// A test device with an empty clipboard.
 pub(crate) fn device(version: &str) -> Arc<Ctx> {
@@ -184,6 +183,7 @@ fn device_full(board: crate::clipboard::fake::Board, version: &str) -> Arc<Ctx> 
     let secrets = Arc::new(Secrets::memory());
     let access = Access::load(secrets.clone()).unwrap();
     access.set_password_grants(Vec::new()).unwrap();
+    let dir = TestDir::new();
     Arc::new(Ctx {
         clipboard: crate::clipboard::fake::opener(board),
         identity: Arc::new(Identity::load_or_create(&secrets).unwrap()),
@@ -191,21 +191,54 @@ fn device_full(board: crate::clipboard::fake::Board, version: &str) -> Arc<Ctx> 
         sessions: Arc::new(Sessions::default()),
         watching: Arc::default(),
         version: version.into(),
-        about: Mutex::new(crate::about::Local::load(&test_dir(), None)),
+        about: Mutex::new(crate::about::Local::load(&dir.0, None)),
+        test_dir: Some(dir),
     })
 }
 
-/// An empty state folder of its own for a test device.
-fn test_dir() -> std::path::PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "kyokai-session-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// Owns one session test folder and everything the test puts in it.
+pub(crate) struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    /// Claims a fresh directory without touching any existing entry.
+    fn new() -> Self {
+        loop {
+            let nonce = getrandom::u64().unwrap();
+            let dir = std::env::temp_dir().join(format!("kyokai-session-{nonce:016x}"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create session test folder: {e}"),
+            }
+        }
+    }
+
+    /// Creates a source folder for one side of a file transfer.
+    fn folder(&self, name: &str) -> std::path::PathBuf {
+        let dir = self.0.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+}
+
+impl Drop for TestDir {
+    /// Removes the owned tree even when a test unwinds.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A surviving context can still save state, and the last one removes it.
+#[test]
+fn device_state_lasts_until_the_last_context_is_dropped() {
+    let ctx = device("1.0.0");
+    let dir = ctx.test_dir.as_ref().unwrap().0.clone();
+    let last = ctx.clone();
+    drop(ctx);
+    last.about.lock().unwrap().set(None, Some(true)).unwrap();
+    assert!(dir.join("device.json").is_file());
+    drop(last);
+    assert!(!dir.try_exists().unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2011,13 +2044,6 @@ async fn board_files(board: &crate::clipboard::fake::Board) -> Option<Vec<std::p
     None
 }
 
-/// A folder of its own for a test's files.
-fn files_dir(name: &str) -> std::path::PathBuf {
-    let d = test_dir().join(name);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn files_cross_both_ways_only_with_their_own_permission() {
     let (host_board, controller_board): (
@@ -2046,7 +2072,8 @@ async fn files_cross_both_ways_only_with_their_own_permission() {
     assert_eq!(session(&controller, id)["state"], "connected");
     tokio::time::sleep(Duration::from_millis(600)).await;
     // A folder and a file copied on the controller paste on the host.
-    let src = files_dir("controller-copy");
+    let sources = TestDir::new();
+    let src = sources.folder("controller-copy");
     std::fs::create_dir_all(src.join("photos/empty")).unwrap();
     let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
     std::fs::write(src.join("photos/big.bin"), &big).unwrap();
@@ -2067,7 +2094,7 @@ async fn files_cross_both_ways_only_with_their_own_permission() {
     let inbox = got[0].parent().unwrap().parent().unwrap().to_path_buf();
     // And the other way round.
     *controller_board.lock().unwrap() = None;
-    let back = files_dir("host-copy").join("report.txt");
+    let back = sources.folder("host-copy").join("report.txt");
     std::fs::write(&back, b"from the host").unwrap();
     *host_board.lock().unwrap() = Some(crate::clipboard::Item::Files(vec![back]));
     let got = board_files(&controller_board)
@@ -2097,10 +2124,14 @@ async fn files_cross_both_ways_only_with_their_own_permission() {
     assert_eq!(session(&other, id)["state"], "connected");
     *host_board.lock().unwrap() = None;
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let secret = files_dir("other-copy").join("secret.txt");
+    let secret = sources.folder("other-copy").join("secret.txt");
     std::fs::write(&secret, b"private").unwrap();
     *other_board.lock().unwrap() = Some(crate::clipboard::Item::Files(vec![secret]));
     assert!(board_files(&host_board).await.is_none());
+    other.sessions.close(id).unwrap();
+    let root = sources.0.clone();
+    drop(sources);
+    assert!(!root.try_exists().unwrap());
 }
 
 /// Two ends of an established channel in memory, without a login.

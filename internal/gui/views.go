@@ -663,6 +663,7 @@ func (a *App) toastView() {
 		at    time.Time
 	}
 	c := ui.Current()
+	padding := a.mobileScrollPadding(0, 0)
 	forms.ToastManager(func() message {
 		a.toastRev.Get()
 		a.mu.Lock()
@@ -694,7 +695,7 @@ func (a *App) toastView() {
 			if a.mobile.activeSession != "" {
 				return sa + 16
 			}
-			return sa + a.mobileNavInset(c)
+			return sa + padding().Bottom
 		}
 		ui.Row().Key("toast").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(bottomFn), s.Justify(s.Center)).PassThrough(true).Children(func() {
 			ui.Row().Key("toast-card").Style(s.MaxWidth(toastMaxW), s.Padding(10, 16), s.Radius(paneRadius), s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),

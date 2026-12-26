@@ -184,12 +184,9 @@ func (a *App) mobileProfilesSettingsPage(mc mobileColors) {
 	a.ensureSigs()
 	ms.ensureSigs()
 
-	profCtx := ui.Current()
 	ui.ScrollView().Key("mob-pg-profiles").Style(
 		style.Grow(1), style.Width(style.Fill),
-		style.Padding(func() style.Edges {
-			return style.Edges{Top: 12, Right: 16, Bottom: a.mobileNavInset(profCtx), Left: 16}
-		}), style.Gap(12),
+		style.Padding(a.mobileScrollPadding(12, 16)), style.Gap(12),
 	).Children(func() {
 		ui.Text(L.ProfilesAbout()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
 

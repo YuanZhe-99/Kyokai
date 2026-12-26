@@ -1416,12 +1416,19 @@ func (s *deskTouchpadSink) Pinch(scale, focalX, focalY, panX, panY float32) {
 	}
 }
 
+// mobileDesktopServiceViewer keeps the active client mounted across theme changes.
 func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 	c := ui.Current()
 	ms := a.mobile
 	s.ensureSigs()
 
-	ui.DynamicOn(func() *screenClient {
+	// The connection screen tracks the theme here. Once connected, the
+	// viewer's layout key already tracks it without rebinding the touchpad.
+	type screenKey struct {
+		client *screenClient
+		dark   bool
+	}
+	ui.DynamicOn(func() screenKey {
 		s.rev.Get()
 		a.uiRev.Get()
 		s.mu.Lock()
@@ -1429,12 +1436,13 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 		s.mu.Unlock()
 		sc, ok := client.(*screenClient)
 		if phase != svcRunning || !ok || sc == nil {
-			return nil
+			return screenKey{dark: c.Theme().Dark}
 		}
-		return sc
-	}, func(sc *screenClient) {
-		mc := a.mobilePaletteFor()
+		return screenKey{client: sc}
+	}, func(k screenKey) {
+		sc := k.client
 		if sc == nil {
+			mc := a.mobilePaletteForDark(k.dark)
 			a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
 			ui.Column().Key("mob-sconn-"+s.tabKey()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(mc.Surface)).Children(func() {
 				m3TopBar(mc, mobile.TopBarOptions{
@@ -2473,30 +2481,23 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 }
 
 func (a *App) mobileDownloadAndShare(rf *remoteFiles, remotePath string) {
-	tmpDir := filepath.Join(os.TempDir(), "kyokai-dl-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-	if os.MkdirAll(tmpDir, 0o700) != nil {
+	tmpDir, err := os.MkdirTemp("", "kyokai-dl-*")
+	if err != nil {
 		return
 	}
-	rf.download([]string{remotePath}, tmpDir)
+	x := &fileXfer{name: path.Base(remotePath), src: remotePath, dst: tmpDir, finished: make(chan struct{})}
+	rf.send([]*fileXfer{x})
 	a.update(func() { a.setToast(L.MobileFilesDownloading(path.Base(remotePath)), false) })
 	go func() {
 		deadline := time.Now().Add(2 * time.Minute)
-		for time.Now().Before(deadline) {
-			time.Sleep(250 * time.Millisecond)
-			for _, x := range rf.list() {
-				if x.src == remotePath && x.dst == tmpDir {
-					rf.mu.Lock()
-					st, at := x.state, x.at
-					rf.mu.Unlock()
-					if st == xferDone && at != "" {
-						_ = mygo.Share(mygo.ShareOptions{Files: collectShareFiles([]string{at})})
-						return
-					}
-					if st == xferFailed || st == xferCanceled {
-						return
-					}
-				}
-			}
+		<-x.finished
+		if x.state != xferDone || x.at == "" || !time.Now().Before(deadline) {
+			_ = os.RemoveAll(tmpDir)
+			return
+		}
+		// Android FileProvider clients can open the file after Share returns.
+		if err := mygo.Share(mygo.ShareOptions{Files: collectShareFiles([]string{x.at})}); err != nil {
+			_ = os.RemoveAll(tmpDir)
 		}
 	}()
 }

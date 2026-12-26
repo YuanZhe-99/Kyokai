@@ -1114,6 +1114,8 @@ fn build_on(
         watching: Arc::default(),
         version: cfg.version.clone(),
         about: std::sync::Mutex::new(about::Local::load(&cfg.state_dir, cfg.hardware.clone())),
+        #[cfg(test)]
+        test_dir: None,
     });
     if let Some(agent) = &cfg.agent {
         agent::start_helper(agent.clone());

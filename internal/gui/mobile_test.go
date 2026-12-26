@@ -229,6 +229,26 @@ func (d *mobileInputDesk) key(_ remoteKey, down bool) error {
 	return nil
 }
 
+// TestMobileServiceTheme follows appearance changes while the connection is pending.
+func TestMobileServiceTheme(t *testing.T) {
+	a := demoApp(t)
+	a.ensureSigs()
+	a.initMobile()
+	s := &serviceTab{app: a, service: serviceRDP, phase: svcConnecting}
+	tt := ui.NewTester(func() { a.mobileDesktopServiceViewer(s) }, 390, 640)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	for _, dark := range []bool{false, true, false} {
+		tt.SetDark(dark)
+		tt.Frame()
+		// Sample the top bar's empty margin, away from text and icons.
+		got := tt.Image().RGBAAt(2, 2)
+		if want := a.mobilePaletteForDark(dark).Surface; !near(got, want) {
+			t.Fatalf("dark=%t: connection bar color %v, want %v", dark, got, want)
+		}
+	}
+}
+
 // TestMobileServiceReconnect replaces the client in a mounted tab while the user holds a key and a mouse button.
 func TestMobileServiceReconnect(t *testing.T) {
 	for _, tc := range []struct {
@@ -363,8 +383,9 @@ func TestMobileAdaptiveInsets(t *testing.T) {
 	var inset float32
 	tt := ui.NewTester(func() {
 		a.MobileView()
-		c := ui.Current()
-		ui.Effect(func() { inset = a.mobileNavInset(c) })
+
+		padding := a.mobileScrollPadding(0, 0)
+		ui.Effect(func() { inset = padding().Bottom })
 	}, 390, 840)
 	defer tt.Close()
 	tt.SetReduceMotion(true)

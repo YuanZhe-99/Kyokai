@@ -1309,11 +1309,12 @@ func (a *App) profileAddCard(add profileAddForm) {
 		ui.Text(L.ProfilesAddTitle()).Style(s.FontSize(sizeHeading), s.FontWeight(s.Bold))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 			ui.Text(L.ProfilesName()).Style(s.Width(110), s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
-			ui.TextInput(nameSig).Placeholder(L.ProfilesNamePlaceholder()).Key("profile-add-name").Style(s.Grow(1)).OnChange(func() {
+			ui.TextInput(nameSig).Placeholder(L.ProfilesNamePlaceholder()).OnChange(func() {
 				a.mu.Lock()
 				a.profileAdd.name = nameSig.Peek()
 				a.mu.Unlock()
-			})
+			}).Key("profile-add-name").Style(s.Grow(1))
+
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 			ui.Text(L.ProfilesDisplayCount()).Style(s.Width(110), s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
@@ -1325,7 +1326,7 @@ func (a *App) profileAddCard(add profileAddForm) {
 				ui.Button("+").Key("profile-add-inc").Disabled(count >= maxProfileDisplays).OnClick(func() {
 					a.setProfileAddCount(count + 1)
 				})
-				ui.Text(fmt.Sprintf("(%d–%d)", minProfileDisplays, maxProfileDisplays)).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
+				ui.Textf("(%d–%d)", minProfileDisplays, maxProfileDisplays).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 			})
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
@@ -1654,7 +1655,7 @@ func (ed *profileEditor) view() {
 		ui.Column().Key("pe-frame").Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		).Children(func() {
-			ed.windowHeaderView(c)
+			ed.windowHeaderView()
 			ui.Divider()
 			ui.ScrollView().Key("pe-scroll").Style(
 				s.Grow(1), s.Basis(0), s.Width(s.Fill), s.MinHeight(0), s.Padding(profileEditorPad), s.Gap(16),
@@ -1663,10 +1664,10 @@ func (ed *profileEditor) view() {
 				ed.topBarView()
 				ui.Divider()
 				// 2. Upper section: Reference displays strip + selected inspector + mismatch policy.
-				ed.referenceSectionView(c)
+				ed.referenceSectionView()
 				ui.Divider()
 				// 3. Lower section: Session windows + split/window actions + small-window placement + Advanced.
-				ed.sessionWindowsSectionView(c)
+				ed.sessionWindowsSectionView()
 			})
 		})
 
@@ -1695,7 +1696,8 @@ func (ed *profileEditor) view() {
 // windowHeaderView renders Kyokai's unified custom title bar for the standalone
 // Profile editor window: macOS traffic-light clearance, draggable title area,
 // Cancel/Done actions, and Windows/Linux window buttons.
-func (ed *profileEditor) windowHeaderView(c *ui.Context) {
+func (ed *profileEditor) windowHeaderView() {
+	c := ui.Current()
 	head := ui.Row().Key("pe-header").Style(
 		s.Width(s.Fill),
 		s.Height(func() float32 {
@@ -1753,7 +1755,7 @@ func (ed *profileEditor) topBarView() {
 
 	ui.Row().Key("pe-top").Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 		ui.Text(L.ProfilesName()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
-		ui.TextInput(nameSig).Placeholder(L.ProfilesNamePlaceholder()).Key("pe-name").Style(s.Width(320)).OnChange(func() {
+		ui.TextInput(nameSig).Placeholder(L.ProfilesNamePlaceholder()).OnChange(func() {
 			next := nameSig.Peek()
 			ed.mu.Lock()
 			ed.draft.Name = next
@@ -1763,7 +1765,8 @@ func (ed *profileEditor) topBarView() {
 				win.SetTitle(L.ProfileEditorTitle(next))
 			}
 			ed.bump()
-		})
+		}).Key("pe-name").Style(s.Width(320))
+
 	})
 }
 
@@ -1844,7 +1847,8 @@ func profileStructureKey(p *DisplayProfile) string {
 
 // referenceSectionView renders the upper Reference displays area, selected
 // display W×H / Rotate / Scale inspector, and Mismatch policy radio group.
-func (ed *profileEditor) referenceSectionView(c *ui.Context) {
+func (ed *profileEditor) referenceSectionView() {
+	c := ui.Current()
 	ui.Column().Key("pe-ref-sec").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Dynamic(func() {
 			ed.rev.Get()
@@ -2044,7 +2048,7 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 			ui.Row().Key("pe-ref-inspect-"+strconv.Itoa(idx)).Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(L.ProfileEditorSelected(strconv.Itoa(idx+1))+":").Style(s.FontSize(sizeSmall), s.FontWeight(s.Semibold))
 				ui.Text(L.ProfileEditorWidth()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(wSig).Key("pe-disp-w").Style(s.Width(profileDimInputW)).OnChange(func() {
+				ui.TextInput(wSig).OnChange(func() {
 					if v, err := strconv.Atoi(strings.TrimSpace(wSig.Peek())); err == nil && v >= profileRefMinW && v <= profileRefMaxW {
 						ed.mu.Lock()
 						if idx < len(ed.draft.Displays) {
@@ -2053,10 +2057,11 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 						ed.mu.Unlock()
 						ed.bump()
 					}
-				})
+				}).Key("pe-disp-w").Style(s.Width(profileDimInputW))
+
 				ui.Text("×").Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
 				ui.Text(L.ProfileEditorHeight()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(hSig).Key("pe-disp-h").Style(s.Width(profileDimInputW)).OnChange(func() {
+				ui.TextInput(hSig).OnChange(func() {
 					if v, err := strconv.Atoi(strings.TrimSpace(hSig.Peek())); err == nil && v >= profileRefMinH && v <= profileRefMaxH {
 						ed.mu.Lock()
 						if idx < len(ed.draft.Displays) {
@@ -2065,7 +2070,8 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 						ed.mu.Unlock()
 						ed.bump()
 					}
-				})
+				}).Key("pe-disp-h").Style(s.Width(profileDimInputW))
+
 				ui.Button(L.ProfileEditorRotate()).Key("pe-disp-rotate").OnClick(func() {
 					ed.mu.Lock()
 					if idx < len(ed.draft.Displays) {
@@ -2132,7 +2138,7 @@ func (ed *profileEditor) referenceSectionView(c *ui.Context) {
 // sessionWindowsSectionView renders the lower Session windows controls, main
 // split tree + independent small windows, status counter, small-window
 // placement radio, and Advanced allow-gaps switch.
-func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
+func (ed *profileEditor) sessionWindowsSectionView() {
 	ui.Column().Key("pe-sess-sec").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		// Header + action buttons.
 		ui.Dynamic(func() {
@@ -2221,7 +2227,7 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 					).Children(func() {
 						ui.Text(L.ProfileEditorMainWindow()).Style(s.FontSize(sizeSmall), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 						ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(210)).Children(func() {
-							ed.splitNodeView(c, draft.Main, "")
+							ed.splitNodeView(draft.Main, "")
 						})
 					})
 				}
@@ -2247,7 +2253,7 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 									return 0
 								}),
 							).Children(func() {
-								ed.paneCardView(c, &draft, loc, label, draft.Windows[wi].Pane)
+								ed.paneCardView(&draft, loc, label, draft.Windows[wi].Pane)
 							})
 						}
 					})
@@ -2339,7 +2345,7 @@ func (ed *profileEditor) sessionWindowsSectionView(c *ui.Context) {
 
 // splitNodeView recursively renders the main-window split tree with draggable
 // split dividers updating the draft's split ratios.
-func (ed *profileEditor) splitNodeView(c *ui.Context, node *ProfileNode, path string) {
+func (ed *profileEditor) splitNodeView(node *ProfileNode, path string) {
 	if node == nil {
 		return
 	}
@@ -2355,7 +2361,7 @@ func (ed *profileEditor) splitNodeView(c *ui.Context, node *ProfileNode, path st
 				break
 			}
 		}
-		ed.paneCardView(c, &draft, loc, label, *node.Pane)
+		ed.paneCardView(&draft, loc, label, *node.Pane)
 		return
 	}
 	pct := node.Ratio * 100
@@ -2374,8 +2380,8 @@ func (ed *profileEditor) splitNodeView(c *ui.Context, node *ProfileNode, path st
 		}
 		ed.mu.Unlock()
 	})
-	first := func() { ed.splitNodeView(c, node.A, path+"a") }
-	second := func() { ed.splitNodeView(c, node.B, path+"b") }
+	first := func() { ed.splitNodeView(node.A, path+"a") }
+	second := func() { ed.splitNodeView(node.B, path+"b") }
 	if node.Split == profileSplitRow {
 		ui.SplitPercent(ratioSig, first, second).Key("pe-split-r-"+path).Style(s.Width(s.Fill), s.Height(s.Fill))
 	} else {
@@ -2386,7 +2392,7 @@ func (ed *profileEditor) splitNodeView(c *ui.Context, node *ProfileNode, path st
 // paneCardView renders one session pane card (main split leaf or independent
 // window) with its display canvas, drag-to-arrange / drag-between-panes, and
 // per-pane Arrange & Size controls.
-func (ed *profileEditor) paneCardView(c *ui.Context, draft *DisplayProfile, loc profilePaneLoc, label string, _ ProfilePane) {
+func (ed *profileEditor) paneCardView(draft *DisplayProfile, loc profilePaneLoc, label string, _ ProfilePane) {
 	total := profileTotalPanes(draft)
 	keySuffix := "m-" + loc.path
 	if !loc.inMain {

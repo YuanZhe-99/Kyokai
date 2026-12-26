@@ -1558,6 +1558,7 @@ mod windows_impl {
 
     fn supervise(link: &Arc<Link>, exe: &Path) {
         let mut child: Option<Child> = None;
+        let mut last_failure: Option<(u32, String, Instant)> = None;
         loop {
             // SAFETY: a plain query.
             let session = unsafe { WTSGetActiveConsoleSessionId() };
@@ -1568,9 +1569,25 @@ mod windows_impl {
                 child = None; // ends the old agent
                 if session != u32::MAX {
                     match start(link, exe, session) {
-                        Ok(c) => child = Some(c),
-                        Err(e) => eprintln!("kyokai: session agent: {e}"),
+                        Ok(c) => {
+                            child = Some(c);
+                            last_failure = None;
+                        }
+                        Err(e) => {
+                            // Limit repeated diagnostics without delaying the next launch.
+                            let repeated = last_failure.as_ref().is_some_and(|(id, msg, at)| {
+                                *id == session
+                                    && msg == &e
+                                    && at.elapsed() < Duration::from_secs(60)
+                            });
+                            if !repeated {
+                                eprintln!("kyokai: session agent: {e}");
+                                last_failure = Some((session, e, Instant::now()));
+                            }
+                        }
                     }
+                } else {
+                    last_failure = None;
                 }
             }
             std::thread::sleep(WATCH);

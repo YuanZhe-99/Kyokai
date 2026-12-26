@@ -221,6 +221,7 @@ func serve(t *testing.T, h Handler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "s.sock")
 	ln, err := ListenWith(ListenOptions{Path: path})
 	if err != nil {
@@ -232,7 +233,7 @@ func serve(t *testing.T, h Handler) string {
 		defer close(done)
 		_ = ServeWith(ctx, ln, h, Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: CurrentSID()})
 	}()
-	t.Cleanup(func() { cancel(); <-done; os.RemoveAll(dir) })
+	t.Cleanup(func() { cancel(); <-done })
 	return path
 }
 

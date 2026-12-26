@@ -56,6 +56,7 @@ func serveFake(t *testing.T, f *fakeEngine) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "s.sock")
 	ln, err := localapi.ListenWith(localapi.ListenOptions{Path: path})
 	if err != nil {
@@ -67,7 +68,7 @@ func serveFake(t *testing.T, f *fakeEngine) string {
 		defer close(done)
 		_ = localapi.ServeWith(ctx, ln, f, localapi.Authorizer{OwnerUID: uint32(os.Getuid()), OwnerSID: localapi.CurrentSID()})
 	}()
-	t.Cleanup(func() { cancel(); <-done; os.RemoveAll(dir) })
+	t.Cleanup(func() { cancel(); <-done })
 	return path
 }
 

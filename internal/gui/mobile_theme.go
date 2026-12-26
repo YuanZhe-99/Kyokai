@@ -67,7 +67,6 @@ func resolveMobileColors(dark bool, pal androidhost.MaterialPalette) mobileColor
 func jadeColors(dark bool) mobileColors {
 	if dark {
 		return mobileColors{MaterialColors: theme.MaterialColors{
-
 			Dark:                 true,
 			Primary:              s.Hex("#7FD8C5"),
 			OnPrimary:            s.Hex("#00372E"),
@@ -104,7 +103,6 @@ func jadeColors(dark bool) mobileColors {
 	}
 
 	return mobileColors{MaterialColors: theme.MaterialColors{
-
 		Dark:                 false,
 		Primary:              s.Hex("#0E6B5C"),
 		OnPrimary:            s.Hex("#FFFFFF"),
@@ -166,24 +164,13 @@ func mobileUITheme(base *ui.Theme, mc mobileColors) *ui.Theme {
 	return &r
 }
 
-// applyMobileThemes installs the Material 3 light and dark themes on c using
-// pal so c.Theme() tracks system appearance without rewriting itself in a view.
-func applyMobileThemes(c *ui.Context, pal androidhost.MaterialPalette) {
+// applyMobileThemes installs both Material 3 themes for the current window.
+func applyMobileThemes(pal androidhost.MaterialPalette) {
+	c := ui.Current()
 	c.SetThemes(
 		mobileUITheme(ui.LightTheme(), resolveMobileColors(false, pal)),
 		mobileUITheme(ui.DarkTheme(), resolveMobileColors(true, pal)),
 	)
-}
-
-// mobilePaletteFor returns the Material 3 palette for the active context theme.
-func (a *App) mobilePaletteFor() mobileColors {
-	return a.mobilePaletteForCtx(ui.Current())
-}
-
-// mobilePaletteForCtx returns the Material 3 palette for c's theme; safe inside
-// reactive closures that captured c from their enclosing view.
-func (a *App) mobilePaletteForCtx(c *ui.Context) mobileColors {
-	return a.mobilePaletteForDark(c.Theme().Dark)
 }
 
 // mobilePaletteForDark returns the Material 3 palette for an explicit dark

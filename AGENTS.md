@@ -259,6 +259,12 @@ release time. Record `"checked, unchanged"` too.
 
 ## Verification
 
+For daily edits, reuse caches and start with a changed package, e.g. `go test -p 1 ./internal/ctl`.
+Use `-count=1` for a deliberate fresh run. Keep Rust builds on CI for this workflow. The dev/test
+profiles retain workspace line tables and omit dependency symbols. Avoid routine cache purges.
+Own temporary paths through the last user and clean them on errors too. Check idle loops for
+unchanged writes. The full CI and release checks below still apply.
+
 ```bash
 gofmt -l cmd internal tools
 go vet ./...

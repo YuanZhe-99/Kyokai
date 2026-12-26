@@ -314,7 +314,8 @@ func (t *Tray) Refresh() {
 // chrome: transparent on macOS NSPopover (vibrancy), solid without duplicate
 // corners/border on Windows 11 DWM, and solid with rounded border on Linux
 // and headless tests.
-func trayPanelSurface(c *ui.Context, body func()) {
+func trayPanelSurface(body func()) {
+	c := ui.Current()
 	ui.Column().Key("tray-panel-root").Style(
 		style.Width(style.Fill),
 		style.Background(style.Transparent),
@@ -428,7 +429,7 @@ func (a *App) trayPanelView() {
 		}
 	})
 
-	trayPanelSurface(c, func() {
+	trayPanelSurface(func() {
 		ui.Dynamic(func() {
 			sig.rev.Get()
 			snap := a.snapshotTrayPanel()

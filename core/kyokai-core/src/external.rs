@@ -225,60 +225,55 @@ impl External {
         let (socks, rpc) = (free_loopback()?, free_loopback()?);
         let config = merged(base, person, socks.port())?;
         let file = run_file(state_dir, profile);
-        write_private(&file, &config).map_err(|e| format!("runtime file: {e}"))?;
-        let started = async {
-            let check = command(&core)
-                .arg("--check-config")
-                .arg("-c")
-                .arg(&file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .await
-                .map_err(|e| format!("EasyTier {tag}: {e}"))?;
-            if !check.status.success() {
-                let said = String::from_utf8_lossy(&check.stderr).replace(secret, "…");
-                let first = said
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("")
-                    .trim();
-                return Err(format!("EasyTier refused the settings: {first}"));
-            }
-            let child = command(&core)
-                .arg("-c")
-                .arg(&file)
-                .arg("--rpc-portal")
-                .arg(rpc.to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .map_err(|e| format!("EasyTier {tag}: {e}"))?;
-            let ext = External {
-                child: tokio::sync::Mutex::new(child),
-                cli,
-                rpc,
-                socks,
-                file: file.clone(),
-            };
-            let deadline = tokio::time::Instant::now() + START_TIMEOUT;
-            while ext.peers().await.is_none() {
-                if !ext.alive().await {
-                    return Err(format!("EasyTier {tag} stopped as it started"));
-                }
-                if tokio::time::Instant::now() > deadline {
-                    ext.stop().await;
-                    return Err(format!("EasyTier {tag} did not answer"));
-                }
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
-            Ok(ext)
+        let _cleanup = write_private(&file, &config).map_err(|e| format!("runtime file: {e}"))?;
+        let check = command(&core)
+            .arg("--check-config")
+            .arg("-c")
+            .arg(&file)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| format!("EasyTier {tag}: {e}"))?;
+        if !check.status.success() {
+            let said = String::from_utf8_lossy(&check.stderr).replace(secret, "…");
+            let first = said
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            return Err(format!("EasyTier refused the settings: {first}"));
         }
-        .await;
-        let _ = std::fs::remove_file(&file);
-        started
+        let child = command(&core)
+            .arg("-c")
+            .arg(&file)
+            .arg("--rpc-portal")
+            .arg(rpc.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("EasyTier {tag}: {e}"))?;
+        let ext = External {
+            child: tokio::sync::Mutex::new(child),
+            cli,
+            rpc,
+            socks,
+            file: file.clone(),
+        };
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        while ext.peers().await.is_none() {
+            if !ext.alive().await {
+                return Err(format!("EasyTier {tag} stopped as it started"));
+            }
+            if tokio::time::Instant::now() > deadline {
+                ext.stop().await;
+                return Err(format!("EasyTier {tag} did not answer"));
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        Ok(ext)
     }
 
     /// Whether the process still runs.
@@ -339,8 +334,17 @@ fn free_loopback() -> Result<SocketAddr, String> {
         .map_err(|e| format!("no free port: {e}"))
 }
 
+/// Removes the runtime configuration on write failure, cancellation or completion.
+struct RuntimeConfig<'a>(&'a Path);
+
+impl Drop for RuntimeConfig<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
 /// Writes `text` to `file`, readable by this user only.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+fn write_private<'a>(file: &'a Path, text: &str) -> std::io::Result<RuntimeConfig<'a>> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -352,7 +356,12 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
         opts.mode(0o600);
     }
     use std::io::Write;
-    opts.open(file)?.write_all(text.as_bytes())
+    let mut output = opts.open(file)?;
+    let cleanup = RuntimeConfig(file);
+    let written = output.write_all(text.as_bytes());
+    drop(output);
+    written?;
+    Ok(cleanup)
 }
 
 /// A SOCKS5 CONNECT (no authentication) to `to` through the portal at
@@ -392,6 +401,17 @@ async fn socks5(portal: SocketAddr, to: SocketAddrV4) -> std::io::Result<TcpStre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The configuration remains available until startup completes or is canceled.
+    #[test]
+    fn runtime_config_lifetime() {
+        let nonce = getrandom::u64().unwrap();
+        let file = std::env::temp_dir().join(format!("kyokai-config-{nonce:016x}.toml"));
+        let cleanup = write_private(&file, "enabled = true").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "enabled = true");
+        drop(cleanup);
+        assert!(!file.try_exists().unwrap());
+    }
 
     /// Kyokai's own keys are refused wherever they sit; the person's other
     /// keys are listed, tables key by key.

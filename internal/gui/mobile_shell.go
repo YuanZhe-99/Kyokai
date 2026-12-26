@@ -36,14 +36,17 @@ func (a *App) MobileView() {
 	}
 	ms := a.mobile
 	ms.ensureSigs()
+	// Predictive Back can commit outside a view callback. Keep this window's
+	// size reader so a resize or posture change is visible during the gesture.
+	size := c.Size()
 	lastPal := ms.palette
-	applyMobileThemes(c, lastPal)
+	applyMobileThemes(lastPal)
 	ui.Watch(func() uint64 {
 		return ms.rev.Get()
 	}, func(_, _ uint64) {
 		if ms.palette != lastPal {
 			lastPal = ms.palette
-			applyMobileThemes(c, lastPal)
+			applyMobileThemes(lastPal)
 		}
 	})
 
@@ -68,10 +71,10 @@ func (a *App) MobileView() {
 	// while this selection is visible, leaving an empty root to Android.
 	ui.Show(func() bool {
 		ms.rev.Get()
-		return ms.activeSession == "" && ms.navTab == 0 && ms.selectedDev != "" && a.mobileWide(c) && !prevent()
+		return ms.activeSession == "" && ms.navTab == 0 && ms.selectedDev != "" && a.mobileWide(size.Get()) && !prevent()
 	}, func() { handset.BackRouter{func() bool { a.mobileBack(); return true }}.Bind() })
 	back := handset.BackRouter{func() bool {
-		if !prevent() && len(a.mobilePaths(c)) == 1 {
+		if !prevent() && len(a.mobilePaths(size.Get())) == 1 {
 			return false
 		}
 		a.mobileBack()
@@ -95,17 +98,17 @@ func (a *App) MobileView() {
 		if active != "" && a.mobileSessionCanvasDark(active) {
 			return style.RGB(0, 0, 0)
 		}
-		return a.mobilePaletteForCtx(c).Surface
+		return a.mobilePaletteForDark(c.Theme().Dark).Surface
 	}))
 
 	ui.Column().Key("mob-root").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ms.router = back.FollowStack(func() []string { return a.mobilePaths(c) }, prevent, func(route *ui.Route) {
+		ms.router = back.FollowStack(func() []string { return a.mobilePaths(size.Get()) }, prevent, func(route *ui.Route) {
 			path := route.Path()
 			route.Page().Style(style.Background(func() style.Color {
 				if path == "/session" && ms.activeSession != "" && a.mobileSessionCanvasDark(ms.activeSession) {
 					return style.RGB(0, 0, 0)
 				}
-				return a.mobilePaletteForCtx(c).Surface
+				return a.mobilePaletteForDark(c.Theme().Dark).Surface
 			}))
 			if path == "/session" {
 				ui.DynamicOn(func() string { ms.rev.Get(); a.uiRev.Get(); return ms.activeSession }, func(active string) {
@@ -134,12 +137,12 @@ type mobileShellMode struct {
 }
 
 // mobilePaths identifies the previous screen without putting device IDs in routes.
-func (a *App) mobilePaths(c *ui.Context) []string {
+func (a *App) mobilePaths(size ui.Size) []string {
 	ms := a.mobile
 	ms.rev.Get()
 	a.uiRev.Get()
 	paths := []string{"/"}
-	if !a.mobileWide(c) {
+	if !a.mobileWide(size) {
 		switch {
 		case ms.navTab == 0 && ms.selectedDev != "":
 			paths = append(paths, "/device")
@@ -154,33 +157,42 @@ func (a *App) mobilePaths(c *ui.Context) []string {
 }
 
 // mobileWide uses one geometry rule for content, Back, navigation and toasts.
-func (a *App) mobileWide(c *ui.Context) bool {
+func (a *App) mobileWide(sz ui.Size) bool {
 	ms := a.mobile
 	ms.rev.Get()
-	sz := c.Size().Get()
 	return handset.CanSplit(sz.Width, sz.Height, handset.Posture{HalfOpened: ms.posture.HalfOpened, Vertical: ms.posture.Orientation == "vertical"})
 }
 
-// mobileLayout resolves the user's rail choice in the current window.
-func (a *App) mobileLayout(c *ui.Context) mobileShellMode {
+// mobileLayout resolves the user's rail choice for the given window size.
+func (a *App) mobileLayout(size ui.Size) mobileShellMode {
 	a.prefsRev.Get()
-	wide := a.mobileWide(c)
+	wide := a.mobileWide(size)
 	a.mu.Lock()
 	placement, right := a.prefs.NavPlacement, a.prefs.RailOnRight
 	a.mu.Unlock()
 	side, right := handset.Placement(cmp.Or(placement, string(handset.SideOnWide))).Rail(wide, right)
-	return mobileShellMode{useSide: side, railRight: right, wide: wide, dark: c.Theme().Dark}
+	return mobileShellMode{useSide: side, railRight: right, wide: wide}
 }
 
-// mobileNavInset reserves scroll space inside MyGo's already inset root.
-func (a *App) mobileNavInset(c *ui.Context) float32 {
-	return handset.NavInset(a.mobileLayout(c).useSide, c.SafeArea().Get().Bottom)
+// mobileScrollPadding captures window readers while the view is active.
+// A Back gesture can re-evaluate the padding outside the view callback.
+func (a *App) mobileScrollPadding(top, side float32) func() style.Edges {
+	c := ui.Current()
+	size, area := c.Size(), c.SafeArea()
+	return func() style.Edges {
+		bottom := handset.NavInset(a.mobileLayout(size.Get()).useSide, area.Get().Bottom)
+		return style.Edges{Top: top, Right: side, Bottom: bottom, Left: side}
+	}
 }
 
 // mobileShellLayout keeps the outer shell stable during status updates.
 func (a *App) mobileShellLayout(path string) {
 	c := ui.Current()
-	modeFn := func() mobileShellMode { return a.mobileLayout(c) }
+	modeFn := func() mobileShellMode {
+		mode := a.mobileLayout(c.Size().Get())
+		mode.dark = c.Theme().Dark
+		return mode
+	}
 	ui.DynamicOn(modeFn, func(mode mobileShellMode) {
 		mc := a.mobilePaletteForDark(mode.dark)
 		if mode.useSide {
@@ -475,15 +487,12 @@ func (a *App) mobileDevicesTab(mc mobileColors, wide, detail bool) {
 			})
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(mc.OutlineVariant.Alpha(0.35)))
 			ui.Column().Key("mob-dev-right").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-				rightCtx := ui.Current()
 				ui.DynamicOn(func() string {
 					ms.rev.Get()
 					return ms.selectedDev
 				}, func(sel string) {
 					if sel == "" {
-						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(func() style.Edges {
-							return style.Edges{Bottom: a.mobileNavInset(rightCtx)}
-						})).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(a.mobileScrollPadding(0, 0))).Children(func() {
 							emptyState("mob-pick-dev", func() {
 								ui.Icon(navHome).Style(style.FontSize(36), style.TextColor(mc.OnSurfaceVariant))
 							}, L.MobileNoDeviceSelected(), "", nil)
@@ -540,10 +549,7 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 		},
 	})
 
-	devCtx := ui.Current()
-	ms.scroll.Track(ui.ScrollView().Key("mob-dev-scroll"), "mob-dev-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
-		return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(devCtx), Left: 16}
-	}), style.Gap(12)).Children(func() {
+	ms.scroll.Track(ui.ScrollView().Key("mob-dev-scroll"), "mob-dev-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(a.mobileScrollPadding(8, 16)), style.Gap(12)).Children(func() {
 		// Legacy AI discontinued notice (only shown when leftover AI files/prefs remain).
 		ui.Show(func() bool {
 			a.statusRev.Get()
@@ -1025,10 +1031,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 
 		// ScrollView stays permanently mounted across periodic status refreshes so
 		// the user's scroll position is never reset to the top.
-		detCtx := ui.Current()
-		ms.scroll.Track(ui.ScrollView().Key("mob-det-scroll-"+device), "mob-det-scroll-"+device).Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
-			return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(detCtx), Left: 16}
-		}), style.Gap(14)).Children(func() {
+		ms.scroll.Track(ui.ScrollView().Key("mob-det-scroll-"+device), "mob-det-scroll-"+device).Style(style.Grow(1), style.Width(style.Fill), style.Padding(a.mobileScrollPadding(8, 16)), style.Gap(14)).Children(func() {
 			// 1. Hero identity & summary card (live online chip, latency, uptime).
 			m3TonalCard(mc, "mob-det-head").Children(func() {
 				ui.Dynamic(func() {
@@ -1184,7 +1187,7 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 						if snap.watched != nil {
 							fresh = statusFreshness(snap.watched.ReceivedAt, now)
 						}
-						a.mobileDeviceStatusSection(mc, *snap.row, snap.online, snap.watched, &snap.rings, fresh, now, statusBoxSize, detCtx)
+						a.mobileDeviceStatusSection(mc, *snap.row, snap.online, snap.watched, &snap.rings, fresh, now, statusBoxSize)
 					})
 				})
 			})
@@ -1386,7 +1389,8 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 // Inputs: boxSize is the persistent container Size() signal hoisted outside
 // ui.Dynamic so periodic telemetry ticks keep stable column counts without
 // 1-frame 2-column flashes.
-func (a *App) mobileDeviceStatusSection(mc mobileColors, r deviceRow, online bool, w *localapi.Watched, rings *hostRings, fresh freshness, now time.Time, boxSize ui.Reader[ui.Size], detCtx *ui.Context) {
+func (a *App) mobileDeviceStatusSection(mc mobileColors, r deviceRow, online bool, w *localapi.Watched, rings *hostRings, fresh freshness, now time.Time, boxSize ui.Reader[ui.Size]) {
+	detCtx := ui.Current()
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 		ui.Text(L.MobileSectionStatus()).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(mc.OnSurface), style.Grow(1))
 		if w != nil && w.Sample != nil && fresh == statusShown {
@@ -1492,10 +1496,7 @@ func (a *App) mobileSessionsTab(mc mobileColors) {
 		},
 	})
 
-	sessCtx := ui.Current()
-	ms.scroll.Track(ui.ScrollView().Key("mob-sess-scroll"), "mob-sess-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
-		return style.Edges{Top: 8, Right: 16, Bottom: a.mobileNavInset(sessCtx), Left: 16}
-	}), style.Gap(10)).Children(func() {
+	ms.scroll.Track(ui.ScrollView().Key("mob-sess-scroll"), "mob-sess-scroll").Style(style.Grow(1), style.Width(style.Fill), style.Padding(a.mobileScrollPadding(8, 16)), style.Gap(10)).Children(func() {
 		ui.Dynamic(func() {
 			a.statusRev.Get()
 			a.uiRev.Get()
@@ -1627,13 +1628,11 @@ func (a *App) mobileSettingsTab(mc mobileColors, wide, detail bool) {
 	if wide {
 		// Keep the wide split and left category ScrollView permanently mounted
 		// across page switches so tapping a lower category never snaps scroll to top.
-		catsCtx := ui.Current()
+
 		ui.Row().Key("mob-set-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Key("mob-set-left").Style(style.Width(296), style.MaxWidth(style.Percent(43)), style.Height(style.Fill)).Children(func() {
 				m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
-				ms.scroll.Track(ui.ScrollView().Key("mob-set-cats"), "mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
-					return style.Edges{Top: 8, Right: 12, Bottom: a.mobileNavInset(catsCtx), Left: 12}
-				}), style.Gap(4)).Children(func() {
+				ms.scroll.Track(ui.ScrollView().Key("mob-set-cats"), "mob-set-cats").Style(style.Grow(1), style.Width(style.Fill), style.Padding(a.mobileScrollPadding(8, 12)), style.Gap(4)).Children(func() {
 					ui.Dynamic(func() {
 						ms.rev.Get()
 						a.statusRev.Get()
@@ -1758,10 +1757,8 @@ func (a *App) mobileSettingsCompactBody(mc mobileColors, open bool, pg mobileSet
 	ms := a.mobile
 	if !open {
 		m3TopBar(mc, mobile.TopBarOptions{Title: L.MobileNavSettings()})
-		setCtx := ui.Current()
-		ms.scroll.Track(ui.ScrollView().Key("mob-set-menu"), "mob-set-menu").Style(style.Grow(1), style.Width(style.Fill), style.Padding(func() style.Edges {
-			return style.Edges{Top: 10, Right: 16, Bottom: a.mobileNavInset(setCtx), Left: 16}
-		}), style.Gap(8)).Children(func() {
+
+		ms.scroll.Track(ui.ScrollView().Key("mob-set-menu"), "mob-set-menu").Style(style.Grow(1), style.Width(style.Fill), style.Padding(a.mobileScrollPadding(10, 16)), style.Gap(8)).Children(func() {
 			ui.Dynamic(func() {
 				ms.rev.Get()
 				a.statusRev.Get()
@@ -1820,10 +1817,8 @@ func (a *App) mobileSettingsContent(mc mobileColors, pg mobileSettingsPage) {
 		return
 	}
 	ms := a.mobile
-	pgCtx := ui.Current()
-	scrollPad := func() style.Edges {
-		return style.Edges{Top: 12, Right: 16, Bottom: a.mobileNavInset(pgCtx), Left: 16}
-	}
+
+	scrollPad := a.mobileScrollPadding(12, 16)
 	a.mu.Lock()
 	var stInit localapi.Status
 	if a.status != nil {
@@ -2316,13 +2311,14 @@ func (a *App) mobileIdentityBackupCard(mc mobileColors, deviceID string) {
 	m3Card(mc, "mob-id-backup-card").Children(func() {
 		ui.Text(L.BackupTitle()).Style(style.FontWeight(600), style.TextColor(mc.OnSurface))
 		ui.Text(L.BackupAbout()).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant))
-		ui.TextInput(passSig).Password(true).Placeholder(L.BackupPassphrase()).Key("mob-backup-pass").
-			Label(L.BackupPassphrase()).Style(style.Width(style.Fill)).
+		ui.TextInput(passSig).Password(true).Placeholder(L.BackupPassphrase()).
 			OnChange(func() {
 				a.mu.Lock()
 				a.passphrase = passSig.Peek()
 				a.mu.Unlock()
-			})
+			}).Key("mob-backup-pass").
+			Label(L.BackupPassphrase()).Style(style.Width(style.Fill))
+
 		ui.Dynamic(func() {
 			pass := passSig.Get()
 			a.uiRev.Get()
@@ -2363,11 +2359,27 @@ func (a *App) mobileShareLogs() {
 		logs = "Kyokai " + version.Version + " — no log entries.\n"
 	}
 	tmp := filepath.Join(os.TempDir(), "kyokai-logs.txt")
-	if err := os.WriteFile(tmp, []byte(logs), 0o600); err != nil {
+	if err := stageShareLogs(tmp, []byte(logs)); err != nil {
 		a.update(func() { a.setToast(err.Error(), true) })
 		return
 	}
 	_ = mygo.Share(mygo.ShareOptions{Files: []string{tmp}})
+}
+
+// stageShareLogs keeps the last complete export available to Android's FileProvider.
+func stageShareLogs(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "kyokai-logs-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err != nil {
+		return err
+	} else if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // mobileAssistantCard renders the Material 3 Expressive "Connect via EasyTier

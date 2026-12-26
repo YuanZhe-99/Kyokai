@@ -63,12 +63,17 @@ func (a *App) backUp(passphrase, deviceID string) {
 		if doc == nil {
 			return
 		}
-		tmp := filepath.Join(os.TempDir(), "kyokai-identity-"+deviceID+".json")
+		dir, err := os.MkdirTemp("", "kyokai-identity-*")
+		if err != nil {
+			a.update(func() { a.setToast(err.Error(), true) })
+			return
+		}
+		defer os.RemoveAll(dir)
+		tmp := filepath.Join(dir, "backup.json")
 		if err := os.WriteFile(tmp, doc, 0o600); err != nil {
 			a.update(func() { a.setToast(err.Error(), true) })
 			return
 		}
-		defer os.Remove(tmp)
 		saved, err := mygo.Dialog.SaveCopy(tmp, "kyokai-identity-"+deviceID+".json")
 		a.update(func() {
 			if err != nil {

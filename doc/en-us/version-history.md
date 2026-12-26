@@ -1,5 +1,13 @@
 # Version history
 
+## 1.6.5 (2026-12-26)
+
+- Android Back previews keep the window's current size and safe area throughout the gesture. The Remote Desktop and VNC connection screen follows light and dark mode changes.
+- Mobile file sharing waits for the transfer to finish. Failed downloads and exports release temporary files after the writer finishes. Files shared successfully remain available to the receiving app.
+- Clean up runtime settings after interrupted EasyTier startup. Limit repeated Windows session agent errors without delaying retries. Reclaim session test directories and reduce debug data for development builds.
+- Prefer manual routes and retain alternatives on different networks when the candidate list fills up.
+- Updated MyGo-Network to `v0.3.1` and MyGo to `v1.0.0-beta.17`. Checked Go `1.27.5`, MyGo-UI `v0.2.0`, MyGo-Helper `v0.1.2`, EasyTier `v2.7.2`, Rust `1.101.0`, RustDesk `1.5.5`, vcpkg `2026.10.16` and smoltcp `0.14.0`, unchanged.
+
 ## 1.6.4 (2026-12-26)
 
 - Keep peer addresses, proxies and service ports on the selected network. A required proxy must be available before dialing. Overlay names use a dedicated resolver. UDP associations validate both the relay and the peer.

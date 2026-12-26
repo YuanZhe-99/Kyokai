@@ -82,13 +82,14 @@ type fileXfer struct {
 	state      string
 	err        string
 	// at is where it was written, for Show in folder.
-	at      string
-	started time.Time
-	ctx     context.Context
-	cancel  context.CancelFunc
-	batch   *batch
-	sftp    *sftp.Client // transfer channel, owned by the queue worker
-	replace string       // remote file explicitly approved for replacement
+	at       string
+	started  time.Time
+	ctx      context.Context
+	cancel   context.CancelFunc
+	batch    *batch
+	sftp     *sftp.Client  // transfer channel, owned by the queue worker
+	replace  string        // remote file explicitly approved for replacement
+	finished chan struct{} // optional notification after all destination writes have stopped
 }
 
 // A transfer's states.
@@ -462,6 +463,9 @@ func (r *remoteFiles) work() {
 			x.state = xferDone
 		}
 		r.mu.Unlock()
+		if x.finished != nil {
+			close(x.finished)
+		}
 		x.cancel()
 		r.changed()
 	}

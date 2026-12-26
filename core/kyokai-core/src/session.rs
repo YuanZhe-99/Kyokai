@@ -2069,6 +2069,9 @@ pub struct Ctx {
     pub version: String,
     /// This device's friendly name, maker and system.
     pub about: Mutex<crate::about::Local>,
+    /// Keeps a simulated device's state until the last context owner leaves.
+    #[cfg(test)]
+    pub(crate) test_dir: Option<tests::TestDir>,
 }
 
 impl Ctx {
