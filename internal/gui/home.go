@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -119,13 +118,11 @@ func (r *hostRings) push(s *localapi.SystemSample) {
 }
 
 // watchState is Home's status watch: the lease last sent and the hosts'
-// histories. Fields are guarded by a.mu, sent and at by the lease too.
+// histories. Fields are guarded by a.mu. Only watchLoop sends leases.
 type watchState struct {
 	rings map[string]*hostRings
 	sent  lease
 	at    time.Time
-	// mu keeps the lease's requests in order (syncWatch).
-	mu sync.Mutex
 }
 
 // recordSamples pushes the new samples of a status onto the hosts'
@@ -199,6 +196,10 @@ func (a *App) homeVisible() bool {
 		return a.visible && a.mobile != nil && a.mobile.navTab == 0 && a.mobile.activeSession == ""
 	}
 	a.mu.Lock()
+	if a.locked || a.suspended {
+		a.mu.Unlock()
+		return false
+	}
 	if a.trayPanelOpen && !a.protected() {
 		a.mu.Unlock()
 		return true
@@ -220,21 +221,56 @@ func (a *App) homeVisible() bool {
 func (a *App) mainOpen() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return (a.visible || a.trayPanelOpen) && !a.protected()
+	return !a.locked && !a.suspended && (a.visible || a.trayPanelOpen) && !a.protected()
 }
 
 // homeVisibilityChanged sends the watch lease at once as Home shows or
 // hides.
-func (a *App) homeVisibilityChanged() { go a.syncWatch() }
+func (a *App) homeVisibilityChanged() {
+	a.mu.Lock()
+	if shown := a.surfaceVisibleLocked(); a.statusUpdates != nil && shown != a.statusShown {
+		a.statusShown = shown
+		// A temporary panel can open and close again before the reader runs.
+		// Retain the sleep withdrawal only if the reader hasn't taken it yet.
+		pendingSleep := false
+		for range cap(a.statusUpdates) {
+			select {
+			case old := <-a.statusUpdates:
+				pendingSleep = pendingSleep || (!old && a.statusSuspended)
+			default:
+			}
+		}
+		if shown && pendingSleep {
+			a.statusUpdates <- false
+		}
+		a.statusUpdates <- shown
+		a.statusSuspended = pendingSleep
+	}
+	// The one-slot retry wakeup has no attached reader to notify of sleep.
+	if a.suspended && cap(a.statusUpdates) > 1 {
+		a.statusSuspended = true
+	}
+	if (!a.visible && !a.trayPanelOpen) || a.locked || a.suspended {
+		if a.probeCancel != nil {
+			a.probeCancel()
+			a.probeCancel = nil
+			a.probedAt = time.Time{}
+		}
+	}
+	a.mu.Unlock()
+	select {
+	case a.watchWake <- struct{}{}:
+	default:
+	}
+}
 
 // syncWatch sends the watch lease when watchLease says so.
 func (a *App) syncWatch() {
-	a.watch.mu.Lock()
-	defer a.watch.mu.Unlock()
 	open, visible := a.mainOpen(), a.homeVisible()
 	a.mu.Lock()
 	recent, panes := a.statusRecent(), a.statusHosts()
 	sent, at := a.watch.sent, a.watch.at
+	client, gen := a.engineClientLocked()
 	a.mu.Unlock()
 	send, l := watchLease(open, visible, recent, panes, sent, at, time.Now())
 	if !send {
@@ -242,34 +278,39 @@ func (a *App) syncWatch() {
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 	defer cancel()
-	_, err := localapi.NewClient(a.sock()).Do(ctx, localapi.Request{Type: localapi.RequestWatchSet, Watch: &l.hosts, WatchSlow: &l.slow})
+	_, err := client.Do(ctx, localapi.Request{Type: localapi.RequestWatchSet, Watch: &l.hosts, WatchSlow: &l.slow})
 	if err != nil {
 		return // an older engine watches nothing; asked again with the next lease
 	}
 	a.mu.Lock()
-	a.watch.sent, a.watch.at = l, time.Now()
+	if gen == a.engineGen {
+		a.watch.sent, a.watch.at = l, time.Now()
+	}
 	a.mu.Unlock()
 }
 
-// watchLoop keeps the lease (syncWatch) every second and, while Home shows
-// a host's status, redraws it so that ages and staleness stay true.
+// watchLoop parks after releasing the final lease and wakes on visibility changes.
 func (a *App) watchLoop() {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	var tick <-chan time.Time
 	for {
-		select {
-		case <-a.ctx.Done():
-			return
-		case <-tick.C:
-		}
 		a.syncWatch()
 		a.probeRoutes(time.Now())
 		a.mu.Lock()
 		watching := a.status != nil && len(a.status.Watching) > 0
-		statusOpen := len(a.statuses) > 0
+		statusOpen := len(a.statusHosts()) > 0
 		a.mu.Unlock()
 		if watching && (a.homeVisible() || statusOpen) {
 			a.bumpWatch()
+		}
+		tick = nil
+		if statusOpen || a.mainOpen() {
+			tick = time.After(time.Second)
+		}
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-a.watchWake:
+		case <-tick:
 		}
 	}
 }
@@ -473,23 +514,21 @@ func (a *App) connectCard() {
 		defer a.mu.Unlock()
 		return a.connect.identifying
 	}
-	isOnline := func() bool {
-		a.statusRev.Get()
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.canDialByIDLocked()
-	}
 	isReady := func() bool {
 		device, address := parseTarget(target.Get())
-		return (isOnline() && device != "" || address != "") && !identifying()
+		a.statusRev.Get()
+		a.uiRev.Get()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.canSubmitLocked(device, address)
 	}
 	submit := func() {
 		a.mu.Lock()
 		f := a.connect
-		online := a.canDialByIDLocked()
+		device, address := parseTarget(target.Peek())
+		ready := a.canSubmitLocked(device, address)
 		a.mu.Unlock()
-		device, address := parseTarget(f.target)
-		if (online && device != "" || address != "") && !f.identifying {
+		if ready {
 			a.connectAs(device, address, f.as, nil)
 		}
 	}
@@ -536,26 +575,11 @@ func (a *App) connectCard() {
 				}
 			})
 		})
-		noteKind := func() string {
-			if identifying() {
-				return "identifying"
-			}
-			_, address := parseTarget(target.Get())
-			if !isOnline() && address == "" {
-				return "offline"
-			}
-			return ""
-		}
-		ui.DynamicOn(noteKind, func(kind string) {
-			switch kind {
-			case "identifying":
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					busyMark(L.ConnectIdentifying(), busySize)
-					ui.Text(L.ConnectIdentifying()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
-				})
-			case "offline":
-				ui.Text(L.ConnectNeedsNetwork()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
-			}
+		ui.Show(identifying, func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				busyMark(L.ConnectIdentifying(), busySize)
+				ui.Text(L.ConnectIdentifying()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+			})
 		})
 	})
 }
@@ -600,12 +624,13 @@ func (a *App) devicesSection() {
 		}
 		rows := deviceRows(a.status, a.prefs)
 		online := map[string]localapi.NetworkDevice{}
-		for _, d := range a.status.Network.Devices {
-			online[d.DeviceID] = d
-		}
+		now := time.Now()
 		routeCtxs := make(map[string]routeContext, len(rows))
 		for _, r := range rows {
 			routeCtxs[r.id] = deviceRouteContext(a.status, r)
+			if path, ok := routeCtxs[r.id].onlinePath(r, now); ok {
+				online[r.id] = path
+			}
 		}
 		watched := map[string]localapi.Watched{}
 		for _, w := range a.status.Watching {
@@ -621,7 +646,7 @@ func (a *App) devicesSection() {
 		if onlyOnline {
 			rows = slices.DeleteFunc(slices.Clone(rows), func(r deviceRow) bool {
 				_, on := online[r.id]
-				return !on && r.session == nil
+				return !on
 			})
 		}
 		return rows, known, online, routeCtxs, watched, rings, p, nets, assist, self
@@ -1044,7 +1069,7 @@ func networkOthersWithAssistant(nets []localapi.NetworkState, assist *localapi.A
 				}
 			}
 			for _, peer := range assist.Peers {
-				if !peer.HasKyokai || peer.NodeID == "" {
+				if !assistantCandidate(peer) || peer.NodeID == "" && peer.LegacyID == "" {
 					continue
 				}
 				kind := ""
@@ -1052,13 +1077,15 @@ func networkOthersWithAssistant(nets []localapi.NetworkState, assist *localapi.A
 					kind = peer.NetworkKinds[0]
 				}
 				nd := localapi.NetworkDevice{
-					DeviceID:    peer.NodeID,
-					LegacyID:    peer.LegacyID,
-					Path:        "direct",
-					LatencyMS:   peer.RTTMS,
-					Source:      "assistant",
-					NetworkKind: kind,
-					Name:        peer.DisplayName,
+					DeviceID:      peer.NodeID,
+					LegacyID:      peer.LegacyID,
+					AssistantPath: &localapi.ChannelPath{Verified: peer.Verified, NetworkKind: kind},
+					Source:        "assistant",
+					NetworkKind:   kind,
+					Name:          peer.DisplayName,
+				}
+				if nd.DeviceID == "" {
+					nd.DeviceID = peer.LegacyID
 				}
 				addCand(nd, routeSourceLabel("assistant", kind))
 			}
@@ -1118,6 +1145,13 @@ func (a *App) othersSection(others []networkOther, tracks func() style.TrackList
 			if o.path.Path != "direct" {
 				dot, path = style.Palette.Warning, L.PathRelay()
 			}
+			note := o.network + " · " + path + " · " + L.LatencyMS(o.path.LatencyMS)
+			if o.path.Source == "assistant" || o.path.Source == "lan" {
+				note, dot = o.network, style.Palette.TextMuted
+				if o.path.AssistantPath != nil && o.path.AssistantPath.Verified {
+					dot = style.Palette.Success
+				}
+			}
 			ui.Row().Key("other-"+o.id).Style(style.MinWidth(0), style.Height(homeOtherH), style.Padding(0, 10, 0, 12), style.Gap(10), style.Align(style.Center), style.Radius(cardRadius), style.BorderWidth(1), style.BorderColor(style.Palette.
 				Border), style.BorderStyle(style.Dashed)).Children(func() {
 				ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.Background(tileBgColor)).Children(func() {
@@ -1127,7 +1161,7 @@ func (a *App) othersSection(others []networkOther, tracks func() style.TrackList
 					ui.Text(deviceTitle(localapi.About{Name: o.path.Name}, o.id)).Style(style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.SingleLine(true), style.MinWidth(0))
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 						ui.Box().Style(style.Width(onlineDot), style.Height(onlineDot), style.NoShrink(true), style.Radius(onlineDot/2), style.Background(dot))
-						ui.Text(o.network+" · "+path+" · "+L.LatencyMS(o.path.LatencyMS)).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0))
+						ui.Text(note).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0))
 					})
 				})
 				ui.Button(L.ActionConnect()).Key("other-go-" + o.id).OnClick(func() {
@@ -1217,32 +1251,25 @@ func (a *App) cardPath(r deviceRow, rc routeContext, live bool) {
 			pick = views[i]
 		}
 	}
-	if r.session != nil && r.session.Route != nil && (live || r.session.State == "connected") {
-		sessionRoute := *r.session.Route
-		i := -1
-		if strings.HasPrefix(r.session.RouteKind, "assistant") {
-			i = slices.IndexFunc(views, func(v routeView) bool { return v.prefer == preferAssistant })
-		} else if sessionRoute != "" {
-			i = slices.IndexFunc(views, func(v routeView) bool { return v.address == sessionRoute })
-		} else {
-			i = slices.IndexFunc(views, func(v routeView) bool { return v.prefer == preferKyokai })
-		}
-		if i >= 0 {
-			pick, ok = views[i], true
-		}
-	}
+	actual := sessionRouteLabel(r.session)
 	switch {
+	case actual != "":
+		dot, text = style.Palette.Success, actual
 	case ok && pick.answers:
 		dot, text = style.Palette.Success, routeText(pick)
-		if pick.address == "" && !pick.direct {
+		if pick.source == "kyokai" && !pick.direct {
 			dot = style.Palette.Warning
 		}
+	case rc.lan && r.prefer == "":
+		text = L.RouteLAN()
+	case rc.assistantOnline && r.prefer == "":
+		text = routeSourceLabel("assistant", rc.assistantPath.NetworkKind)
 	case ok && (pick.address != "" || r.prefer != ""):
 		text = routeText(pick)
 	case r.last != 0:
 		text = L.DeviceLast(time.Unix(r.last, 0).Local().Format("2006-01-02 15:04"))
 	}
-	if r.prefer != "" {
+	if r.prefer != "" && actual == "" {
 		text = L.RouteFixed(text)
 	}
 	if r.session != nil && r.session.State == "failed" {

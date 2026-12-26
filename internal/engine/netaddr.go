@@ -17,25 +17,13 @@ import (
 const kyokaiDefaultPort = "47310"
 
 // lookupSystemIP is overridden in unit tests to simulate Fake-IP DNS poisoning.
-var lookupSystemIP = func(ctx context.Context, host string) ([]net.IP, error) {
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]net.IP, 0, len(addrs))
-	for _, a := range addrs {
-		if a.IP != nil {
-			out = append(out, a.IP)
-		}
-	}
-	return out, nil
-}
+var lookupSystemIP = netaddr.LookupSystemIP
 
-// lookupDirectDNSAt is overridden in unit tests to verify direct MagicDNS/Hub DNS fallback.
+// lookupDirectDNSAt is overridden in unit tests to verify direct MagicDNS/Hub DNS selection.
 var lookupDirectDNSAt = netaddr.LookupHostAt
 
 // detectLocalEndpoints is overridden in unit tests to verify local endpoint propagation.
-var detectLocalEndpoints = netaddr.DetectLocalEndpoints
+var detectLocalEndpoints = netaddr.ReadLocalEndpoints
 
 // directURLSchemes lists the URL schemes accepted anywhere a direct address or
 // route is entered.
@@ -118,8 +106,7 @@ func formatDirectAddress(host, port string) string {
 // (http://, https://, tcp://, kyokai://, stripping scheme and trailing /path)
 // against proxy Fake-IP (198.18.0.0/15), EasyTier MyGo Fusion sentinels, and
 // bare overlay zone suffixes. When resolveDNS is true, overlay hostnames
-// (.ts.net, .et.net, .mygo.internal) and Fake-IP-poisoned lookups fall back to
-// direct Hub DNS or MagicDNS (100.100.100.53 / 100.100.100.100 / 100.100.100.101).
+// (.ts.net, .et.net, .mygo.internal) are confined to the selected Hub DNS or MagicDNS.
 // Inputs: ctx, raw user address or URL, optional hubDNS server ("ip:port"), resolveDNS flag.
 // Returns: canonical host or host:port suitable for kyokai-core dialing or storage, or an error.
 func sanitizeDirectAddress(ctx context.Context, raw, hubDNS string, resolveDNS bool) (string, error) {
@@ -157,39 +144,39 @@ func sanitizeDirectAddress(ctx context.Context, raw, hubDNS string, resolveDNS b
 	isOverlaySuffix := strings.HasSuffix(lh, ".mygo.internal") ||
 		strings.HasSuffix(lh, ".ts.net") ||
 		strings.HasSuffix(lh, ".et.net")
-	isMDNS := strings.HasSuffix(lh, ".local")
+	if isOverlaySuffix {
+		if resolved := resolveOverlayHost(ctx, lh, hubDNS); resolved != nil {
+			return formatDirectAddress(resolved.String(), port), nil
+		}
+		return "", errors.New("overlay DNS unavailable")
+	}
 
 	lctx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
 	defer cancel()
 
 	sysIPs, _ := lookupSystemIP(lctx, lh)
 	sawFake := false
+	var clean net.IP
 	for _, ip := range sysIPs {
 		if netaddr.IsFakeIP(ip) {
 			sawFake = true
 			continue
 		}
-		if !netaddr.IsInvalidProxyOrReservedIP(ip) && !netaddr.IsEasyTierSentinelIP(ip) {
-			// System resolver returned a clean real IP. For .local / general
-			// hostnames keep the canonical host string; for overlay names use
-			// the resolved IP when system lookup was poisoned or to bypass proxy TUNs.
-			if !sawFake && !isOverlaySuffix {
-				return canonical, nil
-			}
-			return formatDirectAddress(ip.String(), port), nil
+		if clean == nil && ip != nil && !netaddr.IsInvalidProxyOrReservedIP(ip) && !netaddr.IsEasyTierSentinelIP(ip) {
+			clean = ip
 		}
 	}
-
-	if isOverlaySuffix {
-		if resolved := resolveOverlayHost(ctx, lh, hubDNS); resolved != nil {
-			return formatDirectAddress(resolved.String(), port), nil
-		}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	if sawFake {
+		if clean != nil {
+			return formatDirectAddress(clean.String(), port), nil
+		}
 		return "", fmt.Errorf("%w: %s", dialer.ErrFakeIPBlocked, host)
 	}
-	if isMDNS {
-		return canonical, nil
+	if len(sysIPs) > 0 && clean == nil {
+		return "", errors.New("reserved address in DNS response")
 	}
 	return canonical, nil
 }
@@ -219,11 +206,10 @@ func sanitizeAnnouncedAddress(raw string) (string, error) {
 // Tailscale Quad100, or EasyTier MagicDNS for an overlay FQDN and returns the
 // first clean IP address.
 func resolveOverlayHost(ctx context.Context, lh, hubDNS string) net.IP {
-	servers := make([]string, 0, 3)
-	if hubDNS = strings.TrimSpace(hubDNS); hubDNS != "" {
-		servers = append(servers, hubDNS)
-	}
+	var servers []string
 	switch {
+	case strings.TrimSpace(hubDNS) != "":
+		servers = append(servers, strings.TrimSpace(hubDNS))
 	case strings.HasSuffix(lh, ".ts.net"):
 		servers = append(servers, netaddr.TailscaleQuad100Addr)
 	case strings.HasSuffix(lh, ".et.net"):
@@ -248,14 +234,17 @@ func resolveOverlayHost(ctx context.Context, lh, hubDNS string) net.IP {
 // detectCleanDirectEndpoints enumerates proxy-clean local LAN, verified .local,
 // and EasyTier/Tailscale overlay IPs and domains via MyGo-Network/netaddr
 // using the actual bound host TCP port (preferring 47310 or OS fallback).
-func detectCleanDirectEndpoints(ctx context.Context, hubStatus *bridge.Status, hostPort uint16) []string {
+func detectCleanDirectEndpoints(ctx context.Context, hubStatus *bridge.Status, hostPort uint16) ([]string, error) {
 	portStr := kyokaiDefaultPort
 	if hostPort > 0 {
 		portStr = strconv.Itoa(int(hostPort))
 	}
-	eps := detectLocalEndpoints(ctx, portStr, hubStatus)
+	eps, err := detectLocalEndpoints(ctx, portStr, hubStatus)
+	if err != nil {
+		return nil, err
+	}
 	if len(eps) == 0 {
-		return nil
+		return []string{}, nil
 	}
 	universal := make([]string, 0, len(eps))
 	mygoScoped := make([]string, 0, len(eps))
@@ -282,5 +271,5 @@ func detectCleanDirectEndpoints(ctx context.Context, hubStatus *bridge.Status, h
 			universal = append(universal, clean)
 		}
 	}
-	return append(universal, mygoScoped...)
+	return append(universal, mygoScoped...), nil
 }

@@ -26,9 +26,11 @@
 
 | 场景 | 契约要求 | 验证方式 |
 |---|---|---|
-| EasyTier MyGo 组网助手接入与重复组网仲裁 | 通过本地 IPC（`mygo-netbridge/v1`，支持 TUN 或用户态 / Android 无系统 VPN 协同 SOCKS5 TCP+UDP 及入站 `:47310` 转发）复用 EasyTier MyGo 的活动 EasyTier 与 Tailscale 网络，并自动暂停重复的自建 EasyTier 网络（桌面端默认保留旧版主机名广播）。 | `internal/engine` 组网助手与仲裁测试、`net::tests`、`transport::tests` |
+| 助手与监听生命周期 | 在一个接口占用首选 TCP 端口，再阻止 UDP 绑定。核对公共端口、仅 TCP 注册、空集撤回与恢复。延迟同步直至挂起和核心重建，确认已退出的配置不再启动，防抖期间断开的助手不承载流量。 | `internal/engine`、`net::tests`、多接口主机 |
 | 免 TUN 标准 EasyTier 网络 | 最多同时加入 8 个标准 EasyTier 网络，无需 TUN 与管理员权限，凭 `4x4` 设备 ID 或旧版 9 位 ID 自动寻址。 | `net::tests`、`threenode`（`--ignored`） |
 | 按地址连接与多路径排序 | 支持按 IP/域名连接（自动过滤代理 TUN、Fake-IP、蜂窝 CGNAT 与 `100.100.100.2` 融合哨兵地址并直接解析 MagicDNS 域名），**自动**模式下综合组网助手、自建网络与已保存地址择优，拒绝冒名设备且不破坏已固定密钥。 | `net::route_tests`、`MyGo-Network/netaddr` 测试 |
+| 发现与路径作用域 | 仅启用局域网，列表为空时提交 ID，核对实际直连且无可选自建路径。再让两个共享网络使用相同地址，仅委托其中一个，随后移除必需代理。核对旧 ID 查询先失败后成功的情况，并让重叠探测逆序完成。 | `internal/gui`、`internal/engine`、`net::tests`、双设备 |
+| 可见性与 Android 生命周期 | 保留可见独立查看器并最小化主窗口，再隐藏所有窗口，锁屏后恢复。分别核对被控准入与状态订阅。Android 上让 Binder 回执晚于取消，拒绝前台提升，以相同标题重试，再关闭最后一个会话，核对描述符与唤醒锁释放。 | `internal/localapi`、`internal/gui`、`internal/androidhost`、桌面和 Android 真机 |
 | 故障切换与主动迁路 | 断线或静默超时（含 QUIC/KCP 单视频流中断及 TCP 延迟控制回包宽限）在 60 秒内经中继或备用网络自动恢复且不重放输入；健康 `move` 会话在出现明显更优路径时平滑迁移。 | `session::tests::a_dropped_session_resumes_without_a_new_login`、`threenode`、`desktop_recovery_after_direct_cut`（`--ignored`） |
 
 ## 远程桌面与实时查看器播放

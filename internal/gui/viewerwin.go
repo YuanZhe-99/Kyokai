@@ -86,6 +86,8 @@ type viewerWindow struct {
 	win *mygo.Window
 	// main is the app's main window.
 	main bool
+	// surfaceVisible is guarded by app.mu for detached window demand.
+	surfaceVisible bool
 
 	mu   sync.Mutex
 	tabs []tab
@@ -524,6 +526,7 @@ func (a *App) newViewerWindow() *viewerWindow {
 	vw.win.SetContentProtection(!show)
 	vw.watchFullScreen()
 	a.watchFocus(vw)
+	a.watchSurface(vw)
 	vw.win.OnClose(func(e *mygo.CloseEvent) { a.closeViewerWindow(vw, e) })
 	vw.win.OnClosed(func() {
 		a.mu.Lock()

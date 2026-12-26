@@ -557,6 +557,8 @@ func TestViewerOffersDirect(t *testing.T) {
 		a.net.loaded, a.net.direct = true, direct
 		v := &viewer{app: a, device: "657365333", preset: 1, fpsCap: "30 fps", pumping: true,
 			start: videoStart{Codec: "h264", Width: 320, Height: 180}, bm: ui.NewBitmap(pic)}
+		v.phase.State = "connected"
+		v.phase.RouteKind = "kyokai"
 		tt := ui.NewTester(v.view, 1100, 560)
 		tt.Frame()
 		return a, v, tt

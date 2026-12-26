@@ -3,6 +3,7 @@ package com.yuanzhe.kyokai
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import java.net.NetworkInterface
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -16,6 +17,7 @@ object MyGoNetworkSnapshot {
      * Collects all active OS network links and serializes them as a JSON array
      * matching Go's []androidbridge.LinkSnapshot schema.
      */
+    @Suppress("DEPRECATION")
     fun snapshotJson(context: Context): String {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return "[]"
@@ -42,6 +44,7 @@ object MyGoNetworkSnapshot {
             arr.put(
                 JSONObject()
                     .put("name", ifName)
+                    .put("index", runCatching { NetworkInterface.getByName(ifName)?.index }.getOrNull() ?: 0)
                     .put("up", true)
                     .put("loopback", ifName == "lo")
                     .put("point_to_point", isVpn || (ifName.startsWith("tun") && !isCellular))

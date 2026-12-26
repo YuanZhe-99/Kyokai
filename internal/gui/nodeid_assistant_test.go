@@ -617,15 +617,16 @@ func TestSplitRouteSelectorDesktopAndAndroid(t *testing.T) {
 			{Address: "192.168.1.20", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(2)}},
 		},
 	}
+	row.routes[0].Probe.At = time.Now().UnixMilli()
 	rc := deviceRouteContext(st, row)
 	views := routeViews(row, rc)
 	if len(views) != 3 {
 		t.Fatalf("expected 3 parallel routes (assistant, kyokai, manual), got %d: %+v", len(views), views)
 	}
-	if views[0].prefer != preferAssistant || !views[0].answers || views[0].rttMS != 6 || views[0].networkKind != "tailscale" || views[0].stats.KBPS != 25000 || views[0].stats.Fails != 0 {
+	if views[0].prefer != preferAssistant || views[0].answers || views[0].rttMS >= 0 || views[0].networkKind != "tailscale" || views[0].stats.KBPS != 25000 || views[0].stats.Fails != 0 {
 		t.Fatalf("unexpected Assistant routeView: %+v", views[0])
 	}
-	if views[1].prefer != preferKyokai || !views[1].answers || views[1].rttMS != 42 || views[1].direct || views[1].stats.KBPS != 12000 || views[1].stats.Fails != 2 {
+	if views[1].prefer != preferNetwork || !views[1].answers || views[1].rttMS != 42 || views[1].direct || views[1].stats.KBPS != 12000 || views[1].stats.Fails != 2 {
 		t.Fatalf("unexpected Kyokai Network routeView: %+v", views[1])
 	}
 	if views[2].prefer != "192.168.1.20" || !views[2].answers || views[2].rttMS != 2 {
@@ -674,6 +675,7 @@ func TestSplitRouteSelectorDesktopAndAndroid(t *testing.T) {
 		a.status.Recent[0].Routes = []localapi.Route{
 			{Address: "192.168.1.20", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(3)}},
 		}
+		a.status.Recent[0].Routes[0].Probe.At = time.Now().UnixMilli()
 		a.status.Network.Devices[0].KyokaiPath = &localapi.ChannelPath{Path: "direct", LatencyMS: 18}
 		a.status.Network.Devices[0].AssistantPath = &localapi.ChannelPath{Path: "direct", LatencyMS: 6, NetworkKind: "tailscale"}
 		a.routesEdit = routesForm{device: devID}
@@ -722,9 +724,10 @@ func TestSplitRouteSelectorDesktopAndAndroid(t *testing.T) {
 		a.status.Recent[0].Routes = []localapi.Route{
 			{Address: "192.168.1.20", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(4)}},
 		}
-		// Only delegated built-in profile -> Kyokai Network shows delegated note.
+		// Only a matching delegated endpoint can serve a forced network choice.
+		a.status.Assistant.SharedNetworks[0].Devices = []localapi.NetworkDevice{{DeviceID: devID, Source: "assistant"}}
 		a.status.Network.Networks = []localapi.NetworkState{
-			{ID: "p-home", Label: "Home Mesh", Joined: true, DelegatedToAssistant: true, NetworkNode: localapi.NetworkNode{State: "paused"}},
+			{ID: "p-home", Label: "Home Mesh", Joined: true, DelegatedToAssistant: true, MatchedAssistantNetworkID: "et-home", NetworkNode: localapi.NetworkNode{State: "paused"}},
 		}
 		a.mobile.navTab = 0
 		a.mobile.selectedDev = devID
@@ -842,6 +845,9 @@ func TestDirectAddressesAndAutoRoutesUI(t *testing.T) {
 		a2.status.Recent[0].Routes = []localapi.Route{
 			{Address: "manual.example.org:54321", Source: "manual", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(9)}},
 			{Address: "192.168.1.20", Source: "auto", Probe: &localapi.RouteProbe{State: "ok", RTTMS: ms(1)}},
+		}
+		for _, rt := range a2.status.Recent[0].Routes {
+			rt.Probe.At = time.Now().UnixMilli()
 		}
 		a2.routesEdit = routesForm{device: devID}
 		tt2 := ui.NewTester(a2.MainView, 1280, 960)

@@ -876,7 +876,9 @@ func makeMobileConnectedViewer(t *testing.T, a *App, dev string, vidW, vidH int)
 	t.Helper()
 	v := a.newViewer(dev, localapi.About{Name: "Studio Mac", OS: "macos"}, desktopWant, false, 0)
 	v.mu.Lock()
-	v.phase = localapi.SessionInfo{State: "connected", DeviceID: dev, Peer: localapi.About{Name: "Studio Mac", OS: "macos"}}
+	v.phase = localapi.SessionInfo{ID: uint64(len(a.status.Sessions) + 1), Role: "controller", State: "connected", DeviceID: dev, Peer: localapi.About{Name: "Studio Mac", OS: "macos"}}
+	v.sid.Store(v.phase.ID)
+	a.status.Sessions = append(a.status.Sessions, v.phase)
 	v.start = videoStart{Codec: "hevc", Width: vidW, Height: vidH}
 	v.bm = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 36)))
 	v.control = true
@@ -1302,10 +1304,11 @@ type fakeAndroidHost struct {
 	sessions []string
 }
 
-func (f *fakeAndroidHost) SetSessions(text string) {
+func (f *fakeAndroidHost) SetSessions(text string, _ int64) bool {
 	f.mu.Lock()
 	f.sessions = append(f.sessions, text)
 	f.mu.Unlock()
+	return true
 }
 
 func (f *fakeAndroidHost) calls() []string {
@@ -2107,7 +2110,7 @@ func (m *mockTouchHost) SetTouchBounds(capture bool, _, _, _, _, _, _, _, _, ex1
 	m.mu.Unlock()
 }
 
-func (m *mockTouchHost) SetSessions(string) {}
+func (m *mockTouchHost) SetSessions(string, int64) bool { return true }
 
 // ClipboardImage keeps foreground tests away from the system clipboard.
 func (m *mockTouchHost) ClipboardImage(string) androidhost.ClipImage { return androidhost.ClipImage{} }
@@ -2381,6 +2384,7 @@ func TestMobileFloatingDockClearanceAndSettingsNoSnapBack(t *testing.T) {
 func TestMobileWatchNavigation(t *testing.T) {
 	a := demoApp(t)
 	a.initMobile()
+	a.visible = true
 	defer a.cancel()
 	const device = "657365333"
 	a.mobile.selectedDev = device
@@ -2396,6 +2400,9 @@ func TestMobileWatchNavigation(t *testing.T) {
 		}
 	}
 	check(device)
+	a.visible = false
+	check()
+	a.visible = true
 	for _, step := range []struct {
 		change func()
 		want   []string

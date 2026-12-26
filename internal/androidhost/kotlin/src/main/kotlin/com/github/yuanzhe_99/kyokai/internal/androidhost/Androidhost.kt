@@ -36,6 +36,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -49,6 +50,7 @@ import androidx.window.layout.WindowInfoTracker
 import com.yuanzhe.kyokai.MyGoBridgeClient
 import com.yuanzhe.kyokai.MyGoIdentityConsensus
 import com.yuanzhe.kyokai.MyGoNetworkSnapshot
+import com.yuanzhe.kyokai.watchBridgePackages
 import dev.mygo.MyGoActivity
 import dev.mygo.Native
 import dev.mygo.NativeCloser
@@ -104,11 +106,12 @@ private class AndroidHost : Host {
 
     override fun decoders(): List<DecoderCap> = CodecProbe.decodable()
 
-    override fun setSessions(text: String) {
-        val ctx = Native.context
+    /** Returns the result of applying this generation on Android's main thread. */
+    override fun setSessions(text: String, generation: Long): Boolean =
         Native.onMain {
-            SessionService.update(ctx, text.ifEmpty { null })
-            if (text.isNotEmpty() && !askedNotificationPerm && Build.VERSION.SDK_INT >= 33) {
+            val ctx = Native.context
+            val applied = SessionService.update(text, generation)
+            if (applied && text.isNotEmpty() && !askedNotificationPerm && Build.VERSION.SDK_INT >= 33) {
                 askedNotificationPerm = true
                 mainHandler.postDelayed({
                     try {
@@ -122,8 +125,8 @@ private class AndroidHost : Host {
                     }
                 }, 400L)
             }
+            applied
         }
-    }
 
     override fun clipboardImage(unless: String): ClipImage = ClipSync.image(Native.context, unless)
 
@@ -207,9 +210,7 @@ private object BridgeHolder {
     }
 
     fun openBridgeFD(context: Context): Long {
-        val c = getClient(context)
-        c.wake()
-        return c.openBridgeFd().toLong()
+        return getClient(context).openBridgeFd().toLong()
     }
 
     fun close() {
@@ -225,6 +226,8 @@ private object BridgeHolder {
             if (!lifecycleAttached) {
                 val app = context.applicationContext as? Application
                 if (app != null) {
+                    // The process singleton owns both observers across host replacements.
+                    c.watchBridgePackages(app)
                     lastForeground = initialFg
                     c.attachLifecycle(
                         app = app,
@@ -676,75 +679,180 @@ private object CodecProbe {
     }
 }
 
+/** Serializes Go demand and Android service callbacks on the main thread. */
+internal class SessionLease<T : Any>(
+    private val now: () -> Long,
+    private val start: () -> Boolean,
+    private val cancel: () -> Unit,
+    private val promote: (T, String, Long) -> Unit,
+    private val release: (T) -> Unit,
+    private val stop: (T) -> Unit,
+) {
+    companion object {
+        private const val LEASE_MS = 60_000L
+        private const val START_MS = 5_000L
+    }
+
+    private var generation = Long.MIN_VALUE
+    private var requested = ""
+    private var deadline = 0L
+    private var pendingUntil: Long? = null
+    private var running: T? = null
+    private var stopping: T? = null
+    private var exiting = false
+    private val unreleased = mutableSetOf<T>()
+
+    /** Accepts each process generation once, including failed attempts and stops. */
+    fun update(text: String, next: Long): Boolean {
+        if (next <= generation) return false
+        generation = next
+        if (text.isEmpty()) return clear()
+        if (exiting) return false
+        val time = now()
+        requested = text
+        deadline = time + LEASE_MS
+        if (!retryCleanup()) return false
+        running?.let { return applyDemand(it) }
+        if (time >= (pendingUntil ?: Long.MIN_VALUE)) {
+            if (runCatching { start() }.getOrDefault(false)) pendingUntil = time + START_MS
+        }
+        return false
+    }
+
+    /** Delayed starts always serve the latest unexpired request. */
+    fun started(owner: T) {
+        pendingUntil = null
+        running?.takeIf { it !== owner }?.let { releaseLock(it) }
+        running = owner
+        stopping = null
+        applyDemand(owner)
+    }
+
+    /** Rolls back partial promotion or a failed renewal. */
+    private fun applyDemand(owner: T): Boolean {
+        val remaining = deadline - now()
+        if (!exiting && requested.isNotEmpty() && remaining > 0 &&
+            runCatching { promote(owner, requested, remaining) }.isSuccess
+        ) return true
+        clear()
+        return false
+    }
+
+    /** Only the current instance can expire demand. */
+    fun timeout(owner: T) {
+        if (running === owner) clear() else if (stopping === owner) retryCleanup()
+    }
+
+    /** Releases only this instance's lock, even after a replacement has started. */
+    fun destroyed(owner: T) {
+        if (running === owner) running = null
+        if (stopping === owner) stopping = null
+        releaseLock(owner)
+    }
+
+    /** Permanently rejects starts after removal from Recents. */
+    fun forceStop() {
+        exiting = true
+        if (!clear()) runCatching { cancel() }
+    }
+
+    /** Keeps a failed release reachable even if Android destroys the service. */
+    private fun releaseLock(owner: T) {
+        if (runCatching { release(owner) }.isSuccess) unreleased.remove(owner)
+        else unreleased.add(owner)
+    }
+
+    /** Retries lock release and service stop independently. */
+    private fun retryCleanup(): Boolean {
+        if (unreleased.isNotEmpty()) unreleased.toList().forEach { releaseLock(it) }
+        stopping?.let { if (runCatching { stop(it) }.isSuccess) stopping = null }
+        return stopping == null && unreleased.isEmpty()
+    }
+
+    /** Cancels outstanding starts and invalidates demand before calling Android. */
+    private fun clear(): Boolean {
+        requested = ""
+        running?.let {
+            running = null
+            stopping = it
+            unreleased.add(it)
+        }
+        if (pendingUntil != null && runCatching { cancel() }.isSuccess) pendingUntil = null
+        return retryCleanup() && pendingUntil == null
+    }
+}
+
 /**
  * Keeps the process alive with a partial wake lock and an ongoing low-importance
  * notification while one or more remote sessions are open.
  */
 class SessionService : Service() {
     private var wake: PowerManager.WakeLock? = null
+    private var latestStart = 0
+    private var retired = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val expire = Runnable { lease.timeout(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        try {
-            val text = intent?.getStringExtra(EXTRA_TEXT) ?: ""
-            val notification = buildNotification(this, text)
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(ID, notification)
-            }
-            if (wake == null) {
-                wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kyokai:sessions")
-                    .apply { setReferenceCounted(false); acquire() }
-            }
-        } catch (_: Throwable) {
-            try {
-                stopSelf(startId)
-            } catch (_: Throwable) {
-            }
+        if (!retired) {
+            latestStart = startId
+            lease.started(this)
         }
         return START_NOT_STICKY
     }
 
-    override fun onTimeout(startId: Int) {
-        try {
-            stopSelf(startId)
-        } catch (_: Throwable) {
+    /** Confirms every renewal only after promotion, lock acquisition and expiry scheduling. */
+    private fun applyDemand(text: String, remaining: Long) {
+        val notification = buildNotification(this, text)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(ID, notification)
         }
+        val lock = wake ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kyokai:sessions")
+            .apply { setReferenceCounted(false) }
+        wake = lock
+        lock.acquire(remaining)
+        check(lock.isHeld)
+        handler.removeCallbacks(expire)
+        check(handler.postDelayed(expire, remaining))
+    }
+
+    override fun onTimeout(startId: Int) {
+        if (startId == latestStart) lease.timeout(this)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        try {
-            stopSelf(startId)
-        } catch (_: Throwable) {
-        }
+        if (startId == latestStart) lease.timeout(this)
     }
 
     override fun onDestroy() {
-        try {
-            wake?.release()
-        } catch (_: Throwable) {
-        }
-        wake = null
+        retired = true
+        lease.destroyed(this)
         super.onDestroy()
     }
 
+    /** Retains the lock reference until Android confirms release. */
+    private fun releaseLease() {
+        handler.removeCallbacks(expire)
+        wake?.let {
+            if (it.isHeld) it.release()
+            check(!it.isHeld)
+        }
+        wake = null
+    }
+
+    /** Limits the stop to the last delivered start on this instance. */
+    private fun finishService() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        check(stopSelfResult(latestStart))
+        retired = true
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
-        try {
-            if (Build.VERSION.SDK_INT >= 24) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
-        } catch (_: Throwable) {
-        }
-        try {
-            stopSelf()
-        } catch (_: Throwable) {
-        }
         TaskExit.onTaskRemoved(applicationContext)
         super.onTaskRemoved(rootIntent)
     }
@@ -752,7 +860,21 @@ class SessionService : Service() {
     companion object {
         private const val ID = 1
         private const val CHANNEL = "sessions"
-        private const val EXTRA_TEXT = "text"
+        private val lease = SessionLease<SessionService>(
+            now = SystemClock::elapsedRealtime,
+            start = {
+                val ctx = Native.context
+                ctx.startForegroundService(Intent(ctx, SessionService::class.java)) != null
+            },
+            cancel = {
+                val ctx = Native.context
+                // Android returns false when the service is already absent.
+                ctx.stopService(Intent(ctx, SessionService::class.java))
+            },
+            promote = SessionService::applyDemand,
+            release = SessionService::releaseLease,
+            stop = SessionService::finishService,
+        )
 
         private fun buildNotification(context: Context, text: String): Notification {
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -776,21 +898,11 @@ class SessionService : Service() {
                 .build()
         }
 
-        fun update(context: Context, text: String?) {
-            val intent = Intent(context, SessionService::class.java)
-            if (text == null) {
-                try {
-                    context.stopService(intent)
-                } catch (_: Throwable) {
-                }
-            } else {
-                intent.putExtra(EXTRA_TEXT, text)
-                try {
-                    context.startForegroundService(intent)
-                } catch (_: Throwable) {
-                }
-            }
-        }
+        /** Applies Go's process-wide generation on the main thread. */
+        fun update(text: String, generation: Long): Boolean = lease.update(text, generation)
+
+        /** Stops the service even when Go has no newer generation to send. */
+        fun forceStop() = lease.forceStop()
     }
 }
 
@@ -841,7 +953,7 @@ private object TaskExit {
     fun onTaskRemoved(context: Context) {
         if (!exiting.compareAndSet(false, true)) return
         BridgeHolder.close()
-        SessionService.update(context, null)
+        SessionService.forceStop()
         try {
             context.stopService(Intent(context, TaskGuardService::class.java))
         } catch (_: Throwable) {

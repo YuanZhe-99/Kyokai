@@ -93,10 +93,17 @@ type App struct {
 	clock func() time.Time
 	prefs Prefs
 	// prefsWriting holds the single writer slot until no newer edit is pending.
-	prefsGen     uint64
-	prefsWriting bool
-	visible      bool
-	quitting     bool
+	prefsGen          uint64
+	prefsWriting      bool
+	visible           bool
+	locked, suspended bool
+	powerOff          []func()
+	watchWake         chan struct{}
+	statusUpdates     chan bool
+	statusShown       bool
+	statusSuspended   bool // retain a queued withdrawal until the next visible surface
+	probeCancel       context.CancelFunc
+	quitting          bool
 
 	// Engine connection: the last pushed status, or why there is none.
 	status    *localapi.Status
@@ -223,6 +230,7 @@ type App struct {
 	// App updates (update.go).
 	appUpdate      *mygo.Update
 	updating       bool
+	installWait    chan struct{}
 	updateProgress float64
 	// autoFailed is the version an automatic install failed for in this
 	// run; it is not tried again until the next start.
@@ -238,7 +246,7 @@ func New(profile, stateDir, socket string) *App {
 	a := &App{
 		profile: profile, stateDir: stateDir, socket: socket, userSocket: socket, ctx: ctx, cancel: cancel,
 		prefs: loadPrefs(stateDir), busy: map[string]bool{}, grants: map[uint64][]string{}, viewers: map[string]*viewer{},
-		services: map[string]*serviceTab{}, statuses: map[string]*statusTab{},
+		services: map[string]*serviceTab{}, statuses: map[string]*statusTab{}, watchWake: make(chan struct{}, 1),
 	}
 	// A fresh profile gets the first-run tour, which asks for the macOS
 	// permissions in its own step, not at the first status.
@@ -324,8 +332,7 @@ func (a *App) mainWindow() *mygo.Window {
 	a.main.watchFullScreen()
 	a.main.watchRoom()
 	w.OnClose(a.HandleClose)
-	w.OnHide(func() { a.SetVisible(false) })
-	w.OnShow(func() { a.SetVisible(true) })
+	a.watchSurface(a.main)
 	return w
 }
 
@@ -563,11 +570,43 @@ func (a *App) SetTray(t *Tray) {
 	a.mu.Unlock()
 }
 
-// SetVisible records whether the window is shown.
+// watchSurface tracks independent native hide and minimize events for a desktop window.
+func (a *App) watchSurface(vw *viewerWindow) {
+	w := vw.win
+	set := func(visible bool) {
+		a.mu.Lock()
+		if vw == a.main {
+			current := w == a.window
+			a.mu.Unlock()
+			if current {
+				a.SetVisible(visible)
+			}
+			return
+		}
+		changed := vw.surfaceVisible != visible
+		vw.surfaceVisible = visible
+		a.mu.Unlock()
+		if changed {
+			if visible {
+				a.bumpStatus()
+			}
+			a.homeVisibilityChanged()
+		}
+	}
+	refresh := func() { set(w.IsVisible() && !w.IsMinimized()) }
+	hide := func() { set(false) }
+	w.OnShow(refresh)
+	w.OnRestore(refresh)
+	w.OnHide(hide)
+	w.OnMinimize(hide)
+	w.OnClosed(hide)
+}
+
+// SetVisible records whether the main surface is shown and not minimized.
 func (a *App) SetVisible(v bool) {
 	a.mu.Lock()
+	resume := v && !a.visible && a.mobile == nil
 	a.visible = v
-	resume := false
 	if a.mobile != nil {
 		a.mobile.statusGate.SetVisible(v, func() { resume = true })
 	}
@@ -591,7 +630,7 @@ func (a *App) SetVisible(v bool) {
 // while only the tray is left (macOS; elsewhere it does nothing).
 func (a *App) syncDock() {
 	a.mu.Lock()
-	open := a.visible || len(a.viewerWins) > 0
+	open := a.window != nil || a.visible || len(a.viewerWins) > 0
 	a.mu.Unlock()
 	tray.SetDockVisible(open)
 }
@@ -605,6 +644,30 @@ func (a *App) Start() {
 	a.mu.Lock()
 	a.openAtLogin = openAtLogin
 	a.mu.Unlock()
+	if runtime.GOOS != "android" {
+		set := func(flag *bool, v bool) func() {
+			return func() {
+				a.mu.Lock()
+				*flag = v
+				resume := !v && a.statusVisibleLocked()
+				if resume {
+					a.watch.at = time.Time{}
+					a.probedAt = time.Time{}
+				}
+				a.mu.Unlock()
+				a.homeVisibilityChanged()
+				if resume {
+					a.later(a.bumpStatus)
+				}
+			}
+		}
+		a.powerOff = []func(){
+			mygo.Power.OnSuspend(set(&a.suspended, true)),
+			mygo.Power.OnResume(set(&a.suspended, false)),
+			mygo.Power.OnLockScreen(set(&a.locked, true)),
+			mygo.Power.OnUnlockScreen(set(&a.locked, false)),
+		}
+	}
 	go a.connectLoop()
 	go a.appUpdateLoop()
 	go a.watchMain()
@@ -659,19 +722,27 @@ func (a *App) watchMain() {
 // Stop saves the preferences not written yet and ends the session and the
 // engine.
 func (a *App) Stop() {
+	for _, off := range a.powerOff {
+		off()
+	}
 	_ = a.writePrefs() // what the writer has not saved yet
 	a.cancel()
 	if a.mobile != nil {
 		a.mu.Lock()
 		rel := a.mobile.awakeRelease
 		a.mobile.awakeRelease = nil
-		a.mobile.lastSvcText = ""
+		a.mobile.stopServiceRenewal()
 		a.mu.Unlock()
 		if rel != nil {
 			rel()
 		}
 		if a.mobile.host != nil {
-			a.mobile.host.SetSessions("")
+			// Reserve both generations before dispatch so an exit retry cannot
+			// supersede a new host started during the first native call.
+			last := sessionSequence.Add(2)
+			if !a.mobile.host.SetSessions("", last-1) {
+				a.mobile.host.SetSessions("", last)
+			}
 		}
 		for _, sub := range []io.Closer{a.mobile.postureSub, a.mobile.touchSub, a.mobile.taskSub} {
 			if sub != nil {
@@ -697,8 +768,18 @@ func (a *App) Focus() {
 		w := a.mainWindow()
 		// The Dock icon first: an accessory app's window does not come
 		// forward.
-		a.SetVisible(true)
+		if a.mobile != nil {
+			a.SetVisible(true)
+		} else {
+			a.syncDock()
+		}
 		w.Show()
+		if a.mobile == nil {
+			if w.IsMinimized() {
+				w.Restore()
+			}
+			a.SetVisible(w.IsVisible() && !w.IsMinimized())
+		}
 		w.Focus()
 	})
 }
@@ -769,15 +850,30 @@ func (a *App) update(fn func()) {
 	})
 }
 
-// statusVisibleLocked defers hidden mobile refreshes until the next show.
-// Notes: callers hold a.mu. Desktop tray and other windows stay live.
+// statusVisibleLocked keeps redraws scoped to visible surfaces. Callers hold a.mu.
 func (a *App) statusVisibleLocked() bool {
-	if a.mobile == nil {
+	if a.mobile != nil {
+		draw := false
+		a.mobile.statusGate.Invalidate(func() { draw = true })
+		return draw
+	}
+	return a.surfaceVisibleLocked()
+}
+
+// surfaceVisibleLocked reads UI demand without invalidating the mobile redraw gate.
+func (a *App) surfaceVisibleLocked() bool {
+	if a.locked || a.suspended {
+		return false
+	}
+	if a.visible || a.trayPanelOpen {
 		return true
 	}
-	draw := false
-	a.mobile.statusGate.Invalidate(func() { draw = true })
-	return draw
+	for _, vw := range a.viewerWins {
+		if vw.surfaceVisible {
+			return true
+		}
+	}
+	return false
 }
 
 // updateStatus saves every engine update, even when the activity is hidden.
@@ -785,15 +881,23 @@ func (a *App) statusVisibleLocked() bool {
 func (a *App) updateStatus(fn func()) {
 	a.ensureSigs()
 	a.mu.Lock()
+	previous, connected := a.status, a.connected
 	fn()
 	t := a.tray
+	trayChanged := connected != a.connected || previous != nil && a.status != nil && previous.DeviceID != a.status.DeviceID
+	disconnected := a.mobile != nil && connected && !a.connected
 	draw := a.statusVisibleLocked()
 	a.mu.Unlock()
-	if !draw {
+	if !draw && !disconnected && !(t != nil && trayChanged) {
 		return
 	}
 	a.later(func() {
-		a.bumpStatus()
+		if disconnected {
+			a.mobileSyncSessions()
+		}
+		if draw {
+			a.bumpStatus()
+		}
 		if t != nil {
 			t.Refresh()
 		}

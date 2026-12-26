@@ -99,7 +99,7 @@ func (a *App) autoInstall() {
 	p, up, st := a.prefs, a.appUpdate, a.status
 	f := autoFacts{mode: p.AutoInstall, hour: p.AutoInstallHour, now: time.Now(),
 		found: up != nil && up.Version != a.autoFailed,
-		live:  a.updating || a.busy["app-update"] || st == nil || len(st.Requests) > 0}
+		live:  a.updating || a.busy["app-update"] || !a.connected || st == nil || len(st.Requests) > 0}
 	if st != nil {
 		for _, s := range st.Sessions {
 			if s.State != "closed" && s.State != "failed" {
@@ -159,6 +159,26 @@ func (a *App) checkApp(manual bool) {
 	}
 }
 
+// pauseUserEngineLocked prevents reconnect from restarting a child during file replacement.
+// The independently installed helper keeps its attachment and host admission.
+func (a *App) pauseUserEngineLocked() {
+	a.installWait = make(chan struct{})
+	if a.socket != a.userSocket {
+		return
+	}
+	if a.reattach != nil {
+		a.reattach()
+	}
+	a.connected = false
+	a.resetEngineLocked()
+}
+
+// resumeUserEngineLocked wakes the single connection loop after a failed install.
+func (a *App) resumeUserEngineLocked() {
+	close(a.installWait)
+	a.installWait = nil
+}
+
 // installApp downloads the found version, checks its signature, replaces
 // the app and relaunches into it.
 // Inputs: auto is an automatic install (autoInstall): a failure is not
@@ -166,13 +186,18 @@ func (a *App) checkApp(manual bool) {
 // Side effects: the engine stops first, because Windows cannot replace
 // files a running process uses; on failure it starts again.
 func (a *App) installApp(auto bool) {
-	a.mu.Lock()
-	up := a.appUpdate
-	a.mu.Unlock()
+	var up *mygo.Update
+	a.update(func() {
+		if a.updating || a.appUpdate == nil {
+			return
+		}
+		up = a.appUpdate
+		a.busy["app-update"], a.updating, a.updateProgress = true, true, 0
+		a.pauseUserEngineLocked()
+	})
 	if up == nil {
 		return
 	}
-	a.update(func() { a.busy["app-update"], a.updating, a.updateProgress = true, true, 0 })
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Minute)
 		defer cancel()
@@ -186,6 +211,7 @@ func (a *App) installApp(auto bool) {
 			a.update(func() {
 				delete(a.busy, "app-update")
 				a.updating = false
+				a.resumeUserEngineLocked()
 				if auto {
 					a.autoFailed = up.Version
 				}

@@ -89,6 +89,7 @@ pub const ABI_VERSION: u32 = 11;
 
 /// The running core: what `kyokai_start` set up, until `kyokai_stop`.
 struct Core {
+    generation: u64,
     /// What the core started with, to rebuild it after a restore or reset.
     cfg: StartConfig,
     state_dir: PathBuf,
@@ -1046,7 +1047,7 @@ fn start(input: &[u8]) -> Result<(), String> {
         #[cfg(not(target_os = "android"))]
         return Err("the core is already started".into());
     }
-    let core = build(cfg)?;
+    let core = build(cfg, None)?;
     set_media(Some(&core));
     *guard = Some(core);
     Ok(())
@@ -1055,7 +1056,10 @@ fn start(input: &[u8]) -> Result<(), String> {
 /// Opens the secrets store (skipping the blocking unlock prompt on a locked
 /// Linux session), loads the identity and access state, starts the network and
 /// generates a temporary password.
-fn build(cfg: StartConfig) -> Result<Core, String> {
+fn build(
+    cfg: StartConfig,
+    previous: Option<(access::Serve, net::AssistantSnapshot)>,
+) -> Result<Core, String> {
     std::fs::create_dir_all(&cfg.state_dir).map_err(|e| format!("state directory: {e}"))?;
     #[cfg(target_os = "linux")]
     wayland::set_state_dir(&cfg.state_dir);
@@ -1068,7 +1072,7 @@ fn build(cfg: StartConfig) -> Result<Core, String> {
         android::set_cache_dir(dir.clone());
     }
     let (secrets, persistence) = configured_store(&cfg, store::open_startup);
-    build_on(cfg, secrets, persistence)
+    build_on(cfg, secrets, persistence, previous)
 }
 
 /// Reuses the Linux service credential during identity rebuilds and explicit recovery.
@@ -1088,6 +1092,7 @@ fn build_on(
     mut cfg: StartConfig,
     secrets: store::Secrets,
     persistence: store::Persistence,
+    previous: Option<(access::Serve, net::AssistantSnapshot)>,
 ) -> Result<Core, String> {
     let secrets = Arc::new(secrets);
     let identity = Arc::new(identity::Identity::load_or_create(&secrets)?);
@@ -1113,7 +1118,19 @@ fn build_on(
     if let Some(agent) = &cfg.agent {
         agent::start_helper(agent.clone());
     }
-    let network = net::Network::start(&secrets, ctx.clone(), cfg.agent.is_some(), &cfg.state_dir)?;
+    let initial = previous
+        .map(|(serve, state)| {
+            ctx.access.set_serve(serve);
+            state
+        })
+        .unwrap_or_default();
+    let network = net::Network::start_with_state(
+        &secrets,
+        ctx.clone(),
+        cfg.agent.is_some(),
+        &cfg.state_dir,
+        initial,
+    )?;
     let legacy_ai = AtomicBool::new(detect_legacy_ai(&cfg.state_dir, &secrets));
     #[cfg(target_os = "linux")]
     let _unlock_watch = if matches!(persistence, store::Persistence::Denied) {
@@ -1121,7 +1138,9 @@ fn build_on(
     } else {
         None
     };
+    static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let mut core = Core {
+        generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         state_dir: cfg.state_dir.clone(),
         cfg,
         persistence,
@@ -1200,15 +1219,15 @@ fn replace_identity(
     let cfg = core.cfg.clone();
     // Whom the host serves is the engine's decision and outlives the
     // identity (a helper without a GUI must not start serving everyone).
-    let serve = core.ctx.access.serve();
+    let previous = (core.ctx.access.serve(), core.network.restart_state());
     set_media(None);
     *guard = None; // stops the network and drops the old identity
-    let core = build(cfg)?;
+    let core = build(cfg, Some(previous))?;
     if let Some((dir, expected)) = imported {
         backup::finish_import(core.ctx.access.secrets(), dir, &expected)?;
     }
-    core.ctx.access.set_serve(serve);
     let mut out = json!({
+        "core_generation": core.generation,
         "device_id": core.ctx.identity.canonical_id(),
         "legacy_device_id": core.ctx.identity.device_id(),
     });
@@ -1322,11 +1341,10 @@ fn rebuild_on_store(
     if !stands(&core.persistence) {
         return Ok(true);
     }
-    let serve = core.ctx.access.serve();
+    let previous = (core.ctx.access.serve(), core.network.restart_state());
     set_media(None);
     *guard = None; // stops the network and drops the in-memory identity
-    let core = build_on(cfg, secrets, persistence)?;
-    core.ctx.access.set_serve(serve);
+    let core = build_on(cfg, secrets, persistence, Some(previous))?;
     let id = core.ctx.identity.canonical_id();
     let kept = core.persistence.as_str();
     set_media(Some(&core));
@@ -1447,7 +1465,28 @@ fn call(input: &[u8]) -> Result<Value, String> {
         "assistant.sync" => {
             let sync: net::AssistantSync = serde_json::from_value(req.params)
                 .map_err(|e| format!("bad assistant sync: {e}"))?;
-            try_core(|c| c.network.sync_assistant(sync))
+            let (generation, mut result, stops) = {
+                let mut guard = CORE.lock().map_err(|_| "core state poisoned")?;
+                let c = guard.as_mut().ok_or("the core is not started")?;
+                let (mut result, stops) = c.network.apply_assistant(sync)?;
+                if stops.is_empty() {
+                    c.network.report_stops(&mut result, &Default::default());
+                }
+                (c.generation, result, stops)
+            };
+            result["core_generation"] = json!(generation);
+            if !stops.is_empty() {
+                let reports = net::wait_for_stops(stops);
+                try_core(|c| {
+                    if generation != c.generation {
+                        return Err("core changed during sync".into());
+                    }
+                    c.network.finish_stops(&reports);
+                    c.network.report_stops(&mut result, &reports);
+                    Ok(Value::Null)
+                })?;
+            }
+            Ok(result)
         }
         "assistant.routes" => {
             let update: net::AssistantRoutesUpdate = serde_json::from_value(req.params)
@@ -1517,6 +1556,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 // The caller stops this engine next: it must not serve the
                 // identity the other engine now holds.
                 c.ctx.access.set_serve(access::Serve::None);
+                c.network.reconcile_listeners();
                 c.ctx.sessions.close_hosts();
                 let res = backup::clear_store(c.ctx.access.secrets(), &c.state_dir, &to, &id);
                 c.legacy_ai.store(
@@ -1822,6 +1862,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .as_u64()
                 .map(std::time::Duration::from_millis);
             let via_socks5 = req.params["via_socks5"].as_bool();
+            let network_id = req.params["network_id"].as_str().unwrap_or_default();
             let address = net::normalize_address(&raw_address)?;
             // Dialing may take seconds: not under the core's lock.
             let (handle, ctx, assistant) = {
@@ -1835,7 +1876,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
             };
             Ok(
                 match handle.block_on(net::identify_with_assistant_opts(
-                    &address, &ctx, &assistant, timeout, via_socks5,
+                    &address, &ctx, &assistant, timeout, via_socks5, network_id,
                 )) {
                     Ok(info)
                         if ctx.identity.is_self(info.canonical_id())
@@ -1989,6 +2030,7 @@ fn call(input: &[u8]) -> Result<Value, String> {
                 .map_err(|e| format!("bad serve: {e}"))?;
             try_core(|c| {
                 c.ctx.access.set_serve(s);
+                c.network.reconcile_listeners();
                 // Follow GUI without a GUI serves no one: its sessions end.
                 if s == access::Serve::None {
                     c.ctx.sessions.close_hosts();
@@ -2332,8 +2374,14 @@ fn apply_live_node_id(c: &mut Core, raw: Option<&str>) -> Result<Value, String> 
 /// (`net::Network::restart_node`).
 /// Notes: blocks while the old node stops: call off the network's async
 /// threads (`spawn_blocking`).
-pub(crate) fn restart_network(id: &str) -> Result<(), String> {
-    try_core(|c| c.network.restart_node(id).map(|()| Value::Null)).map(drop)
+pub(crate) fn restart_network(id: &str, owner: &Arc<session::Ctx>) -> Result<(), String> {
+    // Shutdown can be joining this runtime's blocking workers under CORE.
+    let mut guard = CORE.try_lock().map_err(|_| "core busy")?;
+    let core = guard
+        .as_mut()
+        .filter(|c| Arc::ptr_eq(&c.ctx, owner))
+        .ok_or("core changed")?;
+    core.network.restart_node(id)
 }
 
 /// The running core's shared state, for slow work done without the core's
@@ -2366,6 +2414,7 @@ fn nanokvm_status(access: &access::Access) -> Value {
 fn status(separate_networks: bool) -> Value {
     let mut persistence = None;
     let mut status = with_core(|c| {
+        c.network.reap_stops();
         persistence = Some(c.persistence);
         let node_id = c.ctx.identity.node_id();
         let promoted_ids = c.ctx.access.promoted_ids();
@@ -2390,6 +2439,7 @@ fn status(separate_networks: bool) -> Value {
             "by_address": c.network.by_address_status(),
             "keeps_history": c.ctx.access.keeps_history(),
             "protected": c.ctx.access.protected(),
+            "core_generation": c.generation,
             "legacy_ai": c.legacy_ai.load(Ordering::Relaxed),
             "requests": c.ctx.access.pending(),
             "sessions": c.ctx.sessions.list(),

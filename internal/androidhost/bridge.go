@@ -25,6 +25,7 @@ type fgListener struct {
 
 var (
 	bridgeMu         sync.Mutex
+	bridgeOwner      *bridgeRegistration
 	registeredHost   Host
 	nodeIDWatchClose io.Closer
 	fgWatchClose     io.Closer
@@ -35,6 +36,11 @@ var (
 	lastForeground   = true
 	hasForeground    bool
 )
+
+// bridgeRegistration scopes dial admission to one host and one awake period.
+type bridgeRegistration struct {
+	awake chan struct{}
+}
 
 func registerAndroidNodeIDProvider(h Host) {
 	if h == nil {
@@ -111,17 +117,34 @@ func toInterfaceSnapshots(links []androidLinkSnapshot) []netaddr.InterfaceSnapsh
 // Side effects: updates global providers in nodeid, bridge, and netaddr.
 func RegisterHostBridge(h Host) {
 	bridgeMu.Lock()
+	prev := registeredHost
+	if bridgeOwner != nil && bridgeOwner.awake != nil {
+		bridgeClosing.Add(1)
+		close(bridgeOwner.awake)
+	} else {
+		prev = nil
+	}
+	var owner *bridgeRegistration
+	if h != nil {
+		owner = &bridgeRegistration{awake: make(chan struct{})}
+	}
+	bridgeOwner = owner
 	prevClose := nodeIDWatchClose
 	prevFgClose := fgWatchClose
 	nodeIDWatchClose = nil
 	fgWatchClose = nil
 	registeredHost = h
 	if h == nil {
+		bridge.RegisterPlatformDialer(nil)
 		lastConvergedID = ""
 		lastForeground = true
 		hasForeground = false
 	}
 	bridgeMu.Unlock()
+	if prev != nil {
+		prev.CloseBridge()
+		bridgeClosing.Add(-1)
+	}
 	if prevClose != nil {
 		_ = prevClose.Close()
 	}
@@ -131,18 +154,18 @@ func RegisterHostBridge(h Host) {
 
 	if h == nil {
 		nodeid.RegisterAndroidProvider(nil)
-		bridge.RegisterPlatformDialer(nil)
 		netaddr.RegisterInterfaceProvider(nil)
 		return
 	}
 
 	registerAndroidNodeIDProvider(h)
 	closer := h.WatchNodeID(dispatchConvergedNodeID)
-	fgCloser := h.WatchForeground(dispatchForegroundChanged)
+	fgCloser := h.WatchForeground(func(fg bool) { dispatchForegroundChanged(owner, fg) })
 	bridgeMu.Lock()
-	if registeredHost == h {
+	if bridgeOwner == owner {
 		nodeIDWatchClose = closer
 		fgWatchClose = fgCloser
+		bridge.RegisterPlatformDialer(owner.dial)
 	} else {
 		bridgeMu.Unlock()
 		if closer != nil {
@@ -155,14 +178,6 @@ func RegisterHostBridge(h Host) {
 	}
 	bridgeMu.Unlock()
 
-	bridge.RegisterPlatformDialer(func(_ context.Context) (net.Conn, error) {
-		fd, err := h.OpenBridgeFD()
-		if err != nil {
-			return nil, err
-		}
-		return connFromFD(fd, "kyokai-android-bridge")
-	})
-
 	netaddr.RegisterInterfaceProvider(func() ([]netaddr.InterfaceSnapshot, error) {
 		raw := h.LinkSnapshotsJSON()
 		if raw == "" {
@@ -174,6 +189,24 @@ func RegisterHostBridge(h Host) {
 		}
 		return toInterfaceSnapshots(links), nil
 	})
+}
+
+// dial retains the original no-argument Host ABI while bounding its caller's wait.
+func (owner *bridgeRegistration) dial(ctx context.Context) (net.Conn, error) {
+	bridgeMu.Lock()
+	if bridgeOwner != owner || registeredHost == nil {
+		bridgeMu.Unlock()
+		return nil, bridge.ErrUnavailable
+	}
+	h, awake := registeredHost, owner.awake
+	bridgeMu.Unlock()
+	return dialBridgeFD(ctx, awake, func(_ int64) (net.Conn, error) {
+		fd, err := h.OpenBridgeFD()
+		if err != nil {
+			return nil, err
+		}
+		return connFromFD(fd, "kyokai-android-bridge")
+	}, h.CloseBridge)
 }
 
 // dispatchConvergedNodeID invalidates MyGo-Network/nodeid's cached LocalNodeID
@@ -235,6 +268,14 @@ func OnNodeIDConverged(fn func(nodeID string)) func() {
 // No-op on non-Android platforms or when no Android Host bridge is registered.
 func CloseBridge() {
 	bridgeMu.Lock()
+	if bridgeOwner == nil || bridgeOwner.awake == nil {
+		bridgeMu.Unlock()
+		return
+	}
+	bridgeClosing.Add(1)
+	defer bridgeClosing.Add(-1)
+	close(bridgeOwner.awake)
+	bridgeOwner.awake = nil
 	h := registeredHost
 	bridgeMu.Unlock()
 	if h != nil {
@@ -242,8 +283,25 @@ func CloseBridge() {
 	}
 }
 
-func dispatchForegroundChanged(foreground bool) {
+// WakeBridge admits new opens after an explicit manager wake, including background activity.
+func WakeBridge() {
 	bridgeMu.Lock()
+	if bridgeOwner != nil && bridgeOwner.awake == nil {
+		bridgeOwner.awake = make(chan struct{})
+	}
+	bridgeMu.Unlock()
+}
+
+// dispatchForegroundChanged rejects callbacks from previously registered hosts.
+func dispatchForegroundChanged(owner *bridgeRegistration, foreground bool) {
+	bridgeMu.Lock()
+	if owner != bridgeOwner {
+		bridgeMu.Unlock()
+		return
+	}
+	if foreground && owner.awake == nil {
+		owner.awake = make(chan struct{})
+	}
 	lastForeground = foreground
 	hasForeground = true
 	listeners := make([]func(bool), 0, len(fgListeners))

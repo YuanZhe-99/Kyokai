@@ -3,6 +3,7 @@ package androidhost
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"os"
 	"slices"
@@ -12,8 +13,40 @@ import (
 	"time"
 
 	"github.com/YuanZhe-99/MyGo-Network/androidbridge"
+	"github.com/YuanZhe-99/MyGo-Network/bridge"
 	"github.com/YuanZhe-99/MyGo-Network/netaddr"
 )
+
+// TestLegacyBridgeAdmission exercises the existing zero-argument host through replacement.
+func TestLegacyBridgeAdmission(t *testing.T) {
+	first := &mockNetworkHost{}
+	RegisterHostBridge(first)
+	t.Cleanup(func() { RegisterHostBridge(nil) })
+	old := bridgeOwner
+	CloseBridge()
+	CloseBridge()
+	if _, err := old.dial(t.Context()); !errors.Is(err, bridge.ErrUnavailable) {
+		t.Fatal(err)
+	}
+	WakeBridge()
+	if _, err := old.dial(t.Context()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	second := &mockNetworkHost{}
+	RegisterHostBridge(second)
+	CloseBridge()
+	first.pushForeground(true)
+	if _, err := bridgeOwner.dial(t.Context()); !errors.Is(err, bridge.ErrUnavailable) {
+		t.Fatal(err)
+	}
+	second.pushForeground(true)
+	if _, err := old.dial(t.Context()); !errors.Is(err, bridge.ErrUnavailable) {
+		t.Fatal(err)
+	}
+	if _, err := bridgeOwner.dial(t.Context()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
 
 // mockNetworkHost embeds Host to test RegisterHostBridge without Android JNI.
 type mockNetworkHost struct {

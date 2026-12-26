@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -361,29 +362,38 @@ func (m *miniTerm) Lines() ([]string, int, int) {
 
 // mobileTermSession manages an SSH shell + SFTP/SCP session on Android.
 type mobileTermSession struct {
-	app       *App
-	device    string
-	name      string
-	address   string
-	conn      *sshTerm
-	term      *miniTerm
-	ctrl      bool
-	alt       bool
-	input     string
-	files     *remoteFiles
-	filesOn   bool
-	panel     filesPanel
-	state     string // "connecting", "form", "hostkey", "connected", "ended"
-	errNote   string
-	changed   string
-	trust     string
-	form      credForm
-	mu        sync.Mutex
-	sigOnce   sync.Once
-	rev       *ui.Signal[uint64]
-	filesRev  *ui.Signal[uint64]
-	inputSig  *ui.Signal[string]
-	outScroll *ui.ScrollState
+	app            *App
+	device         string
+	name           string
+	address        string
+	conn           *sshTerm
+	dialCancel     context.CancelFunc
+	dialGeneration uint64
+	term           *miniTerm
+	ctrl           bool
+	alt            bool
+	input          string
+	files          *remoteFiles
+	filesOn        bool
+	panel          filesPanel
+	state          string // "connecting", "form", "hostkey", "connected", "ended"
+	errNote        string
+	changed        string
+	trust          string
+	form           credForm
+	mu             sync.Mutex
+	sigOnce        sync.Once
+	rev            *ui.Signal[uint64]
+	filesRev       *ui.Signal[uint64]
+	inputSig       *ui.Signal[string]
+	outScroll      *ui.ScrollState
+}
+
+// live excludes idle credential prompts and ended terminals from power demand.
+func (s *mobileTermSession) live() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == "connecting" || s.state == "connected"
 }
 
 // ensureSigs initializes the reactive signals for this mobile SSH session.

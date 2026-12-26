@@ -612,10 +612,8 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 			raw := targetSig.Peek()
 			devID, addr := parseTarget(raw)
 			a.mu.Lock()
-			netOnline := a.canDialByIDLocked()
-			identifying := a.connect.identifying
+			ready := a.canSubmitLocked(devID, addr)
 			a.mu.Unlock()
-			ready := ((netOnline && devID != "") || addr != "") && !identifying
 			if !ready {
 				return
 			}
@@ -638,10 +636,8 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 					a.uiRev.Get()
 					devID, addr := parseTarget(raw)
 					a.mu.Lock()
-					netOnline := a.canDialByIDLocked()
-					identifying := a.connect.identifying
+					ready := a.canSubmitLocked(devID, addr)
 					a.mu.Unlock()
-					ready := ((netOnline && devID != "") || addr != "") && !identifying
 					m3FilledButton(mc, "mob-conn-btn", L.MobileConnect(), !ready).Style(style.Height(44)).OnClick(connectNow)
 				})
 			})
@@ -685,8 +681,10 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 			p := a.prefs
 			rows := deviceRows(a.status, a.prefs)
 			onlineMap := map[string]localapi.NetworkDevice{}
-			for _, d := range st.Network.Devices {
-				onlineMap[d.DeviceID] = d
+			for _, r := range rows {
+				if path, ok := deviceRouteContext(&st, r).onlinePath(r, time.Now()); ok {
+					onlineMap[r.id] = path
+				}
 			}
 			a.mu.Unlock()
 
@@ -715,9 +713,9 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 				_, on := onlineMap[r.id]
 				switch ms.filterMode {
 				case 1:
-					return !on && r.session == nil
+					return !on
 				case 2:
-					return on || r.session != nil
+					return on
 				default:
 					return false
 				}
@@ -757,23 +755,19 @@ func (a *App) mobileDevicesList(mc mobileColors, masterPane bool) {
 							}
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 								ui.Text(title).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(mc.OnSurface), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-								if on {
+								if r.session != nil && r.session.State == "connected" {
+									m3StatusChip(mc, "st-"+r.id, L.CardConnected(), mc.Success, false)
+								} else if on {
 									m3StatusChip(mc, "st-"+r.id, L.CardOnline(), mc.Success, false)
 								} else {
 									m3StatusChip(mc, "st-"+r.id, L.MobileFilterOffline(), mc.OnSurfaceVariant, false)
 								}
 							})
 							sub := formatDeviceID(r.id)
-							if on && path.LatencyMS >= 0 {
-								pName := L.MobilePathRelay()
-								if path.Path == "direct" {
-									pName = L.MobilePathDirect()
-								}
-								if path.Source == "assistant" {
-									sub += fmt.Sprintf(" · %s · %s %d ms", routeSourceLabel(path.Source, path.NetworkKind), pName, path.LatencyMS)
-								} else {
-									sub += fmt.Sprintf(" · %s %d ms", pName, path.LatencyMS)
-								}
+							if actual := sessionRouteLabel(r.session); actual != "" {
+								sub += " · " + actual
+							} else if on && path.Source != "" {
+								sub += " · " + networkPathNote(path)
 							} else if osLabel := osName(r.about.OS); osLabel != "" {
 								sub += " · " + osLabel
 							}
@@ -950,12 +944,7 @@ func (a *App) mobileDeviceSnapshot(device string) mobileDeviceSnap {
 			r := rows[i]
 			snap.row = &r
 			snap.routeCtx = deviceRouteContext(a.status, r)
-			break
-		}
-	}
-	for _, d := range st.Network.Devices {
-		if d.DeviceID == device {
-			snap.netDev, snap.online = d, true
+			snap.netDev, snap.online = snap.routeCtx.onlinePath(r, time.Now())
 			break
 		}
 	}
@@ -1073,23 +1062,21 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 							}
 							ui.Text(strings.Join(meta, " · ")).Style(style.FontSize(12), style.TextColor(mc.OnSurfaceVariant), style.FontFeatures("tnum"), style.SingleLine(true))
 						})
-						if snap.online {
+						if r.session != nil && r.session.State == "connected" {
+							m3StatusChip(mc, "det-st-"+r.id, L.CardConnected(), mc.Success, false)
+						} else if snap.online {
 							m3StatusChip(mc, "det-st-"+r.id, L.CardOnline(), mc.Success, false)
 						} else {
 							m3StatusChip(mc, "det-st-"+r.id, L.MobileFilterOffline(), mc.OnSurfaceVariant, false)
 						}
 					})
 					var subChips []string
-					if snap.online && snap.netDev.LatencyMS >= 0 {
-						pName := L.MobilePathRelay()
-						if snap.netDev.Path == "direct" {
-							pName = L.MobilePathDirect()
-						}
-						if snap.netDev.Source == "assistant" {
-							subChips = append(subChips, fmt.Sprintf("%s · %s · %d ms", routeSourceLabel(snap.netDev.Source, snap.netDev.NetworkKind), pName, snap.netDev.LatencyMS))
-						} else {
-							subChips = append(subChips, fmt.Sprintf("%s · %d ms", pName, snap.netDev.LatencyMS))
-						}
+					if actual := sessionRouteLabel(r.session); actual != "" {
+						subChips = append(subChips, actual)
+					} else if snap.online && snap.netDev.Source != "" {
+						subChips = append(subChips, networkPathNote(snap.netDev))
+					} else if snap.routeCtx.lan {
+						subChips = append(subChips, L.RouteLAN())
 					}
 					if sample != nil && sample.UptimeS > 0 {
 						subChips = append(subChips, L.StatusUpFor(uptime(sample.UptimeS)))
@@ -1230,7 +1217,9 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 							attrs = append(attrs, style.Background(mc.SecondaryContainer.Alpha(0.65)))
 						}
 						row := ui.Row().Key(id).Style(attrs...)
-						mobile.Ink(row)
+						if pick != nil {
+							mobile.Ink(row)
+						}
 						row.Children(func() {
 							radio := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(10), style.BorderWidth(2), style.BorderColor(mc.Primary), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
 							if chosen {
@@ -1250,9 +1239,9 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 								})
 							}
 						})
-						row.OnClick(func() {
-							pick()
-						})
+						if pick != nil {
+							row.OnClick(pick)
+						}
 					}
 					routeChoice("mob-rt-auto-"+r.id, L.MobileRouteAuto(), L.MobileRouteAutoHint(), r.prefer == "", func() {
 						go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr("")})
@@ -1283,9 +1272,13 @@ func (a *App) mobileDeviceDetail(mc mobileColors, device string, showBack bool) 
 								sub = L.RouteSharedByDevice()
 							}
 						}
-						routeChoice("mob-rt-"+rv.prefer+"-"+r.id, lbl, sub, routePreferMatches(r.prefer, rv), func() {
+						pick := func() {
 							go a.setRoutes(localapi.RoutesChange{DeviceID: r.id, Prefer: ptr(want)})
-						}, delFn)
+						}
+						if !rv.selectable() {
+							pick = nil
+						}
+						routeChoice("mob-rt-"+rv.prefer+"-"+r.id, lbl, sub, routePreferMatches(r.prefer, rv), pick, delFn)
 					}
 				})
 				addRoute := func() {

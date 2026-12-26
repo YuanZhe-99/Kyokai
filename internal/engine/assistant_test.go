@@ -788,10 +788,10 @@ func TestAssistantSyncPushesDirectEndpoints(t *testing.T) {
 		{Addr: "10.126.126.10:47310", Kind: "easytier"},
 		{Addr: "workstation.et.net:47310", Kind: "easytier"},
 	}
-	detectLocalEndpoints = func(_ context.Context, _ string, _ *bridge.Status) []netaddr.AdvertisedEndpoint {
+	detectLocalEndpoints = func(_ context.Context, _ string, _ *bridge.Status) ([]netaddr.AdvertisedEndpoint, error) {
 		detectMu.Lock()
 		defer detectMu.Unlock()
-		return append([]netaddr.AdvertisedEndpoint(nil), detected...)
+		return append([]netaddr.AdvertisedEndpoint(nil), detected...), nil
 	}
 
 	selfID, _ := nodeid.Parse("1111222233334444")

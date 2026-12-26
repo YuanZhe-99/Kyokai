@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -94,16 +95,22 @@ type mobileState struct {
 	aliasDirty       bool
 
 	// clipboard sync deduplication & display wake lock.
-	clipMu       sync.Mutex
-	lastClipText string
-	lastClipMark string
-	inFront      bool
-	clipEpoch    uint64
-	clipWriting  uint64 // outstanding native write, zero while idle
-	clipReading  bool
-	clipNext     *mobileClipRead
-	lastSvcText  string
-	awakeRelease func()
+	clipMu            sync.Mutex
+	lastClipText      string
+	lastClipMark      string
+	inFront           bool
+	clipEpoch         uint64
+	clipWriting       uint64 // outstanding native write, zero while idle
+	clipReading       bool
+	clipNext          *mobileClipRead
+	serviceDemand     string
+	serviceGeneration int64
+	serviceSnapshot   uint64
+	serviceRefresh    bool
+	serviceConfirmed  bool
+	serviceFailures   int
+	serviceRenew      *time.Timer
+	awakeRelease      func()
 
 	sigOnce         sync.Once
 	rev             *ui.Signal[uint64]
@@ -291,6 +298,7 @@ func (a *App) initMobile() {
 
 func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 	client := localapi.NewClient(socket)
+	client.Timeout = 2 * time.Second
 	if _, err := client.Do(ctx, localapi.Request{Type: localapi.RequestStatus}); err == nil {
 		return nil
 	}
@@ -299,6 +307,10 @@ func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 		return errors.New("mobile state not initialized")
 	}
 	ms.engineMu.Lock()
+	if ctx.Err() != nil {
+		ms.engineMu.Unlock()
+		return ctx.Err()
+	}
 	if !ms.engineStarted {
 		ms.engineStarted = true
 		ms.engineStartErr = nil
@@ -334,12 +346,12 @@ func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 		}
 		go func() {
 			defer close(done)
-			err := engine.Run(ctx, opts)
-			if err != nil && ctx.Err() == nil {
-				ms.engineMu.Lock()
-				ms.engineStarted = false
-				ms.engineStartErr = err
-				ms.engineMu.Unlock()
+			err := engine.Run(a.ctx, opts)
+			ms.engineMu.Lock()
+			ms.engineStarted = false
+			ms.engineStartErr = err
+			ms.engineMu.Unlock()
+			if err != nil && a.ctx.Err() == nil {
 				a.update(func() { a.engineErr = err.Error() })
 			}
 		}()
@@ -357,7 +369,11 @@ func (a *App) ensureInProcessEngine(ctx context.Context, socket string) error {
 		if startErr != nil {
 			return startErr
 		}
-		time.Sleep(80 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(80 * time.Millisecond):
+		}
 	}
 	return errors.New("the in-process engine did not start")
 }
@@ -378,12 +394,7 @@ func (a *App) watchMobileWindow(w *mygo.Window) {
 		a.SetVisible(false)
 		a.mobileForeground(false)
 	})
-	mygo.Power.OnSuspend(func() {
-		a.mobileEnterBackground()
-	})
-	mygo.Power.OnResume(func() {
-		a.mobileEnterForeground()
-	})
+	a.powerOff = append(a.powerOff, mygo.Power.OnSuspend(a.mobileEnterBackground), mygo.Power.OnResume(a.mobileEnterForeground))
 }
 
 // mobileEnterBackground runs when the Android activity moves to the
@@ -419,7 +430,7 @@ func (a *App) mobileEnterForeground() {
 	}
 	a.SetVisible(true)
 	a.mobileForeground(true)
-	a.mobileSyncSessions()
+	a.syncMobileDemand(true)
 }
 
 // mobileDisconnectAllSessions closes every open desktop, service, and SSH
@@ -460,7 +471,7 @@ func (a *App) mobileDisconnectAllSessions() {
 	}
 	if connected && !quitting {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			ctx, cancel := context.WithTimeout(a.ctx, 500*time.Millisecond)
 			defer cancel()
 			_, _ = localapi.NewClient(a.sock()).Do(ctx, localapi.Request{Type: localapi.RequestCloseControllers})
 		}()
@@ -480,7 +491,7 @@ func (a *App) mobileOnTaskRemoved() {
 	ms := a.mobile
 	if ms != nil {
 		a.mu.Lock()
-		ms.lastSvcText = ""
+		ms.stopServiceRenewal()
 		rel := ms.awakeRelease
 		ms.awakeRelease = nil
 		a.mu.Unlock()
@@ -757,34 +768,110 @@ func collectShareFiles(paths []string) []string {
 // mobileKeepAwake keeps the screen on while viewing a remote session; tests replace it.
 var mobileKeepAwake = func() func() { return mygo.Power.KeepAwake("Remote session", true) }
 
+// sessionSequence orders requests across all GUI instances sharing the Android service.
+var sessionSequence atomic.Int64
+
 // mobileSyncSessions updates the Android foreground service notification and
 // display wake lock for active controller sessions.
 func (a *App) mobileSyncSessions() {
+	a.syncMobileDemand(false)
+}
+
+// stopServiceRenewal retires the outstanding heartbeat under App.mu.
+func (ms *mobileState) stopServiceRenewal() {
+	if ms.serviceRenew != nil {
+		ms.serviceRenew.Stop()
+		ms.serviceRenew = nil
+	}
+	ms.serviceDemand = ""
+	ms.serviceGeneration = 0
+	ms.serviceSnapshot++
+	ms.serviceRefresh = false
+	ms.serviceConfirmed = false
+	ms.serviceFailures = 0
+}
+
+// sessionReceipt schedules a bounded retry burst or the next active lease renewal.
+func (a *App) sessionReceipt(ms *mobileState, generation int64, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx.Err() != nil || a.quitting || a.mobile != ms || ms.serviceGeneration != generation {
+		return
+	}
+	ms.serviceConfirmed = ok
+	delay := 20 * time.Second
+	if !ok && ms.serviceFailures < 4 {
+		delay = 500 * time.Millisecond << ms.serviceFailures
+		ms.serviceFailures++
+	} else {
+		ms.serviceFailures = 0
+		if ms.serviceDemand == "" {
+			return
+		}
+	}
+	ms.serviceRenew = time.AfterFunc(delay, func() {
+		if a.ctx.Err() == nil {
+			a.later(func() { a.refreshSessionDemand(true, generation) })
+		}
+	})
+}
+
+// syncMobileDemand renews only live sessions even when no new engine status arrives.
+func (a *App) syncMobileDemand(renew bool) {
+	a.refreshSessionDemand(renew, 0)
+}
+
+// refreshSessionDemand discards obsolete renewals before submitting a service request.
+func (a *App) refreshSessionDemand(renew bool, expected int64) {
 	if a.mobile == nil {
 		return
 	}
-	count := a.mobileOpenSessionCount()
-	var titles []string
-	if count > 0 {
-		titles = a.mobileOpenSessionTitles()
-	}
-
 	a.mu.Lock()
+	ms := a.mobile
+	before := ms.serviceGeneration
+	if expected != 0 && before != expected {
+		a.mu.Unlock()
+		return
+	}
+	ms.serviceSnapshot++
+	ms.serviceRefresh = ms.serviceRefresh || renew
+	snapshot := ms.serviceSnapshot
+	a.mu.Unlock()
+	titles, active := a.mobileSessionTitles(true)
+	a.mu.Lock()
+	if a.ctx.Err() != nil || a.mobile != ms || snapshot != ms.serviceSnapshot {
+		a.mu.Unlock()
+		return
+	}
+	renew = ms.serviceRefresh
+	ms.serviceRefresh = false
 	keep := a.prefs.KeepBackgroundSessions
 	visible := a.visible
-	viewing := a.mobile.activeSession != "" && visible
+	viewing := active && visible
 	quitting := a.quitting
 	var text string
-	if keep && count > 0 {
-		text = fmt.Sprintf("%d active session(s)", count)
-		if len(titles) > 0 {
-			text = strings.Join(titles, ", ")
+	if keep && len(titles) > 0 {
+		text = strings.Join(titles, ", ")
+		if text == "" {
+			text = fmt.Sprintf("%d active session(s)", len(titles))
 		}
 	}
 	var svcHost androidhost.Host
-	if !quitting && a.mobile.host != nil && text != a.mobile.lastSvcText {
-		a.mobile.lastSvcText = text
-		svcHost = a.mobile.host
+	var generation int64
+	changed := text != ms.serviceDemand
+	if !quitting && ms.host != nil && (changed || renew && (text != "" || before != 0 && !ms.serviceConfirmed)) {
+		if ms.serviceRenew != nil {
+			ms.serviceRenew.Stop()
+			ms.serviceRenew = nil
+		}
+		if changed {
+			ms.serviceFailures = 0
+		}
+		generation = sessionSequence.Add(1)
+		ms.serviceGeneration = generation
+		ms.serviceDemand = text
+		ms.serviceConfirmed = false
+		svcHost = ms.host
 	}
 	var rel func()
 	needAwake := false
@@ -799,7 +886,8 @@ func (a *App) mobileSyncSessions() {
 	a.mu.Unlock()
 
 	if svcHost != nil {
-		svcHost.SetSessions(text)
+		ok := svcHost.SetSessions(text, generation)
+		a.sessionReceipt(ms, generation, ok)
 	}
 	a.syncFront()
 	if rel != nil {
@@ -808,7 +896,7 @@ func (a *App) mobileSyncSessions() {
 	if needAwake {
 		if acquired := mobileKeepAwake(); acquired != nil {
 			a.mu.Lock()
-			if a.mobile != nil && a.mobile.awakeRelease == nil && !a.quitting && a.visible && a.mobile.activeSession != "" {
+			if a.mobile == ms && snapshot == ms.serviceSnapshot && ms.awakeRelease == nil && !a.quitting && a.visible && ms.activeSession != "" {
 				a.mobile.awakeRelease = acquired
 				acquired = nil
 			}
@@ -848,27 +936,80 @@ func (a *App) mobileOpenSessionCount() int {
 }
 
 func (a *App) mobileOpenSessionTitles() []string {
+	titles, _ := a.mobileSessionTitles(false)
+	return titles
+}
+
+// mobileLive accepts a pending dial or a matching controller on the current engine.
+func (v *viewer) mobileLive(gen uint64, sessions []localapi.SessionInfo) bool {
+	v.mu.Lock()
+	id, state, engine := v.phase.ID, v.phase.State, v.phaseEngine
+	if id == 0 && state == "connecting" && v.dial != nil {
+		id, engine = v.dial.id, v.dial.engine
+		if !v.dial.replied {
+			v.mu.Unlock()
+			return engine == gen
+		}
+	}
+	sid := v.session()
+	v.mu.Unlock()
+	if engine != gen || id == 0 || id != sid || !liveViewerState(state) {
+		return false
+	}
+	return slices.ContainsFunc(sessions, func(s localapi.SessionInfo) bool {
+		return s.ID == id && s.Role == "controller" && s.DeviceID == v.device &&
+			((!v.kvm && s.Service == "") || (v.kvm && s.Service == serviceNanokvm)) &&
+			liveViewerState(s.State)
+	})
+}
+
+// liveViewerState reports phases that still need a controller transport.
+func liveViewerState(state string) bool {
+	switch state {
+	case "connecting", "confirming", "connected", "reconnecting":
+		return true
+	}
+	return false
+}
+
+// mobileSessionTitles separates open tabs from live transport demand and checks the selected tab.
+func (a *App) mobileSessionTitles(liveOnly bool) ([]string, bool) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	type item struct{ key, title string }
+	type item struct {
+		key, title string
+		live       func() bool
+	}
 	var items []item
+	selected := ""
+	connected, gen := a.connected, a.engineGen
+	var sessions []localapi.SessionInfo
+	if a.connected && a.status != nil {
+		sessions = a.status.Sessions
+	}
 	for k, v := range a.viewers {
-		items = append(items, item{k, v.title})
+		items = append(items, item{k, v.title, func() bool { return connected && v.mobileLive(gen, sessions) }})
 	}
 	for k, s := range a.services {
-		items = append(items, item{k, s.title})
+		items = append(items, item{k, s.title, s.live})
 	}
 	if a.mobile != nil {
+		selected = a.mobile.activeSession
 		for k, ts := range a.mobile.terms {
-			items = append(items, item{k, ts.name + " · SSH"})
+			items = append(items, item{k, ts.name + " · SSH", ts.live})
 		}
+	}
+	a.mu.Unlock()
+	if liveOnly {
+		items = slices.DeleteFunc(items, func(it item) bool { return !it.live() })
 	}
 	slices.SortFunc(items, func(x, y item) int { return cmp.Compare(x.key, y.key) })
 	out := make([]string, len(items))
+	active := false
 	for i, it := range items {
 		out[i] = it.title
+		active = active || selected != "" && it.key == selected
 	}
-	return out
+	return out, active
 }
 
 func (a *App) mobileUpdateTouchCapture(

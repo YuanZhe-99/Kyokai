@@ -36,8 +36,9 @@ Kyokai 支持 **Windows**、**macOS**、**Linux** 与 **Android（仅控制端�
 ## Android
 
 - **单进程控制端与同机 MyGo 组网协同**：支持 ARM64（`arm64-v8a`，Android 8.0+ / API 26+），进程内托管 `internal/engine`（`host.serve = "none"`），`libkyokai_core.so` 满足 16 KB 页对齐（`-Wl,-z,max-page-size=16384`），主密钥由 Android Keystore（`"kyokai-master"`）保护。内置 `MyGoIdentityProvider`（`com.yuanzhe.kyokai.mygo.netid`，Intent Action `com.yuanzhe.mygo.action.IDENTITY_PROVIDER`）通过经活动签名证书校验的“最早时间戳优先”共识在同机支持该功能的 MyGo 应用间统一 `4x4` `NodeID`，并按需通过 Binder `Os.socketpair`（`mygo-netbridge/v1`）连接 `EasyTier MyGo` 的 `BridgeService`——同时支持系统 `VpnService` 模式与兼容第三方系统 VPN 并存的无系统 VPN 用户态 SOCKS5 TCP+UDP 协同模式，以及活动会话期间的待机唤醒租约。
+- **Android 桥接生命周期**。进程监听包变化，使身份缓存失效并关闭已替换的桥接。客户端在绑定时核对目标组件和当前签名。Go 同时只允许一次原生打开操作，最多等待 3 秒，调用者期限更短时以其为准。无参数宿主绑定在 Kotlin 侧另有 3 秒时限。取消后请求失效，迟到的文件描述符会关闭。同步 Binder 事务仍可能在调用者返回后占用工作线程。
 - **硬件媒体与界面**：通过 NDK `AMediaCodec` + `AImageReader` 将 H.264/HEVC 直接解为 NV12（`Bitmap.UpdateYUV`）并支持软件回退，播放 48 kHz Opus 音频；提供 Material 3 Expressive 自适应界面（Android 12+ Material You 取色、手机悬浮导航岛、平板/折叠屏双栏侧栏与横向半开折叠屏笔记本模式）以及与桌面一致的 SSH（含 SFTP/SCP）、RDP、VNC 与 NanoKVM 客户端。
-- **省电与剪贴板**：默认退至后台断开会话并释放唤醒锁（可选开启**在后台保持连接**由 `SessionService` 保活）；从最近任务划掉时经 `onTaskRemoved` 彻底清理会话与内置引擎。剪贴板读图限制源文件 ≤ 32 MiB / 6400 万像素并缩放至本地 API 的 786,387 字节 PNG 上限内。
+- **省电与剪贴板**。默认退至后台断开会话并释放唤醒锁。启用**在后台保持连接**时，`SessionService` 确认前台服务提升和唤醒锁获取结果。租期为 60 秒，每 20 秒续期。启动或停止尚未确认时，依次在 0.5、1、2、4 秒后重试。新请求发出后，旧回执失效。从最近任务划掉时经 `onTaskRemoved` 清理会话与内置引擎。剪贴板读图限制源文件不超过 32 MiB 和 6400 万像素，并缩放至本地 API 的 786,387 字节 PNG 上限内。
 
 ## 远程桌面（RDP）与 VNC 兼容性
 

@@ -349,7 +349,11 @@ type handler struct {
 	// sessions are the attached sessions' mailboxes, each holding the
 	// newest status frame it has not sent yet; true while the session still
 	// waits for its first frame.
-	sessions map[chan localapi.Response]bool
+	sessions        map[chan localapi.Response]bool
+	hiddenSessions  int
+	pendingRequests bool
+	liveHosts       bool
+	serveMu         sync.Mutex
 	// liveControllers tracks whether any controller session is currently active.
 	liveControllers bool
 	// last is the status frame sent last, encoded.
@@ -947,16 +951,23 @@ func (h *handler) command(method string, params any) localapi.Response {
 // until the client leaves.
 // Notes: a slow client falls behind on its own: its mailbox keeps only the
 // newest frame, and nobody waits for it.
-func (h *handler) Stream(ctx context.Context, _ localapi.Request, send func(localapi.Response) error) {
+func (h *handler) Stream(ctx context.Context, req localapi.Request, send func(localapi.Response) error) {
 	box := make(chan localapi.Response, 1)
+	visible := req.StatusVisible == nil || *req.StatusVisible
 	h.mu.Lock()
 	h.sessions[box] = true
+	if !visible {
+		h.hiddenSessions++
+	}
 	h.mu.Unlock()
 	h.updateServe()
 	h.changed()
 	defer func() {
 		h.mu.Lock()
 		delete(h.sessions, box)
+		if !visible {
+			h.hiddenSessions--
+		}
 		h.mu.Unlock()
 		h.updateServe()
 		// The helper's controller sessions belong to a GUI: one that went
@@ -970,6 +981,20 @@ func (h *handler) Stream(ctx context.Context, _ localapi.Request, send func(loca
 		select {
 		case <-ctx.Done():
 			return
+		case shown := <-req.VisibilityChanges:
+			if shown == visible {
+				continue
+			}
+			h.mu.Lock()
+			visible = shown
+			if visible {
+				h.hiddenSessions--
+			} else {
+				h.hiddenSessions++
+			}
+			h.mu.Unlock()
+			h.updateServe()
+			h.changed()
 		case frame := <-box:
 			// A status that could not be read ends the session, so the GUI
 			// attaches anew and says why instead of showing the last one.
@@ -984,22 +1009,39 @@ func (h *handler) Stream(ctx context.Context, _ localapi.Request, send func(loca
 // core does not announce (the network's state, a new connection request);
 // statusSettle is how long it lets a burst of commands settle first.
 const (
-	statusPoll   = 500 * time.Millisecond
-	statusSettle = 100 * time.Millisecond
+	statusPoll     = 500 * time.Millisecond
+	statusIdlePoll = 2 * time.Second
+	statusSettle   = 100 * time.Millisecond
 )
 
+// pollInterval preserves prompt admission and live sessions with all surfaces hidden.
+// Zero parks the producer until the next attachment or command.
+func (h *handler) pollInterval() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.sessions) == 0 {
+		return 0
+	}
+	if len(h.sessions) > h.hiddenSessions || h.liveControllers || h.liveHosts || h.pendingRequests || h.streams.Load() > 0 {
+		return statusPoll
+	}
+	return statusIdlePoll
+}
+
 // publish is the engine's one status producer: on a poke (changed), after
-// statusSettle, and every statusPoll it reads the status once and hands the
+// statusSettle, and at the current poll interval it reads the status once and hands the
 // same encoded frame to every attached session (deliver), until ctx ends.
 // Notes: reads nothing while no session is attached.
 func (h *handler) publish(ctx context.Context) {
-	tick := time.NewTicker(statusPoll)
-	defer tick.Stop()
 	for {
+		var tick <-chan time.Time
+		if interval := h.pollInterval(); interval > 0 {
+			tick = time.After(interval)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tick:
 		case <-h.poke:
 			select {
 			case <-ctx.Done():
@@ -1071,35 +1113,42 @@ func (h *handler) closeOrphans() {
 	}
 }
 
+// serveModeLocked bases admission on attachment, independently of UI visibility.
+func (h *handler) serveModeLocked() string {
+	switch {
+	case h.controllerOnly:
+		return "none"
+	case h.runMode != "helper" || len(h.sessions) > 0:
+		return "all"
+	case h.background:
+		return "unattended"
+	default:
+		return "none"
+	}
+}
+
 // updateServe tells the core whom it serves: everyone in No privileges
 // mode and while a GUI is attached to the helper; without one, the helper
 // serves only unattended grants (Background service) or no one (Follow
 // GUI), which ends its host sessions (doc/en-us/run-modes.md).
 func (h *handler) updateServe() {
+	h.serveMu.Lock()
+	defer h.serveMu.Unlock()
 	h.mu.Lock()
-	serve := "all"
-	switch {
-	case h.controllerOnly:
-		serve = "none"
-	case h.runMode == "helper" && len(h.sessions) == 0:
-		serve = "none"
-		if h.background {
-			serve = "unattended"
-		}
-	}
+	serve := h.serveModeLocked()
 	same := serve == h.served
 	h.served = serve
 	unattended := h.runMode == "helper" && h.background && serve != "none"
-	attached := len(h.sessions) > 0
+	visible := len(h.sessions) > h.hiddenSessions
 	h.mu.Unlock()
 	if !same {
 		_ = h.lib.Call("host.serve", map[string]string{"serve": serve}, nil)
 	}
 	if h.assistant != nil {
-		if !h.controllerOnly && h.runMode == "helper" {
-			h.assistant.SetForeground(attached)
-		}
 		h.assistant.SetRuntimeState(serve != "none", h.hasLiveControllers(), unattended)
+		if !h.controllerOnly {
+			h.assistant.SetForeground(visible)
+		}
 	}
 }
 
@@ -1126,15 +1175,16 @@ func (h *handler) changed() {
 // shallower fields take the same JSON names).
 type coreStatus struct {
 	core.Status
-	Network     localapi.NetworkStatus  `json:"network"`
-	Requests    []localapi.HostRequest  `json:"requests"`
-	Sessions    []localapi.SessionInfo  `json:"sessions"`
-	Recent      []localapi.RecentDevice `json:"recent"`
-	About       localapi.About          `json:"about"`
-	Permissions *localapi.Permissions   `json:"permissions"`
-	ByAddress   localapi.ByAddress      `json:"by_address"`
-	Watching    []localapi.Watched      `json:"watching"`
-	Watchers    []localapi.Watcher      `json:"watchers"`
+	CoreGeneration uint64                  `json:"core_generation"`
+	Network        localapi.NetworkStatus  `json:"network"`
+	Requests       []localapi.HostRequest  `json:"requests"`
+	Sessions       []localapi.SessionInfo  `json:"sessions"`
+	Recent         []localapi.RecentDevice `json:"recent"`
+	About          localapi.About          `json:"about"`
+	Permissions    *localapi.Permissions   `json:"permissions"`
+	ByAddress      localapi.ByAddress      `json:"by_address"`
+	Watching       []localapi.Watched      `json:"watching"`
+	Watchers       []localapi.Watcher      `json:"watchers"`
 }
 
 // status reads the core's status as the local API's.
@@ -1298,15 +1348,23 @@ func (h *handler) localStatus(st coreStatus) *localapi.Status {
 	if deviceID == "" {
 		deviceID = st.DeviceID
 	}
-	hasControllers := slices.ContainsFunc(st.Sessions, func(s localapi.SessionInfo) bool {
-		return s.Role == "controller" && (s.State == "connecting" || s.State == "confirming" || s.State == "connected" || s.State == "reconnecting")
-	})
+	var hasControllers, hasHosts bool
+	for _, s := range st.Sessions {
+		switch s.State {
+		case "connecting", "confirming", "connected", "reconnecting":
+			hasControllers = hasControllers || s.Role == "controller"
+			hasHosts = hasHosts || s.Role == "host"
+		}
+	}
 	h.mu.Lock()
 	h.liveControllers = hasControllers
+	h.liveHosts = hasHosts
+	h.pendingRequests = len(st.Requests) > 0
 	serving := h.served != "none" && !h.controllerOnly
 	unattended := h.runMode == "helper" && h.background && serving
 	h.mu.Unlock()
 	if h.assistant != nil {
+		h.assistant.observeCore(st.CoreGeneration)
 		h.assistant.SetLegacyID(legacyID)
 		if name := strings.TrimSpace(st.Name); name != "" {
 			h.assistant.SetDisplayName(name)
@@ -1321,7 +1379,8 @@ func (h *handler) localStatus(st coreStatus) *localapi.Status {
 		h.assistant.SetRuntimeState(serving, hasControllers || h.streams.Load() > 0, unattended)
 	}
 	out := &localapi.Status{
-		Version: st.Version, Build: version.Build(), ABI: st.ABI,
+		SupportsVisibility: true,
+		Version:            st.Version, Build: version.Build(), ABI: st.ABI,
 		DeviceID: deviceID, NodeID: nid, LegacyDeviceID: legacyID, PromotedIDs: st.PromotedIDs,
 		Fingerprint: st.Fingerprint, PQFingerprint: st.PQFingerprint, RequirePQ: st.RequirePQ,
 		StateDir: st.StateDir, RunMode: h.runMode, Background: h.isBackground(), Persistence: st.Persistence,

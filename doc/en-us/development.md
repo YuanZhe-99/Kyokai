@@ -5,7 +5,7 @@ Kyokai builds and tests natively on **Windows**, **macOS**, and **Linux**, and c
 ## Requirements
 
 - **Go 1.27.5+** (`go.mod`; `mygo` is declared as a Go tool dependency and invoked via `go tool mygo …`).
-- **Rust 1.100.1** with `rustfmt` and `clippy` (`rust-toolchain.toml`; installed automatically by `rustup`).
+- **Rust 1.101.0** with `rustfmt` and `clippy` (`rust-toolchain.toml`; installed automatically by `rustup`).
 - **`cargo-deny`** (`cargo install cargo-deny --locked`) for dependency/advisory checks, and **`cargo-about`** (`cargo install cargo-about --locked --features cli`) for generating `RUST_LICENSES.txt` during packaging.
 - **`protoc`**: `scripts/protoc.sh` downloads and SHA-256-verifies the pinned `protoc` release (`36.2`) into `build/tools` (using PowerShell `Expand-Archive` on Windows when `unzip` is unavailable). `scripts/build.sh` and `scripts/smoke.sh` invoke it automatically; for direct `cargo` commands, run `export PROTOC=$(scripts/protoc.sh)` first so EasyTier's build script does not download an unverified compiler.
 - **Native static codecs (`libvpx` 1.16.0, `libaom` 3.15.2, `Opus` 1.6.1)**: Run `scripts/codecs.sh` once per target (and after bumping `vcpkg`) to build static libraries via `vcpkg` manifest mode (`core/vcpkg.json`, pinned baseline in `core/vcpkg-configuration.json`, overlay triplets in `core/vcpkg-triplets`) into `core/vcpkg_installed/<triplet>` (override with `KYOKAI_CODECS_DIR`). Uses `VCPKG_ROOT`, Visual Studio's bundled `vcpkg` on Windows, or `vcpkg` on `PATH`.
@@ -14,6 +14,8 @@ Kyokai builds and tests natively on **Windows**, **macOS**, and **Linux**, and c
   - **macOS** (Apple silicon, Intel): Xcode Command Line Tools, `pkgconf` (`brew install pkgconf`), and `nasm` (`brew install nasm` for x64 builds).
   - **Linux** (x64, ARM64): `build-essential`, `cmake`, `ninja-build`, `pkg-config`, `nasm`, `curl`, `zip`, `unzip`, `libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev`, `libclang-dev`, and a Secret Service (GNOME Keyring or KWallet) for persistent stores. Clone the pinned `vcpkg` commit (`third_party/upstream.json`) into `build/tools/vcpkg`, run `bootstrap-vcpkg.sh -disableMetrics`, and set `VCPKG_ROOT`.
   - **Android** (`arm64-v8a`): JDK 17, Android SDK (platform 36, build-tools), and Android NDK (`scripts/build-android-core.sh` adds `aarch64-linux-android`).
+
+CI compares `MyGoBridgeClient.kt`, `MyGoCertAllowlist.kt`, `MyGoIdentityProvider.kt` and `MyGoNetworkSnapshot.kt` with the resolved MyGo-Network Android templates. Run `./tools/check-androidbridge.ps1 -NetworkRoot <module-directory>` against that local module. The script checks signing pins, normalizes line endings and substitutes the host package before byte comparison. `-Write` regenerates those four files. Keep lifecycle integration in `Androidhost.kt` and `BridgePackages.kt` outside the templates. This comparison does not exercise Binder or Android power management.
 
 ### Regenerating `libvpx` / `libaom` bindings
 

@@ -4,16 +4,18 @@ Kyokai 设备通过三条互补通道彼此互联：通道 1 经由本机 **Easy
 
 ## EasyTier MyGo 组网助手接入
 
+桌面通过原生 IPv4 回环转交委托网络时，内核的 TCP 监听回执、本应用确认注册的服务端口和目标网络的 `loopback_tcp_ports` 必须一致。覆盖网和回环共用的回执无法证明哪个套接字绑定成功。旧内核省略回执时保留原有回退策略，旧版主机名广播偏好继续生效。
+
 开启**通过 EasyTier MyGo 组网助手接入**（`UseAppAssistant`，默认**开启**）且同机桌面或 Android 设备正在运行 **EasyTier MyGo** 时，Go 引擎通过零轮询 `MyGo-Network/bridge.Manager` 连接组网助手（`mygo-netbridge/v1`，桌面端经 `bridge.sock`，Android 端经 `com.yuanzhe.easytiermygo.BridgeService` Binder `Os.socketpair`；零周期定时器，与管理套接字 `ctl.sock` 严格隔离且零网络密钥暴露）：
 
-- **共享 EasyTier 与 Tailscale 多数据面传输（`QUIC-BBR` + `KCP-Turbo` + `TCP`）**：
-  - **`tun` / `android_vpn`**：`kyokai-core` 直接通过系统 TCP 与 UDP（`UdpHub`，优先 `:47310` 并支持动态端口回退）拨号对端虚拟 IP 与作用域域名；在未开启面向局域网/公网的**接受地址直接连接**时，仅在 `127.0.0.1`（承载融合模式用户态回环转发）及系统已分配的组网助手 `overlay_local_ips`（独立 TUN 网卡，绝不在通配物理网卡上监听）绑定 TCP 与 UDP，且仅放行本机回环与组网助手 `overlay_cidrs`（为空时失效关闭，并受被控访问开关门控）。
-  - **`userspace_socks5`（桌面免授权模式）/ `android_userspace`（Android 无系统 VPN 协同模式，可与第三方系统 VPN 并存）**：Go 引擎将 `bridge.OpenSOCKS5` 桥接至仅监听本机回环的 RFC 1928 SOCKS5 适配器（`endpoints.ListenDynamicTCP("127.0.0.1", 0)`，在 `socks5.rs` 中同时支持 TCP `CONNECT` 与含无端口流式分帧在内的 UDP `UDP ASSOCIATE`），并将 `bridge.ListenInbound` 入站虚拟流转发至 `127.0.0.1:<实际端口>`，无需系统 TUN 或 `VpnService` 即可跑满多流 QUIC-BBR 与 KCP-Turbo。
-- **零轮询生命周期、Android `BackgroundSuspend` 与 `peerdisc` 统一发现**：
-  - 开启入站访问的桌面被控端在 `bridge.BackgroundPassiveInbound` 下维持被动 `ServiceRegistration`（`{AppID: "com.yuanzhe.kyokai", AppName: "Kyokai", Service: "kyokai", Port: actualPort, Protos: ["tcp", "udp"], Meta: {"node_id": ..., "name": ..., "legacy_id": ..., "kyokai_legacy_id": ...}}`），无界面附着时自动关闭 `OpWatch`，仅在存在活动控制会话或无人值守被控服务时持有唤醒租约。
-  - Android 仅控制端构建启用 `bridge.BackgroundSuspend`，严格仅在远程会话打开期间持有 `AcquireActivity` 租约：切入后台且无活动会话满 15 秒后，`bridge.Manager` 自动关闭 `OpWatch`、暂停 `peerdisc` / `landisc` 与自建 EasyTier 节点（`assistant.sync` `suspended: true`），并调用 `androidhost.CloseBridge()`（`MyGoBridgeClient.close()` -> `unbindService`）实现后台 0% CPU / 0 mAh 耗电。
-  - `peerdisc.Engine`（`EnableLAN: true`）在每个已连接共享网络下发现通道 1 Kyokai 主机（`SharedNetwork.Devices`）：综合已验证 `service == "kyokai"` 注册、规范 `kyokai-<16hex>-<4hexport>` 与旧版 `Kyokai-<9 位 ID>` 主机名，以及严格按需缓存的 `ProbeEndpoint` 探测（仅在打开**设置 › 网络**、点击**刷新**或拨号未知 `NodeID` 触发 `ResolveNodeID` 时经 `session.identify` 执行）；同时在通道 3 发现 `_mygo._tcp.local.` 局域网 mDNS 主机（`AssistantStatus.LANDevices`，仅在桌面开启被控服务与**接受地址直接连接**时广播，Android 永不广播），并将全部端点同步至 `kyokai-core`，确保即使关闭全部 Kyokai 自建网络也能仅凭 `NodeID` 独立连通。
-- **重复组网仲裁与旧版主机名广播（`MyGo-Network/arbitrator`）**：`kyokai-core` 在 Rust 内部单向计算每个已保存网络的 `public_net_id`（`SHA-256("mygo-netkey-pub\x00" || EasyTierKey(name, secret))[:16]`，16 字节 / 32 位小写十六进制），绝不跨 FFI 传出 `network_secret`。当 EasyTier MyGo 中已有相同活动网络时，`arbitrator.Arbitrator.ManagerHook` 自动暂停重复的自建节点（`paused_by_assistant`，状态为 `paused`，断开后经一次性 3 秒防抖恢复）。桌面被控端开启**向旧版 1.5 客户端广播独立主机名**（`KeepLegacyHostBroadcast`，桌面默认**开启**、Android 为**关闭**）时保留 `Kyokai-<9 位 ID>` 广播供旧版控制端发现；关闭后通道 2 改为广播规范主机名 `peerdisc.FormatMeshHostname("kyokai", nodeHex, actualPort)`（`kyokai-<16hex>-<4hexport>`）。
+- **出站选路**。TUN 或 Android VPN 接管当前应用时可使用系统路由。用户态网络、未接管 Kyokai 的 Android VPN 及标有 `via_socks5` 的端点需要本机回环 SOCKS5 代理。缺少必需代理时，识别、探测和拨号均跳过该候选，不会改用系统 DNS 或 TCP 直拨。
+  - 代理支持 TCP `CONNECT` 和 UDP `UDP ASSOCIATE`，后者可用中继或流式封装。每个关联锁定首个有效本地发送方，Rust 仅接收协商中继发来的数据报。每条入站虚拟 UDP 流只对应一个对端，来源变化需要新建流。 对于字面 IP，`UdpHub` 核对内层 IP 和端口。对于域名，接受名称和端口匹配的回包，或在该关联内锁定目标端口首次返回的 IP。
+  - 发现记录按网络作用域区分相同端点。手填地址与入站包的归类仍依赖地址、前缀或域名。网段重叠时可能无法唯一归属，尤其是通配 UDP 监听。作用域元数据本身不能指定系统实际使用的网卡。 `assistant.routes` 增量按网络类型、本地 `network_id`、`public_net_id` 和设备身份替换同伴分组，保留同批中已验证和未验证的地址。探测键包括带端口的地址、代理和网络作用域。
+- **被控端监听**。提供服务的桌面端可在后台保留助手被动转发。关闭按地址访问时，转发使用回环地址，并在覆盖网范围非空时使用符合条件的本机虚拟地址，不打开局域网通配监听。遇到 TCP 端口冲突，核心先尝试在所需接口上预留同一替代端口，再替换现有监听。预留失败时可能只有部分接口可用。
+  - `assistant.sync` 返回 `inbound_port`、`inbound_protocols` 和 `inbound_error`。有协议回执时，注册服务必须具备 TCP 监听。UDP 绑定失败时只公布 TCP，协议列表为空时撤销注册。在收到核心代次或协议回执之前，Go 为兼容旧核心而假定 TCP 和 UDP 均可用。单一端口与公共协议列表不能证明各接口均可达。
+- **挂起与恢复**。提供被控服务的桌面端采用 `BackgroundPassiveInbound`。未提供被控服务的桌面端和 Android 控制端在后台无活动满 15 秒后按 `BackgroundSuspend` 挂起。Go 暂停发现、清空补充记录、关闭代理、同步挂起状态并释放桥接。Rust 阻止启动或重启自建节点，关闭通配监听与官方核心专用监听，仅在助手仍连接且明确要求被动转发时保留相应监听。Go 的挂起快照不请求此类转发。回到前台或活动唤醒后重新允许桥接，按当前加入意图和仲裁结果同步。
+- **设备发现**。`peerdisc` 合并共享网络记录、服务识别结果和独立的局域网 mDNS 发现。仅在桌面端提供服务、允许按地址访问、已有设备 ID 且按上述回执规则判定监听就绪时才在局域网公告。打开网络页、刷新或按 ID 连接均可触发发现。读取快照时检查 `ValidUntil`。旧 ID 查询命中后替换补充记录，最多保留 30 秒。助手状态或同伴变化、挂起都会使其失效，过期时间在读取时检查。
+- **重复组网仲裁与旧版主机名广播（`MyGo-Network/arbitrator`）**：`kyokai-core` 在 Rust 内部单向计算每个已保存网络的 `public_net_id`（`SHA-256("mygo-netkey-pub\x00" || EasyTierKey(name, secret))[:16]`，16 字节 / 32 位小写十六进制），绝不跨 FFI 传出 `network_secret`。当 EasyTier MyGo 中已有相同活动网络时，`assistantManager.arbitrateLocked` 自动暂停重复的自建节点（`paused_by_assistant`，状态为 `paused`，断开后经一次性 3 秒防抖恢复）。桌面被控端开启**向旧版 1.5 客户端广播独立主机名**（`KeepLegacyHostBroadcast`，桌面默认**开启**、Android 为**关闭**）时保留 `Kyokai-<9 位 ID>` 广播供旧版控制端发现；关闭后通道 2 改为广播规范主机名 `peerdisc.FormatMeshHostname("kyokai", nodeHex, actualPort)`（`kyokai-<16hex>-<4hexport>`）。 断开防抖期间，重复节点仍暂停，助手路径已不可用。期间退出该网络后不会自动恢复。 引擎在状态锁外读取配置，回锁后仅接受请求序号和状态修订号均有效的结果。排队路径在拨号和交付前重新核对，迁移只计入当前批次的探测样本，旧连接结果无法清除较新的故障记录。
 
 ## 节点配置
 
@@ -50,7 +52,7 @@ Kyokai 设备通过三条互补通道彼此互联：通道 1 经由本机 **Easy
 
 每个网络必须同时具备服务器地址与网络名称；不允许同时加入两个名称与密钥完全相同的网络。移除网络会断开该节点并彻底删除其配置与密钥。若按 IP 或域名直连，无需加入任何 EasyTier 网络（[按地址连接](#按地址连接)）。
 
-**按设备 ID 连接**：控制端支持按 `4x4` `NodeID` 或 9 位旧版 ID 拨号。在自建 EasyTier 网络上拨号 `4x4` `NodeID` 时，若 `KnownHost.legacy_id` 已缓存映射则立即匹配 `Kyokai-<legacy_id>`，否则对在线 `Kyokai-*` 节点并行发起单次往返 `session.identify`（`:47310`）探测并缓存该 `NodeID` 的持有者。所有路由到目标设备的组网助手网络与已加入自建网络各提供最多 3 个候选地址（避免单一网络内的冒名节点挤占候选名额），按直连优先、低延迟优先排序，再由密码学握手确认真实身份。会话掉线时会在当前所有可用的组网助手与自建网络上自动恢复。
+**按设备 ID 连接**。可输入统一的 `4x4` ID 或 9 位旧版 ID。自建网络先匹配规范主机名或已知别名。统一 ID 未命中时，核心按网络和 IP 去重，最多对 32 个旧名候选在公告端口或默认端口进行识别。即使先返回的查询失败，也会收集其余结果。已验证的 ID 映射在内存中保留 5 分钟。升级已保存设备的 ID 时还需核对固定身份。
 
 ## 直连路径
 
@@ -60,20 +62,22 @@ Kyokai 设备通过三条互补通道彼此互联：通道 1 经由本机 **Easy
 
 ## 按地址连接
 
-无需加入 EasyTier 网络，控制端可直接输入被控端的 IP 地址、域名或 URL（支持 `http://`、`https://`、`tcp://`、`kyokai://`，自动剥离协议前缀与尾部路径/查询/锚点并归一化为 `host` 或 `host:port`，默认端口 `47310`，亦支持 `[ipv6]:port`）。`MyGo-Network/netaddr` 与 `dialer` 在枚举和解析地址时自动排除代理 TUN 网卡、`198.18.0.0/15` Fake-IP、Android 蜂窝 CGNAT（`rmnet`/`ccmni`/`pdp_ip`/`clat`）、`100.100.100.1`/`100.100.100.2`/`100.100.100.53` 哨兵地址以及裸覆盖网后缀（`et.net`、`<tailnet>.ts.net`、`mygo.internal`），并在可用时直接通过 MagicDNS 或组网助手 DNS 解析 `.local`、`.ts.net`、`.et.net` 与 `.mygo.internal` 域名。控制端先读取 `host_hello`（`session.identify`，[protocol.md](protocol.md)）获知应答方的 `4x4` `NodeID`（及旧版 ID），再建立完整的认证加密会话，并将该地址保存为已知主机的一条手动路径。
+重新使用已保存的覆盖网路径时，原生传输先核实所选网络及其代理。直连网络的 A 和 AAAA 请求共用 800 毫秒期限，并使用同一个专用解析器。只接受直接匹配问题的应答。遇到截断或需继续追踪别名的结果时，连接失败，域名不会转交系统 DNS。通配 UDP 监听无法确认本地目的地址时，须另有独立的直连授权。
+
+无需加入 EasyTier 网络，控制端可直接输入被控端的 IP 地址、域名或 URL（支持 `http://`、`https://`、`tcp://`、`kyokai://`，自动剥离协议前缀与尾部路径/查询/锚点并归一化为 `host` 或 `host:port`，默认端口 `47310`，亦支持 `[ipv6]:port`）。`MyGo-Network/netaddr` 与 `dialer` 在枚举和解析地址时自动排除代理 TUN 网卡、`198.18.0.0/15` Fake-IP、Android 蜂窝 CGNAT（`rmnet`/`ccmni`/`pdp_ip`/`clat`）、`100.100.100.1`/`100.100.100.2`/`100.100.100.53` 哨兵地址以及裸覆盖网后缀（`et.net`、`<tailnet>.ts.net`、`mygo.internal`），并在显式连接时将 `.ts.net`、`.et.net` 与 `.mygo.internal` 查询限定在所选助手 DNS 或相应的 MagicDNS 解析器。手填 `.local` 域名保留系统解析。原生传输在 TCP 或 UDP 建连前过滤解析得到的套接字地址。控制端先读取 `host_hello`（`session.identify`，[protocol.md](protocol.md)）获知应答方的 `4x4` `NodeID`（及旧版 ID），再建立完整的认证加密会话，并将该地址保存为已知主机的一条手动路径。
 
 桌面端被控端默认开启**设置 › 网络 › 接受地址直接连接**（已保存的既有用户设置保持不变；仅作控制端的 Android 设备仍默认关闭）。开启后，引擎在所有 IPv4 与 IPv6 地址（IPv6 套接字启用 `IPV6_V6ONLY`，IPv4 映射地址按 IPv4 处理）优先绑定 `47310` 端口（若 `47310` 被其他进程占用，通过 `listen_dynamic_tcp` 自动回退至系统分配的空闲端口 `:0`），并在读取任何字节前直接断开不在允许网段内的连接。默认允许网段涵盖 RFC 1918 私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、链路本地（`169.254.0.0/16`）、CGNAT / Tailscale（`100.64.0.0/10`）以及 IPv6 ULA（`fc00::/7`）与链路本地（`fe80::/10`），最多可自定义 32 条。连接建立后的握手、密码、确认与限流规则与网络路径完全相同。
 
-当**接受地址直接连接**开启且被控服务处于启用状态时，Go 引擎会将本机已检测到的纯净直连端点（局域网 IP、`.local`、Tailscale `100.x` / `*.ts.net`、EasyTier `10.x` / `*.et.net` 与 `*.mygo.internal`——即便本机已启用 EasyTier MyGo 组网助手也始终保留 EasyTier 与 Tailscale 虚拟 IP 与域名，确保运行独立客户端的远端对端仍可直接连通）以及可选的用户自填**对外公布地址**（`by_address.announced`，用于端口映射 DDNS 或 URL）推送至 `kyokai-core`，经 `by_address.ranges` 与禁用地址过滤并去重后上限 12 条。关闭**接受地址直接连接**或被控服务设为 `none` 时，被控端公布空列表（`[]`），使控制端立即清理陈旧的对端共享路径。公布端点**严格仅在密码学认证通过后**随同意 `verdict` 及已认证 `watch` `system` 采样发送，绝不在认证前泄漏（[protocol.md](protocol.md)）。
+当**接受地址直接连接**开启且被控服务处于启用状态时，Go 引擎会将本机已检测到的纯净直连端点（局域网 IP、`.local`、Tailscale `100.x` / `*.ts.net`、EasyTier `10.x` / `*.et.net` 与 `*.mygo.internal`——即便本机已启用 EasyTier MyGo 组网助手也始终保留 EasyTier 与 Tailscale 虚拟 IP 与域名，确保运行独立客户端的远端对端仍可直接连通）以及可选的用户自填**对外公布地址**（`by_address.announced`，用于端口映射 DDNS 或 URL）推送至 `kyokai-core`，经 `by_address.ranges` 与禁用地址过滤并去重后上限 12 条。关闭**接受地址直接连接**或被控服务设为 `none` 时，被控端公布空列表（`[]`），使控制端立即清理陈旧的对端共享路径。公布端点**严格仅在密码学认证通过后**随同意 `verdict` 及已认证 `watch` `system` 采样发送，绝不在认证前泄漏（[protocol.md](protocol.md)）。 本地 `assistant.sync` 请求省略 `direct_endpoints` 时保留上次检测结果，传 `[]` 则撤回。Go 显式发送列表。端口变化会使检测结果失效，核心按地址监听的实际端口过滤检测条目。 Go 检测器只返回列表，因此枚举失败且无结果时也可能撤回地址。
 
 ## 路径
 
 每个已知主机维护一组**路径**：活动的 EasyTier MyGo 组网助手路径（EasyTier 与 Tailscale）、已加入的自建 EasyTier 网络、最多 **8 条手动地址**（`source: "manual"`，用户保存的 IP、域名或 URL，默认端口 `47310`，永不自动删除），以及最多 **12 条对端共享地址**（`source: "auto"`，在认证会话与状态查看后通过 `sync_auto_routes` 自动同步，剔除回环、Fake-IP、哨兵、链路本地、裸后缀与控制端本机非回环接口 IP，并在替换陈旧自动项时保留未变地址的 `RouteStats`），均通过 `routes.set`（**地址…**）管理。`NetworkDevice` 在保持按设备去重汇总的同时独立保留 `kyokai_path` 与 `assistant_path` 通道状态，使桌面端与 Android 路径选择器能够并列呈现**自动**（`""`）、**EasyTier MyGo**（`"assistant"`）、**Kyokai 网络**（`"kyokai"`，并向后兼容旧版 `"network"`）以及手动/对端共享直连地址。活动会话通过 `route_kind` 报告当前路由类型（`kyokai`、`assistant-easytier`、`assistant-tailscale` 或 `direct`）。路径仅指明“去哪里找设备”，不影响密码学身份校验或恢复令牌的有效性。
 
-- **自动（默认）**：每次连接与重连时重新评估路径。自建 Kyokai 网络直接读取节点路由表的直连/中继与延迟，无需额外拨号；`EasyTier MyGo` 组网助手端点（直连或经由本机回环 SOCKS5）与已保存/对端共享直连地址（`"manual"` 与 `"auto"`）均在 3 秒超时内并行探测 `:47310` `host_hello`（`ok`、`unreachable`、`other-device`、`incompatible`、`broken`）并记录连续拨号失败次数，确保仅在线于 Tailscale/EasyTier 但未运行 Kyokai 的对端不会拖慢向可用 Kyokai 网络路径的切换，且最初经由中继连上的设备在收到对端共享端点后会自动探测升级至局域网或直连线速。掉线重拨立即依据最近测速排序并同步刷新探测。`rank_routes` 依次优先：确认为目标设备、近期未连续两次拨号失败、未被记为慢速（低于 8 Mbit/s 且低于最优路径一半），再按低延迟与直连优于中继排序。拨号采用快速回退并行连接（300 ms 错峰），自动跳过错误设备或公钥不匹配的地址（仅当全部路径均无法匹配固定密钥时才报 `key-changed`）。
+- **自动**在连接和恢复时综合评估自建网络、共享网络、局域网发现及已保存地址。首次连接可并行查询自建网络与探测地址，重拨或已有验证通过的发现端点时先使用已有样本并异步刷新。通过 TCP `host_hello` 识别实际端点上的服务，不能据此断定 UDP 可用或已获登录权限。排序考虑身份、失败记录、吞吐、往返时间和直连或中继方式。候选错开 300 毫秒尝试，遇到错误设备仍可继续。
 - **EasyTier 故障切换**：断线重连轮到 EasyTier 网络路径时，每个已加入网络的首个候选会同时起拨（同一网络其余候选保持 300 ms 错峰），`auto` 传输在内嵌数据面上同时竞速 QUIC 与 TCP。仅胜出链路进入会话认证，遇到错误设备或密钥变更时较慢候选仍保持有效。
-- **手动固定路径**：指定 **EasyTier MyGo**（`"assistant"`）、**Kyokai 网络**（`"kyokai"`）或单个地址后，拨号与重连严格限定在该通道。若指定 `"kyokai"` 时所有已加入的自建网络配置均因交由 EasyTier MyGo 接管而本地暂停，核心会自动回退至 EasyTier MyGo 的 EasyTier 端点而不会造成黑洞断联。
-- **路径记忆（`RouteMeter`）**：记录上次成功时间、连续失败次数、平滑 RTT 与有效吞吐（仅在活动视频流达到足够吞吐或出现排队拥塞时更新，因此静止画面或低画质预设不会误判高速路径为慢速）。主页显示期间每 60 秒后台探测最多 16 台带地址设备的延迟（`routes.probe`）。
+- **固定路径**。`assistant` 只选共享网络。`kyokai` 先尝试自建候选，再尝试已委托的 EasyTier 候选，即使其他自建节点仍在运行。有作用域的候选须以公共网络 ID 匹配已加入且暂停的配置。**两种网络 ID 均缺失**的旧 EasyTier 记录在存在委托时仍可能入选。跨多个网络的原始记录可能丢失作用域，仅保留首个网络类型。旧偏好 `network` 在有节点运行时沿用 `kyokai`，无节点运行时允许助手和局域网发现。固定地址只尝试该地址。
+- **路径记忆（`RouteMeter`）**：记录上次成功时间、连续失败次数、平滑 RTT 与有效吞吐（仅在活动视频流达到足够吞吐或出现排队拥塞时更新，因此静止画面或低画质预设不会误判高速路径为慢速）。主页显示期间每 60 秒后台探测最多 16 台带地址设备的延迟（`routes.probe`）。 后台路径探测在进程内共享 16 个并发名额，每设备最多 8 个，取得名额后才开始计算 3 秒查询时限。旧批次不能覆盖新样本。相互重叠的批次仍可能重复探测。
 
 ## 切换路径
 
@@ -82,13 +86,13 @@ NAT 映射老化、Wi-Fi 切换或拔网线常造成无声断链，TCP 与 EasyT
 - **控制往返活性检测**：会话要求得到确认的控制消息往返（QUIC/KCP 上为可靠 `pong` 或延迟探测回包；持续前进的帧确认证明控制端到被控端方向通畅）。单向到达的音视频或光标包不能证明反向控制链路存活。多流会话在 500 ms 无确认往返后发送 ping，超时窗口为 `10 × RTT`（钳制在 `1–2 秒`，单向流或无 RTT 样本时为 `2 秒`）。单流 TCP 在 1 秒后发送 ping，超时窗口 2 秒（不支持 `move` 的旧对端为 6 秒）；若 TCP 仍在持续收到画面，首次未按时收到控制回包时会宽限一个探测窗口，避免控制回包排在视频队列后引发误重连，同时保持输入暂停直至收到确认。超时后控制端跳过 3 秒间隔立刻重拨。
 - **视频流异常检测**：在 QUIC 与 KCP 上，若独立视频流在控制流仍存活的情况下出错或到达 EOF，会话会立即判定链路故障并触发正常恢复（静止画面、迟到确认或单包数据报丢失不会触发）。
 - **主动断开失效直连**：在 Kyokai 网络上发生静默超时时，双方调用 `net::drop_direct` / `close_direct`（对同一对端每 30 秒最多一次），让 EasyTier 立即切回中继转发而不必干等其 ~12–15 秒的死链超时；底层链路恢复后，EasyTier 连接器会自动重新建立直连。官方 EasyTier 核心由其自身管理对端链路。
-- **健康会话主动迁移**：在**自动**模式下且对端声明 `move` 时，每 30 秒重新评估一次路径。若另一条路径连续两次明显更优（RTT 不足当前一半且至少低 20 ms，或相对当前中继路径为直连且不更慢），会话会在每分钟至多一次的节拍下无缝迁移——桌面会话热恢复，可恢复隧道不断流且不丢不重（[protocol.md](protocol.md)）。
+- **健康会话主动迁移**：在**自动**模式下且对端声明 `move` 时，每 30 秒重新评估一次路径。若另一条路径连续两次明显更优（RTT 不足当前一半且至少低 20 ms，或相对当前中继路径为直连且不更慢），会话会在每分钟至多一次的节拍下无缝迁移——桌面会话热恢复，可恢复隧道不断流且不丢不重（[protocol.md](protocol.md)）。 局域网会话记录为 `direct`。迁移依据实际路径类型排除当前发现端点，不将其保存为手动地址。
 
 ## 单向路由
 
 当一侧节点因短暂卡顿清理了超时对端路由而中继误认为路由已同步时，网络可能陷入单向不可达状态：
 
-- **检测（`net::Stale`）**：控制端按 `(被控端, 网络)` 统计连续连接失败次数（在网络已列出目标设备且未承载可用连接时发生 `unreachable` 或连接前 `broken`，状态查看除外）。连续失败 2 次即判定该网络对目标单向失步。
+- **检测（`net::Stale`）**。除状态订阅外，每轮尝试对同一目标的每个失败自建网络最多计一次。接纳会话只清除实际承载网络的计数，其他网络的失败记录保留。仅当本轮未获应答且对应网络累计至少两次失败时才触发恢复。
 - **自动恢复**：若该网络当前未承载其他活动或待确认会话（`session::network_busy`），控制端自动重启该网络的内嵌节点一次（`Network::restart_node`，每网络每 10 分钟最多一次、每会话最多一次），重新广播路由并最多等待 30 秒（`await_routes`）。
 - **手动触发**：若该网络正承载其他活动会话，失败状态会附带 `restart_network`，由用户在查看器点击**重启网络并重新连接**（命令行 `kyokai network-restart --network ID`，本地 API `network.restart`）。
 

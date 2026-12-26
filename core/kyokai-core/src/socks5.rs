@@ -314,6 +314,12 @@ impl Socks5UdpSocket {
                 bnd.ip().to_canonical()
             };
             let relay = SocketAddr::new(relay_ip, bnd.port());
+            if !relay_ip.is_loopback() || relay.port() == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid local UDP relay",
+                ));
+            }
             let bind_addr: SocketAddr = if relay.is_ipv4() {
                 (Ipv4Addr::LOCALHOST, 0).into()
             } else {
@@ -370,10 +376,15 @@ impl Socks5UdpSocket {
     /// Receives one UDP payload into `out`, returning `(bytes_written, sender_peer)`.
     pub async fn recv_from(&self, out: &mut [u8]) -> io::Result<(usize, Socks5Peer)> {
         match &self.mode {
-            UdpMode::Relay { udp, .. } => {
+            UdpMode::Relay { udp, relay, .. } => {
                 let mut raw =
                     vec![0u8; out.len().saturating_add(MAX_UDP_HEADER).min(MAX_UDP_FRAME)];
-                let (n, _) = udp.recv_from(&mut raw).await?;
+                let n = loop {
+                    let (n, from) = udp.recv_from(&mut raw).await?;
+                    if from == *relay {
+                        break n;
+                    }
+                };
                 let (peer, payload) = parse_udp_frame(&raw[..n])?;
                 let copy_len = payload.len().min(out.len());
                 out[..copy_len].copy_from_slice(&payload[..copy_len]);
@@ -495,6 +506,11 @@ mod tests {
             let (n, from) = relay_udp.recv_from(&mut pkt).await.unwrap();
             let (dst, payload) = parse_udp_frame(&pkt[..n]).unwrap();
             let echo = encode_udp_frame(&dst, payload).unwrap();
+            let unrelated = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            unrelated
+                .send_to(&encode_udp_frame(&dst, b"other").unwrap(), from)
+                .await
+                .unwrap();
             relay_udp.send_to(&echo, from).await.unwrap();
             // Keep ctrl open until client closes.
             let _ = ctrl.read(&mut buf).await;

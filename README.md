@@ -33,7 +33,7 @@ It lets you view and control remote computers using a unified `4x4` **Device ID*
 ### Networking & Multi-Route Transport
 - **Unified `4x4` Device ID & EasyTier MyGo App Network Assistant**: Every machine presents a deterministic 16-hex `4x4` **Device ID** (e.g. `e4a9 1c08 7b3d 2f10`) unified across desktop privilege modes and Android, while keeping the legacy 9-digit ID in Settings for backward compatibility and automatically promoting known 9-digit hosts in place. When **EasyTier MyGo** is running locally, Kyokai connects to its **App Network Assistant** (`mygo-netbridge/v1`) to reuse active EasyTier and Tailscale networks—including non-TUN userspace SOCKS5 TCP+UDP and Android no-VPN coexistence modes—while automatically pausing duplicate standalone profiles.
 - **Embedded EasyTier networking without TUN**: Join up to 8 standard, unmodified EasyTier networks simultaneously with no virtual network adapter, no administrator rights, and no custom Kyokai server. Optionally switch to an official EasyTier release core (`2.6`/`2.7`) with custom TOML options.
-- **Direct address & multi-route failover**: Connect directly by LAN, Tailscale, or public IP/domain name (excluding local proxy TUNs and Fake-IP ranges while resolving `.local`, `.ts.net`, and `.et.net` names directly), combine App Network Assistant routes, standalone EasyTier networks, and up to 8 saved addresses per device, automatically pick and switch to better routes, and recover dropped desktop sessions and resumable service tunnels seamlessly.
+- **Three ways to reach a host**. Enter a Device ID even before the device list fills in. **Auto** considers shared networks, Kyokai’s own EasyTier networks, and direct paths including local mDNS discovery and up to eight saved addresses per device. LAN discovery works with both network providers off when the host accepts connections by address and multicast reaches the controller. You can also [pin a route](doc/en-us/networking.md#routes). A discovered device still needs to authenticate.
 - **Resilient streaming transport**: Negotiates multi-stream **QUIC** (BBR + RFC 9221 unreliable datagrams for audio, cursor, and RTT probes), **KCP-Turbo** ARQ, or **TCP** (vendored `smoltcp` with CUBIC, SACK, 200 ms minimum RTO, and Tail Loss Probe) with configurable UDP Forward Error Correction (FEC).
 
 ### Security & Post-Quantum Encryption
@@ -82,7 +82,7 @@ KYOKAI_BACKUP_PASSPHRASE=… kyokai backup --file identity.json         # Export
 
 ### Prerequisites
 
-- **Go 1.27.5+** (`go.mod`; `mygo` is invoked automatically via `go tool mygo`) and **Rust 1.100.1** (`rust-toolchain.toml`).
+- **Go 1.27.5+** (`go.mod`; `mygo` is invoked automatically via `go tool mygo`) and **Rust 1.101.0** (`rust-toolchain.toml`).
 - **`cargo-about`** (`cargo install cargo-about --locked --features cli`) for desktop packages, and **`cargo-deny`** for local verification.
 - **Windows**: Visual Studio 2026 (or Build Tools) with C++ tools for the target architecture, Windows SDK, and the "C++ Clang Compiler for Windows" component.
 - **macOS**: Xcode Command Line Tools, plus `pkgconf` and `nasm` (e.g. via Homebrew) when building native codecs.

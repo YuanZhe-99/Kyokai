@@ -95,17 +95,15 @@ func assistantNoVPN(as *localapi.AssistantStatus) bool {
 	return as != nil && (as.AndroidNoVPNCoexistence || as.Dataplane == "android_userspace")
 }
 
-// canDialByIDLocked reports whether this device can reach peers by Device ID
-// through Kyokai's own networks, EasyTier MyGo App Network Assistant, or
-// Channel 3 LAN mDNS discovery.
+// canDialByIDLocked lets the running engine resolve IDs on demand, even before discovery.
 // Notes: caller holds a.mu.
 func (a *App) canDialByIDLocked() bool {
-	if a.status == nil {
-		return false
-	}
-	return a.status.Network.State == "online" ||
-		assistantOnline(a.status.Assistant) ||
-		(a.status.Assistant != nil && len(a.status.Assistant.LANDevices) > 0)
+	return a.connected && a.status != nil && a.status.Moved == ""
+}
+
+// canSubmitLocked shares target validation between both Home views and their actions.
+func (a *App) canSubmitLocked(device, address string) bool {
+	return !a.connect.identifying && (address != "" || device != "" && a.canDialByIDLocked())
 }
 
 // assistantEnabledLocked returns the effective UseAppAssistant preference
@@ -224,23 +222,16 @@ func (a *App) refreshAssistantDiscovery() {
 	}()
 }
 
-// assistantDevicePathNote formats a discovered shared-network or LAN device's
-// direct/RTT line matching Kyokai's own networks rows.
+// assistantDevicePathNote keeps discovery provenance separate from session transport.
 func assistantDevicePathNote(d localapi.NetworkDevice) string {
-	way := L.PathDirect()
-	if d.Path == "relay" {
-		way = L.PathRelay()
-	}
 	if d.Source == "lan" {
-		if d.LatencyMS > 0 {
-			return L.RouteLAN() + " · " + way + " · " + L.LatencyMS(d.LatencyMS)
-		}
-		return L.RouteLAN() + " · " + way
+		return L.RouteLAN()
 	}
-	if d.LatencyMS > 0 {
-		return way + " · " + L.LatencyMS(d.LatencyMS)
+	name := routeSourceLabel("assistant", d.NetworkKind)
+	if d.AssistantPath != nil && d.AssistantPath.Verified {
+		return name + " · " + L.CardOnline()
 	}
-	return way
+	return name
 }
 
 // knownAboutMapLocked maps known Device IDs to their resolved display About

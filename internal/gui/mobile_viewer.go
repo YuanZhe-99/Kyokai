@@ -165,6 +165,7 @@ func (a *App) forgetMobileViewer(key string) {
 	if ms.activeSession == key {
 		a.mobileUpdateTouchCapture(false, ui.Rect{}, ui.Rect{}, ui.Rect{}, ui.Rect{}, nil)
 	}
+	a.mobileSyncSessions()
 }
 
 // mobileEnsureViewerUI preserves the cursor and zoom while binding both pads to the new picture.
@@ -1957,6 +1958,11 @@ func (a *App) mobileCloseSSH(key string) {
 	a.mu.Unlock()
 	if ts != nil {
 		ts.mu.Lock()
+		ts.dialGeneration++
+		if ts.dialCancel != nil {
+			ts.dialCancel()
+			ts.dialCancel = nil
+		}
 		conn, files := ts.conn, ts.files
 		ts.conn, ts.files = nil, nil
 		ts.mu.Unlock()
@@ -1967,30 +1973,42 @@ func (a *App) mobileCloseSSH(key string) {
 			_ = conn.Close()
 		}
 	}
-	a.later(func() { ms.bump() })
+	a.later(func() { ms.bump(); a.mobileSyncSessions() })
 }
 
+// mobileDialSSH cancels a superseded attempt and rejects results after tab closure.
 func (a *App) mobileDialSSH(ts *mobileTermSession, typed *credForm) {
 	ts.mu.Lock()
+	if ts.dialCancel != nil {
+		ts.dialCancel()
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
+	ts.dialCancel = cancel
+	ts.dialGeneration++
+	gen := ts.dialGeneration
 	ts.state = "connecting"
 	ts.errNote = ""
 	trust := ts.trust
 	ts.mu.Unlock()
-	a.later(func() { ts.bump() })
+	refresh := func() { a.later(func() { ts.bump(); a.mobileSyncSessions() }) }
+	refresh()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
 		defer cancel()
 		saved, _ := a.link.Credential(ctx, ts.device, serviceSSH)
 		plan, ok := signInPlan(serviceSSH, typed, saved)
 		if !ok {
 			a.update(func() {
 				ts.mu.Lock()
+				if gen != ts.dialGeneration {
+					ts.mu.Unlock()
+					return
+				}
 				ts.form = askedFor(serviceSSH, plan, saved)
 				ts.state = "form"
 				ts.mu.Unlock()
 			})
-			a.later(func() { ts.bump() })
+			refresh()
 			return
 		}
 		pinned := ""
@@ -2002,6 +2020,9 @@ func (a *App) mobileDialSSH(ts *mobileTermSession, typed *credForm) {
 			a.update(func() {
 				ts.mu.Lock()
 				defer ts.mu.Unlock()
+				if gen != ts.dialGeneration {
+					return
+				}
 				if errors.Is(err, errHostKeyChanged) {
 					ts.changed = seen
 					ts.state = "hostkey"
@@ -2016,16 +2037,27 @@ func (a *App) mobileDialSSH(ts *mobileTermSession, typed *credForm) {
 				ts.state = "ended"
 				ts.errNote = serviceFailure(err)
 			})
-			a.later(func() { ts.bump() })
+			refresh()
 			return
 		}
+		accepted := false
 		a.update(func() {
 			ts.mu.Lock()
+			if gen != ts.dialGeneration {
+				ts.mu.Unlock()
+				return
+			}
+			accepted = true
 			ts.conn = conn
 			ts.state = "connected"
 			ts.mu.Unlock()
 		})
-		a.later(func() { ts.bump() })
+		cancel()
+		if !accepted {
+			_ = conn.Close()
+			return
+		}
+		refresh()
 		buf := make([]byte, 4096)
 		for {
 			n, rerr := conn.Read(buf)
@@ -2041,7 +2073,7 @@ func (a *App) mobileDialSSH(ts *mobileTermSession, typed *credForm) {
 					}
 					ts.mu.Unlock()
 				})
-				a.later(func() { ts.bump() })
+				refresh()
 				return
 			}
 		}

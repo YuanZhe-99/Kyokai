@@ -13,10 +13,28 @@ import (
 	"github.com/YuanZhe-99/MyGo-Network/netaddr"
 )
 
-// TestSanitizeDirectAddress checks URL normalization (http://, https://,
-// tcp://, kyokai://, stripping scheme and /path), blocking of proxy Fake-IPs
-// (198.18.0.0/15), EasyTier Fusion sentinels, and bare overlay zones, plus
-// direct MagicDNS/Hub DNS fallback when system DNS is poisoned by a proxy TUN.
+// TestDirectResolutionOwnership prevents cross-view DNS and order-dependent Fake-IP filtering.
+func TestDirectResolutionOwnership(t *testing.T) {
+	oldSys, oldDirect := lookupSystemIP, lookupDirectDNSAt
+	defer func() { lookupSystemIP, lookupDirectDNSAt = oldSys, oldDirect }()
+	good, bad := net.IPv4(10, 3, 1, 2), net.IPv4(198, 18, 0, 9)
+	system := 0
+	lookupSystemIP = func(context.Context, string) ([]net.IP, error) { system++; return []net.IP{good, bad}, nil }
+	lookupDirectDNSAt = func(context.Context, string, string) ([]net.IP, error) { return nil, errors.New("unavailable") }
+	for _, name := range []string{"box.site.mygo.internal", "host.mesh.ts.net", "box.et.net"} {
+		if _, err := sanitizeDirectAddress(t.Context(), name, "", true); err == nil {
+			t.Errorf("accepted uncontrolled answer for %s", name)
+		}
+	}
+	if system != 0 {
+		t.Errorf("%d overlay lookups reached system", system)
+	}
+	if got, err := sanitizeDirectAddress(t.Context(), "host.example:444", "", true); err != nil || got != net.JoinHostPort(good.String(), "444") {
+		t.Error("mixed response left a second unchecked lookup")
+	}
+}
+
+// TestSanitizeDirectAddress checks URL normalization, overlay DNS and reserved ranges.
 func TestSanitizeDirectAddress(t *testing.T) {
 	origSys := lookupSystemIP
 	origDirect := lookupDirectDNSAt
@@ -116,7 +134,7 @@ func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testin
 	origDetect := detectLocalEndpoints
 	t.Cleanup(func() { detectLocalEndpoints = origDetect })
 
-	detectLocalEndpoints = func(_ context.Context, _ string, _ *bridge.Status) []netaddr.AdvertisedEndpoint {
+	detectLocalEndpoints = func(_ context.Context, _ string, _ *bridge.Status) ([]netaddr.AdvertisedEndpoint, error) {
 		return []netaddr.AdvertisedEndpoint{
 			{Addr: "workstation.home.mygo.internal:47310", Kind: "easytier"},
 			{Addr: "192.168.1.20:47310", Kind: "lan"},
@@ -134,7 +152,7 @@ func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testin
 			{Addr: "et.net:47310", Kind: "easytier"},
 			{Addr: "tail12345.ts.net:47310", Kind: "tailscale"},
 			{Addr: "mygo.internal:47310", Kind: "easytier"},
-		}
+		}, nil
 	}
 
 	hubSt := &bridge.Status{
@@ -144,7 +162,10 @@ func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testin
 			{ID: "et-1", Kind: "easytier", Connected: true, SelfIPv4: "10.126.126.10"},
 		},
 	}
-	got := detectCleanDirectEndpoints(context.Background(), hubSt, 47310)
+	got, err := detectCleanDirectEndpoints(context.Background(), hubSt, 47310)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{
 		"192.168.1.20",
 		"workstation.local",
@@ -159,13 +180,16 @@ func TestDetectCleanDirectEndpointsPreservesOverlayWhenAssistantActive(t *testin
 	}
 
 	// Non-default OS fallback port must be preserved on every endpoint.
-	detectLocalEndpoints = func(_ context.Context, port string, _ *bridge.Status) []netaddr.AdvertisedEndpoint {
+	detectLocalEndpoints = func(_ context.Context, port string, _ *bridge.Status) ([]netaddr.AdvertisedEndpoint, error) {
 		return []netaddr.AdvertisedEndpoint{
 			{Addr: "192.168.1.20:" + port, Kind: "lan"},
 			{Addr: "100.64.22.10:" + port, Kind: "tailscale"},
-		}
+		}, nil
 	}
-	gotDyn := detectCleanDirectEndpoints(context.Background(), hubSt, 51234)
+	gotDyn, err := detectCleanDirectEndpoints(context.Background(), hubSt, 51234)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantDyn := []string{"192.168.1.20:51234", "100.64.22.10:51234"}
 	if !slices.Equal(gotDyn, wantDyn) {
 		t.Fatalf("detectCleanDirectEndpoints(51234) = %v, want %v", gotDyn, wantDyn)

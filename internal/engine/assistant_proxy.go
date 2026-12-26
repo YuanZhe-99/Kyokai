@@ -168,6 +168,21 @@ func (p *assistantProxy) handleConnect(client net.Conn, host string, port uint16
 	spliceConns(p.ctx, client, upstream)
 }
 
+// associationSource owns one return path per control stream. Only valid frames may claim it.
+type associationSource struct{ atomic.Pointer[netip.AddrPort] }
+
+// accept binds or checks the canonical peer without allowing a later datagram to redirect replies.
+func (s *associationSource) accept(ap netip.AddrPort) bool {
+	if !ap.IsValid() || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
+		return false
+	}
+	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	if s.Load() == nil {
+		s.CompareAndSwap(nil, &ap)
+	}
+	return *s.Load() == ap
+}
+
 // handleUDPAssociate exposes a local 127.0.0.1 UDP relay socket to kyokai-core
 // and shuttles RFC 1928 UDP datagrams bidirectionally over dialer.DialSOCKS5UDP
 // (supporting both standard UDP relays and portless stream-framed UDP).
@@ -193,7 +208,11 @@ func (p *assistantProxy) handleUDPAssociate(ctrl net.Conn) {
 		return
 	}
 
-	var peerAddr atomic.Pointer[net.UDPAddr]
+	var peerAddr associationSource
+	controller, ok := ctrl.RemoteAddr().(*net.TCPAddr)
+	if !ok || !controller.IP.IsLoopback() {
+		return
+	}
 	assocCtx, assocCancel := context.WithCancel(p.ctx)
 	defer assocCancel()
 
@@ -209,23 +228,22 @@ func (p *assistantProxy) handleUDPAssociate(ctrl net.Conn) {
 			if rerr != nil {
 				return
 			}
-			if from == nil || !from.IP.IsLoopback() {
+			if from == nil || !from.IP.Equal(controller.IP) {
 				continue
 			}
-			peerAddr.Store(from)
 			ip, host, port, payload, perr := dialer.ParseSOCKS5UDPFrame(buf[:n])
 			if perr != nil || port == 0 {
 				continue
 			}
 			if ip.IsValid() {
-				if isBlockedProxyIP(ip) {
+				if isBlockedProxyIP(ip) || !peerAddr.accept(from.AddrPort()) {
 					continue
 				}
 				if _, werr := upstream.WriteToAddr(payload, netip.AddrPortFrom(ip.Unmap(), port)); werr != nil {
 					return
 				}
 			} else if host != "" {
-				if isBlockedProxyTarget(host) {
+				if isBlockedProxyTarget(host) || !peerAddr.accept(from.AddrPort()) {
 					continue
 				}
 				if _, werr := upstream.WriteToHost(payload, host, port); werr != nil {
@@ -254,7 +272,7 @@ func (p *assistantProxy) handleUDPAssociate(ctrl net.Conn) {
 			if ferr != nil {
 				continue
 			}
-			if _, werr := localUDP.WriteToUDP(frame, dst); werr != nil {
+			if _, werr := localUDP.WriteToUDPAddrPort(frame, *dst); werr != nil {
 				return
 			}
 		}
@@ -401,7 +419,7 @@ func forwardUDPStreamToLoopback(ctx context.Context, stream net.Conn, port uint1
 	}
 	defer localUDP.Close()
 
-	var peerAddr atomic.Pointer[netip.AddrPort]
+	var peerAddr associationSource
 	fctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -420,9 +438,8 @@ func forwardUDPStreamToLoopback(ctx context.Context, stream net.Conn, port uint1
 			if perr != nil {
 				continue
 			}
-			if ip.IsValid() && srcPort > 0 {
-				ap := netip.AddrPortFrom(ip.Unmap(), srcPort)
-				peerAddr.Store(&ap)
+			if !peerAddr.accept(netip.AddrPortFrom(ip, srcPort)) {
+				continue
 			}
 			if _, werr := localUDP.Write(payload); werr != nil {
 				return
@@ -444,7 +461,7 @@ func forwardUDPStreamToLoopback(ctx context.Context, stream net.Conn, port uint1
 			if ap := peerAddr.Load(); ap != nil {
 				srcIP, srcPort = ap.Addr(), ap.Port()
 			} else {
-				srcIP, srcPort = netip.AddrFrom4([4]byte{127, 0, 0, 1}), port
+				continue
 			}
 			frame, ferr := dialer.EncodeSOCKS5UDPFrame(srcIP, "", srcPort, buf[:n])
 			if ferr != nil {

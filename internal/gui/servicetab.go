@@ -406,6 +406,7 @@ func (s *serviceTab) connect(typed *credForm) {
 	dial := serviceDials[s.service]
 	s.mu.Unlock()
 	s.bump()
+	s.app.mobileSyncSessions()
 	go func() {
 		var client serviceClient
 		err := guard(func() (err error) {
@@ -425,6 +426,7 @@ func (s *serviceTab) connect(typed *credForm) {
 			s.mu.Unlock()
 			s.bump()
 			if s.app != nil {
+				s.app.mobileSyncSessions()
 				s.app.bumpUI()
 			}
 		})
@@ -522,6 +524,7 @@ func (s *serviceTab) ended(client serviceClient, note string) {
 		s.endGrab()
 		s.bump()
 		if s.app != nil {
+			s.app.mobileSyncSessions()
 			s.app.bumpUI()
 		}
 		go client.close()

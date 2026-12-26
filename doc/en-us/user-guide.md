@@ -48,7 +48,8 @@ Open **Home** to view **This device**:
 Under **Settings › Network** (or **Networks** on Android), **Connect via EasyTier MyGo App Network Assistant** is enabled by default:
 - Whenever **EasyTier MyGo** is running on the same desktop or Android device with its App Network Assistant turned on, Kyokai automatically shares all connected EasyTier and Tailscale networks from EasyTier MyGo—without duplicating connections or exposing network secrets.
 - Works both when EasyTier MyGo runs with a system TUN/VPN and in non-TUN userspace modes (including Android's **No-system-VPN coexistence mode**, so third-party VPN apps continue working alongside Kyokai).
-- Overlapping standalone EasyTier networks saved in Kyokai automatically pause (**Managed by EasyTier MyGo**) and resume if EasyTier MyGo stops. On desktop hosts, **Broadcast standalone hostname to Kyokai 1.5 clients** (on by default) keeps a passive announcement (**Legacy 1.5 broadcast**) so un-upgraded Kyokai 1.5 controllers can still discover this host; once all controllers have upgraded, you can turn it off for zero duplicate nodes.
+- Overlapping standalone EasyTier networks saved in Kyokai automatically pause (**Managed by EasyTier MyGo**) and resume if EasyTier MyGo stops. On desktop hosts, **Broadcast standalone hostname to Kyokai 1.5 clients** (on by default) keeps a passive announcement (**Legacy 1.5 broadcast**) so un-upgraded Kyokai 1.5 controllers can still discover this host; once all controllers have upgraded, you can turn it off.
+- If the Assistant disconnects, allow about three seconds for arbitration before expecting a paused network to restart. A network you leave during that interval stays disconnected.
 
 ### Kyokai's Own EasyTier Networks
 
@@ -70,12 +71,14 @@ Under **Settings › Network**:
 ### Direct Connections by Address
 
 You can connect without joining any EasyTier network—for example over a local LAN, Tailscale, or a routable address:
-1. On the host, turn on **Accept connections by address** in **Settings › Network** (off by default) and configure the allowed IP/CIDR ranges (defaults to private LANs, link-local, and Tailscale `100.64.0.0/10` / `fc00::/7`).
+1. On the host, check **Accept connections by address** in **Settings › Network** (on by default for new desktop settings) and configure the allowed IP/CIDR ranges (defaults to private LANs, link-local, and Tailscale `100.64.0.0/10` / `fc00::/7`).
 2. On the controller, enter the host's `4x4` Device ID, legacy 9-digit ID, IP address, or domain name (`.local`, `.ts.net`, `.et.net`, or `host:port` if not `47310`) in **Connect to a device** on Home and click **Connect**. Kyokai automatically ignores local proxy TUN adapters and Fake-IP ranges so direct LAN and overlay addresses resolve cleanly.
+   - You can submit an ID as soon as the engine is ready, even with an empty device list. For LAN-only discovery, leave **Auto** selected, enable **Accept connections by address** on the host and allow local multicast. If discovery fails, enter the reachable address and actual listening port. A saved address or directory entry alone does not establish that a host is online.
+   - To restrict a known device, open **Addresses** on desktop or **Paths** on Android. Choices depend on that device. If the saved network is unavailable, switch to **Auto** to try other channels. A managed Kyokai network can still use its delegated EasyTier path.
 
 ### Multiple Routes per Device
 
-A known host can be reached over shared **EasyTier MyGo** networks (EasyTier and Tailscale), your standalone EasyTier networks, and up to **8 saved addresses** (managed from its card's `⋯` menu › **Addresses…**). Under **Auto** (default), Kyokai probes available routes and automatically connects over the fastest healthy route, switches to another route on failover, and migrates healthy sessions (including resumable tunnels) when a clearly better route becomes available. You can also pin a device to EasyTier MyGo, a Kyokai network, or one specific address from the route menu on its card.
+Choose **Auto** to consider shared networks, standalone EasyTier, discovered LAN endpoints and saved addresses together. You can save up to eight manual addresses under **Addresses…**. Addresses shared by the host after authentication are managed separately. On reconnect Kyokai ranks the available paths again. A healthy session can move to a better path when both ends support migration.
 
 ## 4. Controlling a Remote Desktop
 
@@ -154,7 +157,7 @@ Kyokai on Android (`arm64-v8a`, Android 8.0+) is a full controller supporting de
 - **Touchpad and Computer Keyboard**: Multi-touch touchpad supports tap, double-tap, two-finger right-click, three-finger middle-click, inertia scroll, and tap-hold drag. The built-in computer keyboard provides `Shift` and macOS `Option` layers, repeats navigation/backspace keys, opens automatically when portrait letterbox space is generous (toggleable under **Settings › Input**), and stays mutually exclusive with Android's system IME (opened via **Type Text**).
 - **Foldable Laptop Mode**: Half-folding a foldable device horizontally places the remote screen above the hinge and a full 5-row ANSI keyboard plus palmrest touchpad below it across Kyokai desktops, NanoKVM, RDP, and VNC.
 - **Clipboard**: Bidirectional foreground text and image clipboard sync (large images are automatically scaled to fit), plus Save and Share actions for received files.
-- **Power-saving and Recents exit**: By default, moving Kyokai to the background disconnects active sessions and releases wake locks to save battery. Enable **Keep connections in background** in **Settings › This device** to maintain live sessions with a foreground notification. Swiping Kyokai away from Recents closes all sessions and stops the in-process engine cleanly.
+- **Power-saving and Recents exit**: By default, moving Kyokai to the background disconnects active sessions and releases wake locks to save battery. Enable **Keep connections in background** in **Settings › This device** to maintain live sessions with a foreground notification. Swiping Kyokai away from Recents closes all sessions and stops the in-process engine cleanly. Idle sign-in tabs and ended terminals do not keep the service active. Android can still deny or stop the foreground service.
 
 ## 7. Letting Others In, Run Modes, and Safety
 

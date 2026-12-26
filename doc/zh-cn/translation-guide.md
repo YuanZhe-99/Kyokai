@@ -203,6 +203,8 @@
 | in-place ID promotion (`promoted_ids`) | 原位自动升级（`promoted_ids`） |
 | EasyTier MyGo App Network Assistant | EasyTier MyGo 组网助手 |
 | Connect via EasyTier MyGo App Network Assistant | 通过 EasyTier MyGo 组网助手接入 |
+| Network scope / delegated path | 网络作用域 / 委托路径 |
+| Listener receipt / suspension / wake | 监听回执 / 挂起 / 唤醒 |
 | Shared networks | 共享网络 |
 | No-system-VPN coexistence mode (Android) | 无系统 VPN 协同模式（Android） |
 | Managed by EasyTier MyGo (`delegated_to_assistant`) | 已由 EasyTier MyGo 接管（`delegated_to_assistant`） |

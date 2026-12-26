@@ -217,9 +217,28 @@ func (t *Tray) openPanel() {
 	a.mu.Lock()
 	showInCapture := a.prefs.ShowInCapture
 	t.panel = p
-	a.trayPanelOpen = true
+	a.trayPanelOpen = false
 	a.mu.Unlock()
 	p.SetContentProtection(!showInCapture)
+	setVisible := func(visible bool) {
+		a.mu.Lock()
+		changed := t.panel == p && a.trayPanelOpen != visible
+		if changed {
+			a.trayPanelOpen = visible
+		}
+		a.mu.Unlock()
+		if changed {
+			a.homeVisibilityChanged()
+			if visible {
+				a.bumpTrayPanels()
+			}
+		}
+	}
+	refresh := func() { setVisible(p.IsVisible() && !p.IsMinimized()) }
+	p.OnShow(refresh)
+	p.OnRestore(refresh)
+	p.OnHide(func() { setVisible(false) })
+	p.OnMinimize(func() { setVisible(false) })
 	p.OnClosed(func() {
 		a.mu.Lock()
 		changed := t.panel == p
@@ -228,13 +247,13 @@ func (t *Tray) openPanel() {
 			a.trayPanelOpen = false
 		}
 		a.mu.Unlock()
-		t.router.PanelClosed()
 		if changed {
+			t.router.PanelClosed()
 			a.homeVisibilityChanged()
 		}
 	})
-	a.homeVisibilityChanged()
 	p.Show()
+	refresh()
 }
 
 // ClosePanel cancels any pending click timer and destroys an open quick panel
@@ -373,17 +392,15 @@ func (a *App) snapshotTrayPanel() trayPanelSnapshot {
 			snap.myConns = append(snap.myConns, s)
 		}
 	}
-	onlineSet := map[string]bool{}
-	for _, nd := range st.Network.Devices {
-		onlineSet[nd.DeviceID] = true
-	}
+	now := time.Now()
 	for _, r := range st.Recent {
 		if len(snap.recent) >= trayPanelMaxRecent {
 			break
 		}
 		about := a.prefs.named(r.DeviceID, r.About)
 		name, _ := whoIs(about, r.DeviceID)
-		online := onlineSet[r.DeviceID] || len(r.Routes) > 0
+		row := deviceRow{id: r.DeviceID, legacyID: r.LegacyID, routes: r.Routes}
+		_, online := deviceRouteContext(st, row).onlinePath(row, now)
 		snap.recent = append(snap.recent, trayRecentItem{
 			deviceID: r.DeviceID,
 			name:     name,
@@ -584,7 +601,7 @@ func (a *App) trayPanelView() {
 									ui.Text(sub).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 								})
 							})
-							ui.Button(L.ActionConnect()).Key(key + "-go").Disabled(!item.online).OnClick(func() {
+							ui.Button(L.ActionConnect()).Key(key + "-go").OnClick(func() {
 								a.Focus()
 								a.connectDevice(item.deviceID, "", item.about)
 							})

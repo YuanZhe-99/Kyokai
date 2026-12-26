@@ -1,10 +1,13 @@
 package com.yuanzhe.kyokai
 
+import android.app.Activity
+import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
@@ -12,8 +15,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.AtomicFile
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -90,7 +100,19 @@ object MyGoIdentityConsensus {
     )
 
     private val lock = Any()
+    // Incoming Binder calls only take lock. Never hold it across sibling IPC.
+    private val reconcileLock = Any()
+    private var generation = 0L
+    private var completedPasses = 0L
+    private var pending = true
+    private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val notifying = ThreadLocal<Boolean>()
+    private val refreshExecutor by lazy {
+        Executors.newSingleThreadExecutor { r -> Thread(r, "MyGoIdentity").apply { isDaemon = true } }
+    }
     private var cachedRecord: Record? = null
+    // Survives cache invalidation so a host can observe a change made by another writer.
+    private var lastObservedNodeId: String? = null
     private var hasReconciled: Boolean = false
     private var lastReconcileElapsedMs: Long = 0L
 
@@ -101,13 +123,64 @@ object MyGoIdentityConsensus {
     @Volatile
     var onConverged: ((newNodeId: String) -> Unit)? = null
 
+    /** Replaces the service host's single listener. */
+    fun setOnConvergedListener(listener: ((String) -> Unit)?) { onConverged = listener }
+
+    /** Registers an independent subscription without replacing the host callback. */
+    fun addConvergenceListener(listener: (String) -> Unit): AutoCloseable {
+        listeners.add(listener)
+        return AutoCloseable { listeners.remove(listener) }
+    }
+
+    /** Reports a local-only record or an outstanding reconciliation, never authentication. */
+    fun isConvergencePending(): Boolean = synchronized(lock) { pending }
+
+    /** Schedules a worker refresh on resume, forcing the first visible pass. */
+    fun watchActivityResumed(context: Context): AutoCloseable {
+        val app = context.applicationContext as? Application ?: return AutoCloseable {}
+        val closed = AtomicBoolean()
+        val queued = AtomicBoolean()
+        val first = AtomicBoolean(true)
+        val cb = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (closed.get() || !queued.compareAndSet(false, true)) return
+                refreshExecutor.execute {
+                    try {
+                        if (!closed.get()) runCatching { resolve(app, first.getAndSet(false)) }
+                    } finally {
+                        queued.set(false)
+                    }
+                }
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        app.registerActivityLifecycleCallbacks(cb)
+        return AutoCloseable {
+            if (!closed.getAndSet(true)) app.unregisterActivityLifecycleCallbacks(cb)
+        }
+    }
+
     /** Clears the in-memory consensus cache and reconciliation cooldown. */
     fun invalidateCache() {
         synchronized(lock) {
+            generation++
+            pending = true
             cachedRecord = null
             hasReconciled = false
             lastReconcileElapsedMs = 0L
         }
+    }
+
+    /** Hosts call this after a package add, removal, or replacement event. */
+    fun onPackagesChanged(context: Context) {
+        val app = context.applicationContext ?: context
+        invalidateCache()
+        refreshExecutor.execute { runCatching { resolve(app) } }
     }
 
     /** Reads this device's Settings.Secure.ANDROID_ID normalized to lowercase. */
@@ -131,6 +204,10 @@ object MyGoIdentityConsensus {
         }
     }
 
+    /** Service host alias for a call already authenticated by verifyCallingUid. */
+    fun handleIncomingCall(context: Context, callerPackage: String, extras: Bundle?): Record? =
+        handleGetNodeIdCall(context, callerPackage, extras)
+
     /**
      * Handles an authenticated sibling ContentProvider.call(METHOD_GET_NODE_ID)
      * request. Ensures a valid local record exists (deriving and persisting one
@@ -151,7 +228,9 @@ object MyGoIdentityConsensus {
         val callerCreatedAt = extras?.getLong(EXTRA_CALLER_CREATED_AT_MS, 0L) ?: 0L
 
         var notifyNodeId: String? = null
+        var adopted = false
         val winner: Record = synchronized(lock) {
+            if (aid != selfAndroidId(context)) return null
             val nowMs = System.currentTimeMillis()
             val existing = readLocalValidLocked(context, aid)
             var local = existing ?: Record(
@@ -169,21 +248,29 @@ object MyGoIdentityConsensus {
                     sourcePackage = callerPackage,
                 )
                 if (isEarlier(callerRec, local)) {
+                    adopted = true
                     local = callerRec
-                    if (existing == null || existing.nodeId != local.nodeId) {
-                        notifyNodeId = local.nodeId
-                    }
                 }
             }
 
             if (existing == null || existing != local) {
                 persistAtomicLocked(context, local)
+                hasReconciled = false
+                pending = true
+                generation++
             }
+            val previous = lastObservedNodeId ?: existing?.nodeId
+            if (previous != local.nodeId && (previous != null || adopted)) notifyNodeId = local.nodeId
+            lastObservedNodeId = local.nodeId
             cachedRecord = local
             local
         }
 
         notifyNodeId?.let { notifyConverged(it) }
+        if (adopted && callerPackage != context.packageName) {
+            val app = context.applicationContext ?: context
+            refreshExecutor.execute { runCatching { resolve(app) } }
+        }
         return winner
     }
 
@@ -197,12 +284,43 @@ object MyGoIdentityConsensus {
      * for MIN_RECONCILE_INTERVAL_MS (10 minutes) unless force is true or ANDROID_ID changes.
      */
     @JvmOverloads
-    fun resolve(context: Context, force: Boolean = false): Record {
+    fun resolve(context: Context, force: Boolean = false): Record =
+        resolveWithDiscovery(context, force, ::discoverCandidatePackages)
+
+    /** Allows controlled package discovery in tests. Each owner still requires verification. */
+    internal fun resolveWithDiscovery(
+        context: Context,
+        force: Boolean,
+        discover: (Context) -> Set<String>,
+    ): Record {
+        // A synchronous Binder listener may re-enter while another app waits for its reply.
+        if (notifying.get() == true) readLocalValid(context)?.let { return it }
+        val before = synchronized(lock) { completedPasses }
+        var changed: String? = null
+        val result: Record = synchronized(reconcileLock) {
+            var record: Record? = null
+            while (record == null) {
+                record = reconcile(context, force && before == completedPasses, discover) { changed = it }
+            }
+            checkNotNull(record)
+        }
+        if (changed == result.nodeId) notifyConverged(result.nodeId)
+        return result
+    }
+
+    /** Runs one sweep and asks the caller to retry if an event invalidated its inputs. */
+    private fun reconcile(
+        context: Context,
+        force: Boolean,
+        discover: (Context) -> Set<String>,
+        changed: (String) -> Unit,
+    ): Record? {
         val aid = selfAndroidId(context)
         require(aid.isNotEmpty()) { "ANDROID_ID unavailable" }
 
         // Fast path: reuse in-memory consensus record within MIN_RECONCILE_INTERVAL_MS
         // unless force=true or ANDROID_ID changed (e.g. backup restore).
+        val epoch: Long
         val initial: Record? = synchronized(lock) {
             val cached = cachedRecord
             if (!force && hasReconciled && cached != null && cached.selfAndroidId == aid) {
@@ -211,14 +329,16 @@ object MyGoIdentityConsensus {
                     return cached
                 }
             }
+            epoch = generation
+            pending = true
             readLocalValidLocked(context, aid)
         }
 
         var best: Record? = initial
         val respondedPeers = ArrayList<Pair<String, Record>>()
-        for (pkg in discoverCandidatePackages(context)) {
-            if (pkg == context.packageName) continue
-            if (!MyGoCertAllowlist.verifyPackage(context, pkg)) continue
+        val candidates = discover(context)
+        for (pkg in candidates) {
+            if (synchronized(lock) { generation != epoch }) return null
             val peer = querySibling(context, pkg, aid, best) ?: continue
             respondedPeers.add(pkg to peer)
             if (isEarlier(peer, best)) {
@@ -233,8 +353,8 @@ object MyGoIdentityConsensus {
             sourcePackage = context.packageName,
         )
 
-        var notifyNodeId: String? = null
         val finalBest: Record = synchronized(lock) {
+            if (epoch != generation || selfAndroidId(context) != aid) return null
             val current = readLocalValidLocked(context, aid)
             val resolved = if (current != null && !isEarlier(candidate, current)) {
                 current
@@ -244,87 +364,104 @@ object MyGoIdentityConsensus {
             if (current == null || current != resolved) {
                 persistAtomicLocked(context, resolved)
             }
-            if (current != null && current.nodeId != resolved.nodeId) {
-                notifyNodeId = resolved.nodeId
+            val previous = lastObservedNodeId ?: current?.nodeId ?: initial?.nodeId
+            if (previous != null && previous != resolved.nodeId) {
+                changed(resolved.nodeId)
             }
+            lastObservedNodeId = resolved.nodeId
             cachedRecord = resolved
-            hasReconciled = true
-            lastReconcileElapsedMs = SystemClock.elapsedRealtime()
             resolved
         }
 
-        notifyNodeId?.let { notifyConverged(it) }
-
         // Push the winning earlier record back to any sibling queried earlier in this
         // pass that still held a newer timestamp so all siblings converge immediately.
+        var confirmed = respondedPeers.isNotEmpty() && respondedPeers.size == candidates.size
         for ((pkg, peerRec) in respondedPeers) {
+            if (synchronized(lock) { generation != epoch }) return null
             if (isEarlier(finalBest, peerRec)) {
-                querySibling(context, pkg, aid, finalBest)
+                val reply = querySibling(context, pkg, aid, finalBest)
+                if (reply == null || reply.nodeId != finalBest.nodeId || reply.createdAtMs != finalBest.createdAtMs) {
+                    confirmed = false
+                }
             }
         }
-
+        synchronized(lock) {
+            if (epoch != generation || selfAndroidId(context) != aid) return null
+            hasReconciled = true
+            completedPasses++
+            pending = !confirmed
+            lastReconcileElapsedMs = SystemClock.elapsedRealtime()
+        }
         return finalBest
     }
 
+    /** Keep the expensive package query lazy and scoped to this discovery pass. */
     @Suppress("DEPRECATION")
     private fun discoverCandidatePackages(context: Context): Set<String> {
-        val pkgs = LinkedHashSet<String>(MyGoCertAllowlist.officialPackages)
         val pm = context.packageManager
-
-        // 1. Standard intent-filter provider discovery.
-        try {
-            val intent = Intent(ACTION_IDENTITY_PROVIDER)
-            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentContentProviders(
-                    intent,
-                    PackageManager.ResolveInfoFlags.of(0L),
-                )
-            } else {
-                pm.queryIntentContentProviders(intent, 0)
-            }
-            for (ri in resolved) {
-                val pkg = ri.providerInfo?.packageName?.trim().orEmpty()
-                if (pkg.isNotEmpty()) {
-                    pkgs.add(pkg)
+        return discoverProviders(
+            context.packageName,
+            queryAction = {
+                val intent = Intent(ACTION_IDENTITY_PROVIDER)
+                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentContentProviders(intent, PackageManager.ResolveInfoFlags.of(0L))
+                } else {
+                    pm.queryIntentContentProviders(intent, 0)
                 }
+                resolved.mapNotNull { it.providerInfo }
+            },
+            resolveAuthority = { pm.resolveContentProvider(it, 0) },
+            visibleProviders = {
+                val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getInstalledPackages(
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong()),
+                    )
+                } else {
+                    pm.getInstalledPackages(PackageManager.GET_PROVIDERS)
+                }
+                installed.asSequence().flatMap { it.providers.orEmpty().asSequence() }
+            },
+            verifyPackage = { MyGoCertAllowlist.verifyPackage(context, it) },
+        )
+    }
+
+    /** An enabled local provider missing from the action index signals a restricted OEM. */
+    internal fun discoverProviders(
+        self: String,
+        queryAction: () -> List<ProviderInfo>,
+        resolveAuthority: (String) -> ProviderInfo?,
+        visibleProviders: () -> Sequence<ProviderInfo>,
+        verifyPackage: (String) -> Boolean,
+    ): Set<String> {
+        val pkgs = LinkedHashSet<String>()
+        fun canonical(info: ProviderInfo, pkg: String): Boolean =
+            info.packageName == pkg && info.enabled && info.exported &&
+                info.authority?.split(';')?.contains(pkg + AUTHORITY_SUFFIX) == true
+
+        fun consider(info: ProviderInfo) {
+            val pkg = info.packageName ?: return
+            if (pkg != self && pkg !in pkgs && canonical(info, pkg) && verifyPackage(pkg)) {
+                pkgs.add(pkg)
             }
-        } catch (_: Throwable) {
         }
 
-        // 2. Fallback scan of visible packages' providers whose authority ends with
-        // ".mygo.netid", covering OEM Android ROMs that do not index <intent-filter>
-        // entries on <provider> components.
         try {
-            val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledPackages(
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong()),
-                )
-            } else {
-                pm.getInstalledPackages(PackageManager.GET_PROVIDERS)
-            }
-            for (pkgInfo in installed) {
-                val providers = pkgInfo.providers ?: continue
-                for (provider in providers) {
-                    if (!provider.exported) continue
-                    val authorities = provider.authority?.split(';') ?: continue
-                    val hasNetIdAuthority = authorities.any { raw ->
-                        val auth = raw.trim()
-                        auth.endsWith(AUTHORITY_SUFFIX) && auth.length > AUTHORITY_SUFFIX.length
-                    }
-                    if (hasNetIdAuthority) {
-                        val pkg = (provider.packageName ?: pkgInfo.packageName).trim()
-                        if (pkg.isNotEmpty()) {
-                            pkgs.add(pkg)
-                        }
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-        }
+            val indexed = queryAction()
+            indexed.forEach(::consider)
+            if (pkgs.isNotEmpty() || indexed.any { canonical(it, self) }) return pkgs
 
+            // Query-only hosts have no local declaration to establish an indexing failure.
+            val owner = resolveAuthority(self + AUTHORITY_SUFFIX) ?: return pkgs
+            if (!canonical(owner, self) || owner.name != MyGoIdentityProvider::class.java.name) return pkgs
+            visibleProviders().forEach(::consider)
+        } catch (_: RuntimeException) {
+            // A denied or failed lookup never authorizes a broader query.
+        }
         return pkgs
     }
 
+    /** Checks the current authority owner before sending an offer and accepting a reply. */
+    @Suppress("DEPRECATION")
     private fun querySibling(
         context: Context,
         pkg: String,
@@ -333,8 +470,15 @@ object MyGoIdentityConsensus {
     ): Record? {
         return try {
             val authority = pkg + AUTHORITY_SUFFIX
+            fun trustedOwner(): Boolean {
+                val owner = context.packageManager.resolveContentProvider(authority, 0) ?: return false
+                return owner.exported && owner.enabled && owner.packageName == pkg &&
+                    MyGoCertAllowlist.verifyPackage(context, pkg)
+            }
+            if (!trustedOwner()) return null
             val uri = Uri.parse("content://$authority")
-            val extras = if (localRec != null && isValidNodeIdHex(localRec.nodeId) && localRec.createdAtMs > 0L) {
+            val extras = if (localRec != null && isValidNodeIdHex(localRec.nodeId) &&
+                isPlausibleTimestamp(localRec.createdAtMs, System.currentTimeMillis())) {
                 Bundle().apply {
                     putString(EXTRA_CALLER_NODE_ID, localRec.nodeId)
                     putLong(EXTRA_CALLER_CREATED_AT_MS, localRec.createdAtMs)
@@ -343,6 +487,7 @@ object MyGoIdentityConsensus {
                 null
             }
             val reply = context.contentResolver.call(uri, METHOD_GET_NODE_ID, null, extras) ?: return null
+            if (!trustedOwner() || reply.getString("package", pkg) != pkg) return null
             val nodeId = reply.getString("node_id")?.trim()?.lowercase().orEmpty()
             val createdAt = reply.getLong("created_at_ms", 0L)
             val nowMs = System.currentTimeMillis()
@@ -353,30 +498,45 @@ object MyGoIdentityConsensus {
         }
     }
 
+    /** Recover interrupted writes first. Preserve real I/O errors and quarantine invalid data. */
     private fun readLocalValidLocked(context: Context, aid: String): Record? {
         val file = File(context.filesDir, FILE_NAME)
-        if (!file.isFile) return null
-        return try {
-            val obj = JSONObject(file.readText(Charsets.UTF_8))
+        val text = try {
+            AtomicFile(file).openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (e: FileNotFoundException) {
+            if (file.exists() || File(context.filesDir, "$FILE_NAME.bak").exists()) throw e
+            return null
+        }
+        try {
+            val obj = JSONObject(text)
             val nodeId = obj.optString("node_id", "").trim().lowercase()
             val storedAid = obj.optString("self_android_id", "").trim().lowercase()
             val createdAt = obj.optLong("created_at_ms", 0L)
             val srcPkg = obj.optString("source_package", context.packageName)
             if (storedAid == aid && isValidNodeIdHex(nodeId) && createdAt > 0L) {
-                Record(nodeId, aid, createdAt, srcPkg)
-            } else {
-                null
+                // Local wall time can move backwards. Never discard a valid local ID on rollback.
+                return Record(nodeId, aid, createdAt, srcPkg)
             }
-        } catch (_: Throwable) {
-            null
+        } catch (_: JSONException) {
+            // A malformed record follows the same isolation path as a restored record.
         }
+        cachedRecord = null
+        if (!file.renameTo(File(context.filesDir, "$FILE_NAME.invalid"))) {
+            throw IOException("Cannot isolate invalid identity record")
+        }
+        return null
     }
 
+    /** Delivers current changes outside locks and isolates host callback failures. */
     private fun notifyConverged(newNodeId: String) {
-        val listener = onConverged ?: return
+        if (synchronized(lock) { cachedRecord?.nodeId != newNodeId }) return
+        val previous = notifying.get()
+        notifying.set(true)
         try {
-            listener(newNodeId)
-        } catch (_: Throwable) {
+            onConverged?.let { runCatching { it(newNodeId) } }
+            for (listener in listeners) runCatching { listener(newNodeId) }
+        } finally {
+            if (previous == null) notifying.remove() else notifying.set(previous)
         }
     }
 
@@ -403,20 +563,25 @@ object MyGoIdentityConsensus {
         return out.joinToString("") { "%02x".format(it) }
     }
 
+    /** Publishes only a complete record and checks for silent finishWrite failures. */
     private fun persistAtomicLocked(context: Context, rec: Record) {
-        val target = File(context.filesDir, FILE_NAME)
-        val tmp = File(context.filesDir, ".$FILE_NAME.tmp")
+        val target = AtomicFile(File(context.filesDir, FILE_NAME))
         val json = JSONObject()
             .put("node_id", rec.nodeId)
             .put("self_android_id", rec.selfAndroidId)
             .put("created_at_ms", rec.createdAtMs)
             .put("source_package", rec.sourcePackage)
             .toString(2) + "\n"
-        tmp.writeText(json, Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(json, Charsets.UTF_8)
-            tmp.delete()
+        val stream = target.startWrite()
+        try {
+            stream.write(json.toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+            target.finishWrite(stream)
+        } catch (t: Throwable) {
+            target.failWrite(stream)
+            throw t
         }
+        if (readLocalValidLocked(context, rec.selfAndroidId) != rec) throw IOException("Identity commit failed")
     }
 
     private fun isValidNodeIdHex(s: String): Boolean {

@@ -285,3 +285,19 @@ func TestAssistantProxyTCPAndPortlessUDP(t *testing.T) {
 		t.Fatalf("inbound forward reply = %q, want inbound-virtual", inReply)
 	}
 }
+
+// TestAssociationSource rejects invalid senders and keeps each direction bound to its first valid peer.
+func TestAssociationSource(t *testing.T) {
+	var one, two associationSource
+	a := netip.MustParseAddrPort("127.0.0.1:30501")
+	b := netip.MustParseAddrPort("127.0.0.1:30502")
+	if one.accept(netip.AddrPort{}) || one.accept(netip.AddrPortFrom(a.Addr(), 0)) {
+		t.Fatal("invalid endpoint claimed association")
+	}
+	if !one.accept(a) || !two.accept(b) || one.accept(b) || two.accept(a) || !one.accept(a) {
+		t.Fatal("association changed owner")
+	}
+	if *one.Load() != a || *two.Load() != b {
+		t.Fatal("wrong reply path")
+	}
+}

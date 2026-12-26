@@ -357,8 +357,8 @@ func TestHomeCardsRender(t *testing.T) {
 			a.keys = keysState{loaded: true,
 				mine:       []localapi.LoginKey{{ID: "1", Name: "This laptop", Type: "ed25519", Public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop"}},
 				authorized: []localapi.AuthorizedKey{{ID: "2", Name: "Phone", Public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFk1y9lH1qL2rC0gGJ7bH0cE4YqJ6m3z5Wq4A1Xb8yZp phone"}},
-				shown:      &shownKey{title: "Private key of “Desk”", pem: "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----"}, // gitleaks:allow: a made-up key for the screenshot
-				form:       keyForm{kind: "import", locked: true, text: "-----BEGIN OPENSSH PRIVATE KEY-----"}}                                                                 // gitleaks:allow: a made-up key for the screenshot
+				shown:      &shownKey{title: "Private key of “Desk”", pem: "Example key preview"},
+				form:       keyForm{kind: "import", locked: true, text: "Example import preview"}}
 		}, false},
 		{"permissions-keys", 1000, 1700, func(a *App) {
 			// Only one key signs in: the passwords are unchecked, the other key is off.
@@ -456,6 +456,9 @@ func TestBestRoute(t *testing.T) {
 			{Address: "10.9.9.9", Probe: &localapi.RouteProbe{State: "unreachable"}},
 		},
 	}
+	for _, rt := range row.routes {
+		rt.Probe.At = time.Now().UnixMilli()
+	}
 	relay := localapi.ChannelPath{Path: "relay", LatencyMS: 231}
 	for _, c := range []struct {
 		name  string
@@ -468,10 +471,10 @@ func TestBestRoute(t *testing.T) {
 		{"failing twice goes behind", func(r *deviceRow) { r.routes[0].Fails = 2 }, routeContext{kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay}, "", "Relayed · 231 ms"},
 		{"remembered slow goes behind", func(r *deviceRow) { r.routes[0].KBPS = 900 }, routeContext{kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay}, "", "Relayed · 231 ms"},
 		{"offline network: the address", func(*deviceRow) {}, routeContext{kyokaiAvailable: true}, "192.168.1.20", "192.168.1.20 · 2 ms"},
-		{"online assistant beats offline kyokai and relay", func(r *deviceRow) { r.routes[0].Fails = 2 }, routeContext{
-			assistantAvailable: true, assistantOnline: true, assistantPath: localapi.ChannelPath{Path: "direct", LatencyMS: 8, NetworkKind: "tailscale"},
+		{"unverified directory cannot beat relay", func(r *deviceRow) { r.routes[0].Fails = 2 }, routeContext{
+			assistantOnline: true, assistantPath: localapi.ChannelPath{Path: "direct", LatencyMS: 8, NetworkKind: "tailscale"},
 			kyokaiAvailable: true, kyokaiOnline: true, kyokaiPath: relay,
-		}, "", "EasyTier MyGo (Tailscale) · Direct · 8 ms"},
+		}, "", "Relayed · 231 ms"},
 	} {
 		r := row
 		r.routes = slices.Clone(row.routes)

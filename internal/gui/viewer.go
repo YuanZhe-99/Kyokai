@@ -199,6 +199,9 @@ type viewer struct {
 	inUse, takeOver bool
 	// sid is the session the connection is now; a reconnect makes another.
 	sid atomic.Uint64
+	// dial and phaseEngine bind pending and observed sessions to their engine under mu.
+	dial        *viewerDial
+	phaseEngine uint64
 	// title names the device: its friendly name and Device ID.
 	title string
 	// want is what the connection asks the device for.
@@ -704,6 +707,7 @@ func (a *App) newViewer(device string, about localapi.About, want []string, kvm 
 		}
 	}
 	a.mu.Lock()
+	v.phaseEngine = a.engineGen
 	a.viewers[v.tabKey()] = v
 	a.mu.Unlock()
 	return v
@@ -721,6 +725,28 @@ func (v *viewer) live() bool {
 	return true
 }
 
+// viewerDial identifies one connect attempt until the viewer observes its first status.
+// The reply ID can be known before the first matching status arrives.
+type viewerDial struct {
+	engine, id uint64
+	replied    bool
+}
+
+// finishMobileDial retires the pending demand before the UI receives the reply.
+// Only the current attempt can publish its session ID to the viewer.
+func (v *viewer) finishMobileDial(dial *viewerDial, id uint64) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.dial != dial || dial.replied {
+		return false
+	}
+	dial.replied, dial.id = true, id
+	if id != 0 {
+		v.sid.Store(id)
+	}
+	return true
+}
+
 // redial connects to the device anew: with a password typed in the tab,
 // else the saved one (if any), else asking the device's user. A session
 // still waiting is given up first, so the device has one at a time.
@@ -728,7 +754,17 @@ func (v *viewer) live() bool {
 func (v *viewer) redial(password string, remember bool) {
 	old := v.session()
 	v.stopTyping()
+	request := v.app.requestWith
+	var dial *viewerDial
+	if v.app.mobile != nil {
+		v.app.mu.Lock()
+		client, gen := v.app.engineClientLocked()
+		v.app.mu.Unlock()
+		dial = &viewerDial{engine: gen}
+		request = func(req localapi.Request) (*localapi.Response, error) { return client.Do(v.app.ctx, req) }
+	}
 	v.mu.Lock()
+	v.dial = dial
 	v.clip.retire()
 	v.phase = localapi.SessionInfo{State: "connecting", DeviceID: v.device}
 	v.state, v.bm, v.start, v.password = "", nil, videoStart{}, ""
@@ -737,11 +773,12 @@ func (v *viewer) redial(password string, remember bool) {
 	v.inUse, v.takeOver = false, false
 	v.mu.Unlock()
 	v.bump()
+	v.app.mobileSyncSessions()
 	go func() {
 		if old != 0 {
 			v.app.closeSession(old)
 		}
-		resp, err := v.app.requestWith(localapi.Request{Type: localapi.RequestConnect, Connect: &localapi.ConnectRequest{
+		resp, err := request(localapi.Request{Type: localapi.RequestConnect, Connect: &localapi.ConnectRequest{
 			DeviceID: v.device, Password: password, Want: want, Remember: remember, Address: address, Nanokvm: v.kvm, TakeOver: takeOver,
 		}})
 		// The session is known before the tab looks: a tab that closed
@@ -749,8 +786,28 @@ func (v *viewer) redial(password string, remember bool) {
 		// (regression: a tab closed before the engine answered could not
 		// close its session, which connected later and got a tab of its
 		// own).
+		if dial != nil {
+			v.app.mu.Lock()
+			current := v.app.connected && v.app.engineGen == dial.engine
+			v.app.mu.Unlock()
+			if !current {
+				return
+			}
+			var id uint64
+			if err == nil {
+				id = resp.ID
+			}
+			if !v.finishMobileDial(dial, id) {
+				if id != 0 {
+					v.app.closeSession(id)
+				}
+				return
+			}
+		}
 		if err == nil {
-			v.sid.Store(resp.ID)
+			if dial == nil {
+				v.sid.Store(resp.ID)
+			}
 			if v.home.Load() == nil {
 				v.app.closeSession(resp.ID)
 				return
@@ -768,12 +825,18 @@ func (v *viewer) redial(password string, remember bool) {
 					msg = L.NanokvmInUse(v.app.kvmUser())
 				}
 				v.mu.Lock()
+				if v.dial != dial {
+					v.mu.Unlock()
+					return
+				}
+				v.dial = nil
 				v.phase = localapi.SessionInfo{State: "failed", DeviceID: v.device}
 				v.state, v.inUse = msg, inUse
 				v.mu.Unlock()
-				return
+			} else if dial == nil {
+				v.sid.Store(resp.ID)
 			}
-			v.sid.Store(resp.ID)
+			v.app.mobileSyncSessions()
 		})
 	}()
 }
@@ -826,6 +889,7 @@ func (a *App) hostHas(device, feature string) bool {
 
 func (a *App) syncViewers() {
 	a.mu.Lock()
+	gen := a.engineGen
 	var sessions []localapi.SessionInfo
 	if a.status != nil {
 		sessions = a.status.Sessions
@@ -873,6 +937,12 @@ func (a *App) syncViewers() {
 		peer := a.prefs.named(s.DeviceID, s.Peer)
 		a.mu.Unlock()
 		v.mu.Lock()
+		if v.dial != nil && (v.dial.engine != gen || v.dial.id != s.ID) {
+			v.mu.Unlock()
+			continue
+		}
+		v.dial = nil
+		v.phaseEngine = gen
 		// The transport may reconnect without replacing the viewer's local
 		// socket or session ID. A restored grant also starts a new lifetime.
 		left := v.phase.State == "connected" && (s.State != "connected" || v.phase.ID != s.ID)
@@ -2425,12 +2495,16 @@ func (v *viewer) barState() (bar, *hostActions, bool) {
 		preset: v.preset, fpsCap: v.fpsCap, full: v.full, displays: v.displays, offer: v.offer, codec: v.codec, size: v.size, decoder: v.decoder,
 		paused: v.paused && control, pq: v.phase.PQ, connected: v.phase.State == "connected", local: v.own}
 	actions := v.actions
+	if b.connected {
+		b.routeKind = v.phase.RouteKind
+		if v.phase.Route != nil {
+			b.route = *v.phase.Route
+		}
+	}
 	v.mu.Unlock()
 	b.showPtr = v.app == nil || v.app.showPointer()
 	if v.app != nil {
 		b.path = v.app.pathTo(v.device)
-		b.route = v.app.routeOf(v.device)
-		b.routeKind = v.app.routeKindOf(v.device)
 	}
 	return b, actions, control
 }
@@ -2817,7 +2891,10 @@ func (v *viewer) offersDirect() bool {
 		return false
 	}
 	path := v.app.pathTo(v.device)
-	if path.Path != "relay" || !path.LAN || v.app.routeOf(v.device) != "" {
+	v.mu.Lock()
+	mesh := v.phase.State == "connected" && (v.phase.RouteKind == "kyokai" || v.phase.RouteKind == "" && (v.phase.Route == nil || *v.phase.Route == ""))
+	v.mu.Unlock()
+	if !mesh || path.Path != "relay" || !path.LAN {
 		return false
 	}
 	a := v.app
@@ -3028,6 +3105,12 @@ func (a *App) pathTo(device string) localapi.NetworkDevice {
 	}
 	for _, d := range a.status.Network.Devices {
 		if d.DeviceID == device {
+			if p := d.KyokaiPath; p != nil {
+				return localapi.NetworkDevice{DeviceID: device, Source: "kyokai", Path: p.Path, LatencyMS: p.LatencyMS, LAN: p.LAN}
+			}
+			if d.Source == "assistant" || d.Source == "lan" {
+				continue
+			}
 			return d
 		}
 	}
@@ -3769,20 +3852,19 @@ func viewPath(b bar, out bool) pathView {
 	// The session's own route: an address (shown only here), else the
 	// network's path.
 	switch {
+	case strings.HasPrefix(b.routeKind, "assistant"):
+		p.word = L.ViewerPathIP()
+		tip = L.ViewerViaAssistant(routeSourceLabel(b.routeKind, "")) + "\n" + tip
 	case b.route != "":
 		p.word = L.ViewerPathIP()
 		tip = b.route + "\n" + L.ViewerByAddressHint() + "\n\n" + tip
+	case b.routeKind == "direct":
+		p.word = L.ViewerPathIP()
 	case b.path.Path == "relay":
 		p.dot, p.word = style.Palette.Warning, L.ViewerPathRelay()
 		tip = L.ViewerRelayedHint() + "\n\n" + tip
 	default:
 		p.word = L.ViewerPathDirect()
-	}
-	switch {
-	case strings.HasPrefix(b.routeKind, "assistant"):
-		tip = L.ViewerViaAssistant(routeSourceLabel(b.routeKind, "")) + "\n" + tip
-	case b.path.Source == "assistant":
-		tip = L.ViewerViaAssistant(routeSourceLabel(b.path.Source, b.path.NetworkKind)) + "\n" + tip
 	}
 	if out {
 		p.dot, p.delay = style.Palette.Danger, L.ViewerPathTimeout()

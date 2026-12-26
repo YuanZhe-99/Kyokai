@@ -39,6 +39,7 @@ base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
+hickory-proto = { version = "=0.25.2", default-features = false, features = ["std"] }
 hkdf = "0.13.0"
 ml-dsa = { version = "0.1.2", features = ["zeroize"] }
 ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }

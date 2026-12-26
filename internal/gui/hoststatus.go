@@ -302,16 +302,20 @@ func (s *statusTab) syncGrab(bool) {}
 func (s *statusTab) endGrab()      {}
 func (s *statusTab) setFront(bool) {}
 
-// statusHosts are the hosts whose status panes are open, plus the inspected
+// statusHosts are the hosts with panes on visible windows, plus the inspected
 // mobile device detail host while viewing Devices on mobile.
 // Notes: the caller holds a.mu.
 func (a *App) statusHosts() []string {
 	var hosts []string
-	if a.mobile != nil && a.mobile.navTab == 0 && a.mobile.activeSession == "" && a.mobile.selectedDev != "" {
+	if a.mobile != nil && a.visible && a.mobile.navTab == 0 && a.mobile.activeSession == "" && a.mobile.selectedDev != "" {
 		hosts = append(hosts, a.mobile.selectedDev)
 	}
 	var panes []string
-	for device := range a.statuses {
+	for device, tab := range a.statuses {
+		w := tab.win.Load()
+		if w == nil || a.locked || a.suspended || (w == a.main && !a.visible) || (w != a.main && !w.surfaceVisible) {
+			continue
+		}
 		if !slices.Contains(hosts, device) {
 			panes = append(panes, device)
 		}

@@ -1124,9 +1124,9 @@ impl UdpHub {
         });
 
         let kcp_rx = kcp.clone();
-        let rx_domain = domain_target.is_some();
         let rx_task = tokio::spawn(async move {
             let mut buf = vec![0u8; MAX_UDP_PKT];
+            let mut resolved = None;
             loop {
                 let (n, peer) = match sock.recv_from(&mut buf).await {
                     Ok(v) => v,
@@ -1145,14 +1145,20 @@ impl UdpHub {
                 if n == 0 {
                     continue;
                 }
-                let from = if rx_domain {
-                    dial_addr
-                } else {
-                    match peer {
-                        Socks5Peer::Addr(sa) => sa,
-                        Socks5Peer::Domain(_, _) => dial_addr,
+                // Some relays echo the domain, others return its resolved address.
+                // Pin one resolution for the lifetime of this association.
+                match (&domain_target, peer) {
+                    (None, Socks5Peer::Addr(sa)) if sa == dial_addr => {}
+                    (Some((host, port)), Socks5Peer::Domain(name, p))
+                        if *port == p && name.eq_ignore_ascii_case(host) => {}
+                    (Some((_, port)), Socks5Peer::Addr(sa)) if sa.port() == *port => {
+                        if *resolved.get_or_insert(sa) != sa {
+                            continue;
+                        }
                     }
-                };
+                    _ => continue,
+                }
+                let from = dial_addr;
                 let pkt = &buf[..n];
                 if kcp::is_kcp_packet(pkt) {
                     kcp_rx.on_udp_packet(from, pkt);

@@ -252,12 +252,36 @@ func serveConn(ctx context.Context, conn net.Conn, h Handler, authz Authorizer, 
 func stream(ctx context.Context, conn net.Conn, reader *bufio.Reader, h Handler, req Request) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var changes chan bool
+	if req.StatusVisible != nil {
+		changes = make(chan bool, 2)
+		req.VisibilityChanges = changes
+	}
 	go func() {
-		// A session client sends nothing more; any read result (EOF, an
-		// error, stray data) ends the session.
+		defer cancel()
 		_ = conn.SetReadDeadline(time.Time{})
-		_, _ = reader.ReadByte()
-		cancel()
+		if changes == nil {
+			_, _ = reader.ReadByte()
+			return
+		}
+		visible := *req.StatusVisible
+		for {
+			line, err := reader.ReadSlice('\n')
+			if err != nil || (string(line) != "true\n" && string(line) != "false\n") {
+				return
+			}
+			// Queue a suspend and restore in order even during a slow status write.
+			next := line[0] == 't'
+			if next == visible {
+				continue
+			}
+			select {
+			case changes <- next:
+				visible = next
+			case <-ctx.Done():
+				return
+			}
+		}
 	}()
 	var mu sync.Mutex
 	send := func(resp Response) error {

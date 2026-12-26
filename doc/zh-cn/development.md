@@ -5,7 +5,7 @@ Kyokai 可在 **Windows**、**macOS** 与 **Linux** 开发机上原生编译与�
 ## 环境要求
 
 - **Go 1.27.5+**（`go.mod`；MyGo 声明为 Go tool 依赖，通过 `go tool mygo …` 自动调用）。
-- **Rust 1.100.1** 及 `rustfmt`、`clippy`（`rust-toolchain.toml`，`rustup` 首次运行时自动安装）。
+- **Rust 1.101.0** 及 `rustfmt`、`clippy`（`rust-toolchain.toml`，`rustup` 首次运行时自动安装）。
 - **`cargo-deny`**（`cargo install cargo-deny --locked`）用于依赖与安全公告检查；**`cargo-about`**（`cargo install cargo-about --locked --features cli`）用于在打包时生成 `RUST_LICENSES.txt`。
 - **`protoc`**：`scripts/protoc.sh` 会将锁定的 `protoc`（`36.2`）下载至 `build/tools` 并校验 SHA-256（Windows 缺少 `unzip` 时自动使用 PowerShell `Expand-Archive`）。`scripts/build.sh` 与 `scripts/smoke.sh` 会自动调用它；手动执行 `cargo` 前请先运行 `export PROTOC=$(scripts/protoc.sh)`，防止 EasyTier 构建脚本下载未校验版本。
 - **原生静态编解码库（`libvpx` 1.16.0、`libaom` 3.15.2、`Opus` 1.6.1）**：每个目标平台首次编译前（及 `vcpkg` 基线更新后）运行一次 `scripts/codecs.sh`，以 `vcpkg` 清单模式（`core/vcpkg.json`、`core/vcpkg-configuration.json`、`core/vcpkg-triplets`）构建到 `core/vcpkg_installed/<triplet>`（可用 `KYOKAI_CODECS_DIR` 覆盖）。优先使用 `VCPKG_ROOT`、Windows Visual Studio 内置 `vcpkg` 或 `PATH` 中的 `vcpkg`。
@@ -14,6 +14,8 @@ Kyokai 可在 **Windows**、**macOS** 与 **Linux** 开发机上原生编译与�
   - **macOS**（Apple 芯片、Intel）：Xcode 命令行工具、`pkgconf`（`brew install pkgconf`）及 `nasm`（构建 x64 切片需 `brew install nasm`）。
   - **Linux**（x64、ARM64）：`build-essential`、`cmake`、`ninja-build`、`pkg-config`、`nasm`、`curl`、`zip`、`unzip`、`libpipewire-0.3-dev`、`libva-dev`、`libgbm-dev`、`libclang-dev`，以及用于持久化的 Secret Service（GNOME Keyring 或 KWallet）。从 `third_party/upstream.json` 锁定提交克隆 `vcpkg` 至 `build/tools/vcpkg`，运行 `bootstrap-vcpkg.sh -disableMetrics` 并设置 `VCPKG_ROOT`。
   - **Android**（`arm64-v8a`）：JDK 17、Android SDK（platform 36、build-tools）与 Android NDK（`scripts/build-android-core.sh` 自动添加 `aarch64-linux-android`）。
+
+CI 将 `MyGoBridgeClient.kt`、`MyGoCertAllowlist.kt`、`MyGoIdentityProvider.kt` 和 `MyGoNetworkSnapshot.kt` 与实际解析到的 MyGo-Network Android 模板比较。对本地模块目录运行 `./tools/check-androidbridge.ps1 -NetworkRoot <module-directory>`。脚本核对签名指纹集合，统一换行并替换宿主包名后逐字节比较。加 `-Write` 可重新生成这四个文件。生命周期接入保留在模板外的 `Androidhost.kt` 和 `BridgePackages.kt`。此比较不验证 Binder 和 Android 电源管理的运行行为。
 
 ### 重新生成 `libvpx` / `libaom` 绑定
 

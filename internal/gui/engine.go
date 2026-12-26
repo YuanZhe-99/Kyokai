@@ -198,40 +198,57 @@ func waitEngineReady(ctx context.Context, client *localapi.Client, done <-chan s
 	}
 }
 
-// stop ends the engine and waits briefly for its socket to go: the engine is
+// stop ends the engine and waits briefly for the child to exit: the engine is
 // asked to shut down and the lifeline closes (macOS). On Windows the engine
 // would also notice our exit, but an update must replace its files first.
 func (e *engineChild) stop(socket string) {
+	// A cancelled ensure may already be inside cmd.Start. Wait until it has
+	// published the child before sending the shutdown request.
+	e.mu.Lock()
+	lifeline, done := e.lifeline, e.done
+	e.lifeline = nil
+	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	client := localapi.NewClient(socket)
 	_, _ = client.Do(ctx, localapi.Request{Type: localapi.RequestShutdown})
-	e.mu.Lock()
-	if e.lifeline != nil {
-		e.lifeline.Close()
-		e.lifeline = nil
+	if lifeline != nil {
+		lifeline.Close()
 	}
-	cmd := e.cmd
-	e.mu.Unlock()
-	if cmd == nil {
-		return
-	}
-	for ctx.Err() == nil {
-		if _, err := client.Do(ctx, localapi.Request{Type: localapi.RequestStatus}); errors.Is(err, localapi.ErrNotRunning) {
-			return
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// nextAttachDelay limits repeated failed background starts while keeping interactive retries short.
+func nextAttachDelay(previous time.Duration, visible bool) time.Duration {
+	if visible || previous == 0 {
+		return 2 * time.Second
+	}
+	return min(previous*2, 30*time.Second)
 }
 
 // connectLoop keeps a session attached to the engine, starting the engine
 // when needed, until the GUI stops.
 func (a *App) connectLoop() {
+	var delay time.Duration
 	for a.ctx.Err() == nil {
 		attach, stop := context.WithCancel(a.ctx)
 		a.mu.Lock()
 		socket := a.socket
 		a.reattach = stop
+		if wait := a.installWait; wait != nil && socket == a.userSocket {
+			a.mu.Unlock()
+			select {
+			case <-attach.Done():
+			case <-wait:
+			}
+			stop()
+			continue
+		}
 		a.mu.Unlock()
 		client := localapi.NewClient(socket)
 		// The helper is a service: only the GUI's own engine is started.
@@ -242,13 +259,27 @@ func (a *App) connectLoop() {
 			err = a.engine.ensure(attach, socket)
 		}
 		if err == nil {
+			a.mu.Lock()
+			visible := a.surfaceVisibleLocked()
+			// One withdrawal can precede the latest surface state across sleep.
+			updates := make(chan bool, 2)
+			a.statusSuspended = false
+			a.statusUpdates, a.statusShown = updates, visible
+			a.mu.Unlock()
 			stream, end := context.WithCancel(attach)
-			err = client.Attach(stream, a.attachedStatus(stream))
+			err = client.AttachVisible(stream, &visible, updates, a.attachedStatus(stream))
 			end()
 		}
-		// Only a handoff or shutdown skips the reconnect delay. Cancelling our
-		// own context first would turn every stream failure into a handoff.
+		// A handoff, shutdown or surface transition interrupts the retry delay.
+		// Keep the attachment context intact until failure has been recorded.
+		wake := make(chan bool, 1)
 		a.updateStatus(func() {
+			a.statusUpdates, a.statusShown = wake, a.surfaceVisibleLocked()
+			a.statusSuspended = false
+			if a.connected || attach.Err() != nil {
+				delay = 0
+			}
+			delay = nextAttachDelay(delay, a.statusShown)
 			if attach.Err() == nil {
 				if a.connected {
 					a.resetEngineLocked()
@@ -258,7 +289,8 @@ func (a *App) connectLoop() {
 		})
 		select {
 		case <-attach.Done():
-		case <-time.After(2 * time.Second):
+		case <-wake:
+		case <-time.After(delay):
 		}
 		stop()
 	}
@@ -312,6 +344,7 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 	var asking string
 	var reloadNets bool
 	var promotedChanged bool
+	var syncSessions, watchChanged bool
 	var accepted bool
 	a.updateStatus(func() {
 		if ctx.Err() != nil {
@@ -324,6 +357,14 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 		identityChanged := a.status != nil && (a.status.DeviceID != st.DeviceID || a.status.Persistence != st.Persistence)
 		reconnected := !a.connected || (a.status != nil && !st.Started.IsZero() && !a.status.Started.Equal(st.Started)) || identityChanged
 		prev := a.status
+		watchChanged = reconnected || prev == nil || prev.Protected != st.Protected
+		syncSessions = a.mobile != nil || len(a.viewers) > 0 || len(a.closed) > 0
+		for _, s := range st.Sessions {
+			if s.Role == "controller" && s.State == "connected" {
+				syncSessions = true
+				break
+			}
+		}
 		if reconnected {
 			a.resetEngineLocked()
 			prev = nil
@@ -350,9 +391,15 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 	if !accepted {
 		return false
 	}
+	if watchChanged {
+		a.homeVisibilityChanged()
+	}
 	if asking != "" {
 		go a.notify("request", L.RequestTitle(formatDeviceID(asking)), L.RequestNotify())
 		go a.Focus()
+	}
+	if !syncSessions && !promotedChanged && !reloadNets {
+		return true
 	}
 	// The connections' tabs follow the sessions (main thread), with or
 	// without the main window.
@@ -363,7 +410,9 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 		if reloadNets {
 			a.bumpUI()
 		}
-		a.syncViewers()
+		if syncSessions {
+			a.syncViewers()
+		}
 		if runtime.GOOS == "android" {
 			a.mobileSyncSessions()
 		}
@@ -374,7 +423,12 @@ func (a *App) acceptStatus(ctx context.Context, st *localapi.Status) bool {
 // resetEngineLocked retires requests and private UI state owned by an old engine.
 // Notes: callers hold a.mu. A password serial and request IDs can repeat across engines.
 func (a *App) resetEngineLocked() {
+	if a.probeCancel != nil {
+		a.probeCancel()
+		a.probeCancel = nil
+	}
 	a.engineGen++
+	a.watch.sent, a.watch.at, a.probedAt = lease{}, time.Time{}, time.Time{}
 	a.password, a.passwordFor, a.showPassword = "", 0, false
 	a.net, a.keys, a.access = netState{}, keysState{}, accessForm{}
 	a.grants = make(map[uint64][]string)

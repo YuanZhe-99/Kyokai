@@ -144,8 +144,11 @@ const (
 
 // Request is one line from a client.
 type Request struct {
-	Version int         `json:"version"`
-	Type    RequestType `json:"type"`
+	// StatusVisible opts session.attach into visibility updates. Omission means visible.
+	StatusVisible     *bool       `json:"status_visible,omitempty"`
+	VisibilityChanges <-chan bool `json:"-"`
+	Version           int         `json:"version"`
+	Type              RequestType `json:"type"`
 	// Network carries the settings of RequestNetworkSet.
 	Network *NetworkSettings `json:"network,omitempty"`
 	// Profile is the network RequestNetworkProfileSet adds or changes, or
@@ -767,6 +770,7 @@ type AssistantNetwork struct {
 
 // AssistantPeer describes one remote device visible through EasyTier MyGo.
 type AssistantPeer struct {
+	Verified     bool     `json:"verified,omitempty"` // Unexpired service probe, independent of application authentication.
 	NodeID       string   `json:"node_id"`
 	LegacyID     string   `json:"legacy_id,omitempty"`
 	DisplayName  string   `json:"display_name,omitempty"`
@@ -895,7 +899,8 @@ type NetworkState struct {
 // so route selectors can present both channels independently while
 // NetworkStatus.Devices keeps a single deduplicated summary per peer.
 type ChannelPath struct {
-	Path        string `json:"path"` // "direct" or "relay"
+	Verified    bool   `json:"verified,omitempty"` // Discovery alone does not establish service reachability.
+	Path        string `json:"path"`               // "direct" or "relay"
 	LatencyMS   int    `json:"latency_ms"`
 	NetworkKind string `json:"network_kind,omitempty"` // "easytier" or "tailscale" for Assistant
 	LAN         bool   `json:"lan,omitempty"`
@@ -940,7 +945,8 @@ type NetworkDevice struct {
 // Status is the engine's state: product and ABI version, the device
 // identity and how secrets are kept. It never holds a secret.
 type Status struct {
-	Version string `json:"version"`
+	SupportsVisibility bool   `json:"supports_visibility,omitempty"`
+	Version            string `json:"version"`
 	// Build is the engine's build within its version (version.Build).
 	Build string `json:"build,omitempty"`
 	ABI   int    `json:"abi"`
@@ -1094,14 +1100,34 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 // the engine goes away, or fn returns an error.
 // Returns: the reason the session ended.
 func (c *Client) Attach(ctx context.Context, fn func(*Status) error) error {
+	return c.AttachVisible(ctx, nil, nil, fn)
+}
+
+// AttachVisible keeps admission and session ownership attached across visibility changes.
+// Only peers advertising support receive further NDJSON boolean lines.
+// For opted-in clients Timeout covers dialing through the first status only.
+func (c *Client) AttachVisible(ctx context.Context, visible *bool, changes <-chan bool, fn func(*Status) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var setup *time.Timer
+	if visible != nil && c.Timeout > 0 {
+		setup = time.AfterFunc(c.Timeout, func() { cancel(context.DeadlineExceeded) })
+		defer setup.Stop()
+	}
 	conn, err := c.dial(ctx)
 	if err != nil {
+		if visible != nil && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		return err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if err := writeRequest(conn, Request{Type: RequestSessionAttach}); err != nil {
+	if err := writeRequest(conn, Request{Type: RequestSessionAttach, StatusVisible: visible}); err != nil {
+		if visible != nil && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		return err
 	}
 	r := bufio.NewReaderSize(readConn(ctx, conn, attachEOFProbe), maxResponseSize)
@@ -1109,16 +1135,50 @@ func (c *Client) Attach(ctx context.Context, fn func(*Status) error) error {
 		resp, err := readResponse(r)
 		if err != nil {
 			if ctx.Err() != nil {
+				if visible != nil {
+					return context.Cause(ctx)
+				}
 				return ctx.Err()
 			}
 			return err
 		}
 		if resp.Status != nil {
+			if setup != nil {
+				if !setup.Stop() {
+					return context.DeadlineExceeded
+				}
+				setup = nil
+			}
+			if visible != nil && changes != nil && resp.Status.SupportsVisibility {
+				go func(updates <-chan bool) {
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case v, ok := <-updates:
+							if !ok {
+								return
+							}
+							if writeVisibility(conn, v) != nil {
+								_ = conn.Close()
+								return
+							}
+						}
+					}
+				}(changes)
+				changes = nil
+			}
 			if err := fn(resp.Status); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// writeVisibility bounds writes even if the attached server stops reading.
+func writeVisibility(conn net.Conn, visible bool) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return json.NewEncoder(conn).Encode(visible)
 }
 
 // dial connects to the engine and, for a socket RequireServer names,

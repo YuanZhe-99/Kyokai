@@ -110,7 +110,7 @@ func pickRows(kind, query string, ownKvm bool, rows []deviceRow, watched map[str
 		switch {
 		case r.session != nil && r.session.State == "connected":
 			row.note, row.dot = L.CardConnected(), success
-		case on && path.Path == "direct":
+		case on && path.Path != "relay":
 			row.note, row.dot = networkPathNote(path), success
 		case on:
 			row.note, row.dot = networkPathNote(path), warning
@@ -241,8 +241,10 @@ func (a *App) pickerView(at string, anchor ui.Element) {
 				}
 			}
 			online := map[string]localapi.NetworkDevice{}
-			for _, d := range st.Network.Devices {
-				online[d.DeviceID] = d
+			for _, r := range rows {
+				if path, ok := deviceRouteContext(st, r).onlinePath(r, now); ok {
+					online[r.id] = path
+				}
 			}
 			others := networkOthers(st.Network.Networks, rows, st.DeviceID)
 			a.mu.Unlock()

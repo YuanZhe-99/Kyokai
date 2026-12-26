@@ -68,6 +68,8 @@ macOS 应用包在 `Contents/Resources/bin` 内自带 `Kyokai Helper.app`（`com
 
 应用自更新仅替换应用程序目录，不直接覆盖助手的受保护副本。当图形界面附着到版本落后（旧版本或不同 VCS `build` 号）的助手且当前无活动会话时，界面会自动请求签名更新（`helper.update`）而无需弹窗；**设置 › 运行方式**也提供手动**更新**按钮。
 
+自动安装应用更新需先连接引擎。替换文件期间，界面暂停重连自身启动的子引擎。独立安装的助手服务保留附着关系与准入策略。安装失败后，原连接循环恢复。正常重试从 2 秒开始，隐藏时逐步延长至最多 30 秒，可见性变化可提前结束等待。
+
 - **Windows 与 Linux**：签名发布版在链接时置位 `internal/bundlesig.RequireSigned`、内置 `release.pub`（Ed25519；配置 `release.pqpub` 后同步启用 ML-DSA-65 混合双签），并在 `kyokai-svc` 同目录附带 `bundle.json` 与 `bundle.sig`（及可选 `bundle.pqsig`）。收到 `helper.update` 后，助手仅从安装时记录的本地 `app_dir` **单次读取**组件包，校验签名、平台与架构匹配、不降级（同版本重建须具不同构建号）及全部必需文件的 SHA-256，在打开的目录句柄下暂存这批已校验字节，事务性地替换运行文件（重命名失败时逆序回滚）并退出交由服务管理器重启新版本。未签名开发构建需要显式管理员授权提示。
 - **macOS**：助手先将记录的 `app_dir` 中 `Kyokai Helper.app` 复制至 root 独占暂存目录（清除 ACL 与扩展属性），使用 `codesign --verify --deep --strict` 按已安装副本的指定要求（同一包 ID 与 Team ID）校验代码签名并确认不降级，再原子替换并重启守护进程与代理。临时（ad-hoc）签名无法满足指定要求，须经管理员弹窗更新。
 

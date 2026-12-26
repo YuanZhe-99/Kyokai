@@ -36,10 +36,9 @@ type Host interface {
 	// Decoders enumerates the H.264 and HEVC MediaCodec decoders available
 	// on this device, hardware first.
 	Decoders() []DecoderCap
-	// SetSessions starts, updates or stops (when text is "") the ongoing
-	// foreground service and partial wake lock that keep open sessions
-	// alive in the background.
-	SetSessions(text string)
+	// SetSessions confirms foreground service and wake lock ownership, or their
+	// release for empty text. A pending start or stale generation returns false.
+	SetSessions(text string, generation int64) bool
 	// ClipboardImage reads an image from the Android clipboard when its
 	// URI+timestamp mark differs from unless, returning the mark and PNG
 	// bytes (empty PNG when unchanged or not an image).

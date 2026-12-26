@@ -99,8 +99,9 @@ func TestNewPQKeyPair(t *testing.T) {
 			t.Fatalf("fingerprint=%q kind=%q", fp, kind)
 		}
 		if pass == "" {
-			if !strings.HasPrefix(text, "-----BEGIN PRIVATE KEY-----\n") {
-				t.Fatalf("unencrypted ML-DSA-65 should use standard PKCS#8 PRIVATE KEY, got: %.60q", text)
+			block, rest := pem.Decode([]byte(text))
+			if block == nil || block.Type != "PRIVATE KEY" || len(block.Bytes) == 0 || len(rest) != 0 {
+				t.Fatal("unexpected unencrypted key container")
 			}
 			if strings.Contains(text, "Comment:") {
 				t.Fatalf("PKCS#8 PEM should not include legacy Comment header")
