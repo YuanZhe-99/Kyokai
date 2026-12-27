@@ -122,11 +122,7 @@ func (a *App) setTermLook(device string, l TermLook) {
 // device's form, each choice first offers the default, which it words.
 // onChange runs with the updated look whenever the user changes a field.
 func termLookForm(key string, l TermLook, base *TermLook, row func(id, title string, control func()), onChange func(TermLook)) {
-	// A device's form, in the files panel, takes the panel's width.
-	fieldWidth := style.Width(termFieldW)
-	if base != nil {
-		fieldWidth = style.Width(style.Fill)
-	}
+	fieldWidth := style.Width(style.Fill)
 	// pick is a choice of values worded by labels: def is the value a zero
 	// field means in the default; a device's form adds the default first,
 	// worded by its value from.

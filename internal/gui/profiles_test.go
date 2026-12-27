@@ -422,7 +422,7 @@ func TestDisplayProfileViewsRender(t *testing.T) {
 	if !ttSettings.HasText("Three 2+1") || !ttSettings.HasText("Split + Window") {
 		t.Fatal("expected saved profiles listed on Settings page")
 	}
-	if !ttSettings.HasText(L.ProfilesDefaultFor("1")) {
+	if !ttSettings.HasText(L.ProfilesDefaultFor(1)) {
 		t.Fatal("expected default device count badge")
 	}
 	saveTestShot(t, "profiles-settings", ttSettings.Image())

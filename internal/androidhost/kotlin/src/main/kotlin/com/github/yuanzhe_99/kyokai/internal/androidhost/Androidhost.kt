@@ -107,10 +107,10 @@ private class AndroidHost : Host {
     override fun decoders(): List<DecoderCap> = CodecProbe.decodable()
 
     /** Returns the result of applying this generation on Android's main thread. */
-    override fun setSessions(text: String, generation: Long): Boolean =
+    override fun setSessions(text: String, channel: String, generation: Long): Boolean =
         Native.onMain {
             val ctx = Native.context
-            val applied = SessionService.update(text, generation)
+            val applied = SessionService.update(text, channel, generation)
             if (applied && text.isNotEmpty() && !askedNotificationPerm && Build.VERSION.SDK_INT >= 33) {
                 askedNotificationPerm = true
                 mainHandler.postDelayed({
@@ -684,7 +684,7 @@ internal class SessionLease<T : Any>(
     private val now: () -> Long,
     private val start: () -> Boolean,
     private val cancel: () -> Unit,
-    private val promote: (T, String, Long) -> Unit,
+    private val promote: (T, String, String, Long) -> Unit,
     private val release: (T) -> Unit,
     private val stop: (T) -> Unit,
 ) {
@@ -695,6 +695,7 @@ internal class SessionLease<T : Any>(
 
     private var generation = Long.MIN_VALUE
     private var requested = ""
+    private var channel = ""
     private var deadline = 0L
     private var pendingUntil: Long? = null
     private var running: T? = null
@@ -703,13 +704,14 @@ internal class SessionLease<T : Any>(
     private val unreleased = mutableSetOf<T>()
 
     /** Accepts each process generation once, including failed attempts and stops. */
-    fun update(text: String, next: Long): Boolean {
+    fun update(text: String, next: Long, label: String = ""): Boolean {
         if (next <= generation) return false
         generation = next
         if (text.isEmpty()) return clear()
         if (exiting) return false
         val time = now()
         requested = text
+        channel = label
         deadline = time + LEASE_MS
         if (!retryCleanup()) return false
         running?.let { return applyDemand(it) }
@@ -732,7 +734,7 @@ internal class SessionLease<T : Any>(
     private fun applyDemand(owner: T): Boolean {
         val remaining = deadline - now()
         if (!exiting && requested.isNotEmpty() && remaining > 0 &&
-            runCatching { promote(owner, requested, remaining) }.isSuccess
+            runCatching { promote(owner, requested, channel, remaining) }.isSuccess
         ) return true
         clear()
         return false
@@ -772,6 +774,7 @@ internal class SessionLease<T : Any>(
     /** Cancels outstanding starts and invalidates demand before calling Android. */
     private fun clear(): Boolean {
         requested = ""
+        channel = ""
         running?.let {
             running = null
             stopping = it
@@ -804,8 +807,8 @@ class SessionService : Service() {
     }
 
     /** Confirms every renewal only after promotion, lock acquisition and expiry scheduling. */
-    private fun applyDemand(text: String, remaining: Long) {
-        val notification = buildNotification(this, text)
+    private fun applyDemand(text: String, channel: String, remaining: Long) {
+        val notification = buildNotification(this, text, channel)
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -876,12 +879,14 @@ class SessionService : Service() {
             stop = SessionService::finishService,
         )
 
-        private fun buildNotification(context: Context, text: String): Notification {
+        private fun buildNotification(context: Context, text: String, label: String): Notification {
             val manager = context.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "Open sessions", NotificationManager.IMPORTANCE_LOW)
-                )
+            // Keep user-selected notification settings when changing the app language.
+            val channel = manager.getNotificationChannel(CHANNEL)
+            if (channel == null || channel.name.toString() != label) {
+                val updated = channel ?: NotificationChannel(CHANNEL, label, NotificationManager.IMPORTANCE_LOW)
+                updated.name = label
+                manager.createNotificationChannel(updated)
             }
             val open = PendingIntent.getActivity(
                 context,
@@ -891,7 +896,7 @@ class SessionService : Service() {
             )
             return Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_kyokai)
-                .setContentTitle("Kyokai")
+                .setContentTitle("Kyokai · $label")
                 .setContentText(text)
                 .setContentIntent(open)
                 .setOngoing(true)
@@ -899,7 +904,7 @@ class SessionService : Service() {
         }
 
         /** Applies Go's process-wide generation on the main thread. */
-        fun update(text: String, generation: Long): Boolean = lease.update(text, generation)
+        fun update(text: String, channel: String, generation: Long): Boolean = lease.update(text, generation, channel)
 
         /** Stops the service even when Go has no newer generation to send. */
         fun forceStop() = lease.forceStop()
@@ -1147,8 +1152,8 @@ private class PostureWatcher(
                     }
                     vert != null -> {
                         foldHalf = vert.state == FoldingFeature.State.HALF_OPENED
-                        foldTop = 0L
-                        foldBottom = 0L
+                        foldTop = vert.bounds.left.toLong()
+                        foldBottom = vert.bounds.right.toLong()
                         foldOrientation = "vertical"
                     }
                     else -> {

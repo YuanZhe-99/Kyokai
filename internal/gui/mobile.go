@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -104,6 +103,7 @@ type mobileState struct {
 	clipReading       bool
 	clipNext          *mobileClipRead
 	serviceDemand     string
+	serviceChannel    string
 	serviceGeneration int64
 	serviceSnapshot   uint64
 	serviceRefresh    bool
@@ -258,8 +258,9 @@ func mobileCacheDir(native string) string {
 // initMobile creates the controller state and subscribes to the native host once.
 func (a *App) initMobile() {
 	ms := &mobileState{
-		views: map[string]*mobileViewerUI{},
-		terms: map[string]*mobileTermSession{},
+		settingsPage: mobSetAppearance,
+		views:        map[string]*mobileViewerUI{},
+		terms:        map[string]*mobileTermSession{},
 	}
 	ms.ensureSigs()
 	ms.statusGate.SetVisible(true, nil)
@@ -766,7 +767,7 @@ func collectShareFiles(paths []string) []string {
 }
 
 // mobileKeepAwake keeps the screen on while viewing a remote session; tests replace it.
-var mobileKeepAwake = func() func() { return mygo.Power.KeepAwake("Remote session", true) }
+var mobileKeepAwake = func() func() { return mygo.Power.KeepAwake(L.MobileOpenSessions(), true) }
 
 // sessionSequence orders requests across all GUI instances sharing the Android service.
 var sessionSequence atomic.Int64
@@ -784,6 +785,7 @@ func (ms *mobileState) stopServiceRenewal() {
 		ms.serviceRenew = nil
 	}
 	ms.serviceDemand = ""
+	ms.serviceChannel = ""
 	ms.serviceGeneration = 0
 	ms.serviceSnapshot++
 	ms.serviceRefresh = false
@@ -814,6 +816,16 @@ func (a *App) sessionReceipt(ms *mobileState, generation int64, ok bool) {
 			a.later(func() { a.refreshSessionDemand(true, generation) })
 		}
 	})
+}
+
+// sessionNotice keeps the channel label independent of all remote names.
+// The Android service interprets an empty string as a request to stop.
+func sessionNotice(keep bool, titles []string) (text, channel string) {
+	if !keep || len(titles) == 0 {
+		return "", ""
+	}
+	channel = L.MobileOpenSessions()
+	return cmp.Or(strings.Join(titles, ", "), channel), channel
 }
 
 // syncMobileDemand renews only live sessions even when no new engine status arrives.
@@ -849,16 +861,10 @@ func (a *App) refreshSessionDemand(renew bool, expected int64) {
 	visible := a.visible
 	viewing := active && visible
 	quitting := a.quitting
-	var text string
-	if keep && len(titles) > 0 {
-		text = strings.Join(titles, ", ")
-		if text == "" {
-			text = fmt.Sprintf("%d active session(s)", len(titles))
-		}
-	}
+	text, channel := sessionNotice(keep, titles)
 	var svcHost androidhost.Host
 	var generation int64
-	changed := text != ms.serviceDemand
+	changed := text != ms.serviceDemand || channel != ms.serviceChannel
 	if !quitting && ms.host != nil && (changed || renew && (text != "" || before != 0 && !ms.serviceConfirmed)) {
 		if ms.serviceRenew != nil {
 			ms.serviceRenew.Stop()
@@ -870,6 +876,7 @@ func (a *App) refreshSessionDemand(renew bool, expected int64) {
 		generation = sessionSequence.Add(1)
 		ms.serviceGeneration = generation
 		ms.serviceDemand = text
+		ms.serviceChannel = channel
 		ms.serviceConfirmed = false
 		svcHost = ms.host
 	}
@@ -886,7 +893,7 @@ func (a *App) refreshSessionDemand(renew bool, expected int64) {
 	a.mu.Unlock()
 
 	if svcHost != nil {
-		ok := svcHost.SetSessions(text, generation)
+		ok := svcHost.SetSessions(text, channel, generation)
 		a.sessionReceipt(ms, generation, ok)
 	}
 	a.syncFront()

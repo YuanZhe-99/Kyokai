@@ -40,7 +40,7 @@
 | 软硬件采集与编解码容错 | 被控端完成桌面采集（DXGI/GDI、ScreenCaptureKit、X11 MIT-SHM、Wayland PipeWire）、协商软硬件编码（H.264、HEVC、VP9、AV1、VP8、4:4:4），并在熄屏或硬件编码运行时故障后自动恢复。 | `video::tests`、`soft::tests`、`mf::tests`、`vt::tests`、`va::tests`、`ff::tests`、双机实测 |
 | 持续积压下的画面更新（[实时查看器播放](gui.md#实时查看器播放)） | 单屏与多屏在持续 1 帧积压下按序解码参考帧的同时仍规律提交可见位图，合并主线程帧回调，并在流切换期间保持可见 NV12 平面不被提前改写。 | `TestViewerContinuousBacklog`（`KYOKAI_TEST_LONG_SESSION=1` 扩展长测）、`TestViewerFramePosts`、`TestViewerStreamChangeKeepsVisiblePlanes`、`TestViewerPacketReuseAfterBurst` |
 | 控制背压、重连清理与 Android 解码容忍 | 恢复隐藏小窗或放大画面在队满时重试画质与刷新且不丢输入；重连清空旧延迟输入并重置恢复计时；Android MediaCodec 偶发空输出不误退软件解码。 | `TestViewerRestoreAfterBackpressure`、`TestViewerRefreshKeepsReferences`、`TestViewerReconnectDrainsInput`、`TestViewerMediaReconnect`、`TestAndroidDecoderStartup` |
-| 多显示器、DPI 映射与虚拟视网膜 | 多屏选择、同屏画布、多显示器 Profile、跨小窗拖拽、坐标缩放及 macOS `CGVirtualDisplay` 虚拟视网膜模式准确工作并在断连时释放资源。 | `input::tests`、`display_mode::tests`、`TestMultiDisplayLayoutEngine`、`TestDesktopMultiDisplayViewAndInput`、`TestViewerRetinaScale`、`TestDisplayProfileAddButtonClickAndEditorDrag` |
+| 多显示器、DPI 映射与虚拟视网膜 | 多屏选择、同屏画布、多显示器配置、跨小窗拖拽、坐标缩放及 macOS `CGVirtualDisplay` 虚拟视网膜模式准确工作并在断连时释放资源。 | `input::tests`、`display_mode::tests`、`TestMultiDisplayLayoutEngine`、`TestDesktopMultiDisplayViewAndInput`、`TestViewerRetinaScale`、`TestDisplayProfileAddButtonClickAndEditorDrag` |
 | 输入活性与绝不重放 | 反向控制链路停顿时即使持续收到画面也暂停输入；恢复后对齐按下状态，绝不重放过期按键或文本。 | `session::tests`、`input::tests`、双机输入实测 |
 
 ## 剪贴板与文件
@@ -63,7 +63,8 @@
 |---|---|---|
 | 默认安全姿态与干净退出 | 默认无自启、无后台服务、无 TUN、无无人值守；退出界面即停止用户引擎并释放会话与资源。 | `scripts/smoke.sh user`、`TestDecideClose` |
 | 特权助手与存储迁移 | 切换模式在清空源端前严格核验对端模式相反、构建一致、持久化 `os-store`、设备 ID 与完整公钥指纹；签名更新单次校验后暂存替换；自停用要求连续两次确认安装路径缺失。 | `internal/localapi` `MoveStore` 测试、`internal/helper` 更新与自停用测试、`internal/engine` 切换测试（`TestNativeStoreRoundTrip`、`TestNativeClearFailure`）、实机提权安装卸载测试 |
-| 移动控制端输入与自适应布局 | 画面重定向、旋转、遮罩浮层与 RDP/VNC 重连向旧目标释放按下键鼠且不重放到新目标；悬浮底栏、侧边栏、预测式返回、折叠屏笔记本模式与后台省电在各尺寸与语言下稳定工作。 | `TestMobileCompactSettingsDrilldownAndSessionOrder`、`TestMobileServiceReconnect`、`TestMobileInputLifetime`、`TestTouchpadRetarget`、`TestMobileDeferredInput`、`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`、`TestMobileModalAndWideBack`、`TestMobilePredictiveBack`、`TestMobileBackgroundPowerSavingDefault`、`TestMobileTaskRemovedStopsEngineAndSessions` |
+| 桌面设置 | 设置面板沿用主窗口三键位置，点击面板外侧保留草稿，窄窗可搜索会话设置和旧名称。 | `TestSettingsCaptionPositions`、`TestCompactSettingsDirectory`、`TestSessionSettingsSearch` |
+| 移动控制端输入与自适应布局 | 画面重定向、旋转、遮罩浮层与 RDP/VNC 重连向旧目标释放按下键鼠且不重放到新目标；悬浮底栏、侧边栏、预测式返回、折叠屏笔记本模式与后台省电在各尺寸与语言下稳定工作。 | `TestMobileSplitHinge`、`TestSessionNoticeMetadata`、`TestMobileCompactSettingsDrilldownAndSessionOrder`、`TestMobileServiceReconnect`、`TestMobileInputLifetime`、`TestTouchpadRetarget`、`TestMobileDeferredInput`、`TestMobileKeyboardMutualExclusionAndOverlayTouchBlock`、`TestMobileModalAndWideBack`、`TestMobilePredictiveBack`、`TestMobileBackgroundPowerSavingDefault`、`TestMobileTaskRemovedStopsEngineAndSessions` |
 
 ## 构建与发布
 

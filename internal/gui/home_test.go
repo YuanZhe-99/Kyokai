@@ -282,7 +282,7 @@ func TestHomePaneWidths(t *testing.T) {
 			a := demoApp(t)
 			demoHome(a)
 			view := func() { a.pageView(pageHome) }
-			anchor := L.HomeThisDevice()
+			anchor := L.SidebarNew()
 			if name == "status" {
 				view = (&statusTab{app: a, device: "657365333"}).view
 				anchor = "Studio Mac"
@@ -304,7 +304,7 @@ func TestHomePaneWidths(t *testing.T) {
 					t.Errorf("pane %v, heading x=%v, want %v", w, r.X, want)
 				}
 				if name == "home" {
-					other, found := tt.Find(L.SidebarNew())
+					other, found := tt.Find(L.HomeThisDevice())
 					if !found || (other.X > r.X+1) != (w-48 >= homeTwoColumnsW) {
 						t.Errorf("pane %v, headings %+v and %+v", w, r, other)
 					}

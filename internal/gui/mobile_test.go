@@ -21,6 +21,26 @@ import (
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
+// TestSessionNoticeMetadata keeps remote titles out of the channel label and
+// stops the foreground service when a user opts out or all sessions end.
+func TestSessionNoticeMetadata(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	titles := []string{"Desk\nLab", "Terminal"}
+	if text, channel := sessionNotice(false, titles); text != "" || channel != "" {
+		t.Fatal("disabled service has a notice")
+	}
+	if text, channel := sessionNotice(true, nil); text != "" || channel != "" {
+		t.Fatal("inactive demand would keep the service running")
+	}
+	for _, lang := range preferenceLanguages() {
+		i18n.SetLocaleFunc(func() string { return lang })
+		body, channel := sessionNotice(true, titles)
+		if channel == "" || channel != L.MobileOpenSessions() || body != strings.Join(titles, ", ") {
+			t.Errorf("%s notice mixed channel and session names", lang)
+		}
+	}
+}
+
 // TestMobileInputLifetime exercises real key, native pointer and navigation events on a mounted stage.
 func TestMobileInputLifetime(t *testing.T) {
 	stubMobileKeepAwake(t)
@@ -375,6 +395,23 @@ func TestMobileCacheScope(t *testing.T) {
 	}
 }
 
+// TestMobileSplitHinge covers both rail placements, high-density screens and
+// a stale fold outside the current window during a rotation.
+func TestMobileSplitHinge(t *testing.T) {
+	for _, tc := range []struct {
+		x, scale    float32
+		start, end  int
+		master, gap float32
+	}{
+		{0, 1, 448, 456, 448, 8}, {89, 2, 896, 912, 359, 8}, {89, 2, 896, 896, 359, 1}, {0, 1, 940, 960, 296, 1}, {0, 2, 0, 0, 296, 1},
+	} {
+		w, gap := mobileSplitWidths(ui.Rect{X: tc.x, W: 800}, tc.scale, tc.start, tc.end, 296, .43)
+		if w != tc.master || gap != tc.gap {
+			t.Errorf("split %+v produced %v + %v", tc, w, gap)
+		}
+	}
+}
+
 // TestMobileAdaptiveInsets follows the same screen across IME and hinge transitions.
 func TestMobileAdaptiveInsets(t *testing.T) {
 	a := demoApp(t)
@@ -390,10 +427,12 @@ func TestMobileAdaptiveInsets(t *testing.T) {
 	defer tt.Close()
 	tt.SetReduceMotion(true)
 	tt.Frame()
-	tt.SetInsets(0, 0, 120, 0)
-	tt.Frame()
-	if inset != 16 {
-		t.Errorf("keyboard at 120dp reserves %v, want 16", inset)
+	for _, tc := range []struct{ bottom, want float32 }{{119, 92}, {120, 16}, {121, 16}} {
+		tt.SetInsets(0, 0, tc.bottom, 0)
+		tt.Frame()
+		if inset != tc.want {
+			t.Errorf("inset %v reserves %v, want %v", tc.bottom, inset, tc.want)
+		}
 	}
 	tt.SetInsets(0, 0, 24, 0)
 	tt.Resize(620, 990)
@@ -1325,7 +1364,7 @@ type fakeAndroidHost struct {
 	sessions []string
 }
 
-func (f *fakeAndroidHost) SetSessions(text string, _ int64) bool {
+func (f *fakeAndroidHost) SetSessions(text, _ string, _ int64) bool {
 	f.mu.Lock()
 	f.sessions = append(f.sessions, text)
 	f.mu.Unlock()
@@ -2131,7 +2170,7 @@ func (m *mockTouchHost) SetTouchBounds(capture bool, _, _, _, _, _, _, _, _, ex1
 	m.mu.Unlock()
 }
 
-func (m *mockTouchHost) SetSessions(string, int64) bool { return true }
+func (m *mockTouchHost) SetSessions(string, string, int64) bool { return true }
 
 // ClipboardImage keeps foreground tests away from the system clipboard.
 func (m *mockTouchHost) ClipboardImage(string) androidhost.ClipImage { return androidhost.ClipImage{} }

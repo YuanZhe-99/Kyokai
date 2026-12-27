@@ -20,7 +20,7 @@ type receiptHost struct {
 }
 
 // SetSessions records the command and checks that retries carry a fresh generation.
-func (h *receiptHost) SetSessions(text string, generation int64) bool {
+func (h *receiptHost) SetSessions(text, _ string, generation int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if generation <= h.last {

@@ -63,7 +63,7 @@
 | 无人值守时提供固定密码或授权密钥 | 在密码授权范围内放行（见[无人值守访问](#无人值守访问)） |
 | 提供已停用槽位的密码 | 视作密码错误拒绝（`password`） |
 
-**设置 › 访问**配置 `password_mode`（`temporary`、`permanent`、`both` 或 `none`，默认 `both`）、**无需确认即可连接**（默认开启）以及**密码正确时**的各项权限开关（默认开启 `view-screen`、`control-input`、`clipboard`、`files`、`hear-sound` 与 `see-status`，默认关闭 `use-ssh`、`use-rdp`、`use-vnc` 与 `use-nanokvm`）。`password_grants_known` 记录已显式配置过的权限集合，使版本升级引入的新权限获得安全默认值。
+**设置 › 访问**配置 `password_mode`（`temporary`、`permanent`、`both` 或 `none`，默认 `both`）、**无需确认即可连接**（默认开启）以及**无需确认的权限**的各项权限开关（默认开启 `view-screen`、`control-input`、`clipboard`、`files`、`hear-sound` 与 `see-status`，默认关闭 `use-ssh`、`use-rdp`、`use-vnc` 与 `use-nanokvm`）。开启无需确认的访问或增加权限时，桌面端先列出变更后的全部权限。若确认期间设备、访问策略或引擎发生变化，本次操作作废。`password_grants_known` 记录已显式配置过的权限集合，使版本升级引入的新权限获得安全默认值。
 
 ## 被控端确认
 

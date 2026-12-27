@@ -64,6 +64,7 @@ helper_bundle() {
 </plist>
 PLIST
 	mkdir -p "$contents/Resources"
+	cp -R resources/darwin/*.lproj "$contents/Resources/"
 	iconset=$(mktemp -d)/icon.iconset
 	mkdir -p "$iconset"
 	for size in 16 32 128 256 512; do

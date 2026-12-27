@@ -15,6 +15,30 @@ import (
 	"github.com/YuanZhe-99/Kyokai/internal/rfb"
 )
 
+// TestGrantReviewScope prevents a pending confirmation from granting access
+// after the host identity, sign-in method or permissions have changed.
+func TestGrantReviewScope(t *testing.T) {
+	st := localapi.Status{DeviceID: "111222333", PasswordMode: "both", PasswordGrants: []string{localapi.PermViewScreen}}
+	r := reviewGrants(&st)
+	if !r.matches(&st) || r.matches(nil) {
+		t.Fatal("approval did not require a current host")
+	}
+	for _, change := range []func(*localapi.Status){
+		func(s *localapi.Status) { s.DeviceID = "222333444" },
+		func(s *localapi.Status) { s.Protected = true },
+		func(s *localapi.Status) { s.WithoutAsking = true },
+		func(s *localapi.Status) { s.PermanentPassword = true },
+		func(s *localapi.Status) { s.PasswordMode = "temporary" },
+		func(s *localapi.Status) { s.PasswordGrants[0] = localapi.PermControlInput },
+	} {
+		changed := st
+		change(&changed)
+		if r.matches(&changed) {
+			t.Fatal("stale approval still authorizes access")
+		}
+	}
+}
+
 // okEngine answers every request with OK.
 type okEngine struct{}
 

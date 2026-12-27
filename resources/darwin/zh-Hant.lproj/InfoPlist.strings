@@ -1,0 +1,3 @@
+"NSLocalNetworkUsageDescription" = "鏡界需要透過區域網路直接連線到你的其他裝置。";
+"NSCameraUsageDescription" = "鏡界會將你選取的 NanoKVM USB 擷取卡畫面分享給你授權的裝置。";
+"NSMicrophoneUsageDescription" = "鏡界會將你選取的音訊輸入分享給你允許聆聽這部 Mac 聲音的裝置。";

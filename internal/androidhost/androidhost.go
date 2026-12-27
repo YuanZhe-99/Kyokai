@@ -38,7 +38,8 @@ type Host interface {
 	Decoders() []DecoderCap
 	// SetSessions confirms foreground service and wake lock ownership, or their
 	// release for empty text. A pending start or stale generation returns false.
-	SetSessions(text string, generation int64) bool
+	// The localized channel label is independent of remote device names.
+	SetSessions(text string, channel string, generation int64) bool
 	// ClipboardImage reads an image from the Android clipboard when its
 	// URI+timestamp mark differs from unless, returning the mark and PNG
 	// bytes (empty PNG when unchanged or not an image).
@@ -168,8 +169,8 @@ type Posture struct {
 	// HalfOpened is true when Jetpack Window reports a HALF_OPENED
 	// fold, or a non-vertical hinge sensor is between 30° and 150°.
 	HalfOpened bool
-	// HingeTop, HingeBottom are the fold's vertical bounds in window pixels
-	// (0 when reported by sensor angle alone, in which case split at 50%).
+	// HingeTop and HingeBottom are the fold's start and end in window pixels.
+	// A vertical fold reports left and right. A sensor alone reports zeroes.
 	HingeTop    int
 	HingeBottom int
 	// Angle is the raw hinge angle in degrees (-1 when unavailable).

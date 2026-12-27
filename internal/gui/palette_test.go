@@ -131,4 +131,9 @@ func TestPaletteLeavesKeysAway(t *testing.T) {
 	if a.palette.open {
 		t.Fatal("Ctrl+K on the picture opened search")
 	}
+	tt.Key(ui.Cmd, ui.KeyComma)
+	tt.Frame()
+	if a.settingsOpen {
+		t.Fatal("settings shortcut intercepted a key owned by the remote screen")
+	}
 }

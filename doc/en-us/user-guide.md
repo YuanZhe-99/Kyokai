@@ -27,7 +27,7 @@ To let other devices view or control your Mac, grant **Screen Recording** and **
 
 On desktop, Kyokai opens with a main window and a system tray (or menu bar) icon. Closing the main window keeps Kyokai running in the tray unless you change the close button behavior to **Quit** in **Settings › General**. Kyokai never starts automatically at sign-in unless you enable **Open at login** (which starts silently in the tray by default).
 
-On first launch, an interactive onboarding tour walks through joining a network, connecting, permissions, run modes, and keeping a host awake. Skipping the tour starts in **No privileges** mode with zero administrator prompts; you can replay the tour anytime from **Settings › General › Show the tour again**.
+On first launch, an interactive onboarding tour walks through joining a network, connecting, permissions, run modes, and keeping a host awake. Skipping the tour starts in **No privileges** mode with zero administrator prompts; you can replay the tour anytime from **Settings › About & updates › Help › Show the tour again**.
 
 Desktop installs (except `.deb` and AppImage) support signed in-app updates under **Settings › About & updates**, including optional automatic installation **When the computer is idle** or **Every day at** a chosen hour (only while no session or connection request is active).
 
@@ -86,6 +86,8 @@ Choose **Auto** to consider shared networks, standalone EasyTier, discovered LAN
 
 Enter a Device ID or address under **Connect to a device** on Home, click a device card under **Devices**, click **+** in the navigation bar, or press `Ctrl+K` (`⌘K` on macOS) to search devices, open panes, settings, and actions. Toggle **Others in my networks** on Home to discover other Kyokai devices on your joined networks.
 
+- Press `Ctrl+,` (`⌘,` on macOS) to open Settings. When a remote screen or terminal owns the keyboard, use the Settings button. In a narrow window, select **Settings** at the top of the sheet to open the directory and search.
+
 - **Navigation layout**: Switch between **Top tabs** and **Sidebar** in **Settings › General › Navigation layout**. In Sidebar mode, click **Hide the sidebar** to collapse it to an icon rail (double-click to hide it completely).
 - **Split panes and windows**: Split the main window into up to **4 panes** (**Split right**, **Split down**, or drag a pane onto an edge of another), swap panes inside a group, click **Maximize** to temporarily focus one pane, or drag a pane out (**Open in a window of its own**) and bring it back anytime.
 - **Connection permissions**: By default, a desktop request asks for **See the screen**, **Use the mouse and keyboard**, **Share the clipboard**, **Copy files**, and **Hear sound**. Check **Remember password** to store an encrypted password for future sessions (managed in **Settings › Security & privacy › Saved passwords and keys**).
@@ -97,7 +99,7 @@ The viewer toolbar docks in the pane header (or top tab) when space allows, floa
 - **Display**:
   - Switch between individual host displays or open another display in a separate pane (dragging a window or selection can cross panes of the same host).
   - View multiple host displays together with **All displays** or **Select & arrange displays…** (choose **Host layout**, **Side by side**, **Stacked**, **Grid**, or drag tiles freely; toggle **Allow gaps between displays** as needed).
-  - Create reusable layouts for 2–8 displays in **Settings › Multi-display profiles** and assign a default profile per device or switch profiles live via **Profile** / **Display › Switch profile**.
+  - Create reusable layouts for 2–8 displays in **Settings › Multi-display layouts** and assign a default profile per device or switch profiles live via **Layout** / **Display › Switch layout**.
   - Choose **Fit** or **Original size** (1:1 pixels with **High-DPI (Retina)** on), or enable **Dynamic resize** (with **Virtual Retina display** on macOS hosts, including headless Macs) to match your viewer window's size and DPI automatically.
 - **Quality**:
   - Presets: **Faster** (prioritizes frame rate; can step resolution down under congestion when **Resolution** is **Auto**), **Balanced** (keeps native size), **Sharper** (favors software AV1 then VP9 when **Codec** is **Auto**), or **Custom** (10%–2000%).
@@ -108,7 +110,9 @@ The viewer toolbar docks in the pane header (or top tab) when space allows, floa
   - **Legacy**: Uses standard window key events without a system keyboard grab.
   - **Swap Ctrl and Cmd**: Enabled automatically between macOS and Windows/Linux so familiar copy/paste shortcuts work naturally.
   - Two dots under the **Keyboard** icon indicate grab health (green when active; amber if another app such as Secure Event Input intercepts keys, automatically falling back to Legacy for those keys).
-  - **Relative mouse (3D games)** (under **Actions**): Locks the pointer to send raw relative movement. Press `Ctrl+Alt+Shift+M` (Windows/Linux) or `Control+Option+Shift+M` (macOS)—customizable in **Settings › General**—to release the pointer.
+  - **Session controls** stays on the toolbar when you collapse it. Choose **Release mouse and keyboard** to keep input local until you move the pointer back onto the remote screen. **Disconnect** closes that session.
+
+  - **Relative mouse (3D games)** (under **Actions**): Locks the pointer to send raw relative movement. Press `Ctrl+Alt+Shift+M` (Windows/Linux) or `Control+Option+Shift+M` (macOS)—customizable in **Settings › Sessions and input**—to release the pointer.
 - **Sound, Clipboard, and Files**:
   - **Sound** toggles 48 kHz Opus audio from the host (hosts choose system audio or an input device in **Settings › Access › Sound to share**).
   - **Clipboard** opens the session's clipboard panel to toggle **Share the clipboard with this device** and inspect in-memory history for that pane. When multiple panes are open, only the active front pane exchanges clipboard data. With the `files` permission, copying files or folders (up to 1,000 items / 1 GiB) transfers them automatically for pasting on the other side.
@@ -127,14 +131,14 @@ For known hosts with a saved password or admitted key (and `see-status` enabled 
 Without opening any firewall ports on the host, Kyokai can tunnel directly to the host's loopback **SSH**, **Remote Desktop (RDP)**, and **VNC / Apple Screen Sharing** servers, or connect to a **Sipeed NanoKVM USB** attached to the host.
 
 1. Enable the target OS service on the host (OpenSSH / Remote Login, Windows Remote Desktop / `xrdp`, VNC / macOS Screen Sharing). If a service uses a non-standard port, configure it under **Settings › Access › Ports of this computer's services**.
-2. By default, each service asks the host user for confirmation. To allow unattended or password/key access, toggle its tile under **Settings › Access › With a correct password**.
+2. By default, each service asks the host user for confirmation. To allow unattended or password/key access, turn on **Connect without asking** in **Settings › Access**, then select its tile under **Permissions without confirmation**. Review the full set of permissions before allowing the change.
 3. On the controller, open the service from **Open as**, the device card's icons or `⋯` menu, or the **+** picker.
 
 ### SSH Terminal and Files (SFTP / SCP)
 
 - Sign in with **Key** (your keys stored in Kyokai, never leaving the engine) or **Password**. The server's host key is pinned on first connection; if it changes later, Kyokai blocks sign-in until you explicitly click **Trust the new key**.
 - Press `⌘F` (macOS) or `Ctrl+Shift+F` (Windows/Linux) to search terminal output.
-- Customize default themes (Kyokai or any bundled Ghostty theme), font, size, and cursor in **Settings › General › SSH terminal**, or per device under the **Files** panel's **Settings** tab.
+- Customize default themes (Kyokai or any bundled Ghostty theme), font, size, and cursor in **Settings › Sessions and input › SSH terminal**, or per device under the **Files** panel's **Settings** tab.
 - Click **Files** in an SSH pane header to browse remote directories over **SFTP** (upload via button or drag-and-drop, download, rename, create folder, copy path, open folder in terminal, delete, and track progress in **Transfers**). If a server disables SFTP, the panel falls back to single-file **SCP** transfers by path.
 
 ### Remote Desktop (RDP) and VNC / Apple Screen Sharing
@@ -165,7 +169,7 @@ Kyokai on Android (`arm64-v8a`, Android 8.0+) is a full controller supporting de
 
 In **Settings › Access**:
 - **Ways to sign in**: Independently enable or disable the **Temporary password**, **Permanent password**, and individual **Keys** (`kyokai-mldsa65` post-quantum sign-in keys).
-- **Connect without asking** (on by default): Lets a matching password or authorized key connect immediately with the permissions toggled under **With a correct password** (by default `view-screen`, `control-input`, `clipboard`, `files`, `hear-sound`, and `see-status`; service tunnels are off until enabled). Any request asking for extra permissions—or connecting without a password—prompts you with a confirmation card where you can toggle individual permissions before clicking **Allow** or **Deny**.
+- **Connect without asking** (on by default): Lets a matching password or authorized key connect immediately with the permissions toggled under **Permissions without confirmation** (by default `view-screen`, `control-input`, `clipboard`, `files`, `hear-sound`, and `see-status`; service tunnels are off until enabled). Any request asking for extra permissions—or connecting without a password—prompts you with a confirmation card where you can toggle individual permissions before clicking **Allow** or **Deny**.
 - **Trusted devices & Status watchers**: Review connected devices, status watchers, and previously trusted devices, or click **Remove** to revoke access and end active sessions immediately.
 - **Your keys** (**Settings › Security & privacy**): Generate post-quantum ML-DSA-65 keys for Kyokai sign-in, or import ML-DSA-65 keys (for Kyokai) and RSA (2048-bit+) / ECDSA (P-256/P-384) keys (for SSH).
 

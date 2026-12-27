@@ -11,6 +11,7 @@ private class Fixture {
     var stopFails = false
     var promoteFails = false
     val promotions = mutableListOf<Pair<Any, String>>()
+    val labels = mutableListOf<String>()
     val durations = mutableListOf<Long>()
     val stopped = mutableListOf<Any>()
     val released = mutableListOf<Any>()
@@ -18,8 +19,9 @@ private class Fixture {
         now = { now },
         start = { starts++; accepted },
         cancel = { check(!cancelFails) },
-        promote = { owner, text, duration ->
+        promote = { owner, text, label, duration ->
             check(!promoteFails)
+            labels.add(label)
             promotions.add(owner to text)
             durations.add(duration)
         },
@@ -34,11 +36,13 @@ fun main() {
         val owner = Any()
         check(!lease.update("first", 1))
         now = 500
-        check(!lease.update("latest", 2))
+        check(!lease.update("latest", 2, "new"))
+        check(!lease.update("first", 1, "old"))
         check(!lease.update("", 1) && starts == 1)
         now = 1_500
         lease.started(owner)
         check(promotions.single() == (owner to "latest") && durations.single() == 59_000L)
+        check(labels.single() == "new")
         check(!lease.update("", 2))
         check(lease.update("latest", 3) && promotions.size == 2 && durations.last() == 60_000L)
         releaseFails = true

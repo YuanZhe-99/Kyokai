@@ -315,8 +315,8 @@ func (a *App) watchLoop() {
 	}
 }
 
-// homeView is Home (doc/en-us/gui.md, "Home"): This device and Connect to a
-// device side by side (one above the other in a narrow pane), the privacy
+// homeView is Home (doc/en-us/gui.md, "Home"): Connect to a device first,
+// This device beside it (or below in a narrow pane), the privacy
 // permissions macOS still lacks, then the devices.
 func (a *App) homeView() {
 	a.withEngineReady(func() {
@@ -330,14 +330,14 @@ func (a *App) homeView() {
 				style.Columns(func() style.TrackList {
 					w := boxSize.Get().Width
 					if w == 0 || w >= homeTwoColumnsW {
-						return style.Tracks(style.Fr(5), style.Fr(7))
+						return style.Tracks(style.Fr(7), style.Fr(5))
 					}
 					return style.Repeat(1, style.Fr(1))
 				}),
 			)
 			top.Children(func() {
-				a.thisDeviceCard()
 				a.connectCard()
+				a.thisDeviceCard()
 			})
 			a.permissionsCard()
 			a.devicesSection()
@@ -393,7 +393,7 @@ func (a *App) thisDeviceCard() {
 				iconButton("copy-id", rowCopy, L.ActionCopy(), func() {
 					a.copyText(st.DeviceID)
 					a.update(func() { a.setToast(L.Copied(), false) })
-				})
+				}).Disabled(st.DeviceID == "")
 			})
 			ui.Divider()
 			// With only the permanent password accepted, or neither, the
@@ -534,7 +534,7 @@ func (a *App) connectCard() {
 	}
 
 	homeCard("connect").Style(style.Gap(12)).Children(func() {
-		ui.Text(L.SidebarNew()).Style(style.FontWeight(style.Bold))
+		ui.Text(L.SidebarNew()).Level(1).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.TextInput(target).Placeholder(L.ConnectPlaceholder()).OnSubmit(submit).Key("conn-id").Label(L.ConnectPlaceholder()).
 				Style(style.Grow(1), style.MinWidth(0), style.FontFeatures("tnum")).Disabled(identifying).OnChange(func() {
@@ -545,7 +545,7 @@ func (a *App) connectCard() {
 			})
 			ui.PrimaryButton(L.ActionConnect()).Key("conn-go").Disabled(func() bool { return !isReady() }).OnClick(submit)
 		})
-		// Too narrow for its six segments (a pane beside another, a small
+		// Too narrow for its five segments (a pane beside another, a small
 		// window), Open as is a menu.
 		as := ui.Row().Key("conn-as-row").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Wrap(true))
 		asSize := as.Size()
@@ -666,7 +666,7 @@ func (a *App) devicesSection() {
 		return 0
 	}, a.uiRev)
 
-	ui.Row().Key("devices-head").Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Padding(14, 2, 0, 2)).Children(func() {
+	ui.Row().Key("devices-head").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Center), style.Padding(14, 2, 0, 2)).Children(func() {
 		ui.Text(L.HomeDevices()).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
 		ui.Text(func() string {
 			a.statusRev.Get()
@@ -684,11 +684,19 @@ func (a *App) devicesSection() {
 			p.OthersInNetworks = othersSig.Peek()
 			a.setPrefs(p)
 		})
-		ui.Segmented(filterSig, L.HomeFilterAll(), L.CardOnline()).Key("devices-filter").OnChange(func() {
+		ui.Show(func() bool {
+			a.statusRev.Get()
+			a.prefsRev.Get()
 			a.mu.Lock()
-			a.homeOnline = filterSig.Peek() == 1
-			a.mu.Unlock()
-			a.bumpUI()
+			defer a.mu.Unlock()
+			return a.status != nil && len(deviceRows(a.status, a.prefs)) != 0
+		}, func() {
+			ui.Segmented(filterSig, L.HomeFilterAll(), L.CardOnline()).Key("devices-filter").Label(L.HomeDevices()).OnChange(func() {
+				a.mu.Lock()
+				a.homeOnline = filterSig.Peek() == 1
+				a.mu.Unlock()
+				a.bumpUI()
+			})
 		})
 	})
 
@@ -733,7 +741,11 @@ func (a *App) devicesSection() {
 			rows, known, online, routeCtxs, watched, rings, p, nets, assist, self := filteredRows()
 			now := time.Now()
 			if len(rows) == 0 {
-				ui.Text(L.HomeDevicesNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+				hint := L.HomeDevicesNone()
+				if len(known) > 0 {
+					hint = L.NoMatchingDevices()
+				}
+				ui.Text(hint).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			} else {
 				ui.Box().Key("devices").Style(style.Columns(tracksFn), style.Gap(gap)).Children(func() {
 					for _, r := range rows {

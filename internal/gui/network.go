@@ -310,8 +310,24 @@ func (a *App) networkSummary() {
 					ui.Icon(navNetwork).Style(style.FontSize(20), style.TextColor(col))
 				})
 			}
-			r.row("net-state", state, setting{title: word, about: about}, nil)
+			r.row("net-state", state, setting{title: word, about: about}, func() {
+				ui.Button(L.SettingsIdentity()).Key("net-identity").OnClick(func() {
+					a.showSetting(settingsHit{page: pageSecurity, title: L.HomeDeviceID()})
+				})
+			})
 		})
+	})
+}
+
+// networkDeviceActions keeps the same actions in every discovery source.
+// Discovery supplies an addressable identity only, never permission to sign in.
+func (a *App) networkDeviceActions(key, id string, about localapi.About) {
+	ui.Button(L.ActionConnect()).Key(key + "-connect").Disabled(id == "").OnClick(func() {
+		a.connectDevice(id, "", about)
+	})
+	ui.Button(L.ActionCopy()).Key(key + "-copy").Disabled(id == "").OnClick(func() {
+		a.copyText(id)
+		a.update(func() { a.setToast(L.Copied(), false) })
 	})
 }
 
@@ -464,13 +480,7 @@ func (a *App) assistantSection() {
 							ds.more = L.NetworkDevicesHint()
 						}
 						r.row("as-dev-"+sn.ID+"-"+d.DeviceID, avatarLead(devAbout), ds, func() {
-							ui.Button(L.ActionCopy()).Key("as-dev-copy-" + sn.ID + "-" + d.DeviceID).OnClick(func() {
-								a.copyText(d.DeviceID)
-								a.update(func() { a.setToast(L.Copied(), false) })
-							})
-							ui.Button(L.ActionConnect()).Key("as-dev-connect-" + sn.ID + "-" + d.DeviceID).OnClick(func() {
-								a.connectDevice(d.DeviceID, "", devAbout)
-							})
+							a.networkDeviceActions("as-dev-"+sn.ID+"-"+d.DeviceID, d.DeviceID, devAbout)
 						})
 					}
 				}
@@ -531,13 +541,7 @@ func (a *App) lanDevicesRows(r *rows) {
 				about: assistantDevicePathNote(d),
 			}
 			r.row("lan-dev-"+d.DeviceID, avatarLead(devAbout), ds, func() {
-				ui.Button(L.ActionCopy()).Key("lan-dev-copy-" + d.DeviceID).OnClick(func() {
-					a.copyText(d.DeviceID)
-					a.update(func() { a.setToast(L.Copied(), false) })
-				})
-				ui.Button(L.ActionConnect()).Key("lan-dev-connect-" + d.DeviceID).OnClick(func() {
-					a.connectDevice(d.DeviceID, "", devAbout)
-				})
+				a.networkDeviceActions("lan-dev-"+d.DeviceID, d.DeviceID, devAbout)
 			})
 		}
 	})
@@ -939,13 +943,7 @@ func (a *App) networkRows(r *rows, p localapi.NetworkProfile, busy, first bool) 
 				ds.more = L.NetworkDevicesHint()
 			}
 			r.row("dev-"+p.ID+"-"+d.DeviceID, avatarLead(about), ds, func() {
-				ui.Button(L.ActionCopy()).Key("dev-copy-" + p.ID + "-" + d.DeviceID).OnClick(func() {
-					a.copyText(d.DeviceID)
-					a.update(func() { a.setToast(L.Copied(), false) })
-				})
-				ui.Button(L.ActionConnect()).Key("dev-connect-" + p.ID + "-" + d.DeviceID).OnClick(func() {
-					a.connectDevice(d.DeviceID, "", about)
-				})
+				a.networkDeviceActions("dev-"+p.ID+"-"+d.DeviceID, d.DeviceID, about)
 			})
 		}
 	})

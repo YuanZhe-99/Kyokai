@@ -1368,6 +1368,7 @@ func (sc *screenClient) headBar(s *serviceTab) {
 	s.ensureSigs()
 	ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
 		ui.Toolbar(func() { sc.barControls(s) }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
+		sessionMenu(s.app, s, false)
 	})
 }
 
@@ -1438,11 +1439,13 @@ func (sc *screenClient) toolbar(s *serviceTab, stageSize ui.Reader[ui.Size]) {
 					ui.Icon(barGrip).Style(style.Width(barIconSize), style.Height(barIconSize), style.TextColor(style.Palette.TextMuted), style.Cursor(style.CursorGrab)).Tooltip(L.ViewerMoveBar())
 					if !folded {
 						ui.Toolbar(func() { sc.barControls(s) }).Label(L.ViewerToolbar()).Style(style.Shrink(1), style.MinWidth(0), style.Padding(0))
+						sessionMenu(s.app, s, false)
 						flatButton("screen-bar-fold", barFold, L.ViewerHideBar()).OnClick(func() {
 							sc.fold(true)
 						})
 						return
 					}
+					sessionMenu(s.app, s, true)
 					flatButton("screen-bar-fold", barUnfold, L.ViewerShowBar()).OnClick(func() {
 						sc.fold(false)
 					})
@@ -1672,7 +1675,7 @@ func (sc *screenClient) barControls(s *serviceTab) {
 					back()
 				})
 			}
-		})
+		}).Style(style.MarginLeft(tabCtlGap))
 	}
 	barMenu(s.app, "screen-actions", barActions, L.ViewerActions(), func(m *ui.Menu) {
 		m.Item(L.ViewerTypeClipboard()).OnClick(func() {

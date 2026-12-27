@@ -322,6 +322,7 @@ func trayPanelSurface(body func()) {
 	).Children(func() {
 		ui.Column().Key("tray-panel-surface").Style(
 			style.Width(style.Fill),
+			style.MaxHeight(trayPanelMaxH),
 			style.Overflow(style.Clip),
 			style.Dynamic(func() style.Attr {
 				return tray.PanelChrome(c.Vibrancy().Get(), runtime.GOOS, cardRadius)
@@ -437,6 +438,7 @@ func (a *App) trayPanelView() {
 			// 1. Header: Kyokai + status + Device ID (with Copy; never password).
 			ui.Column().Key("tray-hdr").Style(
 				style.Width(style.Fill),
+				style.NoShrink(true),
 				style.Padding(14, 14, 12, 14),
 				style.Gap(8),
 				style.BorderWidth(0, 0, 1, 0),
@@ -496,7 +498,7 @@ func (a *App) trayPanelView() {
 			})
 
 			// 2. Scrollable middle body: requests, active connections, recent devices.
-			ui.Column().Key("tray-body").Style(style.Width(style.Fill), style.Gap(2), style.Padding(4, 0)).Children(func() {
+			ui.ScrollView().Key("tray-body").Style(style.Width(style.Fill), style.MinHeight(0), style.Shrink(1), style.Gap(2), style.Padding(4, 0)).Children(func() {
 				// Waiting connection requests: ONLY "Handle in the main window…".
 				for _, req := range snap.requests {
 					name, _ := whoIs(snap.prefs.named(req.DeviceID, req.About), req.DeviceID)
@@ -614,6 +616,7 @@ func (a *App) trayPanelView() {
 			// 3. Footer: Open Kyokai / Settings / Quit.
 			ui.Row().Key("tray-footer").Style(
 				style.Width(style.Fill),
+				style.NoShrink(true), style.Wrap(true),
 				style.Padding(8, 10),
 				style.Gap(6),
 				style.Align(style.Center),

@@ -319,7 +319,7 @@ func mobileLaptopGeometry(winH, topSafe, botSafe float32, posture androidhost.Po
 	if scale <= 0 {
 		scale = 1
 	}
-	if posture.HingeTop > 0 {
+	if posture.Orientation != "vertical" && posture.HingeTop > 0 {
 		hingeTopDP := float32(posture.HingeTop) / scale
 		hingeBotDP := float32(posture.HingeBottom) / scale
 		if hingeBotDP < hingeTopDP {
@@ -505,7 +505,7 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 				m3TopBar(mc, mobile.TopBarOptions{
 					Title: v.title,
 					Leading: func() {
-						m3IconButton("mob-vc-back", mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
+						m3IconButton("mob-vc-back", mobBackIcon, L.TourBack(), mc.OnSurface, style.Transparent).OnClick(func() {
 							a.selectMobileSession("")
 						})
 					},
@@ -1004,9 +1004,9 @@ func (a *App) mobileKyokaiViewer(v *viewer) {
 
 				// On-screen keyboard (dedicated laptop deck below hinge in laptop mode, else dock on demand).
 				if u.kbOpen || laptopActive {
-					target := "Kyokai · Map"
+					target := "Kyokai · " + L.ViewerKeyboardMap()
 					if v.kvm {
-						target = "NanoKVM"
+						target = L.ServiceNanokvm()
 					}
 					u.kb.View("mob-kb-"+v.tabKey(), winW, MobileKeyboardOptions{
 						TargetLabel: target,
@@ -1312,7 +1312,7 @@ func (a *App) mobileFloatingToolbar(mc mobileColors, key string, u *mobileViewer
 			})
 		}
 		bar.Children(func() {
-			btn("back", "Back", mobBackIcon, false, func() {
+			btn("back", L.TourBack(), mobBackIcon, false, func() {
 				a.selectMobileSession("")
 			})
 			btn("kb", L.MobileKeyboard(), barKeyboard, u.kbOpen, onKB)
@@ -1448,7 +1448,7 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 				m3TopBar(mc, mobile.TopBarOptions{
 					Title: s.title,
 					Leading: func() {
-						m3IconButton("mob-sc-back", mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
+						m3IconButton("mob-sc-back", mobBackIcon, L.TourBack(), mc.OnSurface, style.Transparent).OnClick(func() {
 							a.selectMobileSession("")
 						})
 					},
@@ -1788,9 +1788,9 @@ func (a *App) mobileDesktopServiceViewer(s *serviceTab) {
 				}
 
 				if u.kbOpen || laptopActive {
-					lbl := "Remote Desktop"
+					lbl := L.ServiceRDP()
 					if s.service == serviceVNC {
-						lbl = "VNC"
+						lbl = L.ServiceVNC()
 					}
 					u.kb.View("mob-dkb-"+s.tabKey(), winW, MobileKeyboardOptions{
 						TargetLabel: lbl,
@@ -2106,7 +2106,7 @@ func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
 				m3TopBar(mc, mobile.TopBarOptions{
 					Title: ts.name + " · SSH",
 					Leading: func() {
-						m3IconButton("mob-ssh-back-"+key, mobBackIcon, "Back", mc.OnSurface, style.Transparent).OnClick(func() {
+						m3IconButton("mob-ssh-back-"+key, mobBackIcon, L.TourBack(), mc.OnSurface, style.Transparent).OnClick(func() {
 							a.selectMobileSession("")
 						})
 					},
@@ -2303,7 +2303,7 @@ func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
 						ts.sendText(cmd + "\r")
 					}
 					ui.Row().Key("mob-ssh-inrow-"+key).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
-						ui.TextInput(ts.inputSig).Placeholder("Command…").
+						ui.TextInput(ts.inputSig).Placeholder(L.EnterCommand()).
 							OnSubmit(submitCmd).OnChange(func() {
 							v := ts.inputSig.Peek()
 							ts.input = v
@@ -2313,7 +2313,7 @@ func (a *App) mobileSSHView(key string, ts *mobileTermSession) {
 								ts.sendText(v)
 							}
 						}).
-							Key("mob-ssh-in-"+key).Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"))
+							Key("mob-ssh-in-"+key).Label(L.EnterCommand()).Style(style.Grow(1), style.MinWidth(0), style.Font("monospace"))
 						ui.PrimaryButton("⏎").Key("mob-ssh-enter-" + key).Style(style.Height(40)).OnClick(submitCmd)
 					})
 					ts.viewExtraBar(key)
@@ -2354,11 +2354,11 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 		if mode == "scp" {
 			ui.Column().Key("mob-scp-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
 				ui.Text(L.MobileFilesNoSftp()).Style(style.TextColor(style.Palette.TextMuted))
-				ui.TextInput(p.scpPathSig).Placeholder("/remote/path/file").Key("mob-scp-path").Style(style.Width(style.Fill)).OnChange(func() {
+				ui.TextInput(p.scpPathSig).Placeholder("~/").Key("mob-scp-path").Label(L.FilesPathOn(ts.name)).Style(style.Width(style.Fill), style.MinHeight(mobileTap)).OnChange(func() {
 					p.scpPath = p.scpPathSig.Peek()
 				})
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-					ui.Button(L.MobileFilesUpload()).Key("mob-scp-up").Style(style.Grow(1), style.Height(46)).OnClick(func() {
+					ui.Button(L.MobileFilesUpload()).Key("mob-scp-up").Style(style.Grow(1), style.Height(mobileTap)).OnClick(func() {
 						dest := strings.TrimSpace(p.scpPathSig.Peek())
 						if dest != "" {
 							go func() {
@@ -2369,7 +2369,7 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 							}()
 						}
 					})
-					ui.PrimaryButton(L.MobileFilesDownload()).Key("mob-scp-dl").Style(style.Grow(1), style.Height(46)).OnClick(func() {
+					ui.PrimaryButton(L.MobileFilesDownload()).Key("mob-scp-dl").Style(style.Grow(1), style.Height(mobileTap)).OnClick(func() {
 						src := strings.TrimSpace(p.scpPathSig.Peek())
 						if src != "" {
 							a.mobileDownloadAndShare(rf, src)
@@ -2385,7 +2385,7 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 			ui.Dynamic(func() {
 				ts.filesRev.Get()
 				ui.Row().Key("mob-sftp-bar").Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
-					upBtn := ui.ButtonBase().Key("mob-sftp-up").Style(style.Width(40), style.Height(40), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Disabled(p.root == "/").Label("Up")
+					upBtn := ui.ButtonBase().Key("mob-sftp-up").Style(style.Size(mobileTap), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Disabled(p.root == "/").Label(L.FilesUp())
 					upBtn.Children(func() { ui.Icon(filesUp).Style(style.FontSize(17), style.TextColor(style.Palette.Text)) })
 					upBtn.OnClick(func() {
 						p.root = path.Dir(p.root)
@@ -2393,16 +2393,17 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 						ts.bumpFiles()
 					})
 					ui.Text(p.root).Style(style.FontSize(13), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-					mkBtn := ui.ButtonBase().Key("mob-sftp-mkdir").Style(style.Width(40), style.Height(40), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label("New folder")
+					mkBtn := ui.ButtonBase().Key("mob-sftp-mkdir").Style(style.Size(mobileTap), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label(L.NewFolderLabel())
 					mkBtn.Children(func() { ui.Icon(filesNewDir).Style(style.FontSize(17), style.TextColor(style.Palette.Text)) })
 					mkBtn.OnClick(func() {
-						p.name = "new-folder"
-						if err := rf.sftp.Mkdir(path.Join(p.root, p.name)); err == nil {
-							rf.read(p.root)
-						}
-						ts.bumpFiles()
+						parent, name := p.root, L.FilesNewFolderName()
+						go func() {
+							if _, err := rf.mkdir(parent, name); err != nil {
+								a.update(func() { a.setToast(fileError(err), true) })
+							}
+						}()
 					})
-					ui.PrimaryButton(L.MobileFilesUpload()).Key("mob-sftp-upload").Style(style.Height(40)).OnClick(func() {
+					ui.PrimaryButton(L.MobileFilesUpload()).Key("mob-sftp-upload").Style(style.Height(mobileTap)).OnClick(func() {
 						targetDir := p.root
 						go func() {
 							picked, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Multiple: true})
@@ -2420,6 +2421,11 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 					dir := rf.snapshot(p.root)
 					if dir.loading && dir.entries == nil {
 						ui.Text(L.FilesReading()).Style(style.TextColor(style.Palette.TextMuted))
+						return
+					}
+					if dir.err != nil {
+						ui.Text(fileError(dir.err)).Style(toneTextColor(style.Palette.Danger))
+						ui.Button(L.MobileTryAgain()).Disabled(dir.loading).OnClick(func() { rf.read(p.root) })
 						return
 					}
 					if len(dir.entries) == 0 {
@@ -2445,25 +2451,33 @@ func (a *App) mobileSSHFilesView(key string, ts *mobileTermSession) {
 								}
 							})
 							if !e.dir {
-								dlBtn := ui.ButtonBase().Key("mob-fdl-"+full).Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDownload())
+								dlBtn := ui.ButtonBase().Key("mob-fdl-"+full).Style(style.Size(mobileTap), style.Radius(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDownload())
 								dlBtn.Children(func() { ui.Icon(filesDown).Style(style.FontSize(16), style.TextColor(style.Palette.Text)) })
 								dlBtn.OnClick(func() {
 									a.mobileDownloadAndShare(rf, full)
 								})
 							}
-							delBtn := ui.ButtonBase().Key("mob-fdel-"+full).Style(style.Width(38), style.Height(38), style.Radius(10), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDelete())
+							delBtn := ui.ButtonBase().Key("mob-fdel-"+full).Style(style.Size(mobileTap), style.Radius(10), style.Align(style.Center), style.Justify(style.Center)).Label(L.MobileFilesDelete())
 							delBtn.Children(func() { ui.Icon(paneClose).Style(style.FontSize(16), style.TextColor(style.Palette.TextMuted)) })
 							delBtn.OnClick(func() {
-								if a.confirm(L.MobileFilesDeleteAsk(e.name), L.MobileFilesDelete()) {
-									go func() {
-										if e.dir {
-											_ = rf.sftp.RemoveDirectory(full)
-										} else {
-											_ = rf.sftp.Remove(full)
-										}
-										rf.read(p.root)
-									}()
+								message := L.MobileFilesDeleteAsk(e.name)
+								if e.dir {
+									message += "\n" + L.MobileFilesDeleteFolderHint()
 								}
+								go func() {
+									if a.confirm(message, L.MobileFilesDelete()) {
+										var err error
+										if e.dir {
+											err = rf.sftp.RemoveDirectory(full)
+										} else {
+											err = rf.sftp.Remove(full)
+										}
+										if err != nil {
+											a.update(func() { a.setToast(fileError(err), true) })
+										}
+										rf.read(path.Dir(full))
+									}
+								}()
 							})
 						})
 						if e.dir {
@@ -2633,7 +2647,7 @@ func (a *App) mobileSheets() {
 												} else {
 													defBtn = m3OutlinedButton(mc, "mob-prof-setdef", L.ProfilesSetDefault(), mc.OnSurfaceVariant, false)
 												}
-												defBtn.Style(style.Height(40)).OnClick(func() {
+												defBtn.Style(style.Height(mobileTap)).OnClick(func() {
 													if vp.Profile == activeID {
 														a.setDeviceProfile(v.prefsKey(), "")
 														a.update(func() { a.setToast(L.ProfilesDefaultCleared(), false) })
@@ -2644,11 +2658,11 @@ func (a *App) mobileSheets() {
 												})
 											}
 										}
-										m3OutlinedButton(mc, "mob-prof-savecur", L.ProfilesSaveCurrent(), mc.Primary, false).Style(style.Height(40)).OnClick(func() {
+										m3OutlinedButton(mc, "mob-prof-savecur", L.ProfilesSaveCurrent(), mc.Primary, false).Style(style.Height(mobileTap)).OnClick(func() {
 											draft := a.buildProfileFromDevice(v.device, displays)
 											a.openMobileProfileEditor(draft, true)
 										})
-										m3OutlinedButton(mc, "mob-prof-manage", L.ProfilesManage(), mc.OnSurfaceVariant, false).Style(style.Height(40)).OnClick(func() {
+										m3OutlinedButton(mc, "mob-prof-manage", L.ProfilesManage(), mc.OnSurfaceVariant, false).Style(style.Height(mobileTap)).OnClick(func() {
 											a.openMobileProfilesSettings()
 										})
 									})

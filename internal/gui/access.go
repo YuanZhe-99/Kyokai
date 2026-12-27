@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -380,15 +381,24 @@ func (a *App) grantsSection() {
 		r.row("without-asking", tile(navSecurity), setting{title: L.WithoutAskingTitle(), about: L.WithoutAskingAbout(), more: L.WithoutAskingHint()}, func() {
 			ui.Switch(withoutSig, "").Key("without-asking-sw").Label(L.WithoutAskingTitle()).Disabled(busy).OnChange(func() {
 				on := withoutSig.Peek()
-				a.accessCommand(localapi.Request{Type: localapi.RequestAccessSettings, WithoutAsking: &on}, nil)
+				request := localapi.Request{Type: localapi.RequestAccessSettings, WithoutAsking: &on}
+				if on {
+					withoutSig.Set(false)
+					a.confirmGrants(request)
+					return
+				}
+				a.accessCommand(request, nil)
 			})
 		})
 	})
+	a.sectionHead("grants", L.PasswordGrantsTitle(), nil)
 	ui.Show(withoutSig.Get, func() {
-		a.sectionHead("grants", L.PasswordGrantsTitle(), func() {
-			ui.Text(L.PasswordGrantsNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
-		})
-		ui.Box().Key("grants").Style(style.Columns(style.Repeat(4, style.Fr(1))), style.Gap(10), style.Width(style.Fill)).Children(func() {
+		ui.Text(L.PasswordGrantsNote()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
+		grid := ui.Box().Key("grants").Style(style.Gap(10), style.Width(style.Fill))
+		size := grid.Size()
+		grid.Style(style.Columns(func() style.TrackList {
+			return style.Repeat(max(1, min(4, int(size.Get().Width/(askTileMinW+10)))), style.Fr(1))
+		})).Children(func() {
 			for _, p := range allPermissions {
 				onSig := syncedSignal(func() bool {
 					a.mu.Lock()
@@ -406,12 +416,75 @@ func (a *App) grantsSection() {
 					next := slices.DeleteFunc(append([]string{}, cur...), func(x string) bool { return x == p })
 					if on {
 						next = append(next, p)
+						onSig.Set(false)
+						a.confirmGrants(localapi.Request{Type: localapi.RequestPasswordGrants, Grants: &next})
+						return
 					}
-					a.accessCommand(localapi.Request{Type: localapi.RequestPasswordGrants, Grants: &next}, func() {})
+					a.accessCommand(localapi.Request{Type: localapi.RequestPasswordGrants, Grants: &next}, nil)
 				})
 			}
 		})
+	}, func() {
+		ui.Text(L.GrantsDisabledHint()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 	})
+}
+
+// grantReview identifies the device and access policy shown in a confirmation.
+type grantReview struct {
+	id, mode           string
+	enabled, permanent bool
+	grants             []string
+}
+
+// reviewGrants snapshots permissions without copying credentials or an entire status.
+func reviewGrants(st *localapi.Status) grantReview {
+	return grantReview{id: st.DeviceID, mode: st.PasswordMode, enabled: st.WithoutAsking, permanent: st.PermanentPassword, grants: slices.Clone(st.PasswordGrants)}
+}
+
+// matches rejects approvals made on another device or against stale settings.
+func (r grantReview) matches(st *localapi.Status) bool {
+	return st != nil && !st.Protected && r.id == st.DeviceID && r.mode == st.PasswordMode && r.enabled == st.WithoutAsking && r.permanent == st.PermanentPassword && slices.Equal(r.grants, st.PasswordGrants)
+}
+
+// confirmGrants names the resulting unattended permissions before expanding access.
+// Discard the answer if the engine, device or policy changed during the dialog.
+func (a *App) confirmGrants(req localapi.Request) {
+	a.mu.Lock()
+	if !a.connected || a.status == nil || a.busy["access"] || a.protected() {
+		a.mu.Unlock()
+		return
+	}
+	gen, review := a.engineGen, reviewGrants(a.status)
+	a.busy["access"] = true
+	a.mu.Unlock()
+	a.bumpUI()
+	next := review.grants
+	if req.Grants != nil {
+		next = *req.Grants
+	}
+	var labels []string
+	for _, grant := range next {
+		labels = append(labels, permissionLabel(grant))
+	}
+	summary := strings.Join(labels, "\n")
+	if summary == "" {
+		summary = L.UnattendedNone()
+	}
+	message := L.EnableUnattended() + "\n\n" + L.UnattendedAccessScope("\n\n"+summary)
+	go func() {
+		confirmed := a.confirm(message, L.ActionAllow())
+		a.later(func() {
+			a.mu.Lock()
+			delete(a.busy, "access")
+			apply := confirmed && a.connected && !a.quitting && a.engineGen == gen && review.matches(a.status)
+			a.mu.Unlock()
+			if apply {
+				a.accessCommand(req, nil)
+			} else {
+				a.bumpUI()
+			}
+		})
+	}()
 }
 
 // permissionIcon is a permission's icon on its tile.

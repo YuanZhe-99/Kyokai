@@ -35,7 +35,7 @@ After receiving the controller's `codecs` list (waiting up to 1 s on initial sta
 ### Multi-display viewing and cursor
 
 - **Separate panes & cross-pane dragging**: Multi-monitor hosts report displays with the primary first. Opening another display in a separate pane opens an independent session per display (preventing duplicate display panes). On desktop with `multi-display`, dragging across panes of the same host continues through the originating session while tagging pointer coordinates with the target display index.
-- **Combined canvas & profiles**: **All displays** and **Select & arrange displays…** multiplex up to 6 displays in one session (`displays-watch`, `0x06` chunks), supporting **Host layout**, **Side by side**, **Stacked**, **Grid**, custom snapped/gapped dragging, and reusable **Multi-display profiles** ([gui.md](gui.md#connections)).
+- **Combined canvas and layouts** support up to 6 displays in one session (`displays-watch`, `0x06` chunks). Choose **All displays** or **Select & arrange displays…** to use **Host layout**, **Side by side**, **Stacked**, **Grid**, drag displays into place, or reuse a saved [multi-display layout](gui.md#connections).
 - **Pointer overlay**: Because DXGI and ScreenCaptureKit omit the OS cursor, hosts send `cursor` updates (≤ 60 Hz) rendered as a subtle click-through ring so remote pointer position stays visible even when the host OS hides its cursor.
 
 ## Quality and bandwidth

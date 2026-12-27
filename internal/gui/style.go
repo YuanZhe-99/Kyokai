@@ -27,8 +27,6 @@ var (
 	permissionsSVG []byte
 	//go:embed assets/icons/security.svg
 	securitySVG []byte
-	//go:embed assets/icons/general.svg
-	generalSVG []byte
 	//go:embed assets/icons/about.svg
 	aboutSVG []byte
 	//go:embed assets/icons/mark.svg
@@ -38,7 +36,6 @@ var (
 	navNetwork     = ui.MustParseSVG(networkSVG)
 	navPermissions = ui.MustParseSVG(permissionsSVG)
 	navSecurity    = ui.MustParseSVG(securitySVG)
-	navGeneral     = ui.MustParseSVG(generalSVG)
 	navAbout       = ui.MustParseSVG(aboutSVG)
 	// appMark is the app's mark (a ring split by a boundary) for the
 	// sidebar's title.
@@ -104,8 +101,6 @@ var (
 	sunSVG []byte
 	//go:embed assets/icons/moon.svg
 	moonSVG []byte
-	//go:embed assets/icons/auto.svg
-	autoSVG []byte
 	//go:embed assets/icons/split-right.svg
 	splitRightSVG []byte
 	//go:embed assets/icons/split-down.svg
@@ -135,7 +130,6 @@ var (
 	shellGear      = ui.MustParseSVG(gearSVG)
 	shellSun       = ui.MustParseSVG(sunSVG)
 	shellMoon      = ui.MustParseSVG(moonSVG)
-	shellAuto      = ui.MustParseSVG(autoSVG)
 	paneSplitRight = ui.MustParseSVG(splitRightSVG)
 	paneSplitDown  = ui.MustParseSVG(splitDownSVG)
 	paneMaximize   = ui.MustParseSVG(maximizeSVG)
@@ -448,7 +442,6 @@ const (
 	filesRowH       float32 = 30  // a row of its tree
 	filesTabH       float32 = 28  // a tab of the panel
 	filesIndent     float32 = 16  // a level of the tree
-	termFieldW      float32 = 240 // a choice of the terminal's look
 	termLookW       float32 = 380 // a device's terminal look, under its button
 	findBarW        float32 = 340 // the terminal's find bar
 	shellSidebarW   float32 = 248 // the sidebar beside the panes
@@ -471,11 +464,9 @@ const (
 	winButtonW      float32 = 40  // a window button the view draws on Windows
 	winButtonH      float32 = 30
 
-	settingsNavW    float32 = 240     // the Settings sheet's sections
 	sheetX          float32 = 64      // the Settings sheet, from the window's sides
 	sheetTop        float32 = 48      // and from its top
 	sheetBottom     float32 = 32      // and its bottom
-	sheetHeaderH    float32 = 52      // its header
 	settingsPageW   float32 = 720     // a Settings page's column
 	sizePageTitle   float32 = 20      // its title
 	listRadius      float32 = 12      // a list of rows on it

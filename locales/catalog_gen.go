@@ -757,13 +757,13 @@ func (msgs Messages) AutoInstallDaily() string {
 	return Catalog.Format(msgs.locale, "AutoInstallDaily", nil)
 }
 
-// AutoInstallIdle says "When the computer is idle"
+// AutoInstallIdle says "When idle"
 // in the language the app shows.
 func AutoInstallIdle() string {
 	return Catalog.Say("AutoInstallIdle", nil)
 }
 
-// AutoInstallIdle says "When the computer is idle"
+// AutoInstallIdle says "When idle"
 // in the language of msgs.
 func (msgs Messages) AutoInstallIdle() string {
 	return Catalog.Format(msgs.locale, "AutoInstallIdle", nil)
@@ -1489,13 +1489,13 @@ func (msgs Messages) FailDenied() string {
 	return Catalog.Format(msgs.locale, "FailDenied", nil)
 }
 
-// FailHelperOutdated says "Kyokai Helper on this device is {helper}, older than this app ({app}). Update it in General, Run mode, then reconnect."
+// FailHelperOutdated says "Kyokai Helper {helper} is older than this app ({app}). Update it in Settings › Run mode, then reconnect."
 // in the language the app shows.
 func FailHelperOutdated(helper string, app string) string {
 	return Catalog.Say("FailHelperOutdated", map[string]any{"helper": helper, "app": app})
 }
 
-// FailHelperOutdated says "Kyokai Helper on this device is {helper}, older than this app ({app}). Update it in General, Run mode, then reconnect."
+// FailHelperOutdated says "Kyokai Helper {helper} is older than this app ({app}). Update it in Settings › Run mode, then reconnect."
 // in the language of msgs.
 func (msgs Messages) FailHelperOutdated(helper string, app string) string {
 	return Catalog.Format(msgs.locale, "FailHelperOutdated", map[string]any{"helper": helper, "app": app})
@@ -2437,13 +2437,13 @@ func (msgs Messages) HomeDevices() string {
 	return Catalog.Format(msgs.locale, "HomeDevices", nil)
 }
 
-// HomeDevicesNone says "Devices you connect to show here."
+// HomeDevicesNone says "Connect by Device ID or address above. Your recent devices will appear here."
 // in the language the app shows.
 func HomeDevicesNone() string {
 	return Catalog.Say("HomeDevicesNone", nil)
 }
 
-// HomeDevicesNone says "Devices you connect to show here."
+// HomeDevicesNone says "Connect by Device ID or address above. Your recent devices will appear here."
 // in the language of msgs.
 func (msgs Messages) HomeDevicesNone() string {
 	return Catalog.Format(msgs.locale, "HomeDevicesNone", nil)
@@ -3157,13 +3157,13 @@ func (msgs Messages) KeysWrongPassphrase() string {
 	return Catalog.Format(msgs.locale, "KeysWrongPassphrase", nil)
 }
 
-// LanguageSystem says "System"
+// LanguageSystem says "Use system language"
 // in the language the app shows.
 func LanguageSystem() string {
 	return Catalog.Say("LanguageSystem", nil)
 }
 
-// LanguageSystem says "System"
+// LanguageSystem says "Use system language"
 // in the language of msgs.
 func (msgs Messages) LanguageSystem() string {
 	return Catalog.Format(msgs.locale, "LanguageSystem", nil)
@@ -3637,13 +3637,13 @@ func (msgs Messages) MobileConnect() string {
 	return Catalog.Format(msgs.locale, "MobileConnect", nil)
 }
 
-// MobileConnectHint says "Device ID (4×4), legacy ID, or address"
+// MobileConnectHint says "Device ID or address"
 // in the language the app shows.
 func MobileConnectHint() string {
 	return Catalog.Say("MobileConnectHint", nil)
 }
 
-// MobileConnectHint says "Device ID (4×4), legacy ID, or address"
+// MobileConnectHint says "Device ID or address"
 // in the language of msgs.
 func (msgs Messages) MobileConnectHint() string {
 	return Catalog.Format(msgs.locale, "MobileConnectHint", nil)
@@ -5221,25 +5221,25 @@ func (msgs Messages) MobileNoDevices() string {
 	return Catalog.Format(msgs.locale, "MobileNoDevices", nil)
 }
 
-// MobileNoDevicesHint says "Devices on your networks appear here. You can also connect by ID or address."
+// MobileNoDevicesHint says "Devices you connect to will appear here."
 // in the language the app shows.
 func MobileNoDevicesHint() string {
 	return Catalog.Say("MobileNoDevicesHint", nil)
 }
 
-// MobileNoDevicesHint says "Devices on your networks appear here. You can also connect by ID or address."
+// MobileNoDevicesHint says "Devices you connect to will appear here."
 // in the language of msgs.
 func (msgs Messages) MobileNoDevicesHint() string {
 	return Catalog.Format(msgs.locale, "MobileNoDevicesHint", nil)
 }
 
-// MobileNoDevicesNoNetwork says "Join a network in Settings to see your devices."
+// MobileNoDevicesNoNetwork says "Connect by address or join a network in Settings. Recent devices will appear here."
 // in the language the app shows.
 func MobileNoDevicesNoNetwork() string {
 	return Catalog.Say("MobileNoDevicesNoNetwork", nil)
 }
 
-// MobileNoDevicesNoNetwork says "Join a network in Settings to see your devices."
+// MobileNoDevicesNoNetwork says "Connect by address or join a network in Settings. Recent devices will appear here."
 // in the language of msgs.
 func (msgs Messages) MobileNoDevicesNoNetwork() string {
 	return Catalog.Format(msgs.locale, "MobileNoDevicesNoNetwork", nil)
@@ -8425,25 +8425,25 @@ func (msgs Messages) PasswordForgotten() string {
 	return Catalog.Format(msgs.locale, "PasswordForgotten", nil)
 }
 
-// PasswordGrantsNote says "Anything else waits for your OK"
+// PasswordGrantsNote says "Other permissions still require your approval."
 // in the language the app shows.
 func PasswordGrantsNote() string {
 	return Catalog.Say("PasswordGrantsNote", nil)
 }
 
-// PasswordGrantsNote says "Anything else waits for your OK"
+// PasswordGrantsNote says "Other permissions still require your approval."
 // in the language of msgs.
 func (msgs Messages) PasswordGrantsNote() string {
 	return Catalog.Format(msgs.locale, "PasswordGrantsNote", nil)
 }
 
-// PasswordGrantsTitle says "With a correct password"
+// PasswordGrantsTitle says "Permissions without confirmation"
 // in the language the app shows.
 func PasswordGrantsTitle() string {
 	return Catalog.Say("PasswordGrantsTitle", nil)
 }
 
-// PasswordGrantsTitle says "With a correct password"
+// PasswordGrantsTitle says "Permissions without confirmation"
 // in the language of msgs.
 func (msgs Messages) PasswordGrantsTitle() string {
 	return Catalog.Format(msgs.locale, "PasswordGrantsTitle", nil)
@@ -9073,13 +9073,13 @@ func (msgs Messages) ProfileEditorErrEmptyPane(pane string) string {
 	return Catalog.Format(msgs.locale, "ProfileEditorErrEmptyPane", map[string]any{"pane": pane})
 }
 
-// ProfileEditorErrName says "Enter a profile name."
+// ProfileEditorErrName says "Enter a layout name."
 // in the language the app shows.
 func ProfileEditorErrName() string {
 	return Catalog.Say("ProfileEditorErrName", nil)
 }
 
-// ProfileEditorErrName says "Enter a profile name."
+// ProfileEditorErrName says "Enter a layout name."
 // in the language of msgs.
 func (msgs Messages) ProfileEditorErrName() string {
 	return Catalog.Format(msgs.locale, "ProfileEditorErrName", nil)
@@ -9133,13 +9133,13 @@ func (msgs Messages) ProfileEditorMismatch() string {
 	return Catalog.Format(msgs.locale, "ProfileEditorMismatch", nil)
 }
 
-// ProfileEditorMismatchFit says "Keep the area, fit the picture"
+// ProfileEditorMismatchFit says "Keep the pane size and fit the picture"
 // in the language the app shows.
 func ProfileEditorMismatchFit() string {
 	return Catalog.Say("ProfileEditorMismatchFit", nil)
 }
 
-// ProfileEditorMismatchFit says "Keep the area, fit the picture"
+// ProfileEditorMismatchFit says "Keep the pane size and fit the picture"
 // in the language of msgs.
 func (msgs Messages) ProfileEditorMismatchFit() string {
 	return Catalog.Format(msgs.locale, "ProfileEditorMismatchFit", nil)
@@ -9301,13 +9301,13 @@ func (msgs Messages) ProfileEditorSplitRight() string {
 	return Catalog.Format(msgs.locale, "ProfileEditorSplitRight", nil)
 }
 
-// ProfileEditorTitle says "Edit profile — {name}"
+// ProfileEditorTitle says "Edit layout — {name}"
 // in the language the app shows.
 func ProfileEditorTitle(name string) string {
 	return Catalog.Say("ProfileEditorTitle", map[string]any{"name": name})
 }
 
-// ProfileEditorTitle says "Edit profile — {name}"
+// ProfileEditorTitle says "Edit layout — {name}"
 // in the language of msgs.
 func (msgs Messages) ProfileEditorTitle(name string) string {
 	return Catalog.Format(msgs.locale, "ProfileEditorTitle", map[string]any{"name": name})
@@ -9409,13 +9409,13 @@ func (msgs Messages) ProfileEditorWindowLimit(max string, used string) string {
 	return Catalog.Format(msgs.locale, "ProfileEditorWindowLimit", map[string]any{"max": max, "used": used})
 }
 
-// ProfilesAbout says "Arrange a host's displays into windows and splits automatically when the display count matches."
+// ProfilesAbout says "Save a layout for your next connection. It applies when the number of displays matches."
 // in the language the app shows.
 func ProfilesAbout() string {
 	return Catalog.Say("ProfilesAbout", nil)
 }
 
-// ProfilesAbout says "Arrange a host's displays into windows and splits automatically when the display count matches."
+// ProfilesAbout says "Save a layout for your next connection. It applies when the number of displays matches."
 // in the language of msgs.
 func (msgs Messages) ProfilesAbout() string {
 	return Catalog.Format(msgs.locale, "ProfilesAbout", nil)
@@ -9445,37 +9445,37 @@ func (msgs Messages) ProfilesActionEdit() string {
 	return Catalog.Format(msgs.locale, "ProfilesActionEdit", nil)
 }
 
-// ProfilesAdd says "Add profile"
+// ProfilesAdd says "Add layout"
 // in the language the app shows.
 func ProfilesAdd() string {
 	return Catalog.Say("ProfilesAdd", nil)
 }
 
-// ProfilesAdd says "Add profile"
+// ProfilesAdd says "Add layout"
 // in the language of msgs.
 func (msgs Messages) ProfilesAdd() string {
 	return Catalog.Format(msgs.locale, "ProfilesAdd", nil)
 }
 
-// ProfilesAddTitle says "Add profile"
+// ProfilesAddTitle says "Add layout"
 // in the language the app shows.
 func ProfilesAddTitle() string {
 	return Catalog.Say("ProfilesAddTitle", nil)
 }
 
-// ProfilesAddTitle says "Add profile"
+// ProfilesAddTitle says "Add layout"
 // in the language of msgs.
 func (msgs Messages) ProfilesAddTitle() string {
 	return Catalog.Format(msgs.locale, "ProfilesAddTitle", nil)
 }
 
-// ProfilesButton says "Profile"
+// ProfilesButton says "Layout"
 // in the language the app shows.
 func ProfilesButton() string {
 	return Catalog.Say("ProfilesButton", nil)
 }
 
-// ProfilesButton says "Profile"
+// ProfilesButton says "Layout"
 // in the language of msgs.
 func (msgs Messages) ProfilesButton() string {
 	return Catalog.Format(msgs.locale, "ProfilesButton", nil)
@@ -9493,13 +9493,13 @@ func (msgs Messages) ProfilesCopySuffix(name string) string {
 	return Catalog.Format(msgs.locale, "ProfilesCopySuffix", map[string]any{"name": name})
 }
 
-// ProfilesCountMismatch says "This device has {actual} displays; profile \"{name}\" is for {expected}. Showing the primary display only."
+// ProfilesCountMismatch says "This device has {actual} displays; layout \"{name}\" is for {expected}. Showing the primary display only."
 // in the language the app shows.
 func ProfilesCountMismatch(actual string, expected string, name string) string {
 	return Catalog.Say("ProfilesCountMismatch", map[string]any{"actual": actual, "expected": expected, "name": name})
 }
 
-// ProfilesCountMismatch says "This device has {actual} displays; profile \"{name}\" is for {expected}. Showing the primary display only."
+// ProfilesCountMismatch says "This device has {actual} displays; layout \"{name}\" is for {expected}. Showing the primary display only."
 // in the language of msgs.
 func (msgs Messages) ProfilesCountMismatch(actual string, expected string, name string) string {
 	return Catalog.Format(msgs.locale, "ProfilesCountMismatch", map[string]any{"actual": actual, "expected": expected, "name": name})
@@ -9517,27 +9517,27 @@ func (msgs Messages) ProfilesCreateEdit() string {
 	return Catalog.Format(msgs.locale, "ProfilesCreateEdit", nil)
 }
 
-// ProfilesDefaultCleared says "Default profile cleared for this device."
+// ProfilesDefaultCleared says "Default layout cleared for this device."
 // in the language the app shows.
 func ProfilesDefaultCleared() string {
 	return Catalog.Say("ProfilesDefaultCleared", nil)
 }
 
-// ProfilesDefaultCleared says "Default profile cleared for this device."
+// ProfilesDefaultCleared says "Default layout cleared for this device."
 // in the language of msgs.
 func (msgs Messages) ProfilesDefaultCleared() string {
 	return Catalog.Format(msgs.locale, "ProfilesDefaultCleared", nil)
 }
 
-// ProfilesDefaultFor says "Default for {count} devices"
+// ProfilesDefaultFor says "{count, plural, one {Default for 1 device} other {Default for # devices}}"
 // in the language the app shows.
-func ProfilesDefaultFor(count string) string {
+func ProfilesDefaultFor(count int) string {
 	return Catalog.Say("ProfilesDefaultFor", map[string]any{"count": count})
 }
 
-// ProfilesDefaultFor says "Default for {count} devices"
+// ProfilesDefaultFor says "{count, plural, one {Default for 1 device} other {Default for # devices}}"
 // in the language of msgs.
-func (msgs Messages) ProfilesDefaultFor(count string) string {
+func (msgs Messages) ProfilesDefaultFor(count int) string {
 	return Catalog.Format(msgs.locale, "ProfilesDefaultFor", map[string]any{"count": count})
 }
 
@@ -9577,13 +9577,13 @@ func (msgs Messages) ProfilesDisplayCount() string {
 	return Catalog.Format(msgs.locale, "ProfilesDisplayCount", nil)
 }
 
-// ProfilesEmpty says "No multi-display profiles yet. Add one to arrange displays into panes and windows automatically on connect."
+// ProfilesEmpty says "No saved layouts yet."
 // in the language the app shows.
 func ProfilesEmpty() string {
 	return Catalog.Say("ProfilesEmpty", nil)
 }
 
-// ProfilesEmpty says "No multi-display profiles yet. Add one to arrange displays into panes and windows automatically on connect."
+// ProfilesEmpty says "No saved layouts yet."
 // in the language of msgs.
 func (msgs Messages) ProfilesEmpty() string {
 	return Catalog.Format(msgs.locale, "ProfilesEmpty", nil)
@@ -9601,27 +9601,27 @@ func (msgs Messages) ProfilesFallbackPlaces() string {
 	return Catalog.Format(msgs.locale, "ProfilesFallbackPlaces", nil)
 }
 
-// ProfilesLayoutMainWindow says "1 pane + {windows} windows"
+// ProfilesLayoutMainWindow says "1 pane + {windows, plural, one {1 separate window} other {# separate windows}}"
 // in the language the app shows.
-func ProfilesLayoutMainWindow(windows string) string {
+func ProfilesLayoutMainWindow(windows int) string {
 	return Catalog.Say("ProfilesLayoutMainWindow", map[string]any{"windows": windows})
 }
 
-// ProfilesLayoutMainWindow says "1 pane + {windows} windows"
+// ProfilesLayoutMainWindow says "1 pane + {windows, plural, one {1 separate window} other {# separate windows}}"
 // in the language of msgs.
-func (msgs Messages) ProfilesLayoutMainWindow(windows string) string {
+func (msgs Messages) ProfilesLayoutMainWindow(windows int) string {
 	return Catalog.Format(msgs.locale, "ProfilesLayoutMainWindow", map[string]any{"windows": windows})
 }
 
-// ProfilesLayoutOnlyWindows says "{count} windows of their own"
+// ProfilesLayoutOnlyWindows says "{count, plural, one {1 separate window} other {# separate windows}}"
 // in the language the app shows.
-func ProfilesLayoutOnlyWindows(count string) string {
+func ProfilesLayoutOnlyWindows(count int) string {
 	return Catalog.Say("ProfilesLayoutOnlyWindows", map[string]any{"count": count})
 }
 
-// ProfilesLayoutOnlyWindows says "{count} windows of their own"
+// ProfilesLayoutOnlyWindows says "{count, plural, one {1 separate window} other {# separate windows}}"
 // in the language of msgs.
-func (msgs Messages) ProfilesLayoutOnlyWindows(count string) string {
+func (msgs Messages) ProfilesLayoutOnlyWindows(count int) string {
 	return Catalog.Format(msgs.locale, "ProfilesLayoutOnlyWindows", map[string]any{"count": count})
 }
 
@@ -9649,37 +9649,37 @@ func (msgs Messages) ProfilesLayoutSplit(count string) string {
 	return Catalog.Format(msgs.locale, "ProfilesLayoutSplit", map[string]any{"count": count})
 }
 
-// ProfilesLayoutSplitWindows says "{panes} split + {windows} windows"
+// ProfilesLayoutSplitWindows says "{panes} panes + {windows, plural, one {1 separate window} other {# separate windows}}"
 // in the language the app shows.
-func ProfilesLayoutSplitWindows(panes string, windows string) string {
+func ProfilesLayoutSplitWindows(panes string, windows int) string {
 	return Catalog.Say("ProfilesLayoutSplitWindows", map[string]any{"panes": panes, "windows": windows})
 }
 
-// ProfilesLayoutSplitWindows says "{panes} split + {windows} windows"
+// ProfilesLayoutSplitWindows says "{panes} panes + {windows, plural, one {1 separate window} other {# separate windows}}"
 // in the language of msgs.
-func (msgs Messages) ProfilesLayoutSplitWindows(panes string, windows string) string {
+func (msgs Messages) ProfilesLayoutSplitWindows(panes string, windows int) string {
 	return Catalog.Format(msgs.locale, "ProfilesLayoutSplitWindows", map[string]any{"panes": panes, "windows": windows})
 }
 
-// ProfilesManage says "Manage profiles…"
+// ProfilesManage says "Manage layouts…"
 // in the language the app shows.
 func ProfilesManage() string {
 	return Catalog.Say("ProfilesManage", nil)
 }
 
-// ProfilesManage says "Manage profiles…"
+// ProfilesManage says "Manage layouts…"
 // in the language of msgs.
 func (msgs Messages) ProfilesManage() string {
 	return Catalog.Format(msgs.locale, "ProfilesManage", nil)
 }
 
-// ProfilesMenu says "Multi-display profile"
+// ProfilesMenu says "Multi-display layout"
 // in the language the app shows.
 func ProfilesMenu() string {
 	return Catalog.Say("ProfilesMenu", nil)
 }
 
-// ProfilesMenu says "Multi-display profile"
+// ProfilesMenu says "Multi-display layout"
 // in the language of msgs.
 func (msgs Messages) ProfilesMenu() string {
 	return Catalog.Format(msgs.locale, "ProfilesMenu", nil)
@@ -9769,25 +9769,25 @@ func (msgs Messages) ProfilesRefSizes() string {
 	return Catalog.Format(msgs.locale, "ProfilesRefSizes", nil)
 }
 
-// ProfilesSaveCurrent says "Save current layout as profile…"
+// ProfilesSaveCurrent says "Save current layout…"
 // in the language the app shows.
 func ProfilesSaveCurrent() string {
 	return Catalog.Say("ProfilesSaveCurrent", nil)
 }
 
-// ProfilesSaveCurrent says "Save current layout as profile…"
+// ProfilesSaveCurrent says "Save current layout…"
 // in the language of msgs.
 func (msgs Messages) ProfilesSaveCurrent() string {
 	return Catalog.Format(msgs.locale, "ProfilesSaveCurrent", nil)
 }
 
-// ProfilesSaved says "Profile saved."
+// ProfilesSaved says "Layout saved."
 // in the language the app shows.
 func ProfilesSaved() string {
 	return Catalog.Say("ProfilesSaved", nil)
 }
 
-// ProfilesSaved says "Profile saved."
+// ProfilesSaved says "Layout saved."
 // in the language of msgs.
 func (msgs Messages) ProfilesSaved() string {
 	return Catalog.Format(msgs.locale, "ProfilesSaved", nil)
@@ -9829,13 +9829,13 @@ func (msgs Messages) ProfilesSummary(count string, layout string) string {
 	return Catalog.Format(msgs.locale, "ProfilesSummary", map[string]any{"count": count, "layout": layout})
 }
 
-// ProfilesSwitch says "Switch profile"
+// ProfilesSwitch says "Switch layout"
 // in the language the app shows.
 func ProfilesSwitch() string {
 	return Catalog.Say("ProfilesSwitch", nil)
 }
 
-// ProfilesSwitch says "Switch profile"
+// ProfilesSwitch says "Switch layout"
 // in the language of msgs.
 func (msgs Messages) ProfilesSwitch() string {
 	return Catalog.Format(msgs.locale, "ProfilesSwitch", nil)
@@ -11065,13 +11065,13 @@ func (msgs Messages) SecretsUnreadable() string {
 	return Catalog.Format(msgs.locale, "SecretsUnreadable", nil)
 }
 
-// SectionLook says "Language and look"
+// SectionLook says "Language and appearance"
 // in the language the app shows.
 func SectionLook() string {
 	return Catalog.Say("SectionLook", nil)
 }
 
-// SectionLook says "Language and look"
+// SectionLook says "Language and appearance"
 // in the language of msgs.
 func (msgs Messages) SectionLook() string {
 	return Catalog.Format(msgs.locale, "SectionLook", nil)
@@ -11101,13 +11101,13 @@ func (msgs Messages) SectionOtherWays() string {
 	return Catalog.Format(msgs.locale, "SectionOtherWays", nil)
 }
 
-// SectionPasswordRight says "When the password is right"
+// SectionPasswordRight says "Connection approval"
 // in the language the app shows.
 func SectionPasswordRight() string {
 	return Catalog.Say("SectionPasswordRight", nil)
 }
 
-// SectionPasswordRight says "When the password is right"
+// SectionPasswordRight says "Connection approval"
 // in the language of msgs.
 func (msgs Messages) SectionPasswordRight() string {
 	return Catalog.Format(msgs.locale, "SectionPasswordRight", nil)
@@ -11125,13 +11125,13 @@ func (msgs Messages) SectionSound() string {
 	return Catalog.Format(msgs.locale, "SectionSound", nil)
 }
 
-// SectionStart says "Start and close"
+// SectionStart says "Startup and closing"
 // in the language the app shows.
 func SectionStart() string {
 	return Catalog.Say("SectionStart", nil)
 }
 
-// SectionStart says "Start and close"
+// SectionStart says "Startup and closing"
 // in the language of msgs.
 func (msgs Messages) SectionStart() string {
 	return Catalog.Format(msgs.locale, "SectionStart", nil)
@@ -11785,13 +11785,13 @@ func (msgs Messages) SettingsAboutAccess() string {
 	return Catalog.Format(msgs.locale, "SettingsAboutAccess", nil)
 }
 
-// SettingsAboutGeneral says "Language, look, and how Kyokai starts and closes."
+// SettingsAboutGeneral says "Choose a language, change the appearance, and set how the app starts and closes."
 // in the language the app shows.
 func SettingsAboutGeneral() string {
 	return Catalog.Say("SettingsAboutGeneral", nil)
 }
 
-// SettingsAboutGeneral says "Language, look, and how Kyokai starts and closes."
+// SettingsAboutGeneral says "Choose a language, change the appearance, and set how the app starts and closes."
 // in the language of msgs.
 func (msgs Messages) SettingsAboutGeneral() string {
 	return Catalog.Format(msgs.locale, "SettingsAboutGeneral", nil)
@@ -11881,25 +11881,25 @@ func (msgs Messages) SettingsCheckAppUpdatesHint() string {
 	return Catalog.Format(msgs.locale, "SettingsCheckAppUpdatesHint", nil)
 }
 
-// SettingsCloseButton says "Close button"
+// SettingsCloseButton says "When closing the main window"
 // in the language the app shows.
 func SettingsCloseButton() string {
 	return Catalog.Say("SettingsCloseButton", nil)
 }
 
-// SettingsCloseButton says "Close button"
+// SettingsCloseButton says "When closing the main window"
 // in the language of msgs.
 func (msgs Messages) SettingsCloseButton() string {
 	return Catalog.Format(msgs.locale, "SettingsCloseButton", nil)
 }
 
-// SettingsCloseButtonAbout says "What the window's close button does."
+// SettingsCloseButtonAbout says "Choose whether Kyokai stays open in the background."
 // in the language the app shows.
 func SettingsCloseButtonAbout() string {
 	return Catalog.Say("SettingsCloseButtonAbout", nil)
 }
 
-// SettingsCloseButtonAbout says "What the window's close button does."
+// SettingsCloseButtonAbout says "Choose whether Kyokai stays open in the background."
 // in the language of msgs.
 func (msgs Messages) SettingsCloseButtonAbout() string {
 	return Catalog.Format(msgs.locale, "SettingsCloseButtonAbout", nil)
@@ -11917,13 +11917,13 @@ func (msgs Messages) SettingsDiagnostics() string {
 	return Catalog.Format(msgs.locale, "SettingsDiagnostics", nil)
 }
 
-// SettingsDisplayProfiles says "Multi-display profiles"
+// SettingsDisplayProfiles says "Multi-display layouts"
 // in the language the app shows.
 func SettingsDisplayProfiles() string {
 	return Catalog.Say("SettingsDisplayProfiles", nil)
 }
 
-// SettingsDisplayProfiles says "Multi-display profiles"
+// SettingsDisplayProfiles says "Multi-display layouts"
 // in the language of msgs.
 func (msgs Messages) SettingsDisplayProfiles() string {
 	return Catalog.Format(msgs.locale, "SettingsDisplayProfiles", nil)
@@ -12037,13 +12037,13 @@ func (msgs Messages) SettingsLanguage() string {
 	return Catalog.Format(msgs.locale, "SettingsLanguage", nil)
 }
 
-// SettingsLanguageAbout says "Follows the system unless you choose one."
+// SettingsLanguageAbout says "This only changes the language of this app."
 // in the language the app shows.
 func SettingsLanguageAbout() string {
 	return Catalog.Say("SettingsLanguageAbout", nil)
 }
 
-// SettingsLanguageAbout says "Follows the system unless you choose one."
+// SettingsLanguageAbout says "This only changes the language of this app."
 // in the language of msgs.
 func (msgs Messages) SettingsLanguageAbout() string {
 	return Catalog.Format(msgs.locale, "SettingsLanguageAbout", nil)
@@ -12145,13 +12145,13 @@ func (msgs Messages) SettingsNavLayout() string {
 	return Catalog.Format(msgs.locale, "SettingsNavLayout", nil)
 }
 
-// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
+// SettingsNavLayoutAbout says "Show the sidebar or use tabs at the top."
 // in the language the app shows.
 func SettingsNavLayoutAbout() string {
 	return Catalog.Say("SettingsNavLayoutAbout", nil)
 }
 
-// SettingsNavLayoutAbout says "Show open sessions in the left sidebar or in a top tab bar."
+// SettingsNavLayoutAbout says "Show the sidebar or use tabs at the top."
 // in the language of msgs.
 func (msgs Messages) SettingsNavLayoutAbout() string {
 	return Catalog.Format(msgs.locale, "SettingsNavLayoutAbout", nil)
@@ -12265,13 +12265,13 @@ func (msgs Messages) SettingsSearch() string {
 	return Catalog.Format(msgs.locale, "SettingsSearch", nil)
 }
 
-// SettingsSearchNone says "No setting matches."
+// SettingsSearchNone says "No matching settings. Try another word."
 // in the language the app shows.
 func SettingsSearchNone() string {
 	return Catalog.Say("SettingsSearchNone", nil)
 }
 
-// SettingsSearchNone says "No setting matches."
+// SettingsSearchNone says "No matching settings. Try another word."
 // in the language of msgs.
 func (msgs Messages) SettingsSearchNone() string {
 	return Catalog.Format(msgs.locale, "SettingsSearchNone", nil)
@@ -12385,13 +12385,13 @@ func (msgs Messages) SettingsTheme() string {
 	return Catalog.Format(msgs.locale, "SettingsTheme", nil)
 }
 
-// SettingsThemeAbout says "The button at the bottom of the sidebar switches it too."
+// SettingsThemeAbout says "Choose light, dark, or the system appearance."
 // in the language the app shows.
 func SettingsThemeAbout() string {
 	return Catalog.Say("SettingsThemeAbout", nil)
 }
 
-// SettingsThemeAbout says "The button at the bottom of the sidebar switches it too."
+// SettingsThemeAbout says "Choose light, dark, or the system appearance."
 // in the language of msgs.
 func (msgs Messages) SettingsThemeAbout() string {
 	return Catalog.Format(msgs.locale, "SettingsThemeAbout", nil)
@@ -13333,13 +13333,13 @@ func (msgs Messages) TermLookFor(device string) string {
 	return Catalog.Format(msgs.locale, "TermLookFor", map[string]any{"device": device})
 }
 
-// TermLookHint says "For this device only. A choice left at its default follows Settings, General."
+// TermLookHint says "Applies to this device only. Defaults come from Settings › Sessions and input."
 // in the language the app shows.
 func TermLookHint() string {
 	return Catalog.Say("TermLookHint", nil)
 }
 
-// TermLookHint says "For this device only. A choice left at its default follows Settings, General."
+// TermLookHint says "Applies to this device only. Defaults come from Settings › Sessions and input."
 // in the language of msgs.
 func (msgs Messages) TermLookHint() string {
 	return Catalog.Format(msgs.locale, "TermLookHint", nil)
@@ -14617,13 +14617,13 @@ func (msgs Messages) TourSkip() string {
 	return Catalog.Format(msgs.locale, "TourSkip", nil)
 }
 
-// TourSkipBody says "Kyokai starts with No privileges, which needs no administrator. Settings › General can show the tour again."
+// TourSkipBody says "Kyokai will start in No privileges mode without asking for administrator access. You can replay the tour from Setting…"
 // in the language the app shows.
 func TourSkipBody() string {
 	return Catalog.Say("TourSkipBody", nil)
 }
 
-// TourSkipBody says "Kyokai starts with No privileges, which needs no administrator. Settings › General can show the tour again."
+// TourSkipBody says "Kyokai will start in No privileges mode without asking for administrator access. You can replay the tour from Setting…"
 // in the language of msgs.
 func (msgs Messages) TourSkipBody() string {
 	return Catalog.Format(msgs.locale, "TourSkipBody", nil)
@@ -14821,13 +14821,13 @@ func (msgs Messages) TourWelcomeBody() string {
 	return Catalog.Format(msgs.locale, "TourWelcomeBody", nil)
 }
 
-// TourWelcomeNote says "About two minutes. Nothing changes until you choose it, and Settings › General can show this again."
+// TourWelcomeNote says "This takes about two minutes. You can replay the tour from Settings › About & updates › Help."
 // in the language the app shows.
 func TourWelcomeNote() string {
 	return Catalog.Say("TourWelcomeNote", nil)
 }
 
-// TourWelcomeNote says "About two minutes. Nothing changes until you choose it, and Settings › General can show this again."
+// TourWelcomeNote says "This takes about two minutes. You can replay the tour from Settings › About & updates › Help."
 // in the language of msgs.
 func (msgs Messages) TourWelcomeNote() string {
 	return Catalog.Format(msgs.locale, "TourWelcomeNote", nil)
@@ -15121,13 +15121,13 @@ func (msgs Messages) TrayQuit() string {
 	return Catalog.Format(msgs.locale, "TrayQuit", nil)
 }
 
-// TrayShow says "Show Kyokai"
+// TrayShow says "Show main window"
 // in the language the app shows.
 func TrayShow() string {
 	return Catalog.Say("TrayShow", nil)
 }
 
-// TrayShow says "Show Kyokai"
+// TrayShow says "Show main window"
 // in the language of msgs.
 func (msgs Messages) TrayShow() string {
 	return Catalog.Format(msgs.locale, "TrayShow", nil)
@@ -16873,61 +16873,61 @@ func (msgs Messages) WindowClose() string {
 	return Catalog.Format(msgs.locale, "WindowClose", nil)
 }
 
-// WindowMaximize says "Maximize window"
+// WindowMaximize says "Maximize"
 // in the language the app shows.
 func WindowMaximize() string {
 	return Catalog.Say("WindowMaximize", nil)
 }
 
-// WindowMaximize says "Maximize window"
+// WindowMaximize says "Maximize"
 // in the language of msgs.
 func (msgs Messages) WindowMaximize() string {
 	return Catalog.Format(msgs.locale, "WindowMaximize", nil)
 }
 
-// WindowMinimize says "Minimize window"
+// WindowMinimize says "Minimize"
 // in the language the app shows.
 func WindowMinimize() string {
 	return Catalog.Say("WindowMinimize", nil)
 }
 
-// WindowMinimize says "Minimize window"
+// WindowMinimize says "Minimize"
 // in the language of msgs.
 func (msgs Messages) WindowMinimize() string {
 	return Catalog.Format(msgs.locale, "WindowMinimize", nil)
 }
 
-// WindowRestore says "Restore window"
+// WindowRestore says "Restore"
 // in the language the app shows.
 func WindowRestore() string {
 	return Catalog.Say("WindowRestore", nil)
 }
 
-// WindowRestore says "Restore window"
+// WindowRestore says "Restore"
 // in the language of msgs.
 func (msgs Messages) WindowRestore() string {
 	return Catalog.Format(msgs.locale, "WindowRestore", nil)
 }
 
-// WithoutAskingAbout says "Off: you allow each connection yourself."
+// WithoutAskingAbout says "When off, each connection needs your approval."
 // in the language the app shows.
 func WithoutAskingAbout() string {
 	return Catalog.Say("WithoutAskingAbout", nil)
 }
 
-// WithoutAskingAbout says "Off: you allow each connection yourself."
+// WithoutAskingAbout says "When off, each connection needs your approval."
 // in the language of msgs.
 func (msgs Messages) WithoutAskingAbout() string {
 	return Catalog.Format(msgs.locale, "WithoutAskingAbout", nil)
 }
 
-// WithoutAskingHint says "A way to sign in checked above lets a device in with what passwords grant, without asking you. With nobody at this co…"
+// WithoutAskingHint says "Devices that sign in with an enabled method can use the permissions selected below. When nobody is signed in to this …"
 // in the language the app shows.
 func WithoutAskingHint() string {
 	return Catalog.Say("WithoutAskingHint", nil)
 }
 
-// WithoutAskingHint says "A way to sign in checked above lets a device in with what passwords grant, without asking you. With nobody at this co…"
+// WithoutAskingHint says "Devices that sign in with an enabled method can use the permissions selected below. When nobody is signed in to this …"
 // in the language of msgs.
 func (msgs Messages) WithoutAskingHint() string {
 	return Catalog.Format(msgs.locale, "WithoutAskingHint", nil)
@@ -16991,4 +16991,472 @@ func LegacyAiTitle() string {
 // in the language of msgs.
 func (msgs Messages) LegacyAiTitle() string {
 	return Catalog.Format(msgs.locale, "legacyAiTitle", nil)
+}
+
+// CloseSettings says "Close settings"
+// in the language the app shows.
+func CloseSettings() string {
+	return Catalog.Say("CloseSettings", nil)
+}
+
+// CloseSettings says "Close settings"
+// in the language of msgs.
+func (msgs Messages) CloseSettings() string {
+	return Catalog.Format(msgs.locale, "CloseSettings", nil)
+}
+
+// AppearanceSystemHint says "Using system appearance. Switch to light."
+// in the language the app shows.
+func AppearanceSystemHint() string {
+	return Catalog.Say("AppearanceSystemHint", nil)
+}
+
+// AppearanceSystemHint says "Using system appearance. Switch to light."
+// in the language of msgs.
+func (msgs Messages) AppearanceSystemHint() string {
+	return Catalog.Format(msgs.locale, "AppearanceSystemHint", nil)
+}
+
+// AppearanceLightHint says "Using light mode. Switch to dark."
+// in the language the app shows.
+func AppearanceLightHint() string {
+	return Catalog.Say("AppearanceLightHint", nil)
+}
+
+// AppearanceLightHint says "Using light mode. Switch to dark."
+// in the language of msgs.
+func (msgs Messages) AppearanceLightHint() string {
+	return Catalog.Format(msgs.locale, "AppearanceLightHint", nil)
+}
+
+// AppearanceDarkHint says "Using dark mode. Use system appearance."
+// in the language the app shows.
+func AppearanceDarkHint() string {
+	return Catalog.Say("AppearanceDarkHint", nil)
+}
+
+// AppearanceDarkHint says "Using dark mode. Use system appearance."
+// in the language of msgs.
+func (msgs Messages) AppearanceDarkHint() string {
+	return Catalog.Format(msgs.locale, "AppearanceDarkHint", nil)
+}
+
+// PrefSystemLanguage says "Use system language"
+// in the language the app shows.
+func PrefSystemLanguage() string {
+	return Catalog.Say("PrefSystemLanguage", nil)
+}
+
+// PrefSystemLanguage says "Use system language"
+// in the language of msgs.
+func (msgs Messages) PrefSystemLanguage() string {
+	return Catalog.Format(msgs.locale, "PrefSystemLanguage", nil)
+}
+
+// SettingsSessions says "Sessions and input"
+// in the language the app shows.
+func SettingsSessions() string {
+	return Catalog.Say("SettingsSessions", nil)
+}
+
+// SettingsSessions says "Sessions and input"
+// in the language of msgs.
+func (msgs Messages) SettingsSessions() string {
+	return Catalog.Format(msgs.locale, "SettingsSessions", nil)
+}
+
+// PrefSessionsGroup says "Sessions"
+// in the language the app shows.
+func PrefSessionsGroup() string {
+	return Catalog.Say("PrefSessionsGroup", nil)
+}
+
+// PrefSessionsGroup says "Sessions"
+// in the language of msgs.
+func (msgs Messages) PrefSessionsGroup() string {
+	return Catalog.Format(msgs.locale, "PrefSessionsGroup", nil)
+}
+
+// PrefHelp says "Help"
+// in the language the app shows.
+func PrefHelp() string {
+	return Catalog.Say("PrefHelp", nil)
+}
+
+// PrefHelp says "Help"
+// in the language of msgs.
+func (msgs Messages) PrefHelp() string {
+	return Catalog.Format(msgs.locale, "PrefHelp", nil)
+}
+
+// HideKeyboardLabel says "Hide keyboard"
+// in the language the app shows.
+func HideKeyboardLabel() string {
+	return Catalog.Say("HideKeyboardLabel", nil)
+}
+
+// HideKeyboardLabel says "Hide keyboard"
+// in the language of msgs.
+func (msgs Messages) HideKeyboardLabel() string {
+	return Catalog.Format(msgs.locale, "HideKeyboardLabel", nil)
+}
+
+// EnterCommand says "Enter a command"
+// in the language the app shows.
+func EnterCommand() string {
+	return Catalog.Say("EnterCommand", nil)
+}
+
+// EnterCommand says "Enter a command"
+// in the language of msgs.
+func (msgs Messages) EnterCommand() string {
+	return Catalog.Format(msgs.locale, "EnterCommand", nil)
+}
+
+// NewFolderLabel says "New folder"
+// in the language the app shows.
+func NewFolderLabel() string {
+	return Catalog.Say("NewFolderLabel", nil)
+}
+
+// NewFolderLabel says "New folder"
+// in the language of msgs.
+func (msgs Messages) NewFolderLabel() string {
+	return Catalog.Format(msgs.locale, "NewFolderLabel", nil)
+}
+
+// LegacyProfilesName says "Multi-display profiles"
+// in the language the app shows.
+func LegacyProfilesName() string {
+	return Catalog.Say("LegacyProfilesName", nil)
+}
+
+// LegacyProfilesName says "Multi-display profiles"
+// in the language of msgs.
+func (msgs Messages) LegacyProfilesName() string {
+	return Catalog.Format(msgs.locale, "LegacyProfilesName", nil)
+}
+
+// NoMatchingDevices says "No devices match this filter."
+// in the language the app shows.
+func NoMatchingDevices() string {
+	return Catalog.Say("NoMatchingDevices", nil)
+}
+
+// NoMatchingDevices says "No devices match this filter."
+// in the language of msgs.
+func (msgs Messages) NoMatchingDevices() string {
+	return Catalog.Format(msgs.locale, "NoMatchingDevices", nil)
+}
+
+// MobileTargetFormats says "Enter four groups of four characters, a 9-digit legacy ID, or an address."
+// in the language the app shows.
+func MobileTargetFormats() string {
+	return Catalog.Say("MobileTargetFormats", nil)
+}
+
+// MobileTargetFormats says "Enter four groups of four characters, a 9-digit legacy ID, or an address."
+// in the language of msgs.
+func (msgs Messages) MobileTargetFormats() string {
+	return Catalog.Format(msgs.locale, "MobileTargetFormats", nil)
+}
+
+// MobileOpenSessions says "Open sessions"
+// in the language the app shows.
+func MobileOpenSessions() string {
+	return Catalog.Say("MobileOpenSessions", nil)
+}
+
+// MobileOpenSessions says "Open sessions"
+// in the language of msgs.
+func (msgs Messages) MobileOpenSessions() string {
+	return Catalog.Format(msgs.locale, "MobileOpenSessions", nil)
+}
+
+// MobileSpaceKey says "Space"
+// in the language the app shows.
+func MobileSpaceKey() string {
+	return Catalog.Say("MobileSpaceKey", nil)
+}
+
+// MobileSpaceKey says "Space"
+// in the language of msgs.
+func (msgs Messages) MobileSpaceKey() string {
+	return Catalog.Format(msgs.locale, "MobileSpaceKey", nil)
+}
+
+// MobileKeyArrowLeft says "Left arrow"
+// in the language the app shows.
+func MobileKeyArrowLeft() string {
+	return Catalog.Say("MobileKeyArrowLeft", nil)
+}
+
+// MobileKeyArrowLeft says "Left arrow"
+// in the language of msgs.
+func (msgs Messages) MobileKeyArrowLeft() string {
+	return Catalog.Format(msgs.locale, "MobileKeyArrowLeft", nil)
+}
+
+// MobileKeyArrowRight says "Right arrow"
+// in the language the app shows.
+func MobileKeyArrowRight() string {
+	return Catalog.Say("MobileKeyArrowRight", nil)
+}
+
+// MobileKeyArrowRight says "Right arrow"
+// in the language of msgs.
+func (msgs Messages) MobileKeyArrowRight() string {
+	return Catalog.Format(msgs.locale, "MobileKeyArrowRight", nil)
+}
+
+// MobileKeyArrowUp says "Up arrow"
+// in the language the app shows.
+func MobileKeyArrowUp() string {
+	return Catalog.Say("MobileKeyArrowUp", nil)
+}
+
+// MobileKeyArrowUp says "Up arrow"
+// in the language of msgs.
+func (msgs Messages) MobileKeyArrowUp() string {
+	return Catalog.Format(msgs.locale, "MobileKeyArrowUp", nil)
+}
+
+// MobileKeyArrowDown says "Down arrow"
+// in the language the app shows.
+func MobileKeyArrowDown() string {
+	return Catalog.Say("MobileKeyArrowDown", nil)
+}
+
+// MobileKeyArrowDown says "Down arrow"
+// in the language of msgs.
+func (msgs Messages) MobileKeyArrowDown() string {
+	return Catalog.Format(msgs.locale, "MobileKeyArrowDown", nil)
+}
+
+// MobileKeyEnter says "Enter"
+// in the language the app shows.
+func MobileKeyEnter() string {
+	return Catalog.Say("MobileKeyEnter", nil)
+}
+
+// MobileKeyEnter says "Enter"
+// in the language of msgs.
+func (msgs Messages) MobileKeyEnter() string {
+	return Catalog.Format(msgs.locale, "MobileKeyEnter", nil)
+}
+
+// MobileKeyBackspace says "Backspace"
+// in the language the app shows.
+func MobileKeyBackspace() string {
+	return Catalog.Say("MobileKeyBackspace", nil)
+}
+
+// MobileKeyBackspace says "Backspace"
+// in the language of msgs.
+func (msgs Messages) MobileKeyBackspace() string {
+	return Catalog.Format(msgs.locale, "MobileKeyBackspace", nil)
+}
+
+// MobileKeyShift says "Shift"
+// in the language the app shows.
+func MobileKeyShift() string {
+	return Catalog.Say("MobileKeyShift", nil)
+}
+
+// MobileKeyShift says "Shift"
+// in the language of msgs.
+func (msgs Messages) MobileKeyShift() string {
+	return Catalog.Format(msgs.locale, "MobileKeyShift", nil)
+}
+
+// MobileDiagnosticsApp says "Kyokai {version} · Core ABI {abi} · {storage}"
+// in the language the app shows.
+func MobileDiagnosticsApp(version string, abi string, storage string) string {
+	return Catalog.Say("MobileDiagnosticsApp", map[string]any{"version": version, "abi": abi, "storage": storage})
+}
+
+// MobileDiagnosticsApp says "Kyokai {version} · Core ABI {abi} · {storage}"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsApp(version string, abi string, storage string) string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsApp", map[string]any{"version": version, "abi": abi, "storage": storage})
+}
+
+// MobileDiagnosticsFold says "Hinge {angle}° · {orientation} · {posture} ({start}–{end} px)"
+// in the language the app shows.
+func MobileDiagnosticsFold(angle string, orientation string, posture string, start string, end string) string {
+	return Catalog.Say("MobileDiagnosticsFold", map[string]any{"angle": angle, "orientation": orientation, "posture": posture, "start": start, "end": end})
+}
+
+// MobileDiagnosticsFold says "Hinge {angle}° · {orientation} · {posture} ({start}–{end} px)"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsFold(angle string, orientation string, posture string, start string, end string) string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsFold", map[string]any{"angle": angle, "orientation": orientation, "posture": posture, "start": start, "end": end})
+}
+
+// MobileDiagnosticsVertical says "Vertical"
+// in the language the app shows.
+func MobileDiagnosticsVertical() string {
+	return Catalog.Say("MobileDiagnosticsVertical", nil)
+}
+
+// MobileDiagnosticsVertical says "Vertical"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsVertical() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsVertical", nil)
+}
+
+// MobileDiagnosticsHorizontal says "Horizontal"
+// in the language the app shows.
+func MobileDiagnosticsHorizontal() string {
+	return Catalog.Say("MobileDiagnosticsHorizontal", nil)
+}
+
+// MobileDiagnosticsHorizontal says "Horizontal"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsHorizontal() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsHorizontal", nil)
+}
+
+// MobileDiagnosticsHalf says "Partly folded"
+// in the language the app shows.
+func MobileDiagnosticsHalf() string {
+	return Catalog.Say("MobileDiagnosticsHalf", nil)
+}
+
+// MobileDiagnosticsHalf says "Partly folded"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsHalf() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsHalf", nil)
+}
+
+// MobileDiagnosticsFlat says "Flat"
+// in the language the app shows.
+func MobileDiagnosticsFlat() string {
+	return Catalog.Say("MobileDiagnosticsFlat", nil)
+}
+
+// MobileDiagnosticsFlat says "Flat"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsFlat() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsFlat", nil)
+}
+
+// MobileDiagnosticsDecoder says "{codec} decoder · {name} · {mode} · up to {width} × {height}"
+// in the language the app shows.
+func MobileDiagnosticsDecoder(codec string, name string, mode string, width string, height string) string {
+	return Catalog.Say("MobileDiagnosticsDecoder", map[string]any{"codec": codec, "name": name, "mode": mode, "width": width, "height": height})
+}
+
+// MobileDiagnosticsDecoder says "{codec} decoder · {name} · {mode} · up to {width} × {height}"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsDecoder(codec string, name string, mode string, width string, height string) string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsDecoder", map[string]any{"codec": codec, "name": name, "mode": mode, "width": width, "height": height})
+}
+
+// MobileDiagnosticsHardware says "Hardware"
+// in the language the app shows.
+func MobileDiagnosticsHardware() string {
+	return Catalog.Say("MobileDiagnosticsHardware", nil)
+}
+
+// MobileDiagnosticsHardware says "Hardware"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsHardware() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsHardware", nil)
+}
+
+// MobileDiagnosticsSoftware says "Software"
+// in the language the app shows.
+func MobileDiagnosticsSoftware() string {
+	return Catalog.Say("MobileDiagnosticsSoftware", nil)
+}
+
+// MobileDiagnosticsSoftware says "Software"
+// in the language of msgs.
+func (msgs Messages) MobileDiagnosticsSoftware() string {
+	return Catalog.Format(msgs.locale, "MobileDiagnosticsSoftware", nil)
+}
+
+// EnableUnattended says "Allow connections without confirmation?"
+// in the language the app shows.
+func EnableUnattended() string {
+	return Catalog.Say("EnableUnattended", nil)
+}
+
+// EnableUnattended says "Allow connections without confirmation?"
+// in the language of msgs.
+func (msgs Messages) EnableUnattended() string {
+	return Catalog.Format(msgs.locale, "EnableUnattended", nil)
+}
+
+// UnattendedAccessScope says "Devices that sign in with an allowed method can use these permissions without asking you. {permissions}"
+// in the language the app shows.
+func UnattendedAccessScope(permissions string) string {
+	return Catalog.Say("UnattendedAccessScope", map[string]any{"permissions": permissions})
+}
+
+// UnattendedAccessScope says "Devices that sign in with an allowed method can use these permissions without asking you. {permissions}"
+// in the language of msgs.
+func (msgs Messages) UnattendedAccessScope(permissions string) string {
+	return Catalog.Format(msgs.locale, "UnattendedAccessScope", map[string]any{"permissions": permissions})
+}
+
+// UnattendedNone says "No permissions selected."
+// in the language the app shows.
+func UnattendedNone() string {
+	return Catalog.Say("UnattendedNone", nil)
+}
+
+// UnattendedNone says "No permissions selected."
+// in the language of msgs.
+func (msgs Messages) UnattendedNone() string {
+	return Catalog.Format(msgs.locale, "UnattendedNone", nil)
+}
+
+// GrantsDisabledHint says "These permissions apply only when you allow connections without confirmation."
+// in the language the app shows.
+func GrantsDisabledHint() string {
+	return Catalog.Say("GrantsDisabledHint", nil)
+}
+
+// GrantsDisabledHint says "These permissions apply only when you allow connections without confirmation."
+// in the language of msgs.
+func (msgs Messages) GrantsDisabledHint() string {
+	return Catalog.Format(msgs.locale, "GrantsDisabledHint", nil)
+}
+
+// ReleaseRemoteInput says "Release mouse and keyboard"
+// in the language the app shows.
+func ReleaseRemoteInput() string {
+	return Catalog.Say("ReleaseRemoteInput", nil)
+}
+
+// ReleaseRemoteInput says "Release mouse and keyboard"
+// in the language of msgs.
+func (msgs Messages) ReleaseRemoteInput() string {
+	return Catalog.Format(msgs.locale, "ReleaseRemoteInput", nil)
+}
+
+// ReleaseRemoteInputHint says "Move the pointer back over the remote screen to resume control."
+// in the language the app shows.
+func ReleaseRemoteInputHint() string {
+	return Catalog.Say("ReleaseRemoteInputHint", nil)
+}
+
+// ReleaseRemoteInputHint says "Move the pointer back over the remote screen to resume control."
+// in the language of msgs.
+func (msgs Messages) ReleaseRemoteInputHint() string {
+	return Catalog.Format(msgs.locale, "ReleaseRemoteInputHint", nil)
+}
+
+// SessionControls says "Session controls"
+// in the language the app shows.
+func SessionControls() string {
+	return Catalog.Say("SessionControls", nil)
+}
+
+// SessionControls says "Session controls"
+// in the language of msgs.
+func (msgs Messages) SessionControls() string {
+	return Catalog.Format(msgs.locale, "SessionControls", nil)
 }

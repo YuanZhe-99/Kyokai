@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	L "github.com/YuanZhe-99/Kyokai/locales"
+	"github.com/YuanZhe-99/MyGo-UI/forms"
 )
 
 // Multi-display profile constants and named layout tokens.
@@ -1119,15 +1120,15 @@ func profileLayoutSummary(p DisplayProfile) string {
 	wins := len(p.Windows)
 	switch {
 	case mainPanes == 0:
-		return L.ProfilesLayoutOnlyWindows(strconv.Itoa(wins))
+		return L.ProfilesLayoutOnlyWindows(wins)
 	case mainPanes == 1 && wins == 0:
 		return L.ProfilesLayoutSingle()
 	case mainPanes > 1 && wins == 0:
 		return L.ProfilesLayoutSplit(strconv.Itoa(mainPanes))
 	case mainPanes == 1 && wins > 0:
-		return L.ProfilesLayoutMainWindow(strconv.Itoa(wins))
+		return L.ProfilesLayoutMainWindow(wins)
 	default:
-		return L.ProfilesLayoutSplitWindows(strconv.Itoa(mainPanes), strconv.Itoa(wins))
+		return L.ProfilesLayoutSplitWindows(strconv.Itoa(mainPanes), wins)
 	}
 }
 
@@ -1138,9 +1139,17 @@ func profileLayoutSummary(p DisplayProfile) string {
 // ⋯ actions (Edit, Rename, Duplicate, Delete).
 func (a *App) displayProfilesView() {
 	a.ensureSigs()
-	settingsPage(L.SettingsDisplayProfiles(), L.ProfilesAbout(), func() {
-		ui.Row().Key("profiles-toolbar").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(gap), s.Margin(0, 0, 8, 0)).Children(func() {
-			ui.Row().Style(s.Grow(1))
+	heading := ui.Column().Style(s.Width(s.Fill))
+	a.formRows().Focus(heading, L.SettingsDisplayProfiles(), true)
+	heading.Children(func() { forms.PageHeading(L.SettingsDisplayProfiles(), L.ProfilesAbout()) })
+	ui.Column().Key("profiles-list").Style(s.Width(s.Fill), s.MarginTop(gap)).Children(func() {
+		adding := func() bool {
+			a.uiRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.profileAdd.open || a.profileRename.id != ""
+		}
+		addButton := func() {
 			ui.PrimaryButton(L.ProfilesAdd()).Key("profiles-add-btn").OnClick(func() {
 				sources := a.referenceSizeSources(2)
 				defSrc := "1080p"
@@ -1153,8 +1162,13 @@ func (a *App) displayProfilesView() {
 				a.mu.Unlock()
 				a.bumpUI()
 			})
+		}
+		ui.Show(func() bool {
+			a.prefsRev.Get()
+			return !adding() && len(a.displayProfiles()) > 0
+		}, func() {
+			ui.Row().Key("profiles-toolbar").Style(s.Width(s.Fill), s.Justify(s.End), s.Margin(0, 0, 8, 0)).Children(addButton)
 		})
-
 		ui.Column().Key("profiles-body").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			// Key Add card only on open+count so typing the profile name never loses focus.
 			ui.DynamicOn(func() [2]int {
@@ -1197,6 +1211,9 @@ func (a *App) displayProfilesView() {
 				a.prefsRev.Get()
 				profiles := a.displayProfiles()
 				if len(profiles) == 0 {
+					if adding() {
+						return
+					}
 					ui.Column().Key("profiles-empty").Style(
 						s.Width(s.Fill), s.Padding(28, 20), s.Radius(cardRadius),
 						s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
@@ -1204,6 +1221,7 @@ func (a *App) displayProfilesView() {
 					).Children(func() {
 						ui.Icon(barDisplay).Style(s.Width(28), s.Height(28), s.TextColor(s.Palette.TextMuted))
 						ui.Text(L.ProfilesEmpty()).Style(s.FontSize(sizeSmall), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center), s.MaxWidth(420))
+						addButton()
 					})
 					return
 				}
@@ -1238,7 +1256,7 @@ func (a *App) displayProfilesView() {
 											s.Padding(3, 8), s.Radius(999),
 											s.Background(s.Palette.Accent.Alpha(0.14)),
 										).Children(func() {
-											ui.Text(L.ProfilesDefaultFor(strconv.Itoa(defCount))).Style(
+											ui.Text(L.ProfilesDefaultFor(defCount)).Style(
 												s.FontSize(sizeSmall), toneTextColor(s.Palette.Accent), s.NoWrap(true),
 											)
 										})

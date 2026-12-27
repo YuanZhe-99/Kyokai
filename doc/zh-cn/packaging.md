@@ -14,7 +14,7 @@
 | 平台 | 产出文件 |
 |---|---|
 | **Windows**（`amd64`、`arm64`） | `Kyokai.exe` 附带 `bin/kyokai-svc.exe`、`bin/kyokai.exe`（[cli.md](cli.md)）、`bin/kyokai_core.dll` 与 `licenses/`；单用户 NSIS 安装程序（`%LOCALAPPDATA%\Programs\Kyokai`，免管理员权限）；便携 `.zip`。 |
-| **macOS**（`arm64`、`amd64`） | `Kyokai.app` 内含 `Contents/Resources/bin/kyokai-svc`、`bin/kyokai`、`bin/Kyokai Helper.app`（`libkyokai_core.dylib` 与助手用 `kyokai-svc`，[run-modes.md](run-modes.md)）与 `licenses/`；`.dmg` 磁盘映像。 |
+| **macOS**（`arm64`、`amd64`） | `Kyokai.app` 内含 `Contents/Resources/bin/kyokai-svc`、`bin/kyokai`、`bin/Kyokai Helper.app`（`libkyokai_core.dylib` 与助手用 `kyokai-svc`，[run-modes.md](run-modes.md)）与 `licenses/`；`.dmg` 磁盘映像。 主应用与辅助服务都从 `resources/darwin/*.lproj/InfoPlist.strings` 加载四种语言的本地网络、摄像头和麦克风用途说明。 |
 | **Linux**（`amd64`、`arm64`） | `kyokai` 附带 `bin/kyokai-svc`、`bin/kyokai`、`bin/libkyokai_core.so` 与 `licenses/`；安装至 `/opt/kyokai` 的 `.deb`（依赖 GTK 4 `libgtk-4-1` 4.14+、`libayatana-appindicator3-1`、`libpipewire-0.3-0t64`、`libva2`、`libva-drm2` 及 `libavcodec` 60–62，升级时手动覆盖安装新 `.deb`）、附带 `install.sh` 的免 root `.tar.gz`（安装至 `~/.local`，支持自动更新）及 `.AppImage`（不支持自动更新，且从此安装的助手不自动移除）。 |
 | **Android**（`arm64-v8a`，Android 8.0+） | `Kyokai-<version>-android-arm64.apk`（`com.yuanzhe.kyokai`，仅控制端，16 KB 页对齐，打包 `libmygoapp.so`、`scripts/build-android-core.sh` 产出的 `libkyokai_core.so` 与 `assets/resources/licenses/`）。 |
 | **桌面自动更新** | 配置 `MYGO_UPDATER_PRIVATE_KEY` 时，按目标平台生成签名全量更新归档、二进制差分包与 `update-<target>.json`。 |

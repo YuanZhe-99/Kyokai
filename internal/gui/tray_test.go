@@ -13,6 +13,33 @@ import (
 	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
+// TestTrayFooterReachable ensures long device lists cannot push window controls
+// outside the flyout across languages and representative tray widths.
+func TestTrayFooterReachable(t *testing.T) {
+	defer i18n.SetLocaleFunc(nil)
+	a := demoApp(t)
+	for i := range 18 {
+		a.status.Sessions = append(a.status.Sessions, localapi.SessionInfo{ID: uint64(i + 1), Role: "host", State: "connected", DeviceID: "111222333", Peer: localapi.About{Name: "Desktop in the design studio"}})
+	}
+	for _, lang := range preferenceLanguages() {
+		i18n.SetLocaleFunc(func() string { return lang })
+		tt := ui.NewTester(a.trayPanelView, trayPanelW, trayPanelMaxH)
+		for _, width := range []float32{320, 340, 348, 376, 380} {
+			tt.Resize(width, trayPanelMaxH)
+			tt.Frame()
+			tt.Frame()
+			for _, label := range []string{L.TrayPanelOpen(), L.NavSettings(), L.TrayPanelQuit()} {
+				r, ok := tt.Find(label)
+				if !ok || r.W <= 0 || r.H <= 0 || r.X < 0 || r.X+r.W > width+.5 || r.Y+r.H > trayPanelMaxH+.5 {
+					tt.Close()
+					t.Fatalf("%s %v, footer action %q outside flyout at %+v", lang, width, label, r)
+				}
+			}
+		}
+		tt.Close()
+	}
+}
+
 func TestTrayClickRouter(t *testing.T) {
 	type step struct {
 		name      string

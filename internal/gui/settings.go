@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -19,6 +20,11 @@ import (
 
 // openSettings opens the Settings sheet at a page.
 func (a *App) openSettings(p page) {
+	// A full-screen viewer replaces the main shell and its modal host.
+	// A request from a detached pane or the tray must restore that host.
+	if w := a.main; w != nil && w.win != nil && w.fullScreen() {
+		w.win.SetFullScreen(false)
+	}
 	a.mu.Lock()
 	a.settingsOpen, a.page, a.settingsFocus = true, p, settingsFocus{}
 	a.mu.Unlock()
@@ -89,11 +95,14 @@ type settingsSection struct {
 }
 
 // settingsSections are the Settings sheet's sections, grouped: the app's
-// own preferences, this computer, and Kyokai itself.
+// preferences, session tools, this computer and Kyokai itself.
 func settingsSections() []settingsSection {
 	return []settingsSection{
 		{L.SettingsGroupPreferences(), []settingsItem{
-			{pageGeneral, navGeneral, L.SettingsGeneral()},
+			{pageGeneral, prefGeneral, L.SettingsGeneral()},
+		}},
+		{L.PrefSessionsGroup(), []settingsItem{
+			{pageSessions, barPointer, L.SettingsSessions()},
 			{pageDisplayProfiles, barDisplay, L.SettingsDisplayProfiles()},
 		}},
 		{L.SettingsGroupThisComputer(), []settingsItem{
@@ -118,158 +127,93 @@ func pageName(p page) string {
 	return ""
 }
 
-// settingsSheet is Settings (doc/en-us/gui.md, "Settings"): the top layer,
-// a sheet over the whole window, sidebar included, opened by the sidebar's
-// gear and never part of a split; its sections on the left under a search
-// field, the page chosen beside them. While it is up, its header ends with
-// the window's buttons on Windows, as the panes' it covers did. Escape, a
-// click outside or × closes it.
-func (a *App) settingsSheet(win *mygo.Window) {
+// settingsSheet owns the search draft independently of the narrow directory.
+// Only explicit dismissal closes the sheet and releases keyboard ownership.
+func (a *App) settingsSheet(vw *viewerWindow) {
 	a.ensureSigs()
-	c := ui.Current()
-	size := c.Size()
-	open := syncedSignal(func() bool {
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+		if !vw.keysAway() && !a.covered() {
+			a.openSettings(pageGeneral)
+		}
+	})
+	ui.Show(func() bool {
+		a.uiRev.Get()
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.settingsOpen
-	}, a.uiRev)
-	forms.SettingsSheet(open, func() {
-		a.mu.Lock()
-		was := a.settingsOpen
-		a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
-		a.net.refreshAsked = false
-		a.mu.Unlock()
-		if was {
-			a.bumpUI()
-		}
-	}, func(back, panel ui.Element) {
-		back.Style(style.Background(sheetScrim), style.Padding(sheetTop, sheetX, sheetBottom, sheetX))
-		panel.Style(
-			style.Radius(paneRadius),
-			style.Background(style.Palette.Background),
-			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: 0, Color: sheetShadow}),
-			style.Overflow(style.Clip),
-		)
-		ui.Column().Key("sheet").Style(style.Dynamic(func() style.Attr {
-			sz := size.Get()
-			return style.Of(
-				style.Width(max(sz.Width-2*sheetX, 560)),
-				style.Height(max(sz.Height-sheetTop-sheetBottom, 400)),
-			)
-		})).Children(func() {
-			ui.Row().Key("sheet-head").Style(style.Height(sheetHeaderH), style.NoShrink(true), style.Padding(0, 12, 0, 20), style.Align(style.Center)).Children(func() {
-				ui.Text(L.NavSettings()).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold), style.Grow(1))
-				iconButton("sheet-close", paneClose, L.ActionClose(), func() {
-					open.Set(false)
-				})
-			})
-			ui.Divider()
-			ui.Row().Key("sheet-body").Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-				ui.ScrollView().Key("sheet-nav").Style(style.Width(settingsNavW), style.NoShrink(true), style.Padding(14, 12), style.Gap(2)).Children(func() {
-					a.settingsNav()
-				})
-				ui.Box().Style(style.Width(1), style.NoShrink(true), style.Background(style.Palette.Border))
-				ui.Column().Key("sheet-page").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.DynamicOn(func() page {
-						a.uiRev.Get()
-						a.prefsRev.Get()
-						a.mu.Lock()
-						defer a.mu.Unlock()
-						return a.page
-					}, func(pg page) {
-						a.pageView(pg)
-					})
-				})
-			})
-		})
-	})
-	// The window's buttons stay where the top-right pane's header holds
-	// them, above the dimmed window: never beside the sheet's ×, where
-	// closing Settings could close the window instead.
-	scrimButtons("sheet-win", open, win)
-}
-
-// scrimButtons aligns the live window controls with the pane behind a sheet.
-func scrimButtons(key string, open *ui.Signal[bool], win *mygo.Window) {
-	if !ownWindowButtons {
-		return
-	}
-	chrome.ScrimWindowButtons(key, open, func() (float32, float32) { return paneMargin + (paneHeaderH-winButtonH)/2, 2 * paneMargin }, func(key string, scrim bool) { windowButtons(key, win, scrim) })
-}
-
-// settingsNav is the sheet's navigation: the search field, then the
-// sections, or while it holds words the settings they find, each with
-// its page.
-func (a *App) settingsNav() {
-	a.ensureSigs()
-	qSig := syncedSignal(func() string {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.settingsQuery
-	}, a.uiRev)
-	ui.Row().Key("sheet-search").Style(style.Height(34), style.NoShrink(true), style.Gap(8), style.Padding(0, 10), style.Radius(9), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Align(style.Center), style.Margin(0, 0, 6, 0)).Children(func() {
-		ui.Icon(shellSearch).Style(style.FontSize(sizeSmall+2), style.TextColor(style.Palette.TextMuted))
-		ui.TextInputBase(qSig).Placeholder(L.SettingsSearch()).Key("sheet-search-in").Style(style.Grow(1)).Label(L.SettingsSearch()).OnChange(func() {
+	}, func() {
+		query := syncedSignal(func() string {
 			a.mu.Lock()
-			a.settingsQuery = qSig.Peek()
-			a.mu.Unlock()
+			defer a.mu.Unlock()
+			return a.settingsQuery
+		}, a.uiRev)
+		forms.Preferences(forms.Panel{
+			Title: L.NavSettings(), CloseLabel: L.CloseSettings(), CloseIcon: prefClose, MenuIcon: shellSidebar,
+			Dismiss: func() {
+				a.mu.Lock()
+				a.settingsOpen, a.settingsFocus, a.more = false, settingsFocus{}, ""
+				a.net.refreshAsked = false
+				a.mu.Unlock()
+				a.bumpUI()
+			},
+			Caption: func() {
+				chrome.PanelButtons("sheet-win", vw.captionPosition, func(key string, scrim bool) { windowButtons(key, vw.win, scrim) })
+			},
+			Search: func() {
+				ui.SearchField(query).Key("sheet-search-in").Placeholder(L.SettingsSearch()).Label(L.SettingsSearch()).Style(style.Width(style.Fill), style.Height(34), style.NoShrink(true)).OnChange(func() {
+					a.mu.Lock()
+					a.settingsQuery = query.Peek()
+					a.mu.Unlock()
+				})
+			},
+			Navigation: func(done func()) { a.settingsNav(query, done) },
+			Page: func() {
+				ui.DynamicOn(func() page {
+					a.uiRev.Get()
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					return a.page
+				}, a.pageView)
+			},
 		})
 	})
-	ui.Dynamic(func() {
-		q := qSig.Get()
-		a.uiRev.Get()
-		a.prefsRev.Get()
-		a.mu.Lock()
-		pg := a.page
-		a.mu.Unlock()
+}
+
+// settingsNav replaces only the directory contents as the user types.
+func (a *App) settingsNav(query *ui.Signal[string], done func()) {
+	ui.DynamicOn(query.Get, func(q string) {
 		if strings.TrimSpace(q) != "" {
 			hits := searchSettings(settingsHits(), q)
 			if len(hits) == 0 {
 				ui.Text(L.SettingsSearchNone()).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.Padding(10))
 			}
 			for i, h := range hits {
-				h := h
-				row := ui.ButtonBase().Key("sheet-hit-"+strconv.Itoa(i)).Style(
-					style.Width(style.Fill), style.Radius(8), style.Padding(6, 10),
-					style.Hover(style.Background(style.Palette.SurfaceHover)),
-				).Label(h.title)
+				path := pageName(h.page)
+				row := ui.ButtonBase().Key("sheet-hit-"+strconv.Itoa(i)).Style(style.Width(style.Fill), style.NoShrink(true), style.Radius(8), style.Padding(6, 10), style.Hover(style.Background(style.Palette.SurfaceHover))).Label(h.title).Tooltip(path + " › " + h.title)
 				row.Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-						ui.Text(h.title).Style(style.SingleLine(true))
-						ui.Text(pageName(h.page)).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						ui.Text(h.title)
+						ui.Text(path).Style(style.FontSize(sizeSmall), style.TextColor(style.Palette.TextMuted))
 					})
 				})
 				row.OnClick(func() {
 					a.showSetting(h)
+					done()
 				})
 			}
 			return
 		}
 		for _, sec := range settingsSections() {
-			ui.Text(sec.title).Style(style.FontSize(sizeSmall), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted), style.Padding(12, 10, 4, 10))
+			forms.NavGroup(sec.title)
 			for _, it := range sec.items {
-				it := it
-				active := it.page == pg
-				fg := style.Palette.TextMuted
-				bgAttr := style.Hover(style.Background(style.Palette.SurfaceHover.Alpha(0.6)))
-				if active {
-					fg = style.Palette.Text
-					bgAttr = style.Background(style.Palette.SurfaceHover)
-				}
-				row := ui.ButtonBase().Key("sheet-nav-"+strconv.Itoa(int(it.page))).Style(
-					style.Height(sbRowH), style.Width(style.Fill), style.Radius(8), style.Padding(0, 10), bgAttr,
-				).Label(it.label)
-				row.Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
-						ui.Icon(it.icon).Style(style.FontSize(navIconSize), style.TextColor(fg))
-						ui.Text(it.label).Style(style.TextColor(fg), style.SingleLine(true))
-					})
-				})
-				row.OnClick(func() {
+				forms.NavItem("sheet-nav-"+strconv.Itoa(int(it.page)), it.label, it.icon, func() bool {
+					a.uiRev.Get()
 					a.mu.Lock()
-					a.page, a.settingsFocus = it.page, settingsFocus{}
-					a.mu.Unlock()
-					a.bumpUI()
+					defer a.mu.Unlock()
+					return a.page == it.page
+				}, func() {
+					a.openSettings(it.page)
+					done()
 				})
 			}
 		}
@@ -315,10 +259,7 @@ func (a *App) focused(title string) (hit, scroll bool) {
 // is for, then its sections, as wide as settingsPageW at most.
 func settingsPage(title, about string, body func()) {
 	ui.Column().Key("settings-page").Style(style.Width(style.Fill), style.MaxWidth(settingsPageW)).Children(func() {
-		ui.Text(title).Style(style.FontSize(sizePageTitle), style.FontWeight(style.Bold))
-		if about != "" {
-			ui.Text(about).Style(style.TextColor(style.Palette.TextMuted), style.Margin(4, 0, 0, 0))
-		}
+		forms.PageHeading(title, about)
 		body()
 	})
 }
@@ -540,22 +481,26 @@ func settingsHits() []settingsHit {
 	for _, p := range allPermissions {
 		grants = append(grants, permissionShort(p), permissionLabel(p))
 	}
+	languages := []string{L.SettingsLanguageAbout(), L.PrefSystemLanguage()}
+	for _, tag := range preferenceLanguages() {
+		languages = append(languages, i18n.Autonym(tag))
+	}
 	hits := []settingsHit{
-		{pageGeneral, L.SettingsLanguage(), L.SettingsLanguageAbout()},
+		{pageGeneral, L.SettingsLanguage(), join(languages...)},
 		{pageGeneral, L.SettingsTheme(), join(L.SettingsThemeAbout(), L.ThemeSystem(), L.ThemeLight(), L.ThemeDark())},
 		{pageGeneral, L.SettingsNavLayout(), join(L.SettingsNavLayoutAbout(), L.SettingsNavSidebar(), L.SettingsNavTop())},
-		{pageGeneral, L.SettingsPointerLockRelease(), join(L.SettingsPointerLockReleaseAbout(), L.ViewerPointerLock())},
+		{pageSessions, L.SettingsPointerLockRelease(), join(L.SettingsPointerLockReleaseAbout(), L.ViewerPointerLock())},
 		{pageGeneral, L.SettingsOpenAtLogin(), L.SettingsOpenAtLoginHint()},
 		{pageGeneral, L.SettingsStartHidden(), L.SettingsStartHiddenAbout()},
 		{pageGeneral, L.SettingsCloseButton(), join(L.SettingsCloseButtonAbout(), L.CloseHide(), L.CloseQuit())},
-		{pageGeneral, L.TourAgain(), join(L.TourAgainAbout(), L.TourAgainShow())},
-		{pageGeneral, L.TermLight(), join(L.SectionTerminal(), L.SettingsTermAbout(), L.TermThemeKyokai())},
-		{pageGeneral, L.TermDark(), L.SectionTerminal()},
-		{pageGeneral, L.TermFont(), L.TermFontSystem()},
-		{pageGeneral, L.TermSize(), L.SectionTerminal()},
-		{pageGeneral, L.TermCursor(), join(L.TermCursorBlock(), L.TermCursorBar(), L.TermCursorUnderline())},
-		{pageGeneral, L.TermBlink(), join(L.TermBlinkOn(), L.TermBlinkOff())},
-		{pageDisplayProfiles, L.SettingsDisplayProfiles(), join(L.ProfilesAbout(), L.ProfilesAdd())},
+		{pageAbout, L.TourAgain(), join(L.PrefHelp(), L.TourAgainAbout(), L.TourAgainShow())},
+		{pageSessions, L.TermLight(), join(L.SectionTerminal(), L.SettingsTermAbout(), L.TermThemeKyokai())},
+		{pageSessions, L.TermDark(), L.SectionTerminal()},
+		{pageSessions, L.TermFont(), L.TermFontSystem()},
+		{pageSessions, L.TermSize(), L.SectionTerminal()},
+		{pageSessions, L.TermCursor(), join(L.TermCursorBlock(), L.TermCursorBar(), L.TermCursorUnderline())},
+		{pageSessions, L.TermBlink(), join(L.TermBlinkOn(), L.TermBlinkOff())},
+		{pageDisplayProfiles, L.SettingsDisplayProfiles(), join(L.ProfilesAbout(), L.ProfilesAdd(), L.LegacyProfilesName(), "Profile")},
 		{pageAccess, L.SignInTemporary(), L.SignInTemporaryAbout()},
 		{pageAccess, L.PermanentTitle(), L.PermanentSetAbout()},
 		{pageAccess, L.SignInKeys(), join(L.KeysAuthorize(), L.KeysPair())},
@@ -605,6 +550,15 @@ func settingsHits() []settingsHit {
 	if runtime.GOOS == "darwin" {
 		hits = append(hits, settingsHit{pageAccess, L.PermissionsTitle(),
 			join(L.PermissionScreen(), L.PermissionAccessibility(), L.PermissionKeychain())})
+	}
+	paths := make(map[page]string)
+	for _, section := range settingsSections() {
+		for _, item := range section.items {
+			paths[item.page] = join(section.title, item.label)
+		}
+	}
+	for i, h := range hits {
+		hits[i].words = join(h.words, paths[h.page])
 	}
 	return hits
 }

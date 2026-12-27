@@ -14,7 +14,7 @@ Hosts dial `127.0.0.1` then `::1` on the default port or on custom ports configu
 
 ## Admission
 
-Each service permission is independent ([identity-and-access.md](identity-and-access.md)) and disabled by default under **With a correct password**. When enabled there, a valid password or authorized key connects without prompting (including unattended hosts); when disabled, the host user is prompted with the service name (or refused as `absent` when unattended).
+Each service permission is independent ([identity-and-access.md](identity-and-access.md)) and disabled by default under **Permissions without confirmation**. When enabled there, a valid password or authorized key connects without prompting (including unattended hosts); when disabled, the host user is prompted with the service name (or refused as `absent` when unattended).
 
 Tunnels are admitted only after the host connects to the local service within 3 seconds (failing as `service-down` otherwise). Hosts allow up to **8 concurrent tunnels** alongside 4 desktop sessions (excess requests receive `busy`), and each tunnel keeps the host awake and appears under **Connected here**. Between `move`-capable peers, tunnels survive network drops and route switches: the host keeps the loopback service socket open for up to 60 seconds while the controller resumes and retransmits unconfirmed bytes ([protocol.md](protocol.md), [networking.md](networking.md#switching-paths)).
 

@@ -796,7 +796,7 @@ func (kb *MobileKeyboard) View(keyPrefix string, width float32, o MobileKeyboard
 
 func (kb *MobileKeyboard) renderBottomChin(mc mobileColors, keyPrefix string, wide bool, o MobileKeyboardOptions) {
 	ui.Row().Key(keyPrefix+"-chin").Style(style.Height(38), style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 4, 0, 4)).Children(func() {
-		hide := ui.ButtonBase().Key(keyPrefix+"-hide").Style(style.Width(38), style.Height(34), style.Radius(17), style.Background(mc.KbFuncKey), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label("Hide keyboard")
+		hide := ui.ButtonBase().Key(keyPrefix+"-hide").Style(style.Width(38), style.Height(34), style.Radius(17), style.Background(mc.KbFuncKey), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(L.HideKeyboardLabel())
 		mobile.Ink(hide)
 		hide.Children(func() {
 			ui.Icon(kbDismissIcon).Style(style.FontSize(19), style.TextColor(mc.OnSurfaceVariant))
@@ -910,7 +910,7 @@ func (kb *MobileKeyboard) renderTypeTextBtn(mc mobileColors, key string, o Mobil
 	if o.OnTypeText == nil {
 		return
 	}
-	tb := ui.ButtonBase().Key(key).Style(style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(15), style.Background(mc.KbFuncKey), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.3)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label("Aa")
+	tb := ui.ButtonBase().Key(key).Style(style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(15), style.Background(mc.KbFuncKey), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.3)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(L.MobileTypeText())
 	mobile.Ink(tb)
 	tb.Children(func() {
 		ui.Text("Aa").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mc.OnSurface))
@@ -1012,7 +1012,7 @@ func (kb *MobileKeyboard) renderPadClickButtons(mc mobileColors, key string, hei
 		for _, b := range []struct {
 			label string
 			btn   int
-		}{{"Left", 0}, {"Right", 1}} {
+		}{{L.MobileMouseLeft(), 0}, {L.MobileMouseRight(), 1}} {
 			btnIdx := b.btn
 			el := ui.ButtonBase().Key(key+"-b"+strconv.Itoa(btnIdx)).Style(style.Grow(1), style.Basis(0), style.Height(style.Fill), style.Radius(12), style.Background(mc.KbFuncKey), style.BorderWidth(1), style.BorderColor(mc.OutlineVariant.Alpha(0.35)), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Label(b.label)
 			mobile.Ink(el)
@@ -1082,7 +1082,26 @@ func (kb *MobileKeyboard) renderRow(mc mobileColors, rowKey string, specs []kbKe
 			}
 			a11y := label
 			if (a11y == "" || a11y == " ") && sp.kind == kbKeyChar && sp.char == " " {
-				a11y = "Space"
+				a11y = L.MobileSpaceKey()
+			}
+			if sp.icon != nil {
+				switch sp.code {
+				case scanUp:
+					a11y = L.MobileKeyArrowUp()
+				case scanDown:
+					a11y = L.MobileKeyArrowDown()
+				case scanLeft:
+					a11y = L.MobileKeyArrowLeft()
+				case scanRight:
+					a11y = L.MobileKeyArrowRight()
+				case scanEnter:
+					a11y = L.MobileKeyEnter()
+				case scanBackspace:
+					a11y = L.MobileKeyBackspace()
+				}
+				if sp.kind == kbKeyMod && sp.mod == kbShift {
+					a11y = L.MobileKeyShift()
+				}
 			}
 			icon := sp.icon
 			if sp.kind == kbKeyMod && sp.mod == kbShift && icon != nil && locked {

@@ -73,11 +73,12 @@ func (a *App) paletteItems() []paletteItem {
 					go func() { _, _ = a.request(localapi.RequestPasswordRegenerate) }()
 				}})
 		}
-		id := st.DeviceID
-		out = append(out, paletteItem{group: this, title: L.HomeDeviceID(), sub: formatDeviceID(id), hint: L.ActionCopy(), icon: rowID, do: func() {
-			a.copyText(id)
-			a.update(func() { a.setToast(L.Copied(), false) })
-		}})
+		if id := st.DeviceID; id != "" {
+			out = append(out, paletteItem{group: this, title: L.HomeDeviceID(), sub: formatDeviceID(id), hint: L.ActionCopy(), icon: rowID, do: func() {
+				a.copyText(id)
+				a.update(func() { a.setToast(L.Copied(), false) })
+			}})
+		}
 	}
 	tabs := a.allTabs()
 	slices.SortFunc(tabs, func(x, y tab) int { return strings.Compare(x.tabTitle(), y.tabTitle()) })
@@ -135,14 +136,9 @@ func (a *App) paletteItems() []paletteItem {
 	for _, th := range []struct {
 		theme, title string
 		icon         *ui.SVG
-	}{{"system", L.AppearanceFollow(), shellAuto}, {"light", L.AppearanceLight(), shellSun}, {"dark", L.AppearanceDark(), shellMoon}} {
+	}{{"system", L.AppearanceFollow(), prefSystem}, {"light", L.AppearanceLight(), prefDay}, {"dark", L.AppearanceDark(), prefNight}} {
 		out = append(out, paletteItem{group: actions, title: th.title, icon: th.icon, do: func() {
-			a.mu.Lock()
-			p := a.prefs
-			a.mu.Unlock()
-			p.Theme = th.theme
-			ApplyTheme(th.theme)
-			a.setPrefs(p)
+			a.setAppearance(th.theme)
 		}})
 	}
 	for _, h := range settingsHits() {
@@ -270,8 +266,7 @@ func (a *App) paletteView(vw *viewerWindow) {
 
 		ui.Column().Key("palette").Style(s.Width(s.Fill)).Children(func() {
 			ui.Row().Key("palette-head").Style(s.Height(54), s.Padding(0, 16), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Icon(shellSearch).Style(s.FontSize(navIconSize+2), s.TextColor(s.Palette.TextMuted))
-				ui.TextInputBase(qSig).Placeholder(L.PaletteSearch()).OnSubmit(submit).Key("palette-in").Style(s.Grow(1), s.FontSize(sizeHeading)).Label(L.PaletteSearch()).AutoFocus().OnChange(func() {
+				ui.SearchField(qSig).Placeholder(L.PaletteSearch()).OnSubmit(submit).Key("palette-in").Style(s.Grow(1), s.MinWidth(0), s.FontSize(sizeHeading)).Label(L.PaletteSearch()).AutoFocus().OnChange(func() {
 					a.mu.Lock()
 					a.palette.query, a.palette.sel = qSig.Peek(), 0
 					a.mu.Unlock()
@@ -301,9 +296,9 @@ func (a *App) paletteView(vw *viewerWindow) {
 						}
 						bgAttr := s.Hover(s.Background(s.Palette.SurfaceHover))
 						if i == sel {
-							bgAttr = s.Background(s.Palette.Accent.Alpha(0.12))
+							bgAttr = s.Of(s.Background(s.Palette.SurfaceHover), s.Checked(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)))
 						}
-						row := ui.ButtonBase().Key("palette-row-"+strconv.Itoa(i)).Style(s.Width(s.Fill), s.Radius(9), s.Padding(6, 8), bgAttr).Label(it.title)
+						row := ui.ButtonBase().Key("palette-row-"+strconv.Itoa(i)).Style(s.Width(s.Fill), s.Radius(9), s.Padding(6, 8), bgAttr).Label(it.title).Selected(i == sel)
 						if i == sel {
 							ui.WatchFunc(func() uint64 { return movedSig.Get() }, func(v, _ uint64) {
 								if v > 0 {

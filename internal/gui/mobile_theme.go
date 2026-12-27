@@ -15,6 +15,7 @@ import (
 const (
 	mobileIslandH               = handset.IslandHeight
 	mobileIslandBottom          = handset.IslandBottom
+	mobileTap           float32 = 48
 	mobileRailW         float32 = 88
 	mobileTopBarH       float32 = 64
 	mobileCardRadius    float32 = 20
@@ -307,7 +308,7 @@ func m3Segmented(mc mobileColors, key string, selected int, onChange func(int), 
 	sel := ui.NewSignal(selected)
 	parts := ui.SegmentedBase(sel)
 	track := parts.Group.Key(key).Style(
-		s.Width(s.Fill), s.Height(42), s.Radius(21),
+		s.Width(s.Fill), s.MinHeight(mobileTap), s.Radius(mobileBtnRadius), s.Align(s.Stretch),
 		s.Background(mc.SurfaceLow),
 		s.BorderWidth(1), s.BorderColor(mc.OutlineVariant),
 		s.Overflow(s.Clip),
@@ -322,14 +323,14 @@ func m3Segmented(mc mobileColors, key string, selected int, onChange func(int), 
 				ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(mc.OutlineVariant))
 			}
 			idx := i
-			seg := parts.Segment().Style(
-				s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill),
-				s.Padding(0, 8), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
+			seg := parts.Segment().Label(label).Style(
+				s.Grow(1), s.Basis(0), s.MinWidth(0), s.MinHeight(mobileTap),
+				s.Padding(6, 4), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
 				s.Checked(s.Background(mc.SecondaryContainer)),
 			)
 			mobile.Ink(seg)
 			seg.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(5)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
 					ui.Show(func() bool { return sel.Get() == idx }, func() {
 						ui.Icon(rowCheck).Style(s.FontSize(15), s.TextColor(mc.OnSecondaryContainer))
 					})
@@ -347,7 +348,7 @@ func m3Segmented(mc mobileColors, key string, selected int, onChange func(int), 
 							}
 							return mc.OnSurfaceVariant
 						}),
-						s.SingleLine(true),
+						s.MinWidth(0), s.TextAlign(s.Center),
 					)
 				})
 			})

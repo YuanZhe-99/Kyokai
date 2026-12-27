@@ -184,25 +184,32 @@ func (a *App) mobileProfilesSettingsPage(mc mobileColors) {
 	a.ensureSigs()
 	ms.ensureSigs()
 
-	ui.ScrollView().Key("mob-pg-profiles").Style(
+	ms.scroll.Track(ui.ScrollView().Key("mob-pg-profiles"), "mob-pg-profiles").Style(
 		style.Grow(1), style.Width(style.Fill),
 		style.Padding(a.mobileScrollPadding(12, 16)), style.Gap(12),
 	).Children(func() {
 		ui.Text(L.ProfilesAbout()).Style(style.FontSize(13), style.TextColor(mc.OnSurfaceVariant))
 
-		m3FilledButton(mc, "mob-profiles-add-btn", L.ProfilesAdd(), false).Style(style.Width(style.Fill)).OnClick(func() {
-			sources := a.referenceSizeSources(2)
-			defSrc := "1080p"
-			if len(sources) > 0 {
-				defSrc = sources[0].key
-			}
+		ui.Show(func() bool {
+			ms.rev.Get()
 			a.mu.Lock()
-			ms.profAdd = profileAddForm{open: true, count: 2, refSource: defSrc}
-			ms.profRename = profileRenameForm{}
-			a.mu.Unlock()
-			ms.bump()
-		})
+			defer a.mu.Unlock()
+			return !ms.profAdd.open && ms.profRename.id == ""
+		}, func() {
+			m3FilledButton(mc, "mob-profiles-add-btn", L.ProfilesAdd(), false).Style(style.Width(style.Fill)).OnClick(func() {
+				sources := a.referenceSizeSources(2)
+				defSrc := "1080p"
+				if len(sources) > 0 {
+					defSrc = sources[0].key
+				}
+				a.mu.Lock()
+				ms.profAdd = profileAddForm{open: true, count: 2, refSource: defSrc}
+				ms.profRename = profileRenameForm{}
+				a.mu.Unlock()
+				ms.bump()
+			})
 
+		})
 		// Inline Add profile card keyed only on (open, count) so typing never loses focus.
 		ui.DynamicOn(func() [2]int {
 			ms.rev.Get()
@@ -269,7 +276,7 @@ func (a *App) mobileProfilesSettingsPage(mc mobileColors) {
 					if defCount > 0 || !singlePane {
 						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true)).Children(func() {
 							if defCount > 0 {
-								m3StatusChip(mc, "mob-prof-def-"+prof.ID, L.ProfilesDefaultFor(strconv.Itoa(defCount)), mc.Primary, false)
+								m3StatusChip(mc, "mob-prof-def-"+prof.ID, L.ProfilesDefaultFor(defCount), mc.Primary, false)
 							}
 							if !singlePane {
 								m3StatusChip(mc, "mob-prof-deskonly-"+prof.ID, L.ProfilesDesktopOnly(), mc.OnSurfaceVariant, false)

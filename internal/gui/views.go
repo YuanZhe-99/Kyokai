@@ -128,8 +128,8 @@ func (a *App) generalView() {
 	a.ensureSigs()
 	settingsPage(L.SettingsGeneral(), L.SettingsAboutGeneral(), func() {
 		a.section("look", L.SectionLook(), nil, func(r *rows) {
-			r.row("lang", tile(rowGlobe), setting{title: L.SettingsLanguage(), about: L.SettingsLanguageAbout()}, func() {
-				a.languageSelect("lang-select", 200)
+			r.layout.Field("lang", prefLanguage, L.SettingsLanguage(), L.SettingsLanguageAbout(), func() {
+				a.languageSelect("lang-select")
 			})
 			themes := []string{"system", "light", "dark"}
 			themeIdx := syncedSignal(func() int {
@@ -138,25 +138,71 @@ func (a *App) generalView() {
 				a.mu.Unlock()
 				return max(slices.Index(themes, th), 0)
 			}, a.prefsRev)
-			r.row("theme", tile(shellAuto), setting{title: L.SettingsTheme(), about: L.SettingsThemeAbout()}, func() {
-				ui.Segmented(themeIdx, L.ThemeSystem(), L.ThemeLight(), L.ThemeDark()).Key("theme-seg").OnChange(func() {
-					a.mu.Lock()
-					p := a.prefs
-					a.mu.Unlock()
-					p.Theme = themes[themeIdx.Peek()]
-					ApplyTheme(p.Theme)
-					a.setPrefs(p)
-				})
+			r.layout.Field("theme", prefSystem, L.SettingsTheme(), "", func() {
+				forms.Choices("theme-seg", L.SettingsTheme(), themeIdx, []string{L.ThemeSystem(), L.ThemeLight(), L.ThemeDark()}, func(idx int) { a.setAppearance(themes[idx]) })
 			})
 			navLayouts := []string{"sidebar", "top"}
 			navIdx := syncedSignal(func() int {
 				return max(slices.Index(navLayouts, a.effectiveNavLayout()), 0)
 			}, a.prefsRev)
-			r.row("nav-layout", tile(shellSidebar), setting{title: L.SettingsNavLayout(), about: L.SettingsNavLayoutAbout()}, func() {
-				ui.Segmented(navIdx, L.SettingsNavSidebar(), L.SettingsNavTop()).Key("nav-layout-seg").OnChange(func() {
-					a.setNavLayout(navLayouts[navIdx.Peek()])
+			r.layout.Field("nav-layout", prefLayout, L.SettingsNavLayout(), "", func() {
+				forms.Choices("nav-layout-seg", L.SettingsNavLayout(), navIdx, []string{L.SettingsNavSidebar(), L.SettingsNavTop()}, func(idx int) {
+					a.setNavLayout(navLayouts[idx])
 				})
 			})
+		})
+		a.section("start", L.SectionStart(), nil, func(r *rows) {
+			login := syncedSignal(func() bool {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.openAtLogin
+			}, a.uiRev)
+			r.row("login", tile(rowPower), setting{title: L.SettingsOpenAtLogin(), about: L.SettingsOpenAtLoginHint()}, func() {
+				ui.Switch(login, "").Key("login-sw").Label(L.SettingsOpenAtLogin()).OnChange(func() {
+					a.setOpenAtLogin(login.Peek())
+				})
+			})
+			tray := syncedSignal(func() bool {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return !a.prefs.ShowAtLogin
+			}, a.prefsRev)
+			r.row("login-tray", tile(rowTray), setting{title: L.SettingsStartHidden(), about: L.SettingsStartHiddenAbout()}, func() {
+				ui.Switch(tray, "").Key("login-tray-sw").Label(L.SettingsStartHidden()).OnChange(func() {
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					p.ShowAtLogin = !tray.Peek()
+					a.setPrefs(p)
+				})
+			})
+			closeIdx := syncedSignal(func() int {
+				a.mu.Lock()
+				q := a.prefs.CloseQuits
+				a.mu.Unlock()
+				if q {
+					return 1
+				}
+				return 0
+			}, a.prefsRev)
+			r.layout.Field("close", prefClose, L.SettingsCloseButton(), L.SettingsCloseButtonAbout(), func() {
+				forms.Choices("close-seg", L.SettingsCloseButton(), closeIdx, []string{L.CloseHide(), L.CloseQuit()}, func(idx int) {
+					a.mu.Lock()
+					p := a.prefs
+					a.mu.Unlock()
+					p.CloseQuits = idx == 1
+					a.setPrefs(p)
+				})
+			})
+		})
+	})
+}
+
+// sessionsView edits local session defaults without changing a device's overrides.
+func (a *App) sessionsView() {
+	a.ensureSigs()
+	settingsPage(L.SettingsSessions(), "", func() {
+		a.section("pointer", L.MobileSectionInput(), nil, func(r *rows) {
 			recSig := ui.NewSignal(false)
 			r.row("pointer-lock-release", tile(barPointer), setting{title: L.SettingsPointerLockRelease(), about: L.SettingsPointerLockReleaseAbout()}, func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -250,59 +296,18 @@ func (a *App) generalView() {
 					if id == "term-light" {
 						about = L.SettingsTermAbout()
 					}
-					r.row(id, tile(kindSSH), setting{title: title, about: about}, control)
+					r.layout.Field(id, kindSSH, title, about, control)
 				}, func(l TermLook) {
 					a.setTermLook("", l)
 				})
-				r.block("term-preview", func() { termPreview("term-preview-in", term.over(TermLook{}), false) })
-			})
-		})
-		a.section("start", L.SectionStart(), nil, func(r *rows) {
-			login := syncedSignal(func() bool {
-				a.mu.Lock()
-				defer a.mu.Unlock()
-				return a.openAtLogin
-			}, a.uiRev)
-			r.row("login", tile(rowPower), setting{title: L.SettingsOpenAtLogin(), about: L.SettingsOpenAtLoginHint()}, func() {
-				ui.Switch(login, "").Key("login-sw").Label(L.SettingsOpenAtLogin()).OnChange(func() {
-					a.setOpenAtLogin(login.Peek())
-				})
-			})
-			tray := syncedSignal(func() bool {
-				a.mu.Lock()
-				defer a.mu.Unlock()
-				return !a.prefs.ShowAtLogin
-			}, a.prefsRev)
-			r.row("login-tray", tile(rowTray), setting{title: L.SettingsStartHidden(), about: L.SettingsStartHiddenAbout()}, func() {
-				ui.Switch(tray, "").Key("login-tray-sw").Label(L.SettingsStartHidden()).OnChange(func() {
-					a.mu.Lock()
-					p := a.prefs
-					a.mu.Unlock()
-					p.ShowAtLogin = !tray.Peek()
-					a.setPrefs(p)
-				})
-			})
-			closeIdx := syncedSignal(func() int {
-				a.mu.Lock()
-				q := a.prefs.CloseQuits
-				a.mu.Unlock()
-				if q {
-					return 1
-				}
-				return 0
-			}, a.prefsRev)
-			r.row("close", tile(paneClose), setting{title: L.SettingsCloseButton(), about: L.SettingsCloseButtonAbout()}, func() {
-				ui.Segmented(closeIdx, L.CloseHide(), L.CloseQuit()).Key("close-seg").OnChange(func() {
-					a.mu.Lock()
-					p := a.prefs
-					a.mu.Unlock()
-					p.CloseQuits = closeIdx.Peek() == 1
-					a.setPrefs(p)
-				})
-			})
-			r.row("tour", tile(navAbout), setting{title: L.TourAgain(), about: L.TourAgainAbout()}, func() {
-				ui.Button(L.TourAgainShow()).Key("tour-again").OnClick(func() {
-					a.openTour()
+				r.block("term-preview", func() {
+					preview := ui.Column().Style(s.Width(s.Fill))
+					size := preview.Size()
+					preview.Children(func() {
+						ui.DynamicOn(func() bool { return size.Get().Width < 2*homeCardMinW }, func(stacked bool) {
+							termPreview("term-preview-in", term.over(TermLook{}), stacked)
+						})
+					})
 				})
 			})
 		})
@@ -325,6 +330,13 @@ func (a *App) aboutView() {
 	settingsPage(L.NavAboutUpdates(), L.SettingsAboutAbout(), func() {
 		a.aboutSection()
 		a.updateSection()
+		a.section("help", L.PrefHelp(), nil, func(r *rows) {
+			r.row("tour", tile(navAbout), setting{title: L.TourAgain(), about: L.TourAgainAbout()}, func() {
+				ui.Button(L.TourAgainShow()).Key("tour-again").OnClick(func() {
+					a.openTour()
+				})
+			})
+		})
 		a.withEngineReady(func() {
 			a.diagnostics()
 		})
@@ -347,13 +359,21 @@ func (a *App) identitySettings() {
 				}
 				return formatDeviceID(a.status.DeviceID)
 			}).Style(s.FontFeatures("tnum")).Selectable()
-			ui.Button(L.ActionCopy()).Key("id-copy").OnClick(func() {
+			ui.Button(L.ActionCopy()).Key("id-copy").Disabled(func() bool {
+				a.statusRev.Get()
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				return a.status == nil || a.status.DeviceID == ""
+			}).OnClick(func() {
 				a.mu.Lock()
 				id := ""
 				if a.status != nil {
 					id = a.status.DeviceID
 				}
 				a.mu.Unlock()
+				if id == "" {
+					return
+				}
 				a.copyText(id)
 				a.update(func() { a.setToast(L.Copied(), false) })
 			})

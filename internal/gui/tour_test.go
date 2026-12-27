@@ -128,7 +128,7 @@ func TestSkipAsksThenStartsWithTheDefaults(t *testing.T) {
 
 // TestReplayClosesWithoutChanges: the tour shown again from Settings looks
 // at other choices and closes with every setting as it was, back on
-// Settings › General.
+// Settings › About & updates.
 func TestReplayClosesWithoutChanges(t *testing.T) {
 	a := demoApp(t)
 	a.net = netState{loaded: true}
@@ -154,7 +154,7 @@ func TestReplayClosesWithoutChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.tour != nil || !a.settingsOpen || a.page != pageGeneral {
+	if a.tour != nil || !a.settingsOpen || a.page != pageAbout {
 		t.Errorf("Close: tour %v, settings %v at %v", a.tour != nil, a.settingsOpen, a.page)
 	}
 	if !reflect.DeepEqual(a.prefs, before) || a.busy["mode"] || a.currentMode() != modeUser {

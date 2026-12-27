@@ -52,6 +52,7 @@ Write clear, concise, idiomatic prose aimed at users and developers rather than 
 | input lease | 输入租约 |
 | unattended access | 无人值守访问 |
 | Passwords and keys / Ways to sign in / Connect without asking | 密码与密钥 / 登录方式 / 无需确认即可连接 |
+| Permissions without confirmation / Session controls / Release mouse and keyboard | 无需确认的权限 / 会话控制 / 释放鼠标和键盘 |
 | connection (to a device) | 连接 |
 | public key fingerprint | 公钥指纹 |
 | build key | 构建键 |
@@ -100,7 +101,7 @@ Write clear, concise, idiomatic prose aimed at users and developers rather than 
 | listener | 监听 |
 | parameter set (H.264, HEVC) | 参数集 |
 | media engine (Apple silicon) | 媒体引擎 |
-| General / Access / Security & privacy / Run mode / About & updates (Settings pages) | 通用 / 访问 / 安全与隐私 / 运行方式 / 关于与更新（设置的页面） |
+| General / Sessions and input / Access / Security & privacy / Run mode / About & updates (Settings pages) | 常规 / 会话与输入 / 访问 / 安全与隐私 / 运行方式 / 关于与更新（设置的页面） |
 | Install updates automatically / Never / When the computer is idle / Every day at (About & updates) | 自动安装更新 / 从不 / 电脑空闲时 / 每天定时 |
 | Runs on / Kyokai Network (built in) / EasyTier options / other devices cannot reach this one (Network) | 运行于 / Kyokai 网络（内置） / EasyTier 选项 / 其他设备无法连到这台电脑 |
 | Fit / Original size (the viewer) | 适应窗口 / 原始大小 |
@@ -187,15 +188,15 @@ Write clear, concise, idiomatic prose aimed at users and developers rather than 
 | Post-quantum fingerprint | 后量子指纹 |
 | All displays / Select & arrange displays… | 全部显示器 / 选择与排布显示器… |
 | Host layout / Side by side / Stacked / Grid | 跟随被控端 / 横向并排 / 纵向堆叠 / 网格 |
-| Navigation layout / Sidebar / Top tabs | 导航栏布局 / 侧边栏 / 顶栏选项卡 |
+| Navigation layout / Sidebar / Top tabs | 导航布局 / 侧边栏 / 顶栏选项卡 |
 | Relative mouse (3D games) | 相对鼠标（3D 游戏） |
 | Session transport (Auto / QUIC / KCP / TCP) | 会话传输（自动 / QUIC / KCP / TCP） |
 | Packet loss protection (Auto / On / Off) | 丢包保护（自动 / 开启 / 关闭） |
 | Tail Loss Probe | 尾包丢失探测 |
-| Multi-display profiles / Display profile | 多显示器 Profile |
+| Multi-display layouts / Layout | 多显示器配置 / 配置 |
 | quick panel (tray flyout) | 快捷面板 |
 | Allow gaps between displays | 允许显示器之间分开（留空隙） |
-| Beside the main window / Where they were last time | 在主窗口旁 / 上次用这个 Profile 时的位置 |
+| Beside the main window / Where they were last time | 在主窗口旁 / 上次用此配置时的位置 |
 | Scale the display's area / Keep the area, fit the picture | 按比例缩放显示器窗格 / 保持窗格大小，内容适应（Fit） |
 | Foldable Laptop Mode | 折叠屏笔记本模式 |
 | Virtual Retina display / Dynamic resize | 虚拟视网膜显示器 / 动态调整分辨率 |

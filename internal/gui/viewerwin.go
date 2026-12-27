@@ -140,6 +140,8 @@ type viewerWindow struct {
 	draggedSig *ui.Signal[string]
 	// areaSig is the panes' room as last laid out.
 	areaSig *ui.Signal[size]
+	// captionInset is the measured top and trailing inset of the live caption.
+	captionInset *ui.Signal[ui.Point]
 	// inTabSig is inTab for the views; ctlRev bumps as ctlW changes;
 	// pillSig is the shown tab's total width in the top tab bar (for fitTabs);
 	// pillOwnSig is its own width without controls (for controlsInTab, so a
@@ -175,6 +177,7 @@ func (vw *viewerWindow) ensureSigs() {
 		vw.focusRev = ui.NewSignal[uint64](0)
 		vw.draggedSig = ui.NewSignal("")
 		vw.areaSig = ui.NewSignal(size{})
+		vw.captionInset = ui.NewSignal(ui.Point{})
 		vw.inTabSig = ui.NewSignal("")
 		vw.ctlRev = ui.NewSignal[uint64](0)
 		vw.pillSig = ui.NewSignal(pillWidth{})
@@ -490,6 +493,41 @@ func TitleBarOptions(o mygo.WindowOptions) mygo.WindowOptions {
 // the window's corner, over a pane's own controls, rather than on a pane;
 // macOS keeps its traffic lights.
 var ownWindowButtons = chrome.OwnWindowButtons
+
+// captionButtons preserves the caption's layout while a modal draws its controls.
+// Measure the trailing edge and centerline in the owning window after layout so
+// docked controls, split focus and banners all use their actual geometry.
+func (vw *viewerWindow) captionButtons(key string) {
+	if !ownWindowButtons {
+		return
+	}
+	vw.ensureSigs()
+	row := ui.Row().Key(key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true))
+	if vw.main {
+		a := vw.app
+		hidden := ui.NewMemo(func() bool {
+			a.uiRev.Get()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.settingsOpen || a.tour != nil && a.tour.replay
+		})
+		row.IgnoreInput(hidden.Get).AccessHidden(hidden.Get).Style(style.When(hidden.Get, style.Opacity(0)))
+		size := ui.Current().Size()
+		ui.AfterFrame(func() {
+			r := row.LayoutBounds()
+			if r.W > 0 && r.H > 0 {
+				vw.captionInset.Set(ui.Point{X: size.Peek().Width - r.X - r.W, Y: r.Y + (r.H-winButtonH)/2})
+			}
+		})
+	}
+	row.Children(func() { windowButtons(key, vw.win, false) })
+}
+
+// captionPosition supplies the overlay offsets measured by captionButtons.
+func (vw *viewerWindow) captionPosition() (float32, float32) {
+	p := vw.captionInset.Get()
+	return p.Y, p.X
+}
 
 // windowButtons are the window's minimize, maximize or restore, and close
 // on Windows and Linux (ownWindowButtons), after a separator at the end of the
@@ -2044,18 +2082,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 			// sheet shows them in this very place, above the dimming.
 			// In top-tab-bar mode the main window's buttons live in topTabsView.
 			if !(vw.main && a.effectiveNavLayout() == "top") {
-				ui.Row().Key("head-win").Style(style.Gap(4), style.Align(style.Center), style.Opacity(func() float32 {
-					a.uiRev.Get()
-					a.mu.Lock()
-					open := vw.main && a.settingsOpen
-					a.mu.Unlock()
-					if open {
-						return 0
-					}
-					return 1
-				})).Children(func() {
-					windowButtons("head-win", vw.win, false)
-				})
+				vw.captionButtons("head-win")
 			}
 		}
 	})

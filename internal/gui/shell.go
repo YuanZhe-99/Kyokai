@@ -132,8 +132,8 @@ func (a *App) shellView(vw *viewerWindow) {
 				},
 				Page: func() { a.bannersView(); vw.panesView(); a.toastView() },
 			})
-			a.settingsSheet(vw.win)
-			a.tourSheet(vw.win)
+			a.settingsSheet(vw)
+			a.tourSheet(vw)
 			a.paletteView(vw)
 		}
 	})
@@ -495,18 +495,7 @@ func (a *App) topTabsView(vw *viewerWindow) {
 			a.openSettings(pageGeneral)
 		})
 		chipSize = a.networkChip().Size()
-		ui.Row().Key("top-win").Style(s.Gap(4), s.Align(s.Center), s.Opacity(func() float32 {
-			a.uiRev.Get()
-			a.mu.Lock()
-			open := vw.main && a.settingsOpen
-			a.mu.Unlock()
-			if open {
-				return 0
-			}
-			return 1
-		})).Children(func() {
-			windowButtons("top-win", vw.win, false)
-		})
+		vw.captionButtons("top-win")
 		// The other tabs with their names, never seen, for the room they
 		// would take (fitTabs); last, so that what finds a tab by its name
 		// finds the one shown.
@@ -1611,23 +1600,20 @@ func (a *App) themeButton() {
 		a.mu.Unlock()
 		return th
 	}
-	ui.DynamicOn(themeKey, func(th string) {
-		icon, label, next := shellAuto, L.AppearanceFollow(), "light"
-		switch th {
-		case "light":
-			icon, label, next = shellSun, L.AppearanceLight(), "dark"
-		case "dark":
-			icon, label, next = shellMoon, L.AppearanceDark(), "system"
-		}
-		iconButton("appearance", icon, label, func() {
-			a.mu.Lock()
-			p := a.prefs
-			a.mu.Unlock()
-			p.Theme = next
-			ApplyTheme(next)
-			a.setPrefs(p)
-		})
-	})
+	preferenceAppearance("appearance", themeKey, a.setAppearance)
+}
+
+// setAppearance applies the same mode from the shortcut and General settings.
+func (a *App) setAppearance(mode string) {
+	a.mu.Lock()
+	p := a.prefs
+	a.mu.Unlock()
+	if p.Theme == mode {
+		return
+	}
+	p.Theme = mode
+	ApplyTheme(mode)
+	a.setPrefs(p)
 }
 
 // networkState is how the networks are doing for the sidebar: a word and

@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/YuanZhe-99/MyGo-UI/chrome"
+	"github.com/YuanZhe-99/MyGo-UI/forms"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -115,7 +116,7 @@ func (a *App) tourEdit(fn func(tr *tour)) {
 	a.bumpUI()
 }
 
-// openTour shows the tour again over the window, from Settings › General,
+// openTour shows the tour again over the window, from Settings › About & updates,
 // the run mode in use looked at first.
 func (a *App) openTour() {
 	cur := a.currentMode()
@@ -131,7 +132,7 @@ func (a *App) closeTour() {
 	a.mu.Lock()
 	a.tour = nil
 	a.mu.Unlock()
-	a.openSettings(pageGeneral)
+	a.openSettings(pageAbout)
 }
 
 // leaveTour closes the tour shown again for a page of Settings.
@@ -225,7 +226,7 @@ func (a *App) tourShell(vw *viewerWindow) {
 // tourSheet is the tour shown again from Settings: a sheet over the window
 // dimmed, as Settings is. Escape, a click outside or Close goes back to
 // Settings; nothing changes unless its last step switches the run mode.
-func (a *App) tourSheet(win *mygo.Window) {
+func (a *App) tourSheet(vw *viewerWindow) {
 	a.ensureSigs()
 	c := ui.Current()
 	size := c.Size()
@@ -265,7 +266,7 @@ func (a *App) tourSheet(win *mygo.Window) {
 			ui.Column().Key("tour-main").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Height(style.Fill)).Children(func() { a.tourBody(nil) })
 		})
 	})
-	scrimButtons("tour-win", open, win)
+	chrome.ScrimWindowButtons("tour-win", open, vw.captionPosition, func(key string, scrim bool) { windowButtons(key, vw.win, scrim) })
 }
 
 // tourBody is the step beside its illustration: the dots of the steps,
@@ -300,7 +301,7 @@ func (a *App) tourBody(win *mygo.Window) {
 				return tr.at
 			})
 		},
-		Language: func() { a.languageSelect("tour-lang", tourLangW) },
+		Language: func() { a.languageSelect("tour-lang").Style(style.Width(tourLangW)) },
 		Actions: func() {
 			ui.Dynamic(func() {
 				tr, _, busy, ok := readTour()
@@ -1155,33 +1156,26 @@ func modeTitle(m int) string {
 
 // languageSelect chooses the interface language, the system's first.
 // Side effects: switches the language at once and saves it.
-func (a *App) languageSelect(key string, width float32) {
+func (a *App) languageSelect(key string) ui.Element {
 	a.ensureSigs()
-	langs := mygo.App.Languages()
-	options := []string{L.LanguageSystem()}
-	for _, l := range langs {
-		options = append(options, i18n.Autonym(l))
-	}
-	cur := syncedSignal(func() string {
+	return forms.LanguageSelect(key, L.SettingsLanguage(), L.PrefSystemLanguage(), preferenceLanguages(), func() string {
+		a.prefsRev.Get()
 		a.mu.Lock()
-		lang := a.prefs.Language
-		a.mu.Unlock()
-		if i := slices.Index(langs, lang); i >= 0 {
-			return options[i+1]
-		}
-		return options[0]
-	}, a.prefsRev)
-	ui.Select(cur, options).Key(key).Style(style.Width(width)).Label(L.SettingsLanguage()).OnChange(func() {
-		lang := ""
-		if i := slices.Index(options, cur.Peek()); i > 0 {
-			lang = langs[i-1]
-		}
-		mygo.App.SetLocale(lang)
+		defer a.mu.Unlock()
+		return a.prefs.Language
+	}, func(lang string) {
 		a.mu.Lock()
 		p := a.prefs
 		a.mu.Unlock()
+		if lang == p.Language {
+			return
+		}
 		p.Language = lang
+		mygo.App.SetLocale(lang)
 		a.setPrefs(p)
+		if a.mobile != nil {
+			a.mobileSyncSessions()
+		}
 	})
 }
 

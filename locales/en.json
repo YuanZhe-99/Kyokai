@@ -95,7 +95,7 @@
   "AssistantStatusOff": "Off",
   "AssistantTitle": "Connect via EasyTier MyGo App Network Assistant",
   "AutoInstallDaily": "Every day at",
-  "AutoInstallIdle": "When the computer is idle",
+  "AutoInstallIdle": "When idle",
   "AutoInstallOff": "Never",
   "BackupAbout": "Into a file locked with a passphrase you choose.",
   "BackupFileKind": "Kyokai identity backup",
@@ -177,7 +177,7 @@
   "FailBroken": "The connection broke.",
   "FailBusy": "The other device has too many open requests. Try again shortly.",
   "FailDenied": "The other device declined.",
-  "FailHelperOutdated": "Kyokai Helper on this device is {helper}, older than this app ({app}). Update it in General, Run mode, then reconnect.",
+  "FailHelperOutdated": "Kyokai Helper {helper} is older than this app ({app}). Update it in Settings › Run mode, then reconnect.",
   "@FailHelperOutdated": {
     "placeholders": {
       "helper": {
@@ -375,7 +375,7 @@
   "HideFromCaptureAbout": "Keeps Kyokai's windows out of screenshots and screen sharing.",
   "HomeDeviceID": "Device ID",
   "HomeDevices": "Devices",
-  "HomeDevicesNone": "Devices you connect to show here.",
+  "HomeDevicesNone": "Connect by Device ID or address above. Your recent devices will appear here.",
   "HomeFilterAll": "All",
   "HomeOpenAs": "Open as",
   "HomeOthersNone": "No other Kyokai device is online in your networks.",
@@ -456,7 +456,7 @@
   "KeysUnreadable": "This is not a key Kyokai can read.",
   "KeysUnsupported": "Kyokai keeps ML-DSA-65 keys for Kyokai sign-in, and RSA (2048 bits or more) or ECDSA P-256/P-384 keys for SSH. New Ed25519 keys are not supported.",
   "KeysWrongPassphrase": "The passphrase is not right.",
-  "LanguageSystem": "System",
+  "LanguageSystem": "Use system language",
   "LatencyMS": "{ms} ms",
   "@LatencyMS": {
     "placeholders": {
@@ -538,7 +538,7 @@
   },
   "MobileConfirmingOnHost": "Someone at the host needs to accept this connection.",
   "MobileConnect": "Connect",
-  "MobileConnectHint": "Device ID (4×4), legacy ID, or address",
+  "MobileConnectHint": "Device ID or address",
   "MobileConnecting": "Connecting…",
   "MobileCopied": "Copied",
   "MobileCopy": "Copy",
@@ -684,8 +684,8 @@
   "MobileNetworksExplain": "Join up to 8 EasyTier networks. Devices on any of them can reach each other.",
   "MobileNoDeviceSelected": "Choose a device",
   "MobileNoDevices": "No devices yet",
-  "MobileNoDevicesHint": "Devices on your networks appear here. You can also connect by ID or address.",
-  "MobileNoDevicesNoNetwork": "Join a network in Settings to see your devices.",
+  "MobileNoDevicesHint": "Devices you connect to will appear here.",
+  "MobileNoDevicesNoNetwork": "Connect by address or join a network in Settings. Recent devices will appear here.",
   "MobileNoSessions": "No open sessions",
   "MobileNoSignIn": "No sign-in",
   "MobileNoViewPermission": "This device may not view the host's screen.",
@@ -1107,8 +1107,8 @@
   "PaneSplitRight": "Split right",
   "PaneStatus": "Status",
   "PasswordForgotten": "The saved password is forgotten.",
-  "PasswordGrantsNote": "Anything else waits for your OK",
-  "PasswordGrantsTitle": "With a correct password",
+  "PasswordGrantsNote": "Other permissions still require your approval.",
+  "PasswordGrantsTitle": "Permissions without confirmation",
   "PathDirect": "Direct",
   "PathRelay": "Relayed",
   "PermClipboard": "Share the clipboard",
@@ -1182,7 +1182,7 @@
       }
     }
   },
-  "ProfileEditorErrName": "Enter a profile name.",
+  "ProfileEditorErrName": "Enter a layout name.",
   "ProfileEditorErrUnplaced": "Display {number} is not placed yet.",
   "@ProfileEditorErrUnplaced": {
     "placeholders": {
@@ -1194,7 +1194,7 @@
   "ProfileEditorHeight": "H",
   "ProfileEditorMainWindow": "Main window",
   "ProfileEditorMismatch": "When the real resolution differs:",
-  "ProfileEditorMismatchFit": "Keep the area, fit the picture",
+  "ProfileEditorMismatchFit": "Keep the pane size and fit the picture",
   "ProfileEditorMismatchScale": "Scale the display's area",
   "ProfileEditorPaneLabel": "Pane {letter}",
   "@ProfileEditorPaneLabel": {
@@ -1236,7 +1236,7 @@
   "ProfileEditorSessions": "Session windows",
   "ProfileEditorSplitDown": "Split down",
   "ProfileEditorSplitRight": "Split right",
-  "ProfileEditorTitle": "Edit profile — {name}",
+  "ProfileEditorTitle": "Edit layout — {name}",
   "@ProfileEditorTitle": {
     "placeholders": {
       "name": {
@@ -1269,12 +1269,12 @@
       }
     }
   },
-  "ProfilesAbout": "Arrange a host's displays into windows and splits automatically when the display count matches.",
+  "ProfilesAbout": "Save a layout for your next connection. It applies when the number of displays matches.",
   "ProfilesActionDuplicate": "Duplicate",
   "ProfilesActionEdit": "Edit…",
-  "ProfilesAdd": "Add profile",
-  "ProfilesAddTitle": "Add profile",
-  "ProfilesButton": "Profile",
+  "ProfilesAdd": "Add layout",
+  "ProfilesAddTitle": "Add layout",
+  "ProfilesButton": "Layout",
   "ProfilesCopySuffix": "{name} (copy)",
   "@ProfilesCopySuffix": {
     "placeholders": {
@@ -1283,7 +1283,7 @@
       }
     }
   },
-  "ProfilesCountMismatch": "This device has {actual} displays; profile \"{name}\" is for {expected}. Showing the primary display only.",
+  "ProfilesCountMismatch": "This device has {actual} displays; layout \"{name}\" is for {expected}. Showing the primary display only.",
   "@ProfilesCountMismatch": {
     "placeholders": {
       "actual": {
@@ -1298,12 +1298,12 @@
     }
   },
   "ProfilesCreateEdit": "Create & edit",
-  "ProfilesDefaultCleared": "Default profile cleared for this device.",
-  "ProfilesDefaultFor": "Default for {count} devices",
+  "ProfilesDefaultCleared": "Default layout cleared for this device.",
+  "ProfilesDefaultFor": "{count, plural, one {Default for 1 device} other {Default for # devices}}",
   "@ProfilesDefaultFor": {
     "placeholders": {
       "count": {
-        "type": "String"
+        "type": "int"
       }
     }
   },
@@ -1317,21 +1317,21 @@
   },
   "ProfilesDesktopOnly": "Desktop only (multiple panes)",
   "ProfilesDisplayCount": "Displays",
-  "ProfilesEmpty": "No multi-display profiles yet. Add one to arrange displays into panes and windows automatically on connect.",
+  "ProfilesEmpty": "No saved layouts yet.",
   "ProfilesFallbackPlaces": "Opened windows beside the main window because your displays changed or a saved place wouldn't fit.",
-  "ProfilesLayoutMainWindow": "1 pane + {windows} windows",
+  "ProfilesLayoutMainWindow": "1 pane + {windows, plural, one {1 separate window} other {# separate windows}}",
   "@ProfilesLayoutMainWindow": {
     "placeholders": {
       "windows": {
-        "type": "String"
+        "type": "int"
       }
     }
   },
-  "ProfilesLayoutOnlyWindows": "{count} windows of their own",
+  "ProfilesLayoutOnlyWindows": "{count, plural, one {1 separate window} other {# separate windows}}",
   "@ProfilesLayoutOnlyWindows": {
     "placeholders": {
       "count": {
-        "type": "String"
+        "type": "int"
       }
     }
   },
@@ -1344,19 +1344,19 @@
       }
     }
   },
-  "ProfilesLayoutSplitWindows": "{panes} split + {windows} windows",
+  "ProfilesLayoutSplitWindows": "{panes} panes + {windows, plural, one {1 separate window} other {# separate windows}}",
   "@ProfilesLayoutSplitWindows": {
     "placeholders": {
       "panes": {
         "type": "String"
       },
       "windows": {
-        "type": "String"
+        "type": "int"
       }
     }
   },
-  "ProfilesManage": "Manage profiles…",
-  "ProfilesMenu": "Multi-display profile",
+  "ProfilesManage": "Manage layouts…",
+  "ProfilesMenu": "Multi-display layout",
   "ProfilesName": "Name",
   "ProfilesNamePlaceholder": "e.g. Office dual, Three 2+1",
   "ProfilesNone": "None (primary display only)",
@@ -1381,8 +1381,8 @@
     }
   },
   "ProfilesRefSizes": "Reference sizes",
-  "ProfilesSaveCurrent": "Save current layout as profile…",
-  "ProfilesSaved": "Profile saved.",
+  "ProfilesSaveCurrent": "Save current layout…",
+  "ProfilesSaved": "Layout saved.",
   "ProfilesSavedCount": "{count} saved",
   "@ProfilesSavedCount": {
     "placeholders": {
@@ -1403,7 +1403,7 @@
       }
     }
   },
-  "ProfilesSwitch": "Switch profile",
+  "ProfilesSwitch": "Switch layout",
   "ProtectedAbout": "Locks settings and outgoing connections until the permanent password turns it off.",
   "ProtectedConfirm": "Kyokai will lock its settings and outgoing connections. To change anything else, you'll need the permanent password to turn protected mode off. Connection requests and devices connected here still show, so you can always deny and disconnect them.",
   "ProtectedHint": "This computer's Kyokai then locks all settings and outgoing connections, including the network, permissions and security, until the permanent password turns it off. Needs a permanent password.",
@@ -1572,12 +1572,12 @@
   "SecretsMemoryOnly": "In memory only: this computer's credential store is not available, so the Device ID changes on the next start.",
   "SecretsOSStore": "Encrypted with this computer's credential store",
   "SecretsUnreadable": "The saved identity cannot be unlocked. Kyokai uses a temporary one this time and leaves the saved one untouched.",
-  "SectionLook": "Language and look",
+  "SectionLook": "Language and appearance",
   "SectionOtherDevices": "Other devices",
   "SectionOtherWays": "Other ways in",
-  "SectionPasswordRight": "When the password is right",
+  "SectionPasswordRight": "Connection approval",
   "SectionSound": "Sound",
-  "SectionStart": "Start and close",
+  "SectionStart": "Startup and closing",
   "SectionTerminal": "SSH terminal",
   "SectionUpdates": "Updates",
   "ServiceConnecting": "Connecting to {service}…",
@@ -1701,7 +1701,7 @@
   "SessionReconnecting": "Connection lost — reconnecting…",
   "SettingsAboutAbout": "Kyokai's version, updates, and what helps when something goes wrong.",
   "SettingsAboutAccess": "Who can connect to this computer, and what they can do.",
-  "SettingsAboutGeneral": "Language, look, and how Kyokai starts and closes.",
+  "SettingsAboutGeneral": "Choose a language, change the appearance, and set how the app starts and closes.",
   "SettingsAboutNetwork": "How this computer finds your other devices.",
   "SettingsAboutRunMode": "Where Kyokai runs on this computer, and what it can reach.",
   "SettingsAboutSecurity": "This computer's identity, your keys, and what Kyokai keeps.",
@@ -1709,10 +1709,10 @@
   "SettingsAutoInstallHint": "Kyokai restarts into a new version only while nothing is connected and no request waits. Idle: nobody has used this computer for 15 minutes.",
   "SettingsCheckAppUpdates": "Check for updates daily",
   "SettingsCheckAppUpdatesHint": "Only signed updates from Kyokai's GitHub releases are offered.",
-  "SettingsCloseButton": "Close button",
-  "SettingsCloseButtonAbout": "What the window's close button does.",
+  "SettingsCloseButton": "When closing the main window",
+  "SettingsCloseButtonAbout": "Choose whether Kyokai stays open in the background.",
   "SettingsDiagnostics": "Diagnostics",
-  "SettingsDisplayProfiles": "Multi-display profiles",
+  "SettingsDisplayProfiles": "Multi-display layouts",
   "SettingsGeneral": "General",
   "SettingsGroupPreferences": "Preferences",
   "SettingsGroupThisComputer": "This computer",
@@ -1722,7 +1722,7 @@
   "SettingsHideFromCaptureOff": "Show Kyokai",
   "SettingsIdentity": "Device identity",
   "SettingsLanguage": "Language",
-  "SettingsLanguageAbout": "Follows the system unless you choose one.",
+  "SettingsLanguageAbout": "This only changes the language of this app.",
   "SettingsLicenses": "Open source licenses",
   "SettingsName": "Friendly name",
   "SettingsNameAbout": "What others see beside the Device ID.",
@@ -1731,7 +1731,7 @@
   "SettingsNamePublishAbout": "Devices in your networks see the name before connecting.",
   "SettingsNamePublishHint": "Kyokai devices in the networks this computer joined see its friendly name beside its Device ID, even those that never connected here. Anyone in those networks can see it, and it proves nothing: the Device ID and the sign-in decide.",
   "SettingsNavLayout": "Navigation layout",
-  "SettingsNavLayoutAbout": "Show open sessions in the left sidebar or in a top tab bar.",
+  "SettingsNavLayoutAbout": "Show the sidebar or use tabs at the top.",
   "SettingsNavSidebar": "Sidebar",
   "SettingsNavTop": "Top tabs",
   "SettingsOpenAtLogin": "Open at login",
@@ -1741,7 +1741,7 @@
   "SettingsPrivacy": "Privacy",
   "SettingsRunMode": "Run mode",
   "SettingsSearch": "Search settings",
-  "SettingsSearchNone": "No setting matches.",
+  "SettingsSearchNone": "No matching settings. Try another word.",
   "SettingsSoundMissing": "An input not connected now",
   "SettingsSoundSource": "Sound to share",
   "SettingsSoundSourceHint": "What devices that control this one hear: what this computer plays, or an input such as a microphone.",
@@ -1751,7 +1751,7 @@
   "SettingsStartHiddenAbout": "Opened at login, Kyokai shows only its tray icon.",
   "SettingsTermAbout": "How SSH panes look. Each device can choose its own: its pane's Files panel, Settings.",
   "SettingsTheme": "Appearance",
-  "SettingsThemeAbout": "The button at the bottom of the sidebar switches it too.",
+  "SettingsThemeAbout": "Choose light, dark, or the system appearance.",
   "ShellEngineDown": "Engine not running",
   "ShellOffline": "Offline",
   "ShellOnline": "Online",
@@ -1913,7 +1913,7 @@
       }
     }
   },
-  "TermLookHint": "For this device only. A choice left at its default follows Settings, General.",
+  "TermLookHint": "Applies to this device only. Defaults come from Settings › Sessions and input.",
   "TermNotice": "{pane}: {text}",
   "@TermNotice": {
     "placeholders": {
@@ -2061,7 +2061,7 @@
   },
   "TourReplayTitle": "How this computer is set up",
   "TourSkip": "Skip",
-  "TourSkipBody": "Kyokai starts with No privileges, which needs no administrator. Settings › General can show the tour again.",
+  "TourSkipBody": "Kyokai will start in No privileges mode without asking for administrator access. You can replay the tour from Settings › About & updates › Help.",
   "TourSkipKeep": "Keep going",
   "TourSkipTitle": "Skip the tour?",
   "TourStart": "Get started",
@@ -2095,7 +2095,7 @@
   "TourViaServerNote": "Slower when the server is far from both of you.",
   "TourViaServerYes": "Works on any network; nothing on this computer listens for connections.",
   "TourWelcomeBody": "See and use another computer as if you sat at it, or open encrypted SSH, Remote Desktop, VNC and NanoKVM sessions across your devices.",
-  "TourWelcomeNote": "About two minutes. Nothing changes until you choose it, and Settings › General can show this again.",
+  "TourWelcomeNote": "This takes about two minutes. You can replay the tour from Settings › About & updates › Help.",
   "TourWelcomeTitle": "Welcome to Kyokai",
   "TourWithNo": "No sound or services unless you allow them in Access.",
   "TourWithPassword": "With the right password",
@@ -2141,7 +2141,7 @@
   },
   "TrayQuickPanel": "Quick panel",
   "TrayQuit": "Quit Kyokai",
-  "TrayShow": "Show Kyokai",
+  "TrayShow": "Show main window",
   "TrustedHint": "Devices you allowed before. A removed device shows as new the next time.",
   "TrustedLast": "Last connected {time}",
   "@TrustedLast": {
@@ -2458,14 +2458,111 @@
   },
   "WatchersTitle": "Watching this computer's status",
   "WindowClose": "Close window",
-  "WindowMaximize": "Maximize window",
-  "WindowMinimize": "Minimize window",
-  "WindowRestore": "Restore window",
-  "WithoutAskingAbout": "Off: you allow each connection yourself.",
-  "WithoutAskingHint": "A way to sign in checked above lets a device in with what passwords grant, without asking you. With nobody at this computer (Background service), only the permanent password or a key does. Off: you are always asked.",
+  "WindowMaximize": "Maximize",
+  "WindowMinimize": "Minimize",
+  "WindowRestore": "Restore",
+  "WithoutAskingAbout": "When off, each connection needs your approval.",
+  "WithoutAskingHint": "Devices that sign in with an enabled method can use the permissions selected below. When nobody is signed in to this computer, the background service requires a permanent password or key.",
   "WithoutAskingTitle": "Connect without asking",
   "legacyAiBody": "Leftover local AI configuration files or saved API keys from an earlier version remain on this device. Kyokai no longer uses them.",
   "legacyAiClean": "Clean up",
   "legacyAiCleanedToast": "Leftover AI files and saved API keys were removed.",
-  "legacyAiTitle": "AI Computer Use has been discontinued"
+  "legacyAiTitle": "AI Computer Use has been discontinued",
+  "CloseSettings": "Close settings",
+  "AppearanceSystemHint": "Using system appearance. Switch to light.",
+  "AppearanceLightHint": "Using light mode. Switch to dark.",
+  "AppearanceDarkHint": "Using dark mode. Use system appearance.",
+  "PrefSystemLanguage": "Use system language",
+  "SettingsSessions": "Sessions and input",
+  "PrefSessionsGroup": "Sessions",
+  "PrefHelp": "Help",
+  "HideKeyboardLabel": "Hide keyboard",
+  "EnterCommand": "Enter a command",
+  "NewFolderLabel": "New folder",
+  "LegacyProfilesName": "Multi-display profiles",
+  "NoMatchingDevices": "No devices match this filter.",
+  "MobileTargetFormats": "Enter four groups of four characters, a 9-digit legacy ID, or an address.",
+  "MobileOpenSessions": "Open sessions",
+  "MobileSpaceKey": "Space",
+  "MobileKeyArrowLeft": "Left arrow",
+  "MobileKeyArrowRight": "Right arrow",
+  "MobileKeyArrowUp": "Up arrow",
+  "MobileKeyArrowDown": "Down arrow",
+  "MobileKeyEnter": "Enter",
+  "MobileKeyBackspace": "Backspace",
+  "MobileKeyShift": "Shift",
+  "MobileDiagnosticsApp": "Kyokai {version} · Core ABI {abi} · {storage}",
+  "@MobileDiagnosticsApp": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "abi": {
+        "type": "String"
+      },
+      "storage": {
+        "type": "String"
+      }
+    }
+  },
+  "MobileDiagnosticsFold": "Hinge {angle}° · {orientation} · {posture} ({start}–{end} px)",
+  "@MobileDiagnosticsFold": {
+    "placeholders": {
+      "angle": {
+        "type": "String"
+      },
+      "orientation": {
+        "type": "String"
+      },
+      "posture": {
+        "type": "String"
+      },
+      "start": {
+        "type": "String"
+      },
+      "end": {
+        "type": "String"
+      }
+    }
+  },
+  "MobileDiagnosticsVertical": "Vertical",
+  "MobileDiagnosticsHorizontal": "Horizontal",
+  "MobileDiagnosticsHalf": "Partly folded",
+  "MobileDiagnosticsFlat": "Flat",
+  "MobileDiagnosticsDecoder": "{codec} decoder · {name} · {mode} · up to {width} × {height}",
+  "@MobileDiagnosticsDecoder": {
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      },
+      "mode": {
+        "type": "String"
+      },
+      "width": {
+        "type": "String"
+      },
+      "height": {
+        "type": "String"
+      }
+    }
+  },
+  "MobileDiagnosticsHardware": "Hardware",
+  "MobileDiagnosticsSoftware": "Software",
+  "EnableUnattended": "Allow connections without confirmation?",
+  "UnattendedAccessScope": "Devices that sign in with an allowed method can use these permissions without asking you. {permissions}",
+  "@UnattendedAccessScope": {
+    "placeholders": {
+      "permissions": {
+        "type": "String"
+      }
+    }
+  },
+  "UnattendedNone": "No permissions selected.",
+  "GrantsDisabledHint": "These permissions apply only when you allow connections without confirmation.",
+  "ReleaseRemoteInput": "Release mouse and keyboard",
+  "ReleaseRemoteInputHint": "Move the pointer back over the remote screen to resume control.",
+  "SessionControls": "Session controls"
 }

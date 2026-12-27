@@ -125,6 +125,7 @@ func TestViewsRender(t *testing.T) {
 		"starting":            func(a *App) { a.connected, a.status = false, nil },
 		"engine-down":         func(a *App) { a.connected, a.status, a.engineErr = false, nil, "kyokai-svc not found" },
 		"general":             func(a *App) { a.page = pageGeneral },
+		"sessions":            func(a *App) { a.page = pageSessions },
 		"security":            func(a *App) { a.page, a.status.About = pageSecurity, localapi.About{Name: "WINDOWS-KVM"} },
 		"about":               func(a *App) { a.page = pageAbout },
 		"about-licenses":      func(a *App) { a.page, a.showLicenses = pageAbout, true },
@@ -417,6 +418,34 @@ func TestViewerOffersReconnect(t *testing.T) {
 		tt.Frame()
 		if got := tt.HasText(L.ViewerReconnect()); got != c.want {
 			t.Errorf("%s: Reconnect shown %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestViewerConnectionPhases keeps a pending dial distinct from a terminal
+// error, even when a dial ends before the engine assigns a session.
+func TestViewerConnectionPhases(t *testing.T) {
+	v := &viewer{title: "Desk"}
+	tt := ui.NewTester(v.connectPanel, 720, 480)
+	defer tt.Close()
+	for _, tc := range []struct {
+		phase, note, label string
+		retry              bool
+	}{
+		{"", "", L.SessionConnecting(), false},
+		{"confirming", "", L.SessionConfirmingThere(), false},
+		{"reconnecting", "", L.SessionReconnecting(), false},
+		{"closed", "", L.SessionClosed(), true},
+		{"", L.SessionClosed(), L.SessionClosed(), true},
+	} {
+		v.mu.Lock()
+		v.phase.State, v.state = tc.phase, tc.note
+		v.mu.Unlock()
+		v.bump()
+		settleFrames(tt)
+		_, canRetry := tt.AccessByRole(ui.RoleButton, L.ViewerReconnect())
+		if !tt.HasText(tc.label) || canRetry != tc.retry {
+			t.Errorf("phase %q with note %q does not match its recovery controls", tc.phase, tc.note)
 		}
 	}
 }

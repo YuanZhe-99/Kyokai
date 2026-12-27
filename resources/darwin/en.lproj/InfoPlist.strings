@@ -1,0 +1,3 @@
+"NSLocalNetworkUsageDescription" = "Kyokai connects directly to your other devices on this network.";
+"NSCameraUsageDescription" = "Kyokai shares video from your selected NanoKVM USB capture card with devices you authorize.";
+"NSMicrophoneUsageDescription" = "Kyokai shares audio from the input you select with devices you allow to listen to this Mac.";

@@ -2576,6 +2576,7 @@ func (v *viewer) headBar() {
 	ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
 		ui.Toolbar(func() { v.barControls() }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
 		v.pathChip()
+		sessionMenu(v.app, v, false)
 	})
 }
 
@@ -2607,8 +2608,11 @@ func (v *viewer) connectPanel() {
 	phaseKind := func() string {
 		v.rev.Get()
 		v.mu.Lock()
-		st := v.phase.State
+		st, note := v.phase.State, v.state
 		v.mu.Unlock()
+		if st == "" && note != "" {
+			return "ended"
+		}
 		switch st {
 		case "", "connecting", "reconnecting":
 			return "connecting"
@@ -2640,8 +2644,11 @@ func (v *viewer) connectPanel() {
 					deviceAvatar(phase.Peer)
 					ui.Text(v.title).Style(style.FontSize(sizeHeading), style.FontWeight(style.Bold))
 				})
+				if phase.State == "" && note == "" {
+					phase.State = "connecting"
+				}
 				switch phase.State {
-				case "", "connecting", "reconnecting":
+				case "connecting", "reconnecting":
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						busyMark(sessionState(phase, behind), busySize)
 						ui.Text(sessionState(phase, behind)).Style(style.TextColor(style.Palette.TextMuted))
@@ -3188,17 +3195,53 @@ func (v *viewer) toolbar(stageSize ui.Reader[ui.Size]) {
 				if !folded {
 					ui.Toolbar(func() { v.barControls() }).Label(L.ViewerToolbar()).Style(style.Shrink(1), style.MinWidth(0), style.Padding(0))
 					v.pathChip()
+					sessionMenu(v.app, v, false)
 					flatButton("bar-fold", barFold, L.ViewerHideBar()).OnClick(func() {
 						v.fold(true)
 					})
 					return
 				}
+				sessionMenu(v.app, v, true)
 				flatButton("bar-fold", barUnfold, L.ViewerShowBar()).OnClick(func() {
 					v.fold(false)
 				})
 			})
 		})
 	})
+}
+
+// sessionMenu stays outside toolbar overflow and remains available while folded.
+// Opening the menu releases grabs. Keeping input local leaves the grab suspended
+// until the pointer moves back over the picture, just like dismissing a native menu.
+func sessionMenu(a *App, t tab, folded bool) {
+	if a == nil || t.tabWindow() == nil {
+		return
+	}
+	tabRule()
+	button := flatButton("session-tools", rowMore, L.SessionControls()).Style(style.NoShrink(true)).Focusable()
+	button.Menu(paneMenu(a, func(m *ui.Menu) {
+		m.Item(L.ReleaseRemoteInput()).Subtitle(L.ReleaseRemoteInputHint()).OnClick(func() {
+			t.endGrab()
+			if button.Valid() {
+				button.Focus()
+			}
+		})
+		if w := t.tabWindow(); w != nil && folded && w.fullScreen() {
+			m.Item(L.ViewerExitFullScreen()).OnClick(func() {
+				if t.tabWindow() == w && w.win != nil {
+					w.win.SetFullScreen(false)
+				}
+				a.menuClosed()
+			})
+		}
+		m.Separator()
+		m.Item(L.ActionDisconnect()).OnClick(func() {
+			if w := t.tabWindow(); w != nil {
+				w.closeTab(t)
+			}
+			a.menuClosed()
+		})
+	}))
 }
 
 // barButton is an icon button of the toolbar, named by label.
@@ -3593,7 +3636,7 @@ func (v *viewer) barControls() {
 			}
 			return
 		}
-		kb := ui.Button("").Key("bar-keyboard").Style(style.TextColor(func() style.Color {
+		kb := ui.Button("").Key("bar-keyboard").Style(style.MarginLeft(tabCtlGap), style.TextColor(func() style.Color {
 			noGrab, _, _, _, _ := readKB()
 			if noGrab {
 				return style.Palette.Warning
@@ -3667,10 +3710,10 @@ func (v *viewer) barControls() {
 				})
 			if v.app != nil {
 				m.Item(L.ViewerPointerLockCustomize()).OnClick(func() {
-					v.app.mu.Lock()
-					v.app.settingsOpen = true
-					v.app.mu.Unlock()
-					v.app.showSetting(settingsHit{page: pageGeneral, title: L.SettingsPointerLockRelease()})
+					v.app.openSettings(pageSessions)
+					v.app.showSetting(settingsHit{page: pageSessions, title: L.SettingsPointerLockRelease()})
+					v.app.menuClosed()
+					v.app.Focus()
 				})
 			}
 			m.Item(L.ViewerTypeClipboard()).OnClick(func() {

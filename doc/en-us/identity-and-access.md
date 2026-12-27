@@ -63,7 +63,7 @@ Unknown permission names from newer peers are ignored on deserialization; a non-
 | Permanent password or authorized key with nobody at the computer | Admits within password grants (see [Unattended access](#unattended-access)) |
 | Password for a disabled slot | Refuses as wrong password (`password`) |
 
-**Settings › Access** controls `password_mode` (`temporary`, `permanent`, `both`, or `none`; default `both`), **Connect without asking** (default on), and per-permission **With a correct password** grants (default: `view-screen`, `control-input`, `clipboard`, `files`, `hear-sound`, and `see-status` on; `use-ssh`, `use-rdp`, `use-vnc`, and `use-nanokvm` off). `password_grants_known` tracks which permissions have been explicitly stored so newly introduced permissions receive safe defaults on upgrade.
+**Settings › Access** controls `password_mode` (`temporary`, `permanent`, `both`, or `none`; default `both`), **Connect without asking** (default on), and per-permission **Permissions without confirmation** grants (default: `view-screen`, `control-input`, `clipboard`, `files`, `hear-sound`, and `see-status` on; `use-ssh`, `use-rdp`, `use-vnc`, and `use-nanokvm` off). When enabling access without confirmation or adding a permission, the desktop app lists all resulting grants for review. A change of device, grant policy or engine invalidates a pending approval. `password_grants_known` tracks which permissions have been explicitly stored so newly introduced permissions receive safe defaults on upgrade.
 
 ## Host confirmation
 

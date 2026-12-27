@@ -43,6 +43,7 @@ const (
 	pageAccess
 	pageSecurity
 	pageGeneral
+	pageSessions
 	pageDisplayProfiles
 	pageAbout
 	pageRunMode
@@ -740,8 +741,8 @@ func (a *App) Stop() {
 			// Reserve both generations before dispatch so an exit retry cannot
 			// supersede a new host started during the first native call.
 			last := sessionSequence.Add(2)
-			if !a.mobile.host.SetSessions("", last-1) {
-				a.mobile.host.SetSessions("", last)
+			if !a.mobile.host.SetSessions("", "", last-1) {
+				a.mobile.host.SetSessions("", "", last)
 			}
 		}
 		for _, sub := range []io.Closer{a.mobile.postureSub, a.mobile.touchSub, a.mobile.taskSub} {
@@ -1133,6 +1134,8 @@ func (a *App) pageView(pg page) {
 			a.securityView()
 		case pageGeneral:
 			a.generalView()
+		case pageSessions:
+			a.sessionsView()
 		case pageDisplayProfiles:
 			a.displayProfilesView()
 		case pageRunMode:
