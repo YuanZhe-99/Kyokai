@@ -458,6 +458,7 @@ const (
 	mainMinW        float32 = 760 // the main window, at least, whatever the group shown
 	mainMinH        float32 = 520 // and its height
 	paneNameMaxW    float32 = 200 // a header's name, at most
+	paneSessionMinW float32 = 112 // minimum name allowance alongside the session toolbar
 	paneRadius      float32 = 14  // a pane's corners
 	paneTightRadius float32 = 4   // a pane's corners on Windows and Linux (paneCorner)
 	paneButton      float32 = 28  // a button in a pane's header or the sidebar
@@ -515,6 +516,8 @@ const (
 	toastMaxW       float32 = 560     // and at most this wide
 	barRadius       float32 = 10      // its corners
 	barIconSize     float32 = 16      // its icons
+	barToolPadX     float32 = 10      // either side of a standalone toolbar icon
+	barToolGap      float32 = 2       // between controls and the session menu separator
 	grabDot         float32 = 4       // a keyboard dot under the keyboard icon (grabDots)
 	grabDotGap      float32 = 3       // between the two
 	grabDotBottom   float32 = 1       // from the button's bottom edge

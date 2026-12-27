@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/YuanZhe-99/Kyokai/internal/localapi"
+	L "github.com/YuanZhe-99/Kyokai/locales"
 )
 
 // fakeTab is a tab that only has a name.
@@ -559,6 +560,19 @@ func TestBarDockingNeverOscillates(t *testing.T) {
 				}
 				assertSettled(t, fmt.Sprintf("%s w=%d", tc.name, w), tt, state)
 				seen[state()] = true
+				if tc.name == "main-sidebar" && (w == tc.minW || w == tc.maxW) {
+					// The session menu is outside the overflow list in both
+					// placements, including when the header shortens a long name.
+					visible := 0
+					for _, item := range tt.AccessAll() {
+						if item.Name == L.SessionControls() && !item.Offscreen && item.Bounds.W > 0 && item.Bounds.X+item.Bounds.W <= float32(w) {
+							visible++
+						}
+					}
+					if visible != 1 {
+						t.Errorf("%s at %d: %d reachable session menus", state(), w, visible)
+					}
+				}
 				if u := tt.Untracked(); len(u) > 0 {
 					t.Fatalf("%s w=%d: Untracked: %v", tc.name, w, u)
 				}

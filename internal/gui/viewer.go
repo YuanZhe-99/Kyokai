@@ -2573,7 +2573,7 @@ func barStays(picturing, inHead bool, empty, headW, barW float32) bool {
 // by viewerWindow.measureHeadBar.
 func (v *viewer) headBar() {
 	v.ensureSigs()
-	ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
+	ui.Row().Key("head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(barToolGap)).Children(func() {
 		ui.Toolbar(func() { v.barControls() }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
 		v.pathChip()
 		sessionMenu(v.app, v, false)
@@ -3256,7 +3256,7 @@ func barButton(key string, icon *ui.SVG, label string) ui.Element {
 func flatButton(key string, icon *ui.SVG, label string) ui.Element {
 	c := ui.Current()
 	b := ui.ButtonBase().Key(key).Style(
-		style.Padding(6, 10), style.Radius(func() float32 { return c.Theme().Radius }), style.Align(style.Center),
+		style.Padding(6, barToolPadX), style.Radius(func() float32 { return c.Theme().Radius }), style.Align(style.Center),
 		style.Hover(style.Background(style.Palette.SurfaceHover)),
 		style.Pressed(style.Background(style.Palette.SurfacePressed)),
 	).Label(label).Tooltip(label)

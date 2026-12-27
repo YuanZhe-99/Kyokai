@@ -1366,7 +1366,7 @@ func (sc *screenClient) hudText() string {
 func (sc *screenClient) headBar(s *serviceTab) {
 	sc.ensureSigs()
 	s.ensureSigs()
-	ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
+	ui.Row().Key("screen-head-bar").Style(style.NoShrink(true), style.Align(style.Center), style.Gap(barToolGap)).Children(func() {
 		ui.Toolbar(func() { sc.barControls(s) }).Label(L.ViewerToolbar()).Style(style.NoShrink(true), style.Padding(0))
 		sessionMenu(s.app, s, false)
 	})

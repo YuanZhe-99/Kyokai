@@ -4,6 +4,7 @@
 
 - Settings stays open when you click outside. Drag the window above the panel, use the compact directory in narrow windows and search for session, keyboard, terminal and display options together.
 - Improved desktop connection and remote control views, mobile settings and localized permission and notification text. The four interface languages remain available alongside the system choice.
+- The session toolbar can dock in the header with wider fonts while keeping the window draggable.
 - Updated MyGo-UI to `v0.3.0` and MyGo-Network to `v0.3.2`. Checked Go `1.27.5`, MyGo `v1.0.0-beta.17`, MyGo-Helper `v0.1.2`, EasyTier `v2.7.2`, Rust `1.101.0`, RustDesk `1.5.5`, vcpkg `2026.10.16` and smoltcp `0.14.0`.
 
 ## 1.6.5 (2026-12-26)

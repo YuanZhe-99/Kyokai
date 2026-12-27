@@ -1992,6 +1992,16 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		return w > 0 && w < paneNarrowW
 	})
 	hb, _ := v.(headToolbarTab)
+	// Account for the persistent session menu before measuring the empty
+	// middle. Keeping this independent of the docking state avoids feedback
+	// when a late display update expands the toolbar on a wider system font.
+	withTools := hasToolbar(v)
+	nameLimit := func() float32 {
+		if !withTools {
+			return paneNameMaxW
+		}
+		return min(paneNameMaxW, max(paneSessionMinW, headSize.Get().Width/10))
+	}
 	head.Children(func() {
 		ui.Show(sidebarOn, func() {
 			b := iconButtonBase("head-sidebar", shellSidebar, L.SidebarShow())
@@ -2008,6 +2018,9 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 		title := ui.Row().Key("head-title-"+key).Style(style.Height(style.Fill), style.Gap(8), style.Align(style.Center), style.MinWidth(0), style.Shrink(1), style.Overflow(style.Clip)).Label(func() string {
 			a.uiRev.Get()
 			return v.head().title
+		}).Tooltip(func() string {
+			a.uiRev.Get()
+			return v.head().title
 		}).OnClick(func() {})
 		attachTabDrag(title, a, key, v.tabTitle(), v != tab(a.home))
 		title.Children(func() {
@@ -2016,7 +2029,7 @@ func (vw *viewerWindow) paneHeader(d paneDraw, v tab) {
 			// grows into what is left, so the name loses nothing to it —
 			// then the name; the pill never does. Each is cut in a box of its
 			// own: a text left no room would still draw its ellipsis.
-			ui.Box().Style(style.MinWidth(0), style.MaxWidth(paneNameMaxW), style.Overflow(style.Clip)).Children(func() {
+			ui.Box().Style(style.MinWidth(0), style.MaxWidth(nameLimit), style.Overflow(style.Clip)).Children(func() {
 				ui.Text(func() string {
 					a.uiRev.Get()
 					return v.head().title
