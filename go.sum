@@ -4,8 +4,8 @@ github.com/YuanZhe-99/MyGo-Helper v0.1.2 h1:lpj0n4QKEFulKQ35NQy7sqxRp3TidwGv31+z
 github.com/YuanZhe-99/MyGo-Helper v0.1.2/go.mod h1:pkI4HpBnygInqDNnPOxg+xsY6NepqQn562r8PWtxaqM=
 github.com/YuanZhe-99/MyGo-Network v0.3.2 h1:enwjlfNrYF09ojFI34feK8yYZ/yq43BfdsN/GaeAgBE=
 github.com/YuanZhe-99/MyGo-Network v0.3.2/go.mod h1:hdFSTUHTTnlc0ZKuK39sQr+4rzfadqN0+JihP7BqaY4=
-github.com/YuanZhe-99/MyGo-UI v0.3.0 h1:7Y7YsTHdCPlmnJSnghhWcRVBT6ckUv6vLSmtfm7jABw=
-github.com/YuanZhe-99/MyGo-UI v0.3.0/go.mod h1:gCD0w4vOjRHx/v/KD/vmJfvugj912H1fnYqbPRtQNkY=
+github.com/YuanZhe-99/MyGo-UI v0.3.1 h1:+cQp0sopLYPQwMUX7WnW39vP5HJQzysk78+8hlQ63XU=
+github.com/YuanZhe-99/MyGo-UI v0.3.1/go.mod h1:gCD0w4vOjRHx/v/KD/vmJfvugj912H1fnYqbPRtQNkY=
 github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQA=
 github.com/cloudflare/circl v1.6.5/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=

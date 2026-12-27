@@ -8,7 +8,7 @@ Kyokai 采用 **AGPL-3.0-only**（`LICENSE`）许可。本清单汇总项目复�
 |---|---|---|---|---|---|
 | **Hickory DNS** | `hickory-dns/hickory-dns`，`hickory-proto` 0.25.2 | 为已保存的覆盖网地址编码和校验专用 DNS 请求与应答 | MIT 或 Apache-2.0 | 无 | 在 `RUST_LICENSES.txt` 中包含所选许可证 |
 | **MyGo** | `egoist/mygo` v1.0.0-beta.17 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
-| **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.3.0 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
+| **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.3.1 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
 | **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.2 | 共享 `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | 由 Kyokai 提供发布公钥、文件白名单、请求作用域、服务注册与原生桥接 | 随附版权与许可声明 |
 | **MyGo-Network** | `YuanZhe-99/MyGo-Network` v0.3.2 | 共享 `nodeid`、`netkey`、`bridge`（连接可选 EasyTier MyGo 组网助手的 `mygo-netbridge/v1` 本地 IPC）、`arbitrator`、`netaddr`、`dialer`、`endpoints`、`etcores` 与 `androidbridge` | MIT | 由 Kyokai 提供引擎生命周期集成、服务注册元数据、SOCKS5/回环桥接与界面状态绑定 | 随附版权与许可声明 |
 | **Easytier-MyGo 复用代码** | `YuanZhe-99/Easytier-MyGo` | `tools/checkdocs`、`internal/version` 模式、厂商标志匹配器（`internal/gui/vendorlogo.go`）与初始助手集成 | GPL-3.0（经同一作者在此重新授权为 AGPL-3.0） | 调整命名、注释及设备描述匹配规则 | 遵循 Kyokai 的 AGPL-3.0-only 许可 |

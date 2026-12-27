@@ -70,6 +70,9 @@ func TestSettingsCaptionPositions(t *testing.T) {
 			if closed := measure(); closed != before || a.settingsOpen {
 				t.Fatalf("caption after closing %+v, want %+v", closed, before)
 			}
+			if got := tt.MaximizeButton(); got != before[1] {
+				t.Fatalf("native maximize target after closing %v, want %v", got, before[1])
+			}
 		})
 	}
 }

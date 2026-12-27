@@ -1,5 +1,10 @@
 # Version history
 
+## 1.6.7 (2026-12-27)
+
+- Fixed an issue where hovering over Maximize after closing Settings could stop showing Windows Snap Layouts.
+- Updated MyGo-UI to `v0.3.1`. Checked Go `1.27.5`, MyGo `v1.0.0-beta.17`, MyGo-Helper `v0.1.2`, MyGo-Network `v0.3.2`, EasyTier `v2.7.2`, Rust `1.101.0`, RustDesk `1.5.5`, vcpkg `2026.10.16` and smoltcp `0.14.0`.
+
 ## 1.6.6 (2026-12-26)
 
 - Settings stays open when you click outside. Drag the window above the panel, use the compact directory in narrow windows and search for session, keyboard, terminal and display options together.

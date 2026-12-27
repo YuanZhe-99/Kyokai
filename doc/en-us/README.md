@@ -36,7 +36,7 @@ Kyokai (鏡界) is a native cross-platform remote desktop and encrypted service-
 |---|---|---|
 | Go | 1.27.5 | `go.mod` |
 | MyGo | v1.0.0-beta.17 | `go.mod` |
-| MyGo-UI / MyGo-Helper / MyGo-Network | v0.3.0 / v0.1.2 / v0.3.2 | `go.mod` |
+| MyGo-UI / MyGo-Helper / MyGo-Network | v0.3.1 / v0.1.2 / v0.3.2 | `go.mod` |
 | Rust | 1.101.0 | `rust-toolchain.toml` |
 | EasyTier (embedded) | v2.7.2 (commit `2d5d1c9`) | `third_party/upstream.json` |
 | RustDesk (vendored reference) | 1.5.5 (commit `c8fcee5`) | `third_party/upstream.json` |
