@@ -98,11 +98,9 @@ async fn exchange(
     let mut random = [0; 2];
     getrandom::fill(&mut random).ok()?;
     let id = u16::from_ne_bytes(random);
-    let mut request = Message::new();
-    request
-        .set_id(id)
-        .set_recursion_desired(true)
-        .add_query(question.clone());
+    let mut request = Message::new(id, MessageType::Query, OpCode::Query);
+    request.metadata.recursion_desired = true;
+    request.add_query(question.clone());
     let wire = request.to_vec().ok()?;
     let any = if resolver.is_ipv4() {
         IpAddr::V4(Ipv4Addr::UNSPECIFIED)
@@ -136,23 +134,23 @@ fn answers(wire: &[u8], id: u16, question: &Query) -> Vec<IpAddr> {
     let Ok(reply) = Message::from_vec(wire) else {
         return Vec::new();
     };
-    if reply.id() != id
-        || reply.message_type() != MessageType::Response
-        || reply.op_code() != OpCode::Query
-        || reply.truncated()
-        || reply.response_code() != ResponseCode::NoError
-        || reply.queries() != std::slice::from_ref(question)
+    if reply.metadata.id != id
+        || reply.metadata.message_type != MessageType::Response
+        || reply.metadata.op_code != OpCode::Query
+        || reply.metadata.truncation
+        || reply.metadata.response_code != ResponseCode::NoError
+        || reply.queries.as_slice() != std::slice::from_ref(question)
     {
         return Vec::new();
     }
     reply
-        .answers()
+        .answers
         .iter()
         .filter_map(|record| {
-            if record.name() != question.name() || record.dns_class() != DNSClass::IN {
+            if record.name != question.name || record.dns_class != DNSClass::IN {
                 return None;
             }
-            let ip = match (question.query_type(), record.data()) {
+            let ip = match (question.query_type(), &record.data) {
                 (RecordType::A, RData::A(a)) => IpAddr::V4(a.0),
                 (RecordType::AAAA, RData::AAAA(a)) => IpAddr::V6(a.0).to_canonical(),
                 _ => return None,
@@ -194,13 +192,14 @@ mod tests {
             for _ in 0..2 {
                 let (n, source) = hub.recv_from(&mut buf).await.unwrap();
                 let mut message = Message::from_vec(&buf[..n]).unwrap();
-                let question = message.queries()[0].clone();
+                assert!(message.metadata.recursion_desired);
+                let question = message.queries[0].clone();
                 assert_eq!(
                     question.name(),
                     &Name::from_ascii("fixture.et.net.").unwrap()
                 );
                 assert!(families.insert(question.query_type()));
-                message.set_message_type(MessageType::Response);
+                message.metadata.message_type = MessageType::Response;
                 if question.query_type() == RecordType::A {
                     message.add_answer(Record::from_rdata(
                         question.name().clone(),
@@ -261,11 +260,8 @@ mod tests {
         let other = Name::from_ascii("other.et.net.").unwrap();
         let question = Query::query(name.clone(), RecordType::A);
         let good = Ipv4Addr::new(192, 0, 2, 7);
-        let mut reply = Message::new();
-        reply
-            .set_id(7)
-            .set_message_type(MessageType::Response)
-            .add_query(question.clone());
+        let mut reply = Message::response(7, OpCode::Query);
+        reply.add_query(question.clone());
         for (owner, ip) in [
             (other, good),
             (name.clone(), Ipv4Addr::LOCALHOST),
@@ -279,13 +275,10 @@ mod tests {
         assert!(answers(&wire, 8, &question).is_empty());
         let v6 = Query::query(name.clone(), RecordType::AAAA);
         assert!(answers(&wire, 7, &v6).is_empty());
-        reply.set_truncated(true);
+        reply.metadata.truncation = true;
         assert!(answers(&reply.to_vec().unwrap(), 7, &question).is_empty());
-        let mut reply = Message::new();
-        reply
-            .set_id(7)
-            .set_message_type(MessageType::Response)
-            .add_query(v6.clone());
+        let mut reply = Message::response(7, OpCode::Query);
+        reply.add_query(v6.clone());
         for ip in [Ipv4Addr::LOCALHOST, good] {
             reply.add_answer(Record::from_rdata(
                 name.clone(),

@@ -59,7 +59,7 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 |---|---|---|
 | EasyTier (`easytier`, `easytier-core`, `easytier-proto`), v2.7.2 at commit `2d5d1c9`. Windows builds omit the protoc downloader via `scripts/core-cargo.sh` (Kyokai, 2026-12-23). | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
 | tokio | MIT | https://github.com/tokio-rs/tokio |
-| hickory-proto 0.25.2 | MIT OR Apache-2.0 | https://github.com/hickory-dns/hickory-dns |
+| hickory-proto 0.26.4 | MIT OR Apache-2.0 | https://github.com/hickory-dns/hickory-dns |
 | uuid | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid |
 | anyhow | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | ed25519-dalek, curve25519-dalek | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek |
