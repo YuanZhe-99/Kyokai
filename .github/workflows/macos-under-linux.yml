@@ -77,13 +77,19 @@ jobs:
             go build -mod=readonly -o "$work/$arch" ./cmd/kyokai
             echo "Darwin $arch compile and link took $((SECONDS-start))s." >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Fetch latest stable owngoal release
+        id: owngoal
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/owngoal.py
       - name: Verify Darwin arm64 Mach-O
-        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        uses: ./.github/owngoal/actions/verify
         with:
           path: ${{ steps.build.outputs.dir }}/arm64
           arches: arm64
       - name: Verify Darwin amd64 Mach-O
-        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        uses: ./.github/owngoal/actions/verify
         with:
           path: ${{ steps.build.outputs.dir }}/amd64
           arches: x86_64
@@ -93,6 +99,7 @@ jobs:
           WORK: ${{ steps.build.outputs.dir }}
           MYGO_APPLE_LAB_APPROVED: ${{ vars.MYGO_APPLE_LAB_APPROVED }}
           DRIVER: ${{ vars.MYGO_APPLE_LAB_DRIVER }}
+          LAUNCHER_SHA256: ${{ steps.owngoal.outputs.launcher_sha256 }}
         run: |
           set -euo pipefail
           echo 'Mach-O structure and requested architectures verified. No native release gate changed.' >> "$GITHUB_STEP_SUMMARY"
@@ -118,7 +125,9 @@ jobs:
         shell: bash
         env:
           WORK: ${{ steps.build.outputs.dir }}
+          FETCHED: ${{ steps.owngoal.outputs.created }}
         run: |
           set -euo pipefail
           [[ "$WORK" == "$RUNNER_TEMP"/darwin.???????? ]]
           rm -rf -- "$WORK"
+          if [[ "$FETCHED" == true ]]; then rm -rf -- .github/owngoal; fi
