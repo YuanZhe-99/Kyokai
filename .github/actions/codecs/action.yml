@@ -14,11 +14,29 @@ runs:
     # The install trees themselves: a hit skips vcpkg altogether, whose own
     # binary cache misses whenever a runner image changes a tool its ABI hash
     # covers. Only main saves them; a release tag restores main's.
+    - name: Identify host ABI and build inputs
+      id: abi
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        {
+          printf '%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_ENVIRONMENT" "${MACOSX_DEPLOYMENT_TARGET:-}" "$TARGETS"
+          if [ "$RUNNER_OS" = macOS ]; then
+            xcrun --show-sdk-version
+            xcodebuild -version
+          elif [ "$RUNNER_OS" = Windows ]; then
+            echo "${ImageVersion:-unknown}"
+          fi
+          clang --version || cc --version
+        } > "$RUNNER_TEMP/codec-abi.txt"
+        echo "hash=$(git hash-object "$RUNNER_TEMP/codec-abi.txt")" >> "$GITHUB_OUTPUT"
     - id: trees
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: core/vcpkg_installed
-        key: codecs-${{ runner.os }}-${{ runner.arch }}-${{ inputs.targets }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*') }}
+        key: codecs-v2-${{ steps.abi.outputs.hash }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*', 'scripts/codecs.sh', '.github/actions/codecs/action.yml') }}
     - name: vcpkg at the pinned commit
       if: steps.trees.outputs.cache-hit != 'true'
       shell: bash
@@ -52,8 +70,8 @@ runs:
       if: steps.trees.outputs.cache-hit != 'true'
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*') }}-${{ github.run_id }}
-        restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*') }}-
+        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*', 'scripts/codecs.sh', '.github/actions/codecs/action.yml') }}-${{ github.run_id }}
+        restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*', 'scripts/codecs.sh', '.github/actions/codecs/action.yml') }}-
     - name: Build libvpx and libaom
       if: steps.trees.outputs.cache-hit != 'true'
       shell: bash
@@ -66,10 +84,10 @@ runs:
         echo "vcpkg binary cache: $before files before, $after after"
         echo "VCPKG_CACHE_NEW=$([ "$after" -gt "$before" ] && echo true || echo false)" >> "$GITHUB_ENV"
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: env.VCPKG_CACHE_NEW == 'true'
+      if: env.VCPKG_CACHE_NEW == 'true' && github.ref == 'refs/heads/main'
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*') }}-${{ github.run_id }}
+        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/vcpkg.json', 'core/vcpkg-configuration.json', 'core/vcpkg-triplets/*', 'scripts/codecs.sh', '.github/actions/codecs/action.yml') }}-${{ github.run_id }}
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: steps.trees.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       with:

@@ -54,7 +54,7 @@ Kyokai 支持 **Windows**、**macOS**、**Linux** 与 **Android（仅控制端�
 
 ## 测试验证覆盖范围
 
-GitHub Actions（`ci.yml`）在每次推送与 PR 时运行格式检查、跨平台 `go vet`、ARB 国际化校验、`checkdocs` 中英镜像校验、`cargo fmt`、`cargo deny`、`govulncheck` 与 `gitleaks`，并在六台桌面运行器（`windows-11-arm`、`windows-latest`、`macos-latest`、`macos-15-intel`、`ubuntu-24.04`、`ubuntu-24.04-arm`）与 Android ARM64 NDK/Gradle 流水线上执行完整的 Rust 与 Go 测试（含 Linux `-race`、`mygo vet`、ABI 烟测、`scripts/smoke.sh user` 及 APK 16 KB `zipalign` 校验）。
+GitHub Actions（`ci.yml`）在`main` 代码推送与 PR 时运行格式检查、跨平台 `go vet`、ARB 国际化校验、`checkdocs` 中英镜像校验、`cargo fmt`、`cargo deny`、`govulncheck` 与 `gitleaks`。全量构建在六台桌面运行器（`windows-11-arm`、`windows-latest`、`macos-latest`、`macos-15-intel`、`ubuntu-24.04`、`ubuntu-24.04-arm`）与 Android ARM64 NDK/Gradle 流水线上执行完整的 Rust 与 Go 测试（含 Linux `-race`、`mygo vet`、ABI 烟测、`scripts/smoke.sh user` 及 APK 16 KB `zipalign` 校验）。
 
 额外的按需集成测试（[development.md](development.md)）覆盖多节点 EasyTier 故障切换与桌面恢复（`threenode`、`desktop_recovery_after_direct_cut`）、弱网传输基准测试（`linkbench`、`transportbench`、`streambench`）、跨版本存储升级测试（`TestCoreUpgrade`）、Linux X11/Wayland/VA-API 与 Windows DXGI/Media Foundation 实测，以及四语双主题的无头界面截图验证。
 

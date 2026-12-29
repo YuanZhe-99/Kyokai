@@ -50,8 +50,8 @@ It lets you view and control remote computers using a unified `4x4` **Device ID*
 
 Download the latest release for your platform from [GitHub Releases](https://github.com/YuanZhe-99/Kyokai/releases/latest) (`SHA256SUMS.txt` lists checksums for every file):
 
-- **Windows**: Run `kyokai-setup-<version>-amd64.exe` or `-arm64.exe` (installs per user without administrator rights), or extract the portable `.zip`. Windows builds are currently unsigned, so SmartScreen may prompt on first launch.
-- **macOS**: Open `kyokai-<version>-arm64.dmg` (Apple silicon) or `-amd64.dmg` (Intel) and drag **Kyokai** into `/Applications`. Because builds are signed with an Apple Development certificate rather than Apple-notarized, clear quarantine once after downloading via a browser:
+- **Windows**: Run `kyokai-<version>-windows-amd64-setup.exe` or `kyokai-<version>-windows-arm64-setup.exe` (installs per user without administrator rights), or extract the portable `.zip`. Windows builds are currently unsigned, so SmartScreen may prompt on first launch.
+- **macOS**: Open `kyokai-<version>-darwin-arm64-installer.dmg` (Apple silicon) or `kyokai-<version>-darwin-amd64-installer.dmg` (Intel) and drag **Kyokai** into `/Applications`. Because builds are signed with an Apple Development certificate rather than Apple-notarized, clear quarantine once after downloading via a browser:
   ```bash
   xattr -dr com.apple.quarantine /Applications/Kyokai.app
   ```

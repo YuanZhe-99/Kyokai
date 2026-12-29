@@ -1,0 +1,72 @@
+name: macOS under Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  route:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (vars.MYGO_MACOS_UNDER_LINUX == 'shadow' ||
+       (github.event_name == 'workflow_dispatch' && vars.MYGO_MACOS_UNDER_LINUX == 'manual'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runners: ${{ steps.route.outputs.runners }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select runners
+        id: route
+        env:
+          MYGO_LINUX_ARM64_RUNNER: ${{ vars.MYGO_LINUX_ARM64_RUNNER }}
+          MYGO_RUNNER_FALLBACK: ${{ vars.MYGO_RUNNER_FALLBACK }}
+          GH_TOKEN: ${{ (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && secrets.MYGO_RUNNER_READ_TOKEN || '' }}
+        run: python3 -B .github/scripts/ci.py lab
+
+  macos-under-linux:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runners)['ubuntu-24.04-arm'] }}
+    timeout-minutes: 40
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: SDK-free Darwin compile check
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux && test "$(uname -m)" = aarch64
+          export GOOS=darwin CGO_ENABLED=0
+          for arch in arm64 amd64; do
+            GOARCH="$arch" go build -mod=readonly ./...
+            echo "Darwin $arch compile check passed for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Optional pre-provisioned headless build
+        env:
+          APPROVED: ${{ vars.MYGO_APPLE_LAB_APPROVED }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$APPROVED" != true || "${RUNNER_ENVIRONMENT:-}" != self-hosted ]]; then
+            echo 'Apple toolchain unavailable. Only the SDK-free check ran.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The isolated operator-provided adapter owns the licensed environment.
+          test -x /opt/mygo-lab/bin/macos-under-linux
+          work=$(mktemp -d "$RUNNER_TEMP/apple-lab.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          /opt/mygo-lab/bin/macos-under-linux --source "$GITHUB_WORKSPACE" --output "$work" --commit "$GITHUB_SHA"
+          echo 'Headless experiment completed. Native checks remain required.' >> "$GITHUB_STEP_SUMMARY"

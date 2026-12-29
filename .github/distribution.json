@@ -1,0 +1,90 @@
+{
+  "slug": "kyokai",
+  "artifacts": [
+    "windows",
+    "macos",
+    "linux-amd64",
+    "linux-arm64",
+    "android"
+  ],
+  "targets": [
+    "windows-amd64",
+    "windows-arm64",
+    "darwin-arm64",
+    "darwin-amd64",
+    "linux-amd64",
+    "linux-arm64"
+  ],
+  "downloads": [
+    [
+      "kyokai-setup-{v}-amd64.exe",
+      "kyokai-{v}-windows-amd64-setup.exe",
+      "Windows x64 · 安装包 / Setup"
+    ],
+    [
+      "Kyokai-{v}-windows-amd64.zip",
+      "kyokai-{v}-windows-amd64-portable.zip",
+      "Windows x64 · 便携版 / Portable"
+    ],
+    [
+      "kyokai-setup-{v}-arm64.exe",
+      "kyokai-{v}-windows-arm64-setup.exe",
+      "Windows ARM64 · 安装包 / Setup"
+    ],
+    [
+      "Kyokai-{v}-windows-arm64.zip",
+      "kyokai-{v}-windows-arm64-portable.zip",
+      "Windows ARM64 · 便携版 / Portable"
+    ],
+    [
+      "kyokai-{v}-arm64.dmg",
+      "kyokai-{v}-darwin-arm64-installer.dmg",
+      "macOS · Apple Silicon"
+    ],
+    [
+      "kyokai-{v}-amd64.dmg",
+      "kyokai-{v}-darwin-amd64-installer.dmg",
+      "macOS · Intel"
+    ],
+    [
+      "kyokai_{v}_amd64.deb",
+      "kyokai_{v}_amd64.deb",
+      "Linux x64 · Debian"
+    ],
+    [
+      "kyokai-{v}-linux-amd64.tar.gz",
+      "kyokai-{v}-linux-amd64.tar.gz",
+      "Linux x64 · 归档 / Archive"
+    ],
+    [
+      "Kyokai-{v}-x86_64.AppImage",
+      "Kyokai-{v}-x86_64.AppImage",
+      "Linux x64 · AppImage"
+    ],
+    [
+      "kyokai_{v}_arm64.deb",
+      "kyokai_{v}_arm64.deb",
+      "Linux ARM64 · Debian"
+    ],
+    [
+      "kyokai-{v}-linux-arm64.tar.gz",
+      "kyokai-{v}-linux-arm64.tar.gz",
+      "Linux ARM64 · 归档 / Archive"
+    ],
+    [
+      "Kyokai-{v}-aarch64.AppImage",
+      "Kyokai-{v}-aarch64.AppImage",
+      "Linux ARM64 · AppImage"
+    ],
+    [
+      "install.sh",
+      "install.sh",
+      "Linux · 安装脚本 / Installer"
+    ],
+    [
+      "Kyokai-{v}-android-arm64.apk",
+      "Kyokai-{v}-android-arm64.apk",
+      "Android ARM64 · APK"
+    ]
+  ]
+}

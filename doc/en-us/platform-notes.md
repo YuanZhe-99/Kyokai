@@ -54,7 +54,7 @@ Kyokai supports **Windows**, **macOS**, **Linux**, and **Android (controller onl
 
 ## Verification coverage
 
-GitHub Actions (`ci.yml`) validates formatting, cross-OS `go vet`, ARB i18n catalogs, bilingual doc parity (`checkdocs`), `cargo fmt`, `cargo deny`, `govulncheck`, and `gitleaks` on every push and PR, and runs full Rust/Go test suites (including `-race` on Linux, `mygo vet`, ABI checks, and live `scripts/smoke.sh user` engine runs) across six desktop runners (`windows-11-arm`, `windows-latest`, `macos-latest`, `macos-15-intel`, `ubuntu-24.04`, `ubuntu-24.04-arm`) plus Android ARM64 NDK + Gradle APK builds with 16 KB `zipalign` verification.
+GitHub Actions (`ci.yml`) validates formatting, cross-OS `go vet`, ARB i18n catalogs, bilingual doc parity (`checkdocs`), `cargo fmt`, `cargo deny`, `govulncheck`, and `gitleaks` on pushes to `main` and PRs. Full builds run the Rust and Go suites (including `-race` on Linux, `mygo vet`, ABI checks, and live `scripts/smoke.sh user` engine runs) across six desktop runners (`windows-11-arm`, `windows-latest`, `macos-latest`, `macos-15-intel`, `ubuntu-24.04`, `ubuntu-24.04-arm`) plus Android ARM64 NDK + Gradle APK builds with 16 KB `zipalign` verification.
 
 Additional opt-in suites ([development.md](development.md)) cover live EasyTier multi-node failover and desktop recovery (`threenode`, `desktop_recovery_after_direct_cut`), impaired-link transport benchmarks (`linkbench`, `transportbench`, `streambench`), cross-version store upgrade tests (`TestCoreUpgrade`), native Linux X11/Wayland/VA-API and Windows DXGI/Media Foundation checks, and headless UI screenshot tests across all four locales and themes.
 

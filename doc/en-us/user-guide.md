@@ -8,8 +8,8 @@ Download the release package for your platform from [GitHub Releases](https://gi
 
 | Platform | Package | Installation |
 |---|---|---|
-| **Windows** (x64, ARM64) | `kyokai-setup-<version>-<arch>.exe` or `.zip` | Run the installer for a per-user installation in `%LOCALAPPDATA%\Programs\Kyokai` (no administrator rights required), or extract the portable `.zip`. Windows builds are unsigned, so SmartScreen may warn on first launch. |
-| **macOS 14+** (Apple silicon, Intel) | `kyokai-<version>-<arch>.dmg` | Open the `.dmg` and drag **Kyokai** into `/Applications`. |
+| **Windows** (x64, ARM64) | `kyokai-<version>-windows-<arch>-setup.exe` or `.zip` | Run the installer for a per-user installation in `%LOCALAPPDATA%\Programs\Kyokai` (no administrator rights required), or extract the portable `.zip`. Windows builds are unsigned, so SmartScreen may warn on first launch. |
+| **macOS 14+** (Apple silicon, Intel) | `kyokai-<version>-darwin-<arch>-installer.dmg` | Open the `.dmg` and drag **Kyokai** into `/Applications`. |
 | **Linux** (x64, ARM64) | `.deb`, `.tar.gz` (`install.sh`), or `.AppImage` | Install with `sudo apt install ./kyokai_<version>_<arch>.deb`, run `./install.sh` for a rootless per-user install in `~/.local`, or run the AppImage. GNOME requires an AppIndicator extension for the system tray icon. |
 | **Android 8.0+** (`arm64-v8a`, controller only) | `Kyokai-<version>-android-arm64.apk` | Open the APK on your device and allow installation. |
 

@@ -8,8 +8,8 @@
 
 | 平台 | 安装包 | 安装说明 |
 |---|---|---|
-| **Windows**（x64、ARM64） | `kyokai-setup-<version>-<arch>.exe` 或 `.zip` | 运行安装程序即可为当前用户安装至 `%LOCALAPPDATA%\Programs\Kyokai`（无需管理员权限），或直接解压便携版 `.zip`。Windows 构建目前未做代码签名，首次运行可能出现 SmartScreen 提示。 |
-| **macOS 14+**（Apple 芯片、Intel） | `kyokai-<version>-<arch>.dmg` | 打开 `.dmg` 并将 **Kyokai** 拖入 `/Applications`。 |
+| **Windows**（x64、ARM64） | `kyokai-<version>-windows-<arch>-setup.exe` 或 `.zip` | 运行安装程序即可为当前用户安装至 `%LOCALAPPDATA%\Programs\Kyokai`（无需管理员权限），或直接解压便携版 `.zip`。Windows 构建目前未做代码签名，首次运行可能出现 SmartScreen 提示。 |
+| **macOS 14+**（Apple 芯片、Intel） | `kyokai-<version>-darwin-<arch>-installer.dmg` | 打开 `.dmg` 并将 **Kyokai** 拖入 `/Applications`。 |
 | **Linux**（x64、ARM64） | `.deb`、`.tar.gz`（`install.sh`）或 `.AppImage` | 运行 `sudo apt install ./kyokai_<version>_<arch>.deb`，或解压 `.tar.gz` 并执行 `./install.sh` 免 root 安装至 `~/.local`，也可直接运行 AppImage。GNOME 桌面需安装 AppIndicator 扩展才能显示系统托盘图标。 |
 | **Android 8.0+**（`arm64-v8a`，仅控制端） | `Kyokai-<version>-android-arm64.apk` | 在设备上打开 APK 并允许安装。 |
 

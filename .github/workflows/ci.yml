@@ -9,56 +9,62 @@ on:
 permissions:
   contents: read
 
+env:
+  GOWORK: 'off'
+
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether anything outside docs/non-CI config changed, and which build
-  # legs (Rust, Android) need to run.
   changes:
     name: Changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       code: ${{ steps.diff.outputs.code }}
-      rust: ${{ steps.diff.outputs.rust }}
       android: ${{ steps.diff.outputs.android }}
+      rust: ${{ steps.diff.outputs.rust }}
+      runners: ${{ steps.route.outputs.runners }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - id: diff
-        shell: bash
+      - name: Classify changes
+        id: diff
         env:
-          BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B .github/scripts/ci.py changes
+      - name: Select runners
+        id: route
+        env:
+          MYGO_MACOS_ARM64_RUNNER: ${{ vars.MYGO_MACOS_ARM64_RUNNER }}
+          MYGO_MACOS_X64_RUNNER: ${{ vars.MYGO_MACOS_X64_RUNNER }}
+          MYGO_LINUX_ARM64_RUNNER: ${{ vars.MYGO_LINUX_ARM64_RUNNER }}
+          MYGO_RUNNER_FALLBACK: ${{ vars.MYGO_RUNNER_FALLBACK }}
+          GH_TOKEN: ${{ (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && secrets.MYGO_RUNNER_READ_TOKEN || '' }}
+        run: python3 -B .github/scripts/ci.py ci
+      - name: Check delivery contracts
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Lint workflows
+        shell: bash
         run: |
-          code=true
-          rust=true
-          android=true
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ -n "$BEFORE" ] &&
-            git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            changed=$(git diff --name-only "$BEFORE" HEAD)
-            if ! echo "$changed" | grep -qvE '^doc/|\.md$|^\.github/(dependabot\.yml|workflows/(release|upstream)\.yml)$'; then
-              code=false
-            fi
-            if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|\.cargo/|rust-toolchain\.toml$|scripts/(core-cargo|protoc|codecs)\.sh$|\.github/(workflows/ci\.yml|actions/codecs/))'; then
-              rust=false
-            fi
-            if [ "$code" = false ] || ! echo "$changed" | grep -qE '^(core/|go\.(mod|sum)$|mygo\.json$|locales/|scripts/|\.github/workflows/ci\.yml$|internal/(androidhost|gui|engine|core|version)/)'; then
-              android=false
-            fi
-          fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "android=$android" >> "$GITHUB_OUTPUT"
-          echo "code=$code rust=$rust android=$android"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= .github/workflows/*.yml
 
   check:
+    timeout-minutes: 75
     name: Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0 # the secret scan reads the history
 
       # The Go version comes from go.mod, so a Go release never changes the
@@ -67,6 +73,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - run: go mod tidy -diff
+      - run: go mod verify
       - name: Formatting
         run: |
           unformatted=$(gofmt -l cmd internal tools)
@@ -116,6 +124,7 @@ jobs:
   # Clippy and the Rust tests on one runner per OS, beside the builds below
   # instead of before them.
   rust:
+    timeout-minutes: 75
     name: Rust (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -126,11 +135,13 @@ jobs:
           - { os: windows-11-arm, target: windows/arm64 }
           - { os: macos-latest, target: darwin/arm64 }
           - { os: ubuntu-24.04, target: linux/amd64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'pull_request' && matrix.os || fromJSON(needs.changes.outputs.runners)[matrix.os] || matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.101.0"
@@ -138,6 +149,7 @@ jobs:
       # rust-cache keys on every installed toolchain: the runner image's own
       # stable Rust would change the key from one image to the next.
       - name: Only the pinned toolchain
+        if: runner.environment == 'github-hosted'
         shell: bash
         run: |
           keep=$(rustup show active-toolchain | cut -d' ' -f1)
@@ -175,6 +187,7 @@ jobs:
         run: bash scripts/core-cargo.sh test --locked --manifest-path core/Cargo.toml --workspace
 
   test:
+    timeout-minutes: 75
     name: Test (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -190,7 +203,7 @@ jobs:
           - { os: macos-15-intel, target: darwin/amd64, full: false, package: false }
           - { os: ubuntu-24.04, target: linux/amd64, full: true, package: true }
           - { os: ubuntu-24.04-arm, target: linux/arm64, full: false, package: true }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'pull_request' && matrix.os || fromJSON(needs.changes.outputs.runners)[matrix.os] || matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
       # CI packages are for testing: no LTO and parallel code generation
@@ -203,6 +216,8 @@ jobs:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.package && '3' || '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -213,6 +228,7 @@ jobs:
       # rust-cache keys on every installed toolchain: the runner image's own
       # stable Rust would change the key from one image to the next.
       - name: Only the pinned toolchain
+        if: runner.environment == 'github-hosted'
         shell: bash
         run: |
           keep=$(rustup show active-toolchain | cut -d' ' -f1)
@@ -241,7 +257,7 @@ jobs:
       # libvpx and libaom, linked statically into the core.
       - uses: ./.github/actions/codecs
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.os == 'macos-latest' && github.event_name == 'push' && github.ref == 'refs/heads/main' && 'darwin/arm64 darwin/amd64' || matrix.target }}
 
       # Keep final test libraries separate from Cargo's incremental cache. Only
       # main publishes, and a restored library must pass a second, local check.
@@ -280,6 +296,12 @@ jobs:
       # The core keeps its master key in the default keychain. A runner's
       # login keychain can block a write on an access prompt nobody answers,
       # so the macOS jobs use their own unlocked default keychain.
+      - name: Save macOS keychain settings
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          security default-keychain -d user | sed -E 's/^ *"(.*)"$/\1/' > "$RUNNER_TEMP/original-default"
+          security list-keychains -d user | sed -E 's/^ *"(.*)"$/\1/' > "$RUNNER_TEMP/original-list"
       - name: Test keychain (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -300,14 +322,14 @@ jobs:
           [ "$RUNNER_OS" = Linux ] && lib=$CORE_RELEASE/libkyokai_core.so
           path="$PWD/$lib"
           [ "$RUNNER_OS" = Windows ] && path=$(cygpath -w "$path")
-          KYOKAI_CORE_LIB="$path" go test -count=1 -timeout 3m ./...
-          CGO_ENABLED=0 KYOKAI_CORE_LIB="$path" go test -count=1 -timeout 3m ./...
+          KYOKAI_CORE_LIB="$path" ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B .github/scripts/ci.py test -count=1 -timeout 3m ./...
+          CGO_ENABLED=0 KYOKAI_CORE_LIB="$path" ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B .github/scripts/ci.py test -count=1 -timeout 3m ./...
       # Data races between the goroutines and what they hand the main thread
       # (regression: the files panel read a transfer's state as its worker
       # changed it). The detector needs cgo; one runner is enough.
       - name: Go tests with the race detector
         if: matrix.full && runner.os == 'Linux'
-        run: go test -race -timeout 10m ./...
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B .github/scripts/ci.py test -race -timeout 10m ./...
       - name: MyGo vet
         if: matrix.full
         run: go tool mygo vet .
@@ -328,7 +350,7 @@ jobs:
           dbus-run-session -- bash -c 'gnome-keyring-daemon --start --components=secrets >/dev/null && scripts/smoke.sh user'
 
       # Packages ship every Rust crate's license text (scripts/build.sh).
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         if: matrix.package && github.event_name != 'pull_request'
         with:
           tool: cargo-about
@@ -363,8 +385,24 @@ jobs:
         with:
           path: build/core-cache/${{ steps.native.outputs.target }}
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Restore macOS keychains
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/cert.pem"
+          if [ -f "$RUNNER_TEMP/kyokai-test.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/kyokai-test.keychain-db"; fi
+          if [ -s "$RUNNER_TEMP/original-list" ]; then
+            list=()
+            while IFS= read -r keychain; do list+=("$keychain"); done < "$RUNNER_TEMP/original-list"
+            security list-keychains -d user -s "${list[@]}"
+          fi
+          if [ -s "$RUNNER_TEMP/original-default" ]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/original-default")"
+          fi
 
   android:
+    timeout-minutes: 75
     name: Android (arm64-v8a)
     needs: changes
     if: needs.changes.outputs.android == 'true'
@@ -374,6 +412,8 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -395,6 +435,7 @@ jobs:
           targets: aarch64-linux-android
           components: clippy
       - name: Only the pinned toolchain
+        if: runner.environment == 'github-hosted'
         shell: bash
         run: |
           keep=$(rustup show active-toolchain | cut -d' ' -f1)
@@ -406,7 +447,7 @@ jobs:
           workspaces: core
           key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-about
       - name: Android SDK & NDK
@@ -422,58 +463,21 @@ jobs:
       - name: Core library (Android arm64-v8a)
         run: scripts/build-android-core.sh arm64-v8a
       - name: APK
-        env:
-          KEYSTORE_B64: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEYSTORE || '' }}
-          KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEYSTORE_PASSWORD || '' }}
-          KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEY_ALIAS || '' }}
-          KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.KYOKAI_ANDROID_KEY_PASSWORD || '' }}
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           ndk=$(ls -d "$sdk"/ndk/* | sort -V | tail -1)
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" go vet ./...
           version=$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/version/version.go)
           mkdir -p dist
-          if [ -n "$KEYSTORE_B64" ]; then
-            ks="$RUNNER_TEMP/release.jks"
-            echo "$KEYSTORE_B64" | base64 --decode > "$ks"
-            python3 - "$ks" "${KEY_ALIAS:-kyokai}" <<'PY'
-          import json, sys
-          with open("mygo.json", "r", encoding="utf-8") as f:
-              cfg = json.load(f)
-          cfg.setdefault("android", {})["keystore"] = sys.argv[1]
-          cfg["android"]["keyAlias"] = sys.argv[2]
-          with open("mygo.json", "w", encoding="utf-8") as f:
-              json.dump(cfg, f, indent=2)
-              f.write("\n")
-          PY
-            rc=0
-            for attempt in 1 2 3; do
-              if MYGO_ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" MYGO_ANDROID_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
-                go tool mygo build -platform android/arm64 .; then
-                rc=0
-                break
-              else
-                rc=$?
-              fi
-              [ "$attempt" -eq 3 ] && break
-              wait=$((attempt * 30))
-              echo "mygo build failed (attempt $attempt/3); retrying in ${wait}s..."
-              sleep "$wait"
-            done
-            rm -f "$ks"
-            git checkout -- mygo.json
-            [ "$rc" -eq 0 ] || exit "$rc"
-          else
-            for attempt in 1 2 3; do
-              if go tool mygo build -platform android/arm64 -debug .; then
-                break
-              fi
-              [ "$attempt" -eq 3 ] && exit 1
-              wait=$((attempt * 30))
-              echo "mygo build failed (attempt $attempt/3); retrying in ${wait}s..."
-              sleep "$wait"
-            done
-          fi
+          for attempt in 1 2 3; do
+            if go tool mygo build -platform android/arm64 -debug .; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            wait=$((attempt * 30))
+            echo "mygo build failed (attempt $attempt/3); retrying in ${wait}s..."
+            sleep "$wait"
+          done
           bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
           "$bt/zipalign" -c -P 16 4 "build/android/kyokai-$version.apk"
           cp "build/android/kyokai-$version.apk" "dist/Kyokai-$version-android-arm64.apk"
@@ -482,3 +486,23 @@ jobs:
           name: android-arm64
           path: dist/Kyokai-*-android-arm64.apk
           if-no-files-found: error
+
+  result:
+    name: Result
+    needs: [changes, check, rust, test, android]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify expected jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EXPECTED: '{"check":"always","rust":"rust","test":"code","android":"android"}'
+        run: python3 -B .github/scripts/ci.py result
+      - name: Full verification
+        if: needs.changes.outputs.code == 'true' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.android == 'true'
+        run: echo 'Full verification passed.' >> "$GITHUB_STEP_SUMMARY"
