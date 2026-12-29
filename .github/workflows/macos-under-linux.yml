@@ -2,6 +2,12 @@ name: macOS under Linux
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: One-off SDK-free hosted run or configured lab
+        type: choice
+        default: configured
+        options: [configured, hosted-arm64, hosted-x64]
   push:
     branches: [main]
 
@@ -12,7 +18,8 @@ jobs:
   route:
     if: >-
       github.ref == 'refs/heads/main' &&
-      (vars.MYGO_MACOS_UNDER_LINUX == 'shadow' ||
+      ((github.event_name == 'workflow_dispatch' && (inputs.target == 'hosted-arm64' || inputs.target == 'hosted-x64')) ||
+       vars.MYGO_MACOS_UNDER_LINUX == 'shadow' ||
        (github.event_name == 'workflow_dispatch' && vars.MYGO_MACOS_UNDER_LINUX == 'manual'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -25,10 +32,18 @@ jobs:
       - name: Select runners
         id: route
         env:
+          TARGET: ${{ inputs.target }}
           MYGO_LINUX_ARM64_RUNNER: ${{ vars.MYGO_LINUX_ARM64_RUNNER }}
           MYGO_RUNNER_FALLBACK: ${{ vars.MYGO_RUNNER_FALLBACK }}
-          GH_TOKEN: ${{ (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && secrets.MYGO_RUNNER_READ_TOKEN || '' }}
-        run: python3 -B .github/scripts/ci.py lab
+          GH_TOKEN: ${{ (github.event_name == 'push' || inputs.target == 'configured') && secrets.MYGO_RUNNER_READ_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            hosted-arm64) echo 'runners={"ubuntu-24.04-arm":"ubuntu-24.04-arm"}' >> "$GITHUB_OUTPUT" ;;
+            hosted-x64) echo 'runners={"ubuntu-24.04-arm":"ubuntu-24.04"}' >> "$GITHUB_OUTPUT" ;;
+            configured|'') python3 -B .github/scripts/ci.py lab ;;
+            *) exit 1 ;;
+          esac
 
   macos-under-linux:
     needs: route
@@ -44,29 +59,66 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: SDK-free Darwin compile check
+      - name: SDK-free Darwin builds
+        id: build
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -s)" = Linux && test "$(uname -m)" = aarch64
+          [[ $(uname -s) == Linux ]]
+          python3 -P -c 'import sys; assert sys.version_info >= (3, 11)'
+          work=$(mktemp -d "$RUNNER_TEMP/darwin.XXXXXXXX")
+          echo "dir=$work" >> "$GITHUB_OUTPUT"
           export GOOS=darwin CGO_ENABLED=0
+          echo "Linux $(uname -m), Go $(go env GOVERSION), commit $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           for arch in arm64 amd64; do
-            GOARCH="$arch" go build -mod=readonly ./...
-            echo "Darwin $arch compile check passed for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            start=$SECONDS
+            export GOARCH=$arch
+            go build -mod=readonly ./...
+            go build -mod=readonly -o "$work/$arch" ./cmd/kyokai
+            echo "Darwin $arch compile and link took $((SECONDS-start))s." >> "$GITHUB_STEP_SUMMARY"
           done
-      - name: Optional pre-provisioned headless build
-        env:
-          APPROVED: ${{ vars.MYGO_APPLE_LAB_APPROVED }}
+      - name: Verify Darwin arm64 Mach-O
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          path: ${{ steps.build.outputs.dir }}/arm64
+          arches: arm64
+      - name: Verify Darwin amd64 Mach-O
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          path: ${{ steps.build.outputs.dir }}/amd64
+          arches: x86_64
+      - name: Optional headless test or build on an authorized worker
         shell: bash
+        env:
+          WORK: ${{ steps.build.outputs.dir }}
+          MYGO_APPLE_LAB_APPROVED: ${{ vars.MYGO_APPLE_LAB_APPROVED }}
+          DRIVER: ${{ vars.MYGO_APPLE_LAB_DRIVER }}
         run: |
           set -euo pipefail
-          if [[ "$APPROVED" != true || "${RUNNER_ENVIRONMENT:-}" != self-hosted ]]; then
-            echo 'Apple toolchain unavailable. Only the SDK-free check ran.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Mach-O structure and requested architectures verified. No native release gate changed.' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MYGO_APPLE_LAB_APPROVED" != true || "$RUNNER_ENVIRONMENT" != self-hosted ]]; then
+            echo 'SDK-free verification only. No guest started.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # The isolated operator-provided adapter owns the licensed environment.
-          test -x /opt/mygo-lab/bin/macos-under-linux
-          work=$(mktemp -d "$RUNNER_TEMP/apple-lab.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
-          /opt/mygo-lab/bin/macos-under-linux --source "$GITHUB_WORKSPACE" --output "$work" --commit "$GITHUB_SHA"
-          echo 'Headless experiment completed. Native checks remain required.' >> "$GITHUB_STEP_SUMMARY"
+          [[ $(uname -m) == aarch64 ]]
+          case "${DRIVER:-adapter}" in
+            idroid)
+              CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -c -mod=readonly -o "$WORK/smoke" ./internal/version
+              bash .github/scripts/idroid-smoke.sh "$WORK/smoke" TestOlder
+              ;;
+            adapter)
+              mkdir "$WORK/output"
+              /opt/mygo-lab/bin/macos-under-linux --source "$GITHUB_WORKSPACE" --output "$WORK/output" --commit "$GITHUB_SHA"
+              echo "Headless adapter completed in ${SECONDS}s." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) echo 'Unknown headless driver' >&2; exit 1 ;;
+          esac
+      - name: Remove disposable binaries
+        if: always() && steps.build.outputs.dir != ''
+        shell: bash
+        env:
+          WORK: ${{ steps.build.outputs.dir }}
+        run: |
+          set -euo pipefail
+          [[ "$WORK" == "$RUNNER_TEMP"/darwin.???????? ]]
+          rm -rf -- "$WORK"

@@ -4,13 +4,13 @@
 # EasyTier would otherwise fetch an unverified release candidate on Windows.
 set -euo pipefail
 
-version=36.2
+version=37.1
 case "$(uname -s)-$(uname -m)" in
-  MINGW*|MSYS*|CYGWIN*) asset=win64; sha=f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3; exe=protoc.exe ;;
-  Darwin-arm64) asset=osx-aarch_64; sha=9cd98a532c5c5e0c4161314de0225de27e4c8a323917b6ea7b1b714d3ae23466; exe=protoc ;;
-  Darwin-x86_64) asset=osx-x86_64; sha=228cc7add4616cc14ca5e80dee83209d44449a7aee95a914ae748fa374efb078; exe=protoc ;;
-  Linux-x86_64) asset=linux-x86_64; sha=121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278; exe=protoc ;;
-  Linux-aarch64) asset=linux-aarch_64; sha=8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a; exe=protoc ;;
+  MINGW*|MSYS*|CYGWIN*) asset=win64; sha=45c8ba4bd45cee831504da9a1bd410e5c50e3a48bf658553de5586071e7640c0; exe=protoc.exe ;;
+  Darwin-arm64) asset=osx-aarch_64; sha=54960dc0dd71d714d653ec2050bd3f3b0e8393f4c3f174dffc89445e5cee601f; exe=protoc ;;
+  Darwin-x86_64) asset=osx-x86_64; sha=47eb86a5ea0eed207916b81534774ab046036a66c2678cc3c2310c41cda9c2ed; exe=protoc ;;
+  Linux-x86_64) asset=linux-x86_64; sha=46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8; exe=protoc ;;
+  Linux-aarch64) asset=linux-aarch_64; sha=9a7af4dd2e1fbfd72d84cf8c98733198d0aae28966871e57dca5e90236cc7462; exe=protoc ;;
   *) echo "protoc.sh: no pinned protoc for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 

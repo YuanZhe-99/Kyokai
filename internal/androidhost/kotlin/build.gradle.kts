@@ -41,5 +41,5 @@ tasks.matching { it.name.contains("JniLibFolders") }.configureEach {
 }
 
 dependencies {
-    implementation("androidx.window:window:1.4.0")
+    implementation("androidx.window:window:1.5.1")
 }

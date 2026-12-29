@@ -7,7 +7,7 @@ Kyokai 可在 **Windows**、**macOS** 与 **Linux** 开发机上原生编译与�
 - **Go 1.27.5+**（`go.mod`；MyGo 声明为 Go tool 依赖，通过 `go tool mygo …` 自动调用）。
 - **Rust 1.101.0** 及 `rustfmt`、`clippy`（`rust-toolchain.toml`，`rustup` 首次运行时自动安装）。
 - **`cargo-deny`**（`cargo install cargo-deny --locked`）用于依赖与安全公告检查；**`cargo-about`**（`cargo install cargo-about --locked --features cli`）用于在打包时生成 `RUST_LICENSES.txt`。
-- **`protoc`**：`scripts/protoc.sh` 会将锁定的 `protoc`（`36.2`）下载至 `build/tools` 并校验 SHA-256（Windows 缺少 `unzip` 时自动使用 PowerShell `Expand-Archive`）。`scripts/build.sh` 与 `scripts/smoke.sh` 会自动调用它；手动执行 `cargo` 前请先运行 `export PROTOC=$(scripts/protoc.sh)`，防止 EasyTier 构建脚本下载未校验版本。
+- **`protoc`**：`scripts/protoc.sh` 会将锁定的 `protoc`（`37.1`）下载至 `build/tools` 并校验 SHA-256（Windows 缺少 `unzip` 时自动使用 PowerShell `Expand-Archive`）。`scripts/build.sh` 与 `scripts/smoke.sh` 会自动调用它；手动执行 `cargo` 前请先运行 `export PROTOC=$(scripts/protoc.sh)`，防止 EasyTier 构建脚本下载未校验版本。
 - **原生静态编解码库（`libvpx` 1.16.0、`libaom` 3.15.2、`Opus` 1.6.1）**：每个目标平台首次编译前（及 `vcpkg` 基线更新后）运行一次 `scripts/codecs.sh`，以 `vcpkg` 清单模式（`core/vcpkg.json`、`core/vcpkg-configuration.json`、`core/vcpkg-triplets`）构建到 `core/vcpkg_installed/<triplet>`（可用 `KYOKAI_CODECS_DIR` 覆盖）。优先使用 `VCPKG_ROOT`、Windows Visual Studio 内置 `vcpkg` 或 `PATH` 中的 `vcpkg`。
 - **各平台依赖**：
   - **Windows**（x64、ARM64）：Visual Studio 2026（或 Build Tools）及目标架构 C++ 工具链、Windows SDK 与 “C++ Clang Compiler for Windows”（`ring` 在 ARM64 上需要 Clang，须手动将 `VC\Tools\Llvm\ARM64\bin` 加入 `PATH`）；Git for Windows 提供 `bash` 与 OpenSSL。
