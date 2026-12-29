@@ -1632,7 +1632,7 @@ dependencies = [
  "git-version",
  "globwalk 0.9.1",
  "guarden",
- "hickory-proto",
+ "hickory-proto 0.25.2",
  "hickory-resolver",
  "hkdf 0.12.4",
  "http",
@@ -1711,7 +1711,7 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "guarden",
- "hickory-proto",
+ "hickory-proto 0.25.2",
  "hmac 0.12.1",
  "idna",
  "optionize",
@@ -2688,6 +2688,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hickory-proto"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
+dependencies = [
+ "data-encoding",
+ "idna",
+ "ipnet",
+ "jni",
+ "once_cell",
+ "rand 0.10.5",
+ "ring",
+ "thiserror 2.0.24",
+ "tinyvec",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "hickory-resolver"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2695,7 +2714,7 @@ checksum = "dc62a9a99b0bfb44d2ab95a7208ac952d31060efc16241c87eaf36406fecf87a"
 dependencies = [
  "cfg-if",
  "futures-util",
- "hickory-proto",
+ "hickory-proto 0.25.2",
  "ipconfig",
  "moka",
  "once_cell",
@@ -3276,7 +3295,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "futures-util",
  "getrandom 0.4.4",
- "hickory-proto",
+ "hickory-proto 0.26.4",
  "hkdf 0.13.0",
  "libc",
  "log",
