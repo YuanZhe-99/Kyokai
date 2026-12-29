@@ -6,16 +6,15 @@ Kyokai 可在 **Windows**、**macOS** 与 **Linux** 开发机上原生编译与�
 
 - **Go 1.27.5+**（`go.mod`；MyGo 声明为 Go tool 依赖，通过 `go tool mygo …` 自动调用）。
 - **Rust 1.101.0** 及 `rustfmt`、`clippy`（`rust-toolchain.toml`，`rustup` 首次运行时自动安装）。
-- **`cargo-deny`**（`cargo install cargo-deny --locked`）用于依赖与安全公告检查；**`cargo-about`**（`cargo install cargo-about --locked --features cli`）用于在打包时生成 `RUST_LICENSES.txt`。
-- **`protoc`**：`scripts/protoc.sh` 会将锁定的 `protoc`（`37.1`）下载至 `build/tools` 并校验 SHA-256（Windows 缺少 `unzip` 时自动使用 PowerShell `Expand-Archive`）。`scripts/build.sh` 与 `scripts/smoke.sh` 会自动调用它；手动执行 `cargo` 前请先运行 `export PROTOC=$(scripts/protoc.sh)`，防止 EasyTier 构建脚本下载未校验版本。
+- **`cargo-deny`**（`cargo install cargo-deny --locked`）用于依赖许可证与安全公告检查；**`cargo-about`**（`cargo install cargo-about --locked --features cli`）用于在打包时生成 `RUST_LICENSES.txt`。
+- **`protoc`（`37.1`）**：`scripts/protoc.sh` 会将锁定的 `protoc` 下载至 `build/tools` 并校验 SHA-256（Windows 缺少 `unzip` 时自动使用 PowerShell `Expand-Archive`）。`scripts/build.sh` 与 `scripts/smoke.sh` 会自动调用它；手动执行 `cargo` 前请先运行 `export PROTOC=$(scripts/protoc.sh)`，防止 EasyTier 构建脚本下载未校验版本。
 - **原生静态编解码库（`libvpx` 1.16.0、`libaom` 3.15.2、`Opus` 1.6.1）**：每个目标平台首次编译前（及 `vcpkg` 基线更新后）运行一次 `scripts/codecs.sh`，以 `vcpkg` 清单模式（`core/vcpkg.json`、`core/vcpkg-configuration.json`、`core/vcpkg-triplets`）构建到 `core/vcpkg_installed/<triplet>`（可用 `KYOKAI_CODECS_DIR` 覆盖）。优先使用 `VCPKG_ROOT`、Windows Visual Studio 内置 `vcpkg` 或 `PATH` 中的 `vcpkg`。
+- **Android 桥接模板核验（`tools/check-androidbridge.ps1`）**：通过 PowerShell（`pwsh`）将 `internal/androidhost` 下的 `MyGoBridgeClient.kt`、`MyGoCertAllowlist.kt`、`MyGoIdentityProvider.kt` 与 `MyGoNetworkSnapshot.kt` 与当前解析到的 `MyGo-Network` 模块 `androidbridge/android` 模板逐字节比对（同时校验签名证书 SHA-256 指纹集合、统一换行符并替换为 `package com.yuanzhe.kyokai`；传入 `-Write` 可重新生成这四个模板文件，而宿主生命周期代码独立保留在 `Androidhost.kt` 与 `BridgePackages.kt` 中）。
 - **各平台依赖**：
-  - **Windows**（x64、ARM64）：Visual Studio 2026（或 Build Tools）及目标架构 C++ 工具链、Windows SDK 与 “C++ Clang Compiler for Windows”（`ring` 在 ARM64 上需要 Clang，须手动将 `VC\Tools\Llvm\ARM64\bin` 加入 `PATH`）；Git for Windows 提供 `bash` 与 OpenSSL。
+  - **Windows**（x64、ARM64）：Visual Studio 2026（或 Build Tools）及目标架构 C++ 工具链、Windows SDK 与 “C++ Clang Compiler for Windows”（`ring` 在 ARM64 上需要 Clang，须将 `VC\Tools\Llvm\ARM64\bin` 加入 `PATH`）；Git for Windows 提供 `bash` 与 OpenSSL。
   - **macOS**（Apple 芯片、Intel）：Xcode 命令行工具、`pkgconf`（`brew install pkgconf`）及 `nasm`（构建 x64 切片需 `brew install nasm`）。
   - **Linux**（x64、ARM64）：`build-essential`、`cmake`、`ninja-build`、`pkg-config`、`nasm`、`curl`、`zip`、`unzip`、`libpipewire-0.3-dev`、`libva-dev`、`libgbm-dev`、`libclang-dev`，以及用于持久化的 Secret Service（GNOME Keyring 或 KWallet）。从 `third_party/upstream.json` 锁定提交克隆 `vcpkg` 至 `build/tools/vcpkg`，运行 `bootstrap-vcpkg.sh -disableMetrics` 并设置 `VCPKG_ROOT`。
   - **Android**（`arm64-v8a`）：JDK 17、Android SDK（platform 36、build-tools）与 Android NDK（`scripts/build-android-core.sh` 自动添加 `aarch64-linux-android`）。
-
-CI 将 `MyGoBridgeClient.kt`、`MyGoCertAllowlist.kt`、`MyGoIdentityProvider.kt` 和 `MyGoNetworkSnapshot.kt` 与实际解析到的 MyGo-Network Android 模板比较。对本地模块目录运行 `./tools/check-androidbridge.ps1 -NetworkRoot <module-directory>`。脚本核对签名指纹集合，统一换行并替换宿主包名后逐字节比较。加 `-Write` 可重新生成这四个文件。生命周期接入保留在模板外的 `Androidhost.kt` 和 `BridgePackages.kt`。此比较不验证 Binder 和 Android 电源管理的运行行为。
 
 ### 重新生成 `libvpx` / `libaom` 绑定
 
@@ -35,25 +34,29 @@ bindgen $out/src/bindings/aom_ffi.h -o $out/generated/aom_ffi.rs \
 
 ## 验证命令
 
-请在仓库根目录运行完整本地验证门禁（确保读取根目录的 `rust-toolchain.toml` 与 `.cargo/config.toml`）：
+日常修改 Go 或界面代码时，请保持构建与测试缓存温热，先从最小受影响包开始验证（例如 `GOWORK=off go test -p 1 ./internal/ctl`），仅在明确需要无缓存重跑时才加 `-count=1`，未修改 `core/` 时可将跨平台 Rust 编译交由 CI 执行。完整验证门禁请在仓库根目录运行（确保读取根目录的 `rust-toolchain.toml` 与 `.cargo/config.toml`）：
 
 ```bash
-go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, smoltcp, Rust
-scripts/codecs.sh                  # build static libvpx, libaom, and Opus for this platform (once)
+GOWORK=off go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, smoltcp, Rust
+scripts/codecs.sh                             # build static libvpx, libaom, and Opus for this platform (once)
+GOWORK=off go mod tidy -diff
+GOWORK=off go mod verify
 gofmt -l cmd internal tools
-go vet ./...
-go test ./...
-CGO_ENABLED=0 go test ./...
-go tool mygo vet .
-go tool mygo i18n check
-go run ./tools/checkdocs           # verify doc/en-us and doc/zh-cn structural parity
+GOWORK=off go vet ./...
+GOWORK=off go test ./...
+GOWORK=off CGO_ENABLED=0 go test ./...
+GOWORK=off go tool mygo vet .
+GOWORK=off go tool mygo i18n check
+GOWORK=off go run ./tools/checkdocs           # verify doc/en-us and doc/zh-cn structural parity
+./tools/check-androidbridge.ps1 -NetworkRoot "$(GOWORK=off go list -m -f '{{.Dir}}' github.com/YuanZhe-99/MyGo-Network)"
+python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 cargo fmt --manifest-path core/Cargo.toml --all --check
 cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path core/Cargo.toml --workspace
 cargo deny --manifest-path core/Cargo.toml check
 ```
 
-`go.mod` 通过 `ignore` 忽略 `build/`、`core/target/` 与 `core/vcpkg_installed/`，防止并发 Cargo 或 `vcpkg` 构建干扰 `go test ./...` 与 `go mod tidy`。修改协程并发同步逻辑后，请在 Linux、macOS 或 WSL 下运行 `go test -race ./...`（Go 竞态检测器不支持 Windows ARM64）。
+`go.mod` 通过 `ignore` 忽略 `build/`、`core/target/` 与 `core/vcpkg_installed/`，防止并发 Cargo 或 `vcpkg` 构建干扰 `go test ./...` 与 `go mod tidy`。修改协程并发同步逻辑后，请在 Linux、macOS、Windows x64 或 WSL 下运行 `go test -race ./...`（Go 竞态检测器不支持 Windows ARM64）。
 
 ## 本地开发循环
 
@@ -115,4 +118,4 @@ cargo test --release --manifest-path core/Cargo.toml -p kyokai-core streambench 
 
 - 优先编写表驱动测试，守护产品契约、安全边界、协议/API 解析与状态机逻辑；每次缺陷修复均附回归测试。
 - 不编写针对界面具体措辞或私有内部细节的脆弱测试（多语言目录由 `go tool mygo i18n check` 统一校验）。
-- 保持默认离线单元测试（`go test ./...`）在 1 分钟内完成；依赖实时网络、官方 EasyTier 内核或真实屏幕采集的测试通过环境变量或 `#[ignore]` 门控。
+- 保持默认离线单元测试（`go test ./...`）在 1 分钟内完成，确保测试自建临时目录在所有成功与错误分支均被清理；依赖实时网络、官方 EasyTier 内核或真实屏幕采集的测试通过环境变量或 `#[ignore]` 门控。

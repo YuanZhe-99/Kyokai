@@ -142,12 +142,10 @@ The GUI holds a 30-second watch lease (`watch.set`, up to 8 hosts, renewed every
 
 ## Linux
 
-Wayland embeds the cursor into the captured PipeWire picture, so separate pointer coordinate queries immediately report unavailable.
-
 | Subsystem | Implementation |
 |---|---|
 | **Session detection** | Detects Wayland (`$WAYLAND_DISPLAY` / `$XDG_SESSION_TYPE`), else X11 (`$DISPLAY`), else headless (`cannot-capture` placeholder). |
-| **Wayland portal & capture** | Registers `com.yuanzhe.kyokai` with the XDG Desktop Portal, requests persistent RemoteDesktop + ScreenCast (falling back to ScreenCast-only, storing the restore token in `portal-token`), and reads shared-memory PipeWire frames. Because Wayland hides window geometry, the GUI minimizes Kyokai windows during active remote control and signals `kyokai.shown` if reopened (freezing video and blocking input while guarded). |
+| **Wayland portal & capture** | Registers `com.yuanzhe.kyokai` with the XDG Desktop Portal, requests persistent RemoteDesktop + ScreenCast (falling back to ScreenCast-only, storing the restore token in `portal-token`), and reads shared-memory PipeWire frames (Wayland composites the cursor directly into the captured PipeWire picture, so separate pointer coordinate queries immediately report unavailable). Because Wayland hides window geometry, the GUI minimizes Kyokai windows during active remote control and signals `kyokai.shown` if reopened (freezing video and blocking input while guarded). |
 | **X11 displays & capture** | RandR monitors captured via user-private MIT-SHM (detached immediately after server attach). When **Hide Kyokai from capture** is on, visible Kyokai window regions (identified via X-Resource / `_NET_WM_PID` + executable) are masked black in the captured frame. |
 | **Codecs** | VA-API hardware encoding for HEVC (`va/hevc.rs`) and H.264 (`cros-codecs`, low-delay CBR, QP ≤ 38), plus `libvpx`/`libaom` software encode/decode and runtime-loaded system FFmpeg (`libavcodec` 58–62) for low-delay H.264/HEVC decoding. |
 | **Input & power** | X11: dedicated `kyokai-x11-input` thread using XTest, evdev+8 scan codes, cached `XKeymap` for fast Unicode typing (packing only absent characters into batched `ChangeKeyboardMapping` slices), and DPMS display wake. Wayland: RemoteDesktop portal calls on the portal thread with pipelined 64-character text batches. |

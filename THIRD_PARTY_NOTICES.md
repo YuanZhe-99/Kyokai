@@ -58,6 +58,7 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 | Crate | License | Source |
 |---|---|---|
 | EasyTier (`easytier`, `easytier-core`, `easytier-proto`), v2.7.2 at commit `2d5d1c9`. Windows builds omit the protoc downloader via `scripts/core-cargo.sh` (Kyokai, 2026-12-23). | LGPL-3.0 | https://github.com/EasyTier/EasyTier |
+| smoltcp 0.14.0 (vendored in `core/third_party/smoltcp`, patched for interactive lossy links; see `KYOKAI.md`) | 0BSD | https://github.com/smoltcp-rs/smoltcp |
 | tokio | MIT | https://github.com/tokio-rs/tokio |
 | hickory-proto 0.26.4 | MIT OR Apache-2.0 | https://github.com/hickory-dns/hickory-dns |
 | uuid | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid |
@@ -70,15 +71,16 @@ The core's direct dependencies; `RUST_LICENSES.txt` lists all of them, transitiv
 | zeroize | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | windows-sys (Windows) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | security-framework (macOS) | MIT OR Apache-2.0 | https://github.com/kornelski/rust-security-framework |
-| objc2, block2, dispatch2 and the framework bindings `objc2-*` (macOS: ScreenCaptureKit, Core Graphics, Core Media, Core Video, Application Services) | MIT; some bindings and dispatch2 Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2, block2, dispatch2 and the framework bindings `objc2-*` (macOS: ScreenCaptureKit, Core Graphics, Core Media, Core Video, AVFoundation, VideoToolbox, Application Services) | MIT; some bindings and dispatch2 Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| secret-service, ashpd, pipewire, x11rb, cros-codecs, zbus (Linux Secret Service, Wayland portals/PipeWire, X11, VA-API, D-Bus) | MIT OR Apache-2.0; MIT; BSD-3-Clause | https://github.com/hwchen/secret-service-rs, https://github.com/bilelmoussaoui/ashpd, https://gitlab.freedesktop.org/pipewire/pipewire-rs, https://github.com/psychon/x11rb, https://chromium.googlesource.com/chromiumos/platform2/+/HEAD/cros-codecs, https://github.com/dbus2/zbus |
 | RustDesk's video QoS (`rustdesk-qos`, vendored from 1.5.5 at commit `c8fcee5`, with its tests) | AGPL-3.0 | https://github.com/rustdesk/rustdesk |
 | RustDesk's DXGI and GDI screen capture (`rustdesk-dxgi`, vendored from 1.5.5 at commit `c8fcee5`; Windows) | AGPL-3.0 (the original scrap code by Ram is MIT) | https://github.com/rustdesk/rustdesk |
 | RustDesk's libvpx and libaom wrappers (`rustdesk-codec`, vendored from 1.5.5 at commit `c8fcee5`) | AGPL-3.0 | https://github.com/rustdesk/rustdesk |
 | windows, winapi (Windows: Media Foundation, DXGI) | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs, https://github.com/retep998/winapi-rs |
 | snow, opaque-ke | Apache-2.0 OR MIT; MIT | https://github.com/mcginty/snow, https://github.com/facebook/opaque-ke |
 | rand_core | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
-| rustls, with ring (transitive via EasyTier) | Apache-2.0 OR ISC OR MIT; ring: Apache-2.0 AND ISC | https://github.com/rustls/rustls, https://github.com/briansmith/ring |
-| png | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
+| quinn, rustls, rcgen, with ring | Apache-2.0 OR MIT; Apache-2.0 OR ISC OR MIT; ring: Apache-2.0 AND ISC | https://github.com/quinn-rs/quinn, https://github.com/rustls/rustls, https://github.com/briansmith/ring |
+| png, zune-jpeg | MIT OR Apache-2.0 | https://github.com/image-rs/image-png, https://github.com/etemesi254/zune-image |
 | arboard (clipboard) | MIT OR Apache-2.0; its Windows crates `clipboard-win` and `error-code` are BSL-1.0 | https://github.com/1Password/arboard |
 | FFmpeg static AAC-ELD lookup tables (`core/kyokai-core/src/aac_eld_tables.rs`, extracted from `libavcodec/aactab.c`) | LGPL-2.1+ (compatible with AGPL-3.0-only) | https://ffmpeg.org |
 
@@ -95,8 +97,8 @@ patent grants in `licenses/`.
 | Opus 1.6.1 (sound) | BSD-3-Clause (`opus-LICENSE.txt`) | https://opus-codec.org |
 | libaom 3.15.2 (AV1) | BSD-2-Clause, with the Alliance for Open Media Patent License 1.0 (`libaom-LICENSE.txt`, `libaom-PATENTS.txt`) | https://aomedia.googlesource.com/aom |
 
-## Planned components
+## Android libraries (Android controller)
 
-| Component | License | Used for |
+| Library | License | Source |
 |---|---|---|
-| RustDesk's keyboard modes (`src/keyboard.rs`, 1.5.0) with `rustdesk-org/rdev` | AGPL-3.0; rdev MIT | the controller's keyboard modes |
+| AndroidX Window (`androidx.window:window` 1.5.1, foldable hinge posture in `internal/androidhost`) | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/window |

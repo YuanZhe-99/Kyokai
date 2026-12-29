@@ -210,7 +210,13 @@
 | No-system-VPN coexistence mode (Android) | 无系统 VPN 协同模式（Android） |
 | Managed by EasyTier MyGo (`delegated_to_assistant`) | 已由 EasyTier MyGo 接管（`delegated_to_assistant`） |
 | Broadcast standalone hostname to Kyokai 1.5 clients / Legacy 1.5 broadcast | 向旧版 1.5 客户端广播独立主机名 / 旧版兼容广播中 |
-| standby wake lease | 待机唤醒租约 |
+| standby wake lease / on-demand standby | 待机唤醒租约 / 按需待机 |
+| App Network Assistant | App 组网助手 |
+| navigation island / side rail | 导航岛 / 侧边导航栏 |
+| predictive back | 预测式返回 |
+| bounded recovery | 有限恢复 |
+| trust anchor / peer credentials | 信任锚点 / 对端凭据 |
+| Function Explanation Layer | 函数说明层 |
 
 ## 6. 审校清单
 

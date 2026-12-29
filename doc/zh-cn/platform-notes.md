@@ -36,9 +36,9 @@ Kyokai 支持 **Windows**、**macOS**、**Linux** 与 **Android（仅控制端�
 ## Android
 
 - **单进程控制端与同机 MyGo 组网协同**：支持 ARM64（`arm64-v8a`，Android 8.0+ / API 26+），进程内托管 `internal/engine`（`host.serve = "none"`），`libkyokai_core.so` 满足 16 KB 页对齐（`-Wl,-z,max-page-size=16384`），主密钥由 Android Keystore（`"kyokai-master"`）保护。内置 `MyGoIdentityProvider`（`com.yuanzhe.kyokai.mygo.netid`，Intent Action `com.yuanzhe.mygo.action.IDENTITY_PROVIDER`）通过经活动签名证书校验的“最早时间戳优先”共识在同机支持该功能的 MyGo 应用间统一 `4x4` `NodeID`，并按需通过 Binder `Os.socketpair`（`mygo-netbridge/v1`）连接 `EasyTier MyGo` 的 `BridgeService`——同时支持系统 `VpnService` 模式与兼容第三方系统 VPN 并存的无系统 VPN 用户态 SOCKS5 TCP+UDP 协同模式，以及活动会话期间的待机唤醒租约。
-- **Android 桥接生命周期**。进程监听包变化，使身份缓存失效并关闭已替换的桥接。客户端在绑定时核对目标组件和当前签名。Go 同时只允许一次原生打开操作，最多等待 3 秒，调用者期限更短时以其为准。无参数宿主绑定在 Kotlin 侧另有 3 秒时限。取消后请求失效，迟到的文件描述符会关闭。同步 Binder 事务仍可能在调用者返回后占用工作线程。
-- **硬件媒体与界面**：通过 NDK `AMediaCodec` + `AImageReader` 将 H.264/HEVC 直接解为 NV12（`Bitmap.UpdateYUV`）并支持软件回退，播放 48 kHz Opus 音频；提供 Material 3 Expressive 自适应界面（Android 12+ Material You 取色、手机悬浮导航岛、平板/折叠屏双栏侧栏与横向半开折叠屏笔记本模式）以及与桌面一致的 SSH（含 SFTP/SCP）、RDP、VNC 与 NanoKVM 客户端。
-- **省电与剪贴板**。默认退至后台断开会话并释放唤醒锁。启用**在后台保持连接**时，`SessionService` 确认前台服务提升和唤醒锁获取结果。租期为 60 秒，每 20 秒续期。启动或停止尚未确认时，依次在 0.5、1、2、4 秒后重试。新请求发出后，旧回执失效。从最近任务划掉时经 `onTaskRemoved` 清理会话与内置引擎。剪贴板读图限制源文件不超过 32 MiB 和 6400 万像素，并缩放至本地 API 的 786,387 字节 PNG 上限内。
+- **Android 桥接生命周期**：进程监听应用包变更以失效身份缓存并关闭已替换桥接，绑定时严格核验目标组件与当前活动签名证书。Go 侧同时只允许一次原生桥接打开操作并最多等待 3 秒（调用方期限更短时从其期限），无参数宿主绑定在 Kotlin 侧另有 3 秒预算；取消后请求立即作废并关闭迟到的文件描述符（在途同步 Binder 事务仍可能在调用方返回后短暂占用工作线程）。
+- **硬件媒体与界面**：通过 NDK `AMediaCodec` + `AImageReader` 将 H.264/HEVC 直接解为 NV12（`Bitmap.UpdateYUV`）并支持软件回退，播放 48 kHz Opus 音频；提供 Material 3 Expressive 自适应界面（Android 12+ Material You 取色、手机悬浮导航岛、平板/折叠屏双栏侧边导航栏与横向半开折叠屏笔记本模式）以及与桌面一致的 SSH（含 SFTP/SCP）、RDP、VNC 与 NanoKVM 客户端。
+- **省电与剪贴板**：默认退至后台断开会话并释放唤醒锁。开启**在后台保持连接**时，`SessionService` 本地确认前台服务提升与 60 秒唤醒锁（每 20 秒续期），未获确认的启停请求依次在 0.5、1、2、4 秒后重试并自动淘汰旧回执。从最近任务划掉时经 `onTaskRemoved` 清理会话与内置引擎。剪贴板读图限制源文件不超过 32 MiB 与 6400 万像素，并缩放至本地 API 的 786,387 字节 PNG 上限内。
 
 ## 远程桌面（RDP）与 VNC 兼容性
 
@@ -54,7 +54,7 @@ Kyokai 支持 **Windows**、**macOS**、**Linux** 与 **Android（仅控制端�
 
 ## 测试验证覆盖范围
 
-GitHub Actions（`ci.yml`）在`main` 代码推送与 PR 时运行格式检查、跨平台 `go vet`、ARB 国际化校验、`checkdocs` 中英镜像校验、`cargo fmt`、`cargo deny`、`govulncheck` 与 `gitleaks`。全量构建在六台桌面运行器（`windows-11-arm`、`windows-latest`、`macos-latest`、`macos-15-intel`、`ubuntu-24.04`、`ubuntu-24.04-arm`）与 Android ARM64 NDK/Gradle 流水线上执行完整的 Rust 与 Go 测试（含 Linux `-race`、`mygo vet`、ABI 烟测、`scripts/smoke.sh user` 及 APK 16 KB `zipalign` 校验）。
+GitHub Actions（`ci.yml`）在 `main` 代码推送与 PR 时运行交付脚本单测、工作流语法检查（`actionlint`）、格式检查、跨平台 `go vet`、ARB 国际化校验、`checkdocs` 中英镜像校验、Android 桥接 Kotlin 模板核验（`tools/check-androidbridge.ps1`）、`cargo fmt`、`cargo deny`、`govulncheck` 与 `gitleaks`。全量构建在六台原生桌面运行器（`windows-11-arm`、`windows-latest`、`macos-latest`、`macos-15-intel`、`ubuntu-24.04`、`ubuntu-24.04-arm`）与 Android ARM64 NDK/Gradle 流水线上执行完整的 Rust 与 Go 测试（含 Linux `-race`、`mygo vet`、ABI 烟测、`scripts/smoke.sh user` 及 APK 16 KB `zipalign` 校验）。辅助工作流 `macos-under-linux.yml`（[ci-cd.md](ci-cd.md)）在 Linux 上使用最新稳定版 `owngoal` 验证器检查无 SDK 的 `CGO_ENABLED=0` Darwin `arm64`/`amd64` Go 构建与 `./cmd/kyokai` Mach-O 架构头，且不替代原生 macOS 测试或发布签名。
 
 额外的按需集成测试（[development.md](development.md)）覆盖多节点 EasyTier 故障切换与桌面恢复（`threenode`、`desktop_recovery_after_direct_cut`）、弱网传输基准测试（`linkbench`、`transportbench`、`streambench`）、跨版本存储升级测试（`TestCoreUpgrade`）、Linux X11/Wayland/VA-API 与 Windows DXGI/Media Foundation 实测，以及四语双主题的无头界面截图验证。
 

@@ -7,6 +7,8 @@ Kyokai 采用 **AGPL-3.0-only**（`LICENSE`）许可。本清单汇总项目复�
 | 组件 | 仓库与版本 | 用途 | 许可证 | 本地改动 | 分发义务 |
 |---|---|---|---|---|---|
 | **Hickory DNS** | `hickory-dns/hickory-dns`，`hickory-proto` 0.26.4 | 为已保存的覆盖网地址编码和校验专用 DNS 请求与应答 | MIT 或 Apache-2.0 | 无 | 在 `RUST_LICENSES.txt` 中包含所选许可证 |
+| **Tokio** | `tokio-rs/tokio` 1.55.1 | `kyokai-core` 内供 EasyTier 节点、会话与隧道共用的异步运行时 | MIT | 无 | 声明汇总于 `RUST_LICENSES.txt` |
+| **AndroidX Window** | `androidx.window:window` 1.5.1 | `internal/androidhost`（Android APK）中的折叠屏铰链边界与姿态检测 | Apache-2.0 | 无 | 在 `THIRD_PARTY_NOTICES.md` 中随附 Apache-2.0 声明 |
 | **MyGo** | `egoist/mygo` v1.0.0-beta.18 | 原生 GUI 框架、打包器、更新器与加载指示器 | MIT（内嵌 Kage 编译器与 MingCute 图标：Apache-2.0；加载插件源自 `loading-dev`：MIT） | 无 | 随附版权与许可声明 |
 | **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.3.1 | 共享桌面/移动端窗口外壳、表单、导航、面板、主题与首次运行引导 | MIT | 由 Kyokai 提供本地化文案、图标、会话操作与输入处理 | 随附版权与许可声明 |
 | **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.2 | 共享 `fsutil`、`bundlesig`、`signcli`、`service`、`localipc`、`sessionagent`、`storemove`、`sealedkey` | MIT | 由 Kyokai 提供发布公钥、文件白名单、请求作用域、服务注册与原生桥接 | 随附版权与许可声明 |

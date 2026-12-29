@@ -142,12 +142,10 @@ macOS 与 Linux 被控端不提供系统级键鼠屏蔽、隐私模式与 `Ctrl+
 
 ## Linux
 
-Wayland 会将鼠标指针直接合成在采集画面中，因此单独的指针坐标查询会立即返回不可用。
-
 | 子系统 | 实现说明 |
 |---|---|
 | **会话探测** | 优先检测 Wayland（`$WAYLAND_DISPLAY` / `$XDG_SESSION_TYPE`），否则检测 X11（`$DISPLAY`），无图形会话返回 `cannot-capture` 占位。 |
-| **Wayland 门户与采集** | 以 `com.yuanzhe.kyokai` 注册 XDG Desktop Portal，申请持久化 `RemoteDesktop` + `ScreenCast`（无 RemoteDesktop 时回退仅 `ScreenCast`，令牌存于 `portal-token`），通过 PipeWire 共享内存流读取画面。因 Wayland 不暴露其他窗口几何位置，远程控制期间界面自动最小化自身窗口，若被重新打开则上报 `kyokai.shown` 冻结画面并暂停输入。 |
+| **Wayland 门户与采集** | 以 `com.yuanzhe.kyokai` 注册 XDG Desktop Portal，申请持久化 `RemoteDesktop` + `ScreenCast`（无 RemoteDesktop 时回退仅 `ScreenCast`，令牌存于 `portal-token`），通过 PipeWire 共享内存流读取画面（Wayland 将鼠标指针直接合成在 PipeWire 采集画面中，因此独立的指针坐标查询立即返回不可用）。因 Wayland 不暴露其他窗口几何位置，远程控制期间界面自动最小化自身窗口，若被重新打开则上报 `kyokai.shown` 冻结画面并暂停输入。 |
 | **X11 显示与采集** | 通过 RandR 获取显示器列表，经仅当前用户可读的 MIT-SHM 采集（X 服务器附加后立即移除共享段）。开启**在屏幕采集中隐藏 Kyokai** 时通过 X-Resource / `_NET_WM_PID` 识别 Kyokai 可见窗口区域并在画面中涂黑。 |
 | **编解码** | VA-API 硬件编码 HEVC（`va/hevc.rs`）与 H.264（`cros-codecs`，低延迟 CBR，QP ≤ 38），配合静态 `libvpx`/`libaom` 软件编解码及运行时加载的系统 FFmpeg（`libavcodec` 58–62）低延迟解码 H.264/HEVC。 |
 | **输入与电源** | X11：独立 `kyokai-x11-input` 线程经 XTest 注入，evdev+8 扫描码，缓存 `XKeymap` 直接键入已有字符并按批重映射缺失字符，支持 DPMS 唤醒。Wayland：在门户线程通过 RemoteDesktop 注入，文本以 64 字符分片并行管线发送。 |

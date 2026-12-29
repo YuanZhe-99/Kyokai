@@ -6,16 +6,15 @@ Kyokai builds and tests natively on **Windows**, **macOS**, and **Linux**, and c
 
 - **Go 1.27.5+** (`go.mod`; `mygo` is declared as a Go tool dependency and invoked via `go tool mygo …`).
 - **Rust 1.101.0** with `rustfmt` and `clippy` (`rust-toolchain.toml`; installed automatically by `rustup`).
-- **`cargo-deny`** (`cargo install cargo-deny --locked`) for dependency/advisory checks, and **`cargo-about`** (`cargo install cargo-about --locked --features cli`) for generating `RUST_LICENSES.txt` during packaging.
-- **`protoc`**: `scripts/protoc.sh` downloads and SHA-256-verifies the pinned `protoc` release (`37.1`) into `build/tools` (using PowerShell `Expand-Archive` on Windows when `unzip` is unavailable). `scripts/build.sh` and `scripts/smoke.sh` invoke it automatically; for direct `cargo` commands, run `export PROTOC=$(scripts/protoc.sh)` first so EasyTier's build script does not download an unverified compiler.
+- **`cargo-deny`** (`cargo install cargo-deny --locked`) for dependency license and advisory checks, and **`cargo-about`** (`cargo install cargo-about --locked --features cli`) for generating `RUST_LICENSES.txt` during packaging.
+- **`protoc` (`37.1`)**: `scripts/protoc.sh` downloads and SHA-256-verifies the pinned `protoc` release into `build/tools` (using PowerShell `Expand-Archive` on Windows when `unzip` is unavailable). `scripts/build.sh` and `scripts/smoke.sh` invoke it automatically; for direct `cargo` commands, run `export PROTOC=$(scripts/protoc.sh)` first so EasyTier's build script does not download an unverified compiler.
 - **Native static codecs (`libvpx` 1.16.0, `libaom` 3.15.2, `Opus` 1.6.1)**: Run `scripts/codecs.sh` once per target (and after bumping `vcpkg`) to build static libraries via `vcpkg` manifest mode (`core/vcpkg.json`, pinned baseline in `core/vcpkg-configuration.json`, overlay triplets in `core/vcpkg-triplets`) into `core/vcpkg_installed/<triplet>` (override with `KYOKAI_CODECS_DIR`). Uses `VCPKG_ROOT`, Visual Studio's bundled `vcpkg` on Windows, or `vcpkg` on `PATH`.
+- **Android bridge template verification (`tools/check-androidbridge.ps1`)**: PowerShell (`pwsh`) compares `MyGoBridgeClient.kt`, `MyGoCertAllowlist.kt`, `MyGoIdentityProvider.kt`, and `MyGoNetworkSnapshot.kt` under `internal/androidhost` byte-for-byte against the resolved `MyGo-Network` module's `androidbridge/android` templates (verifying signing certificate SHA-256 pins, normalizing line endings, and substituting `package com.yuanzhe.kyokai`; pass `-Write` to regenerate those four files while keeping lifecycle glue in `Androidhost.kt` and `BridgePackages.kt` separate).
 - **Platform prerequisites**:
   - **Windows** (x64, ARM64): Visual Studio 2026 (or Build Tools) with C++ tools for the target architecture, Windows SDK, and "C++ Clang Compiler for Windows" (needed by `ring` on ARM64; add `VC\Tools\Llvm\ARM64\bin` to `PATH`). Git for Windows provides `bash` and OpenSSL.
   - **macOS** (Apple silicon, Intel): Xcode Command Line Tools, `pkgconf` (`brew install pkgconf`), and `nasm` (`brew install nasm` for x64 builds).
   - **Linux** (x64, ARM64): `build-essential`, `cmake`, `ninja-build`, `pkg-config`, `nasm`, `curl`, `zip`, `unzip`, `libpipewire-0.3-dev`, `libva-dev`, `libgbm-dev`, `libclang-dev`, and a Secret Service (GNOME Keyring or KWallet) for persistent stores. Clone the pinned `vcpkg` commit (`third_party/upstream.json`) into `build/tools/vcpkg`, run `bootstrap-vcpkg.sh -disableMetrics`, and set `VCPKG_ROOT`.
   - **Android** (`arm64-v8a`): JDK 17, Android SDK (platform 36, build-tools), and Android NDK (`scripts/build-android-core.sh` adds `aarch64-linux-android`).
-
-CI compares `MyGoBridgeClient.kt`, `MyGoCertAllowlist.kt`, `MyGoIdentityProvider.kt` and `MyGoNetworkSnapshot.kt` with the resolved MyGo-Network Android templates. Run `./tools/check-androidbridge.ps1 -NetworkRoot <module-directory>` against that local module. The script checks signing pins, normalizes line endings and substitutes the host package before byte comparison. `-Write` regenerates those four files. Keep lifecycle integration in `Androidhost.kt` and `BridgePackages.kt` outside the templates. This comparison does not exercise Binder or Android power management.
 
 ### Regenerating `libvpx` / `libaom` bindings
 
@@ -35,25 +34,29 @@ bindgen $out/src/bindings/aom_ffi.h -o $out/generated/aom_ffi.rs \
 
 ## Commands
 
-Run the full local verification gate from the repository root (so `rust-toolchain.toml` and `.cargo/config.toml` are loaded):
+For daily Go or UI edits, keep Go build/test caches warm and start with the smallest affected package (for example `GOWORK=off go test -p 1 ./internal/ctl`), reserving `-count=1` for deliberate uncached runs and relying on CI for multi-platform Rust builds unless changing `core/`. Run the full verification gate from the repository root (so `rust-toolchain.toml` and `.cargo/config.toml` are loaded):
 
 ```bash
-go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, smoltcp, Rust
-scripts/codecs.sh                  # build static libvpx, libaom, and Opus for this platform (once)
+GOWORK=off go run ./tools/deps check          # pinned vs latest MyGo, EasyTier, RustDesk, vcpkg, smoltcp, Rust
+scripts/codecs.sh                             # build static libvpx, libaom, and Opus for this platform (once)
+GOWORK=off go mod tidy -diff
+GOWORK=off go mod verify
 gofmt -l cmd internal tools
-go vet ./...
-go test ./...
-CGO_ENABLED=0 go test ./...
-go tool mygo vet .
-go tool mygo i18n check
-go run ./tools/checkdocs           # verify doc/en-us and doc/zh-cn structural parity
+GOWORK=off go vet ./...
+GOWORK=off go test ./...
+GOWORK=off CGO_ENABLED=0 go test ./...
+GOWORK=off go tool mygo vet .
+GOWORK=off go tool mygo i18n check
+GOWORK=off go run ./tools/checkdocs           # verify doc/en-us and doc/zh-cn structural parity
+./tools/check-androidbridge.ps1 -NetworkRoot "$(GOWORK=off go list -m -f '{{.Dir}}' github.com/YuanZhe-99/MyGo-Network)"
+python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 cargo fmt --manifest-path core/Cargo.toml --all --check
 cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path core/Cargo.toml --workspace
 cargo deny --manifest-path core/Cargo.toml check
 ```
 
-`go.mod` ignores `build/`, `core/target/`, and `core/vcpkg_installed/` so concurrent Cargo or `vcpkg` builds never interfere with `go test ./...` or `go mod tidy`. Run `go test -race ./...` on Linux, macOS, or WSL when changing goroutine synchronization (Go's race detector is unavailable on Windows ARM64).
+`go.mod` ignores `build/`, `core/target/`, and `core/vcpkg_installed/` so concurrent Cargo or `vcpkg` builds never interfere with `go test ./...` or `go mod tidy`. Run `go test -race ./...` on Linux, macOS, Windows x64, or WSL when changing goroutine synchronization (Go's race detector is unavailable on Windows ARM64).
 
 ## Dev loop
 
@@ -115,4 +118,4 @@ cargo test --release --manifest-path core/Cargo.toml -p kyokai-core streambench 
 
 - Write table-driven tests covering product contracts, security boundaries, wire/API parsing, and state machines; include a regression test for every fixed bug.
 - Avoid brittle tests asserting exact UI copy or private internal state (`go tool mygo i18n check` validates localization catalogs).
-- Keep default offline unit tests (`go test ./...`) under one minute; gate live-network, official-core, and hardware-capture tests behind environment variables or `#[ignore]`.
+- Keep default offline unit tests (`go test ./...`) under one minute, clean up test-owned temporary paths across all return paths, and gate live-network, official-core, and hardware-capture tests behind environment variables or `#[ignore]`.

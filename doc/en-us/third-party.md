@@ -7,6 +7,8 @@ Kyokai is licensed under **AGPL-3.0-only** (`LICENSE`). This inventory lists eve
 | Component | Repository and version | Used for | License | Modifications | Obligations |
 |---|---|---|---|---|---|
 | **Hickory DNS** | `hickory-dns/hickory-dns`, `hickory-proto` 0.26.4 | Encode and validate dedicated DNS exchanges for saved overlay addresses | MIT OR Apache-2.0 | None | Include the selected license in `RUST_LICENSES.txt` |
+| **Tokio** | `tokio-rs/tokio` 1.55.1 | Shared asynchronous runtime for EasyTier nodes, sessions, and tunnels in `kyokai-core` | MIT | None | Include license notice in `RUST_LICENSES.txt` |
+| **AndroidX Window** | `androidx.window:window` 1.5.1 | Foldable hinge bounds and posture detection in `internal/androidhost` (Android APK) | Apache-2.0 | None | Ship Apache-2.0 notice in `THIRD_PARTY_NOTICES.md` |
 | **MyGo** | `egoist/mygo` v1.0.0-beta.18 | Native GUI framework, packaging, updater, loading indicators | MIT (embedded Kage compiler & MingCute icon: Apache-2.0; loading plugin based on `loading-dev`: MIT) | None | Ship copyright and permission notices |
 | **MyGo-UI** | `YuanZhe-99/MyGo-UI` v0.3.1 | Shared desktop/mobile window chrome, forms, navigation, panels, themes, and onboarding tour | MIT | Kyokai supplies localized copy, icons, session actions, and input handlers | Ship copyright and permission notice |
 | **MyGo-Helper** | `YuanZhe-99/MyGo-Helper` v0.1.2 | Shared `fsutil`, `bundlesig`, `signcli`, `service`, `localipc`, `sessionagent`, `storemove`, `sealedkey` | MIT | Kyokai supplies its release keys, file allowlists, request scopes, service registrations, and native bridge | Ship copyright and permission notice |
